@@ -30,6 +30,7 @@ from native.List use get_elem?, length, length-map
 from std.List use [], map, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none-ne-some, some, some-injective
+from Rattle.layout.specs.Word use target_of
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub terms-fields-definition-returns : goal.terms-fields-definition-returns-goal
@@ -240,8 +241,17 @@ terms-fields-load_size-returns known = elim known.match-load.branch [
       simp (known.end-layouts, way.value-is)
         (λ w target items right.
             let (still, is_for) =
-              (rw way.in-Ok.is at known.load.ensures).sound w.declarations target
-                (rw (← (rw way.in-Ok.is at known.load.ensures).precedes) items) right in
+              (rw way.in-Ok.is at known.load.ensures).sound w.declarations
+                (target ∙ ap target_of
+                  (sym (known.is-2.ensures.value (grind_qf only known.if-not-is-2.is))
+                    ∙ known.word-2.ensures.value))
+                (rw (← (rw way.in-Ok.is at known.load.ensures).precedes)
+                  (items,
+                    target
+                    ∙ ap target_of
+                        (sym (known.is.ensures.value (grind_qf only known.if-not-is.is))
+                          ∙ known.word.ensures.value)))
+                right in
             (still,
               λ terms (p, exist).
                 way.size_in.ensures.value (with_terms w terms) (is_for.sound [] _ p exist)),
@@ -249,8 +259,17 @@ terms-fields-load_size-returns known = elim known.match-load.branch [
   | inr way ↦ bridge.but known.args.layouts.new (
       simp (known.end-layouts, way.value-is)
         (λ w target items right.
-            (((rw way.in-Err.is at known.load.ensures).sound w.declarations target
-                (rw (← (rw way.in-Err.is at known.load.ensures).precedes) items) right).0,
+            (((rw way.in-Err.is at known.load.ensures).sound w.declarations
+                (target ∙ ap target_of
+                  (sym (known.is-2.ensures.value (grind_qf only known.if-not-is-2.is))
+                    ∙ known.word-2.ensures.value))
+                (rw (← (rw way.in-Err.is at known.load.ensures).precedes)
+                  (items,
+                    target
+                    ∙ ap target_of
+                        (sym (known.is.ensures.value (grind_qf only known.if-not-is.is))
+                          ∙ known.word.ensures.value)))
+                right).0,
               λ _ _. tt),
           refl))
 ]

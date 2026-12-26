@@ -3,6 +3,7 @@
 
 -- What an item may assume.
 
+from RattleLanguage.Target use Target
 from RattleReference.Names.Items use Id, Items, a_trait, held_fuel
 from RattleReference.Names.Queries use bound_behind, trait_of
 from RattleReference.Prelude use
@@ -34,6 +35,7 @@ pub record ParamEnv : Type 0 where
   pub looks_for_rivals : Bool  -- if not, an assumption always wins. See `Rivals`
   pub is_known_valid : Bool  -- so some costly checks are skipped
   pub closures : List Closure  -- those whose captures are known
+  pub target : Target  -- what `usize` and `isize` are when a constant is folded
 
 -- The type that a bound is about.
 abbrev pub subject : Bound → Ty

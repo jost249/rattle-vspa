@@ -1,0 +1,252 @@
+-- Room for a stack allocation (`Walk.HasPlace`): how much of the address space the live blocks take, what each operation on the memory
+-- does to that, and a free place as long as it is little enough. Rattle's machine may put a block anywhere, so the free room may lie in
+-- pieces: each live block costs its size and a `slack` that covers what a new block needs beside it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, end_of, is_inside, overlap, overwrite, range
+from RattleLanguage.Syntax use StaticId
+from RattleLanguage.MemoryOp use allocate_stack, find_static, free_stack, free_thread_local, load, store
+from RattleLanguage.Options use all, any
+from RattleLanguage.Target use Target, address_space
+from RattleLanguage.Value use BlockId, Pointer, uninit
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use
+    Block, BlockKind, Memory, access, block_id, deallocate, find_block, holds_static, is_clear_of, is_stack, is_thread_local,
+    load_bytes, new_block, perform_memory, pointer_into, stack, store_bytes
+from RattleMemory.Result use Result, done, require, ◌>>◌
+from VspaTranslation.Blocks use accessed_live, after_allocate, after_required, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a block takes of the address space, and what a memory does.
+abbrev pub cost : (slack : ℕ) → Block → ℕ
+cost slack block = cond block.live (block.addresses.size + slack) 0
+
+abbrev pub taken : (slack : ℕ) → Memory → ℕ
+taken slack [] = 0
+taken slack (block ∷ rest) = cost slack block + taken slack rest
+
+pub taken_append : (slack : ℕ) (front back : Memory) → taken slack (front ++ back) ≡ taken slack front + taken slack back
+taken_append slack [] back = omega
+taken_append slack (block ∷ rest) back = omega (taken_append slack rest back)
+
+-- One block changes.
+pub taken_set : (slack : ℕ) (memory : Memory) (id : ℕ) (old new : Block) → get_elem? memory id ≡ some old
+    → taken slack (set memory id new) + cost slack old ≡ taken slack memory + cost slack new
+taken_set slack [] id old new has = absurd (none-ne-some _ has)
+taken_set slack (block ∷ rest) zero old new has =
+    let same : block ≡ old = cc only has in
+    let costs : cost slack block ≡ cost slack old = ap (cost slack) same in omega costs
+taken_set slack (block ∷ rest) (suc id) old new has = omega (taken_set slack rest id old new has)
+
+-- ## A free place
+
+abbrev Free : (address size : ℕ) → Memory → Type 0
+Free address size memory = all (is_clear_of (range address size)) memory ≡ true
+
+-- The first block in the way, or none.
+record InTheWay (address size : ℕ) (memory : Memory) : Type 0 where
+  front : Memory
+  block : Block
+  back : Memory
+  is : memory ≡ front ++ (block ∷ back)
+  blocks : is_clear_of (range address size) block ≡ false
+
+look : (address size : ℕ) (memory : Memory) → Free address size memory ⊎ InTheWay address size memory
+look address size [] = inl refl
+look address size (block ∷ rest) = by_test (is_clear_of (range address size) block)
+    (λ clear. elim (look address size rest) [
+      | inl free ↦ inl (rw clear free)
+      | inr it ↦ inr (record { front = block ∷ it.front; block = it.block; back = it.back; is = ap (λ m. block ∷ m) it.is; blocks = it.blocks })
+    ])
+    (λ blocked. inr (record { front = []; block = block; back = rest; is = refl; blocks = blocked }))
+
+free_with : (address size : ℕ) (front back : Memory) (block : Block) → is_clear_of (range address size) block ≡ true
+    → Free address size (front ++ back) → Free address size (front ++ (block ∷ back))
+free_with address size [] back block clear free = rw clear free
+free_with address size (first ∷ rest) back block clear free = by_test (is_clear_of (range address size) first)
+    (λ yes. rw yes (free_with address size rest back block clear (rw yes at free)))
+    (λ no. absurd (cc only (rw no at free)))
+
+-- A block in the way is live, and starts before the place ends.
+starts_before : (address size : ℕ) (block : Block) → is_clear_of (range address size) block ≡ false
+    → (block.live ≡ true) × (block.addresses.start < address + size) × (address < end_of block.addresses)
+starts_before address size block blocked = by_test (block.live && overlap block.addresses (range address size))
+    (λ yes. (grind_qf only yes, grind_qf only yes, grind_qf only yes))
+    (λ no. absurd (cc only (rw no at blocked)))
+
+-- Past its end a block is not in the way.
+clear_past : (address size : ℕ) (block : Block) → end_of block.addresses ≤ address → is_clear_of (range address size) block ≡ true
+clear_past address size block past =
+    let no : block.live && overlap block.addresses (range address size) ≡ false = grind_qf only past in rw no refl
+
+-- The next address whose residue modulo 4096 is `r`.
+next_like : (from r : ℕ) → r < 4096 → (address : ℕ) × (from ≤ address) × (address ≤ from + 4096) × (address % 4096 ≡ r)
+next_like from r small = (from + (r + 4096 - from % 4096) % 4096, omega, omega, omega)
+
+-- Then so is its residue modulo what divides 4096.
+-- (Both sides modulo 4096 first.)
+low_too : (align n : ℕ) → 4096 % align ≡ 0 → n % 4096 % align ≡ n % align
+low_too align n divides = native.Nat.mod-mod_of_dvd align n (native.Nat.dvd_of_mod-eq-zero align divides)
+
+divided : (align address r : ℕ) → 4096 % align ≡ 0 → address % 4096 ≡ r % 4096 → r % align ≡ 0 → address % align ≡ 0
+divided align address r divides same aligned =
+    sym (low_too align address divides) ∙ ap (λ n. n % align) same ∙ low_too align r divides ∙ aligned
+
+pub also_low : (align r : ℕ) → 4096 % align ≡ 0 → r % align ≡ 0 → r % 4096 % align ≡ 0
+also_low align r divides aligned = low_too align r divides ∙ aligned
+
+length_insert : (front back : Memory) (block : Block) → length (front ++ (block ∷ back)) ≡ suc (length (front ++ back))
+length_insert [] back block = refl
+length_insert (first ∷ rest) back block = omega (length_insert rest back block)
+
+taken_insert : (slack : ℕ) (front back : Memory) (block : Block) → block.live ≡ true
+    → taken slack (front ++ (block ∷ back)) ≡ taken slack (front ++ back) + (block.addresses.size + slack)
+taken_insert slack [] back block live = let whole : cost slack block ≡ block.addresses.size + slack = rw live refl in omega whole
+taken_insert slack (first ∷ rest) back block live = omega (taken_insert slack rest back block live)
+
+-- Going up from an address of the residue wanted, past each block in the way.
+abbrev Reached : (slack size r : ℕ) → Memory → (from : ℕ) → Type 0
+Reached slack size r memory from =
+    (address : ℕ) × (from ≤ address) × (address ≤ from + taken slack memory) × (address % 4096 ≡ r) × Free address size memory
+
+-- One block in the way less.
+mod _ (slack size r : ℕ) (small : r < 4096) (fits : size + 4096 ≤ slack) where
+  pass : (count : ℕ) → ((memory : Memory) → length memory ≤ count → (from : ℕ) → from % 4096 ≡ r → Reached slack size r memory from)
+      → (memory : Memory) → length memory ≤ suc count → (from : ℕ) → InTheWay from size memory → Reached slack size r memory from
+  pass count others memory short from it =
+      let (live, before, behind) = starts_before from size it.block it.blocks in
+      let (next, past, near, is_next) = next_like (end_of it.block.addresses) r small in
+      let shorter : length (it.front ++ it.back) ≤ count =
+        omega (ap (λ (m : Memory). length m) it.is, length_insert it.front it.back it.block) in
+      let (address, up, down, is_aligned, free) = others (it.front ++ it.back) shorter next is_next in
+      let whole : taken slack memory ≡ taken slack (it.front ++ it.back) + (it.block.addresses.size + slack) =
+        ap (taken slack) it.is ∙ taken_insert slack it.front it.back it.block live in
+      (address, omega (behind, past, up), omega (whole, before, near, down, fits), is_aligned,
+        rw it.is (free_with address size it.front it.back it.block (clear_past address size it.block omega) free))
+
+  place_from : (count : ℕ) (memory : Memory) → length memory ≤ count → (from : ℕ) → from % 4096 ≡ r
+      → Reached slack size r memory from
+  place_from zero memory short from aligned = elim (look from size memory) [
+    | inl free ↦ (from, omega, omega, aligned, free)
+    | inr it ↦ absurd (omega (ap (λ (m : Memory). length m) it.is, length_insert it.front it.back it.block))
+  ]
+  place_from (suc count) memory short from aligned = elim (look from size memory) [
+    | inl free ↦ (from, omega, omega, aligned, free)
+    | inr it ↦ pass count (place_from count) memory short from it
+  ]
+
+  start : (from : ℕ) × (0 < from) × (from ≤ 4096) × (from % 4096 ≡ r)
+  start = by_test (eqb r 0) (λ zero. (4096, omega, omega, grind_qf only zero)) (λ more. (r, grind_qf only more, omega, omega))
+
+  -- The machine has an address for the allocation, of that residue.
+  pub has_place : (align : ℕ) → 0 < align → 4096 % align ≡ 0 → r % align ≡ 0
+      → (target : Target) (memory : Memory) → taken slack memory + slack < address_space target
+      → (address : ℕ) × (address % 4096 ≡ r) × (answer : Pointer) × (after : Memory)
+        × (perform_memory target (allocate_stack size align) address memory ≡ done (answer, after))
+  has_place align some_align divides aligned target memory room =
+      let (from, positive, near, starts) = start in
+      let (address, up, down, like, free) = place_from (length memory) memory omega from starts in
+      let is_aligned : address % align ≡ 0 = divided align address r divides omega aligned in
+      let new = new_block stack (range address size) λ _. uninit in
+      let above : ltb 0 address && eqb (address % align) 0 ≡ true = grind_qf only (positive, up, is_aligned) in
+      let below : ltb (end_of (range address size)) (address_space target) ≡ true = grind_qf only (down, near, room, fits) in
+      (address, like, pointer_into (length memory) address, memory ++ (new ∷ []), rw (above, below, free) refl)
+
+-- ## What each operation does to the room taken
+
+after_require : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → rest ≡ done a
+after_require true _ is = is
+after_require false _ never = absurd (cc only never)
+
+require_holds : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → test ≡ true
+require_holds true _ _ = refl
+require_holds false _ never = absurd (cc only never)
+
+is_there : (memory : Memory) (pointer : Pointer) (size : ℕ) (found : BlockId × Block)
+    → access memory pointer size ≡ done found → get_elem? memory found.0 ≡ some found.1
+is_there memory pointer size found is =
+    let (id, _, rest) = after_required (block_id pointer) _ is in
+    let (block, has_block, last) = after_required (get_elem? memory id) _ rest in
+    let at = range pointer.address size in
+    let same : (id, block) ≡ found = same_done (
+      after_require (not (any (overlap at) block.holes)) _ (after_require (block.live && is_inside at block.addresses) _ last)) in
+    subst (λ (it : BlockId × Block). get_elem? memory it.0 ≡ some it.1) same has_block
+
+mod _ (slack : ℕ) (target : Target) (memory later : Memory) where
+  pub taken_load : (pointer : Pointer) (size align : ℕ) (answer : Bytes)
+      → perform_memory target (load pointer size align) tt memory ≡ done (answer, later) → taken slack later ≡ taken slack memory
+  taken_load pointer size align answer is =
+      let (bytes, _, last) = done_first (load_bytes memory pointer size align) _ is in
+      ap (λ (it : Bytes × Memory). taken slack it.1) (sym (same_done last))
+
+  pub taken_find : (id : StaticId) (answer : Pointer)
+      → perform_memory target (find_static id) tt memory ≡ done (answer, later) → taken slack later ≡ taken slack memory
+  taken_find id answer is =
+      let (found, _, last) = after_required (find_block (holds_static id) 0 memory) _ is in
+      ap (λ (it : Pointer × Memory). taken slack it.1) (sym (same_done last))
+
+  pub taken_stored : (pointer : Pointer) (size align : ℕ) (bytes : Bytes)
+      → store_bytes memory pointer size align bytes ≡ done later → taken slack later ≡ taken slack memory
+  taken_stored pointer size align bytes is = by_test (eqb size 0)
+      (λ empty.
+        let same : memory ≡ later = same_done (rw empty at (after_require (eqb (pointer.address % align) 0) _ is)) in
+        ap (taken slack) (sym same))
+      (λ full.
+        let (_, id, old, (_, has), _, _, set_so) = stored_at memory pointer size align bytes later (grind_qf only full) is in
+        let new : Block = record old { contents = overwrite (range pointer.address size) bytes old.contents } in
+        let same : cost slack new ≡ cost slack old = refl in
+        ap (taken slack) (sym set_so) ∙ omega (taken_set slack memory id old new has, same))
+
+  pub taken_store : (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (answer : Unit {0})
+      → perform_memory target (store pointer size align bytes) tt memory ≡ done (answer, later) → taken slack later ≡ taken slack memory
+  taken_store pointer size align bytes answer is =
+      let (changed, stores, last) = done_first (store_bytes memory pointer size align bytes) _ is in
+      let same : changed ≡ later = ap (λ (it : Unit {0} × Memory). it.1) (same_done last) in
+      taken_stored pointer size align bytes (stores ∙ ap done same)
+
+  pub taken_allocate : (size align address : ℕ) (answer : Pointer)
+      → perform_memory target (allocate_stack size align) address memory ≡ done (answer, later)
+      → taken slack later ≡ taken slack memory + (size + slack)
+  taken_allocate size align address answer is =
+      let new = new_block stack (range address size) λ _. uninit in
+      let same = ap (λ (it : Pointer × Memory). it.1) (after_allocate target new align memory (answer, later) is) in
+      let own : cost slack new ≡ size + slack = refl in
+      ap (taken slack) (sym same) ∙ omega (taken_append slack memory (new ∷ []))
+
+  freed : (pointer : Pointer) (size : ℕ) (may_free : BlockKind → Bool)
+      → deallocate memory pointer size may_free ≡ done later → taken slack later + (size + slack) ≡ taken slack memory
+  freed pointer size may_free is =
+      let (found, has, rest) = done_first (access memory pointer size) _ is in
+      let old = found.1 in
+      let new : Block = record old { live = false } in
+      let holds = require_holds (eqb size old.addresses.size && may_free old.kind) _ rest in
+      let set_so = same_done (after_require (eqb size old.addresses.size && may_free old.kind) _ rest) in
+      let its : cost slack old ≡ old.addresses.size + slack = rw (accessed_live memory pointer size found has) refl in
+      let gone : cost slack new ≡ 0 = refl in
+      let sizes : size ≡ old.addresses.size = grind_qf only holds in
+      let changed = taken_set slack memory found.0 old new (is_there memory pointer size found has) in
+      let same : taken slack (set memory found.0 new) ≡ taken slack later = ap (taken slack) set_so in
+      omega (its, gone, sizes, changed, same)
+
+  pub taken_free : (pointer : Pointer) (size : ℕ) (answer : Unit {0})
+      → perform_memory target (free_stack pointer size) tt memory ≡ done (answer, later)
+      → taken slack later + (size + slack) ≡ taken slack memory
+  taken_free pointer size answer is =
+      let (changed, frees, last) = done_first (deallocate memory pointer size is_stack) _ is in
+      let same : changed ≡ later = ap (λ (it : Unit {0} × Memory). it.1) (same_done last) in
+      freed pointer size is_stack (frees ∙ ap done same)
+
+  pub taken_free_local : (pointer : Pointer) (size : ℕ) (answer : Unit {0})
+      → perform_memory target (free_thread_local pointer size) tt memory ≡ done (answer, later)
+      → taken slack later + (size + slack) ≡ taken slack memory
+  taken_free_local pointer size answer is =
+      let (changed, frees, last) = done_first (deallocate memory pointer size is_thread_local) _ is in
+      let same : changed ≡ later = ap (λ (it : Unit {0} × Memory). it.1) (same_done last) in
+      freed pointer size is_thread_local (frees ∙ ap done same)

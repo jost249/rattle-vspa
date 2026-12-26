@@ -23,6 +23,7 @@ use codegen::{BuildError, Piece, Unit, Wanted};
 use fallback::Fallback;
 use lanes::context::Context;
 use lanes::parts_of;
+use layout::Word;
 use o3_worker::Worker as Optimizing;
 use object::Definition;
 use pool::Pool;
@@ -327,6 +328,10 @@ where
     if let Some(id) = library.clash() {
         return Err(BuildError::SameId(id));
     }
+    // This builder makes code for x86-64 alone.
+    if !library.word().is(Word::Bits64) {
+        return Err(BuildError::OtherTarget);
+    }
     add_storage(library, scope, &mut roots);
     roots.retain(|id| scope.compiles(library, *id));
     let Work {
@@ -379,7 +384,7 @@ where
     Ok(Part::new(share, pieces, code, listed, one_pass))
 }
 
-fn add_storage(library: &Library<'_, '_>, scope: &Scope, roots: &mut Vec<ItemId>) {
+pub(crate) fn add_storage(library: &Library<'_, '_>, scope: &Scope, roots: &mut Vec<ItemId>) {
     library.add_own_storage(roots);
     if scope.is_last {
         library.add_storage_below(roots);

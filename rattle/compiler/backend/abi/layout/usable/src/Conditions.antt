@@ -10,7 +10,7 @@ pub from RattleLanguage.Proofs.Usable.Conditions use
     Each, HasDistinctTags, In, IsPowerOfTwo, IsProper, IsProperNiche, IsTagSize, are_distinct,
     is_order, is_permutation, range_fits
 from RattleLanguage.Syntax use IntTy, Repr
-from RattleLanguage.Target use max_align, x86_64
+from RattleLanguage.Target use Target, max_align
 from RattleLanguage.Value use width
 from native.Bool use all_below, eqb, leb, ltb
 from native.List use get_elem?, get_or, length
@@ -21,7 +21,7 @@ from std.Path use ◌≡◌
 
 -- ---- A `repr` that suits one instance of a type
 
-pub record Suits (repr : Repr) (variants : List (List Extent)) : Type 0 where
+pub record Suits (target : Target) (repr : Repr) (variants : List (List Extent)) : Type 0 where
   pub orders : (index : ℕ) (extents : List Extent)
       → get_elem? variants index ≡ some extents
       → is_order (length extents) (get_or repr.orders index []) ≡ true
@@ -32,7 +32,7 @@ pub record Suits (repr : Repr) (variants : List (List Extent)) : Type 0 where
   pub chosen_tag :
       repr.tag ≡ none
       → 1 < length (present (cases_from repr 0 variants))
-      → HasDistinctTags (cases_from repr 0 variants) (tag_size x86_64 (cases_from repr 0 variants))
+      → HasDistinctTags (cases_from repr 0 variants) (tag_size target (cases_from repr 0 variants))
 
 -- ---- A `repr` that suits every instance
 
@@ -48,17 +48,20 @@ mod _ (repr : Repr) where
   has_own_tag variant =
       all_below variant λ earlier. not (eqb (widest_tag_of earlier) (widest_tag_of variant))
 
+-- ---- At a target: its `max_align` bounds the `repr`'s alignment
+
+mod _ (target : Target) (repr : Repr) where
   -- The part of `is_supported` that looks at nothing else.
   abbrev pub is_supported_repr : Bool
   is_supported_repr =
-      leb widest_tag 8
-      && fits_in widest_tag repr.discriminants
+      leb (widest_tag repr) 8
+      && fits_in (widest_tag repr) repr.discriminants
       && ltb 0 repr.align
-      && eqb (max_align x86_64 % repr.align) 0
+      && eqb (max_align target % repr.align) 0
 
   abbrev pub is_valid_repr : (field_counts : List ℕ) → Bool
   is_valid_repr field_counts =
       is_supported_repr
       && all_below (length field_counts)
           (λ variant. is_order (get_or field_counts variant 0) (get_or repr.orders variant []))
-      && all_below (length field_counts) has_own_tag
+      && all_below (length field_counts) (has_own_tag repr)

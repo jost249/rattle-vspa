@@ -1,0 +1,636 @@
+-- What a call leaves alone. The theorems say of a callee's memory only that it mirrors Rattle's: nothing of the words that the caller keeps in its
+-- own frame (`Held`). But they hold of a hunt as well, and one ends at the first access outside the half words `G` that it may touch. So take
+-- the same call in the hunt `fence prog G chk`. Either it ends there, and then the callee's tree gives no value (`Sound.call_at`), or it
+-- is the same run (`follows`), and that changed `G`'s half words and the callees' frames only (`stays`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLists.Cases use both_true, by_test, none_or_some
+from VspaTranslation.Mir use
+    Fn, Foreign, Kernels, Locals, Mem, Mode, Out, Program, Rvalue, Stmts, Width, abort, aborts, after_block, after_call, after_cond, all_in, apply_writes, as_is, assign, bars, bits16, bits32, bits8,
+    block, call, callee_top, charged, checked, cond, counted, done, enter_with, entry_locals, eval_rvalue, exec_with, exit, exits, fenced, fewer, find_fn, fn, foreign, grown, has_kernels, hunting, is_checked,
+    is_due, is_hunting, is_late, is_off, loop, may_call, may_touch, misses, panicked, put, ret, returns, set_l, snil, stays_in, store, store_effect, strays, val, wiped, written, ◌⸴◌
+from VspaTranslation.Own use own_of, own_within, owns_own
+from VspaTranslation.Touches use InFrame, OwnsFor, SameHunt, Spans, Touches
+from VspaTranslation.Held use BlocksApart, Held, InKept, block_same
+from VspaTranslation.Relation use Fits, Good, Map, fits_below
+from VspaTranslation.Translate use Cx
+from VspaTranslation.Written use written_same
+from RattleMemory.Memory use Memory
+from VspaTranslation.Twin use panicked_out
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond as pick, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+use VspaTranslation.Mir as V
+
+-- ## The fence
+
+-- The hunt that a run in the mode `chk` is compared with. Each callee may also touch its own arrays, in its own frame.
+abbrev pub fence : Program → (G : ℕ → Bool) → Mode → Mode
+fence prog G as_is = fenced false (own_of prog) G
+fence prog G checked = fenced true (own_of prog) G
+fence prog G (fenced checks _ _) = fenced checks (own_of prog) G
+fence _ G (hunting own known _ left true) = hunting own known G left true
+fence prog G (hunting _ known _ left false) = hunting (own_of prog) known G left false
+
+pub fence_owns : (prog : Program) (G : ℕ → Bool) (chk : Mode) → OwnsFor chk prog → OwnsFor (fence prog G chk) prog
+fence_owns prog _ as_is _ = (owns_own prog, λ _. own_within prog)
+fence_owns prog _ checked _ = (owns_own prog, λ _. own_within prog)
+fence_owns prog _ (fenced _ _ _) _ = (owns_own prog, λ _. own_within prog)
+fence_owns _ _ (hunting _ _ _ _ true) owns = owns
+fence_owns prog _ (hunting _ _ _ _ false) _ = (owns_own prog, λ _. own_within prog)
+
+-- Whatever hunts gives a callee only half words of its frame.
+abbrev pub Frames : Mode → Program → Type 0
+Frames (hunting own _ _ _ _) prog = InFrame own prog
+Frames (fenced _ own _) prog = InFrame own prog
+Frames _ _ = Unit
+
+pub fence_frames : (prog : Program) (G : ℕ → Bool) (chk : Mode) → OwnsFor chk prog → Frames (fence prog G chk) prog
+fence_frames prog _ as_is _ = own_within prog
+fence_frames prog _ checked _ = own_within prog
+fence_frames prog _ (fenced _ _ _) _ = own_within prog
+fence_frames _ _ (hunting _ _ _ _ true) owns = owns.1 refl
+fence_frames prog _ (hunting _ _ _ _ false) _ = own_within prog
+
+-- ## Two modes that differ in what the run may touch
+
+abbrev pub Alike : Mode → Mode → Type 0
+Alike as_is (fenced checks _ _) = checks ≡ false
+Alike checked (fenced checks _ _) = checks ≡ true
+Alike (fenced checks _ _) (fenced checks' _ _) = checks' ≡ checks
+Alike (hunting own _ _ left fresh) (hunting own' _ _ left' fresh') = (left' ≡ left) × (fresh' ≡ fresh) × (fresh ≡ true → own' ≡ own)
+Alike _ _ = ⊥
+
+pub fence_alike : (prog : Program) (G : ℕ → Bool) (chk : Mode) → Alike chk (fence prog G chk)
+fence_alike _ _ as_is = refl
+fence_alike _ _ checked = refl
+fence_alike _ _ (fenced _ _ _) = refl
+fence_alike _ _ (hunting _ _ _ _ true) = (refl, refl, λ _. refl)
+fence_alike _ _ (hunting _ _ _ _ false) = (refl, refl, λ never. absurd (cc only never))
+
+pub late_alike : (chk chk' : Mode) → Alike chk chk' → is_late chk' ≡ is_late chk
+late_alike as_is (fenced _ _ _) _ = refl
+late_alike checked (fenced _ _ _) _ = refl
+late_alike (fenced _ _ _) (fenced _ _ _) _ = refl
+late_alike (hunting _ _ _ _ _) (hunting _ _ _ _ _) (same, _, _) = rw same refl
+late_alike as_is as_is never = absurd never
+late_alike as_is checked never = absurd never
+late_alike as_is (hunting _ _ _ _ _) never = absurd never
+late_alike checked as_is never = absurd never
+late_alike checked checked never = absurd never
+late_alike checked (hunting _ _ _ _ _) never = absurd never
+late_alike (fenced _ _ _) as_is never = absurd never
+late_alike (fenced _ _ _) checked never = absurd never
+late_alike (fenced _ _ _) (hunting _ _ _ _ _) never = absurd never
+late_alike (hunting _ _ _ _ _) as_is never = absurd never
+late_alike (hunting _ _ _ _ _) checked never = absurd never
+late_alike (hunting _ _ _ _ _) (fenced _ _ _) never = absurd never
+
+checks_alike : (chk chk' : Mode) → Alike chk chk' → is_checked chk' ≡ is_checked chk
+checks_alike as_is (fenced _ _ _) same = same
+checks_alike checked (fenced _ _ _) same = same
+checks_alike (fenced _ _ _) (fenced _ _ _) same = same
+checks_alike (hunting _ _ _ _ _) (hunting _ _ _ _ _) _ = refl
+checks_alike as_is as_is never = absurd never
+checks_alike as_is checked never = absurd never
+checks_alike as_is (hunting _ _ _ _ _) never = absurd never
+checks_alike checked as_is never = absurd never
+checks_alike checked checked never = absurd never
+checks_alike checked (hunting _ _ _ _ _) never = absurd never
+checks_alike (fenced _ _ _) as_is never = absurd never
+checks_alike (fenced _ _ _) checked never = absurd never
+checks_alike (fenced _ _ _) (hunting _ _ _ _ _) never = absurd never
+checks_alike (hunting _ _ _ _ _) as_is never = absurd never
+checks_alike (hunting _ _ _ _ _) checked never = absurd never
+checks_alike (hunting _ _ _ _ _) (fenced _ _ _) never = absurd never
+
+pub wiped_alike : (chk chk' : Mode) (name : String) (top : ℕ) (m : Mem) → Alike chk chk' → wiped chk' name top m ≡ wiped chk name top m
+wiped_alike as_is (fenced _ _ _) _ _ _ _ = refl
+wiped_alike checked (fenced _ _ _) _ _ _ _ = refl
+wiped_alike (fenced _ _ _) (fenced _ _ _) _ _ _ _ = refl
+wiped_alike (hunting own _ _ _ true) (hunting own' known' G' left' fresh') name top m (_, fresh_is, owns) =
+    rw (fresh_is, owns refl) refl
+wiped_alike (hunting own _ _ _ false) (hunting own' known' G' left' fresh') name top m (_, fresh_is, _) = rw fresh_is refl
+wiped_alike as_is as_is _ _ _ never = absurd never
+wiped_alike as_is checked _ _ _ never = absurd never
+wiped_alike as_is (hunting _ _ _ _ _) _ _ _ never = absurd never
+wiped_alike checked as_is _ _ _ never = absurd never
+wiped_alike checked checked _ _ _ never = absurd never
+wiped_alike checked (hunting _ _ _ _ _) _ _ _ never = absurd never
+wiped_alike (fenced _ _ _) as_is _ _ _ never = absurd never
+wiped_alike (fenced _ _ _) checked _ _ _ never = absurd never
+wiped_alike (fenced _ _ _) (hunting _ _ _ _ _) _ _ _ never = absurd never
+wiped_alike (hunting _ _ _ _ _) as_is _ _ _ never = absurd never
+wiped_alike (hunting _ _ _ _ _) checked _ _ _ never = absurd never
+wiped_alike (hunting _ _ _ _ _) (fenced _ _ _) _ _ _ never = absurd never
+
+pub grown_alike : (chk chk' : Mode) (name : String) (top : ℕ) → Alike chk chk' → Alike (grown chk name top) (grown chk' name top)
+grown_alike as_is (fenced _ _ _) _ _ same = same
+grown_alike checked (fenced _ _ _) _ _ same = same
+grown_alike (fenced _ _ _) (fenced _ _ _) _ _ same = same
+grown_alike (hunting _ _ _ _ _) (hunting _ _ _ _ _) _ _ (same, fresh, owns) = (ap fewer same, fresh, owns)
+grown_alike as_is as_is _ _ never = absurd never
+grown_alike as_is checked _ _ never = absurd never
+grown_alike as_is (hunting _ _ _ _ _) _ _ never = absurd never
+grown_alike checked as_is _ _ never = absurd never
+grown_alike checked checked _ _ never = absurd never
+grown_alike checked (hunting _ _ _ _ _) _ _ never = absurd never
+grown_alike (fenced _ _ _) as_is _ _ never = absurd never
+grown_alike (fenced _ _ _) checked _ _ never = absurd never
+grown_alike (fenced _ _ _) (hunting _ _ _ _ _) _ _ never = absurd never
+grown_alike (hunting _ _ _ _ _) as_is _ _ never = absurd never
+grown_alike (hunting _ _ _ _ _) checked _ _ never = absurd never
+grown_alike (hunting _ _ _ _ _) (fenced _ _ _) _ _ never = absurd never
+
+charged_alike : (chk chk' : Mode) (b : Stmts) → Alike chk chk' → Alike (charged chk b) (charged chk' b)
+charged_alike as_is (fenced _ _ _) _ same = same
+charged_alike checked (fenced _ _ _) _ same = same
+charged_alike (fenced _ _ _) (fenced _ _ _) _ same = same
+charged_alike (hunting _ _ _ _ _) (hunting _ _ _ _ _) b (same, fresh, owns) = (ap (λ left. pick (counted b) left (fewer left)) same, fresh, owns)
+charged_alike as_is as_is _ never = absurd never
+charged_alike as_is checked _ never = absurd never
+charged_alike as_is (hunting _ _ _ _ _) _ never = absurd never
+charged_alike checked as_is _ never = absurd never
+charged_alike checked checked _ never = absurd never
+charged_alike checked (hunting _ _ _ _ _) _ never = absurd never
+charged_alike (fenced _ _ _) as_is _ never = absurd never
+charged_alike (fenced _ _ _) checked _ never = absurd never
+charged_alike (fenced _ _ _) (hunting _ _ _ _ _) _ never = absurd never
+charged_alike (hunting _ _ _ _ _) as_is _ never = absurd never
+charged_alike (hunting _ _ _ _ _) checked _ never = absurd never
+charged_alike (hunting _ _ _ _ _) (fenced _ _ _) _ never = absurd never
+
+-- ## The same run, or one that the fence stopped
+
+-- The run did not end in a panic.
+abbrev pub Goes : Out → Type 0
+Goes (aborts, _, _) = ⊥
+Goes _ = Unit
+
+-- It gave `r`, or ended early.
+abbrev pub Follows : Option Out → Out → Type 0
+Follows x r = (x ≡ some r) ⊎ ((e1 : Locals) × (m1 : Mem) × (x ≡ some (aborts, e1, m1)))
+
+gone : {e : Locals} {m : Mem} {r : Out} {A : Type 0} → some (aborts, e, m) ≡ some r → Goes r → A
+gone {r = (aborts, _, _)} _ never = absurd never
+gone {r = (done, _, _)} is _ = absurd (cc only is)
+gone {r = (exits _, _, _)} is _ = absurd (cc only is)
+gone {r = (returns _, _, _)} is _ = absurd (cc only is)
+
+ran_gone : (hunts : Bool) {e : Locals} {m : Mem} {r : Out} {A : Type 0} → pick hunts (some (aborts, e, m)) none ≡ some r → Goes r → A
+ran_gone true is goes = gone is goes
+ran_gone false {r = r} is _ = absurd (none-ne-some r is)
+
+mod _ (prog : Program) where
+  abbrev Followed : ℕ → Type 0
+  Followed n = (chk chk' : Mode) → Alike chk chk' → (top : ℕ) (code : Stmts) (e : Locals) (m : Mem) (r : Out)
+      → exec_with chk prog n top code e m ≡ some r → Goes r → Follows (exec_with chk' prog n top code e m) r
+
+  -- What comes after a part of the run.
+  then_cond : (x x' : Option Out) (k k' : Locals → Mem → Option Out) (r : Out) → ((r1 : Out) → x ≡ some r1 → Goes r1 → Follows x' r1)
+      → ((e1 : Locals) (m1 : Mem) → k e1 m1 ≡ some r → Follows (k' e1 m1) r) → after_cond x k ≡ some r → Goes r → Follows (after_cond x' k') r
+  then_cond none _ _ _ r _ _ h _ = absurd (none-ne-some r h)
+  then_cond (some (aborts, e1, m1)) _ _ _ _ _ _ h goes = gone h goes
+  then_cond (some (done, e1, m1)) x' k k' r first more h goes = elim (first (done, e1, m1) refl tt) [
+    | inl is ↦ rw is (more e1 m1 h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+  then_cond (some (exits d, e1, m1)) x' k k' r first _ h _ = elim (first (exits d, e1, m1) refl tt) [
+    | inl is ↦ inl (rw is h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+  then_cond (some (returns v, e1, m1)) x' k k' r first _ h _ = elim (first (returns v, e1, m1) refl tt) [
+    | inl is ↦ inl (rw is h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+
+  then_block : (x x' : Option Out) (k k' : Locals → Mem → Option Out) (r : Out) → ((r1 : Out) → x ≡ some r1 → Goes r1 → Follows x' r1)
+      → ((e1 : Locals) (m1 : Mem) → k e1 m1 ≡ some r → Follows (k' e1 m1) r) → after_block x k ≡ some r → Goes r → Follows (after_block x' k') r
+  then_block none _ _ _ r _ _ h _ = absurd (none-ne-some r h)
+  then_block (some (aborts, e1, m1)) _ _ _ _ _ _ h goes = gone h goes
+  then_block (some (done, e1, m1)) x' k k' r first more h goes = elim (first (done, e1, m1) refl tt) [
+    | inl is ↦ rw is (more e1 m1 h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+  then_block (some (exits zero, e1, m1)) x' k k' r first more h goes = elim (first (exits zero, e1, m1) refl tt) [
+    | inl is ↦ rw is (more e1 m1 h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+  then_block (some (exits (suc d), e1, m1)) x' k k' r first _ h _ = elim (first (exits (suc d), e1, m1) refl tt) [
+    | inl is ↦ inl (rw is h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+  then_block (some (returns v, e1, m1)) x' k k' r first _ h _ = elim (first (returns v, e1, m1) refl tt) [
+    | inl is ↦ inl (rw is h)
+    | inr (e2, m2, is) ↦ inr (e2, m2, rw is refl)
+  ]
+
+  then_call : (chk chk' : Mode) (e : Locals) (x x' : Option Out) (k k' : ℕ → Mem → Option Out) (r : Out) → ((r1 : Out) → x ≡ some r1 → Goes r1 → Follows x' r1)
+      → ((v : ℕ) (m1 : Mem) → k v m1 ≡ some r → Follows (k' v m1) r) → after_call chk x e k ≡ some r → Goes r → Follows (after_call chk' x' e k') r
+  then_call _ _ _ none _ _ _ r _ _ h _ = absurd (none-ne-some r h)
+  then_call _ _ _ (some (aborts, e1, m1)) _ _ _ _ _ _ h goes = gone h goes
+  then_call chk _ _ (some (done, e1, m1)) _ _ _ _ _ _ h goes = ran_gone (is_hunting chk) h goes
+  then_call chk _ _ (some (exits _, e1, m1)) _ _ _ _ _ _ h goes = ran_gone (is_hunting chk) h goes
+  then_call _ _ e (some (returns v, e1, m1)) x' k k' r first more h _ = elim (first (returns v, e1, m1) refl tt) [
+    | inl is ↦ rw is (more v m1 h)
+    | inr (e2, m2, is) ↦ inr (e, m2, rw is refl)
+  ]
+
+  -- A stop on the way: the run passed it, and the fence stops there or passes it as well.
+  passes : (t t' : Bool) (x x' : Option Out) (e : Locals) (m : Mem) (r : Out) → (x ≡ some r → Follows x' r)
+      → pick t (some (aborts, e, m)) x ≡ some r → Goes r → Follows (pick t' (some (aborts, e, m)) x') r
+  passes true _ _ _ _ _ _ _ h goes = gone h goes
+  passes false true _ _ e m _ _ _ _ = inr (e, m, refl)
+  passes false false _ _ _ _ _ more h _ = more h
+
+  entered : (n : ℕ) → Followed n → (chk chk' : Mode) → Alike chk chk' → (name : String) (T : ℕ) (code : Stmts) (e : Locals) (m : Mem) (r : Out)
+      → enter_with chk prog n name T code e m ≡ some r → Goes r → Follows (enter_with chk' prog n name T code e m) r
+  entered n ih chk chk' alike name T code e m r h goes =
+      subst⁻¹ (λ (m0 : Mem). Follows (pick (is_late chk') (some (aborts, e, m0)) (exec_with (grown chk' name T) prog n T code e m0)) r) (wiped_alike chk chk' name T m alike)
+        (passes (is_late chk) (is_late chk') _ _ e (wiped chk name T m) r
+          (λ h1. ih (grown chk name T) (grown chk' name T) (grown_alike chk chk' name T alike) T code e (wiped chk name T m) r h1 goes) h goes)
+
+  pub follows : (n : ℕ) → Followed n
+  follows zero _ _ _ _ _ _ _ r h _ = absurd (none-ne-some r h)
+  follows (suc _) _ _ _ _ snil _ _ _ h _ = inl h
+  follows (suc f) chk chk' alike top (assign l rv ⸴ rest) e m r h goes =
+      passes (strays chk e m rv) (strays chk' e m rv) _ _ e m r
+        (λ h1. let (v, ev, h2) = bind_found (eval_rvalue e m top rv) _ h1 in rw ev (follows f chk chk' alike top rest (set_l e l v) m r h2 goes)) h goes
+  follows (suc f) chk chk' alike top (store w p v ⸴ rest) e m r h goes =
+      passes (misses chk m w (val e p)) (misses chk' m w (val e p)) _ _ e m r
+        (λ h1. follows f chk chk' alike top rest e (store_effect m w (val e p) (val e v)) r h1 goes) h goes
+  follows (suc f) chk chk' alike top (call l (fn name) args ⸴ rest) e m r h goes =
+      let (g, found, h1) = bind_found (find_fn prog name) _ h in
+      let T : ℕ = callee_top top g.locals (length args - 6) in
+      rw found (then_call chk chk' e (enter_with chk prog f name T g.body (entry_locals e args) m) (enter_with chk' prog f name T g.body (entry_locals e args) m) _ _ r
+        (λ r1 is goes1. entered f (follows f) chk chk' alike name T g.body (entry_locals e args) m r1 is goes1)
+        (λ v m1 h2. follows f chk chk' alike top rest (set_l e l v) m1 r h2 goes) h1 goes)
+  follows (suc f) chk chk' alike top (call l (foreign g) args ⸴ rest) e m r h goes =
+      let ws : List ℕ = map (val e) args in
+      passes (bars chk g ws m) (bars chk' g ws m) _ _ e m r
+        (λ h1. rw (checks_alike chk chk' alike) (guarded_on (is_checked chk) (g.pre ws) _ _
+          (λ h2. follows f chk chk' alike top rest (put g e l (g.sem ws m).0) (apply_writes m (g.sem ws m).1) r h2 goes) h1)) h goes
+    where
+      guarded_on : (c p : Bool) (x x' : Option Out) → (x ≡ some r → Follows x' r) → pick c (pick p x none) x ≡ some r → Follows (pick c (pick p x' none) x') r
+      guarded_on true true _ _ more is = more is
+      guarded_on true false _ _ _ is = absurd (none-ne-some r is)
+      guarded_on false _ _ _ more is = more is
+  follows (suc f) chk chk' alike top (cond o a b ⸴ rest) e m r h goes =
+      then_cond (exec_with chk prog f top (pick (eqb (val e o) 0) b a) e m) (exec_with chk' prog f top (pick (eqb (val e o) 0) b a) e m) _ _ r
+        (λ r1 is goes1. follows f chk chk' alike top (pick (eqb (val e o) 0) b a) e m r1 is goes1)
+        (λ e1 m1 h1. follows f chk chk' alike top rest e1 m1 r h1 goes) h goes
+  follows (suc f) chk chk' alike top (block b ⸴ rest) e m r h goes =
+      then_block (exec_with chk prog f top b e m) (exec_with chk' prog f top b e m) _ _ r
+        (λ r1 is goes1. follows f chk chk' alike top b e m r1 is goes1)
+        (λ e1 m1 h1. follows f chk chk' alike top rest e1 m1 r h1 goes) h goes
+  follows (suc f) chk chk' alike top (loop b ⸴ rest) e m r h goes =
+      then_block (exec_with chk prog f top b e m) (exec_with chk' prog f top b e m) _ _ r
+        (λ r1 is goes1. follows f chk chk' alike top b e m r1 is goes1)
+        (λ e1 m1. λ h1. passes (is_due chk b) (is_due chk' b) _ _ e1 m1 r
+          (λ h2. follows f (charged chk b) (charged chk' b) (charged_alike chk chk' b alike) top (loop b ⸴ rest) e1 m1 r h2 goes) h1 goes) h goes
+  follows (suc _) _ _ _ _ (exit _ ⸴ _) _ _ _ h _ = inl h
+  follows (suc _) _ _ _ _ (ret _ ⸴ _) _ _ _ h _ = inl h
+  follows (suc _) chk _ _ _ (abort ⸴ _) e m r h goes = gone (sym (ap some (panicked_out chk (aborts, e, m) r h).1)) goes
+
+-- ## What a run changes
+
+-- The half words that a run in this mode may touch, before a call opens more.
+abbrev pub gate : Mode → ℕ → Bool
+gate (hunting _ _ G _ _) = G
+gate (fenced _ _ G) = G
+gate _ = λ _. true
+
+apart_word : (m : Mem) (k v h : ℕ) → (h ≡ k - k % 2 → ⊥) → (h ≡ k - k % 2 + 1 → ⊥) → V.write_word m k v h ≡ m h
+apart_word m k v h low high = rw ((eqb-eq-false_iff h (k - k % 2 + 1)).1 high, (eqb-eq-false_iff h (k - k % 2)).1 low) refl
+
+shut_store : (G : ℕ → Bool) (m : Mem) (w : Width) (p v h : ℕ) → may_touch G w p ≡ true → G h ≡ false → store_effect m w p v h ≡ m h
+shut_store G m bits32 p v h open_at shut =
+    let k : ℕ = p / 2 in
+    let (low, high) = both_true (G (k - k % 2)) _ open_at in
+    apart_word m k v h (λ same. absurd (cc only (sym shut ∙ ap G same ∙ low))) (λ same. absurd (cc only (sym shut ∙ ap G same ∙ high)))
+shut_store G m bits16 p v h open_at shut = rw ((eqb-eq-false_iff h (p / 2)).1 (λ same. absurd (cc only (sym shut ∙ ap G same ∙ open_at)))) refl
+shut_store G m bits8 p v h open_at shut = rw ((eqb-eq-false_iff h (p / 2)).1 (λ same. absurd (cc only (sym shut ∙ ap G same ∙ open_at)))) refl
+
+no_or : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+no_or true _ never = absurd (cc only never)
+no_or false _ is = (refl, is)
+
+no_not : (a : Bool) → not a ≡ false → a ≡ true
+no_not true _ = refl
+no_not false never = absurd (cc only never)
+
+pub store_stays : (chk : Mode) (m : Mem) (w : Width) (p v h : ℕ) → misses chk m w p ≡ false → gate chk h ≡ false → store_effect m w p v h ≡ m h
+store_stays as_is _ _ _ _ _ _ never = absurd (cc only never)
+store_stays checked _ _ _ _ _ _ never = absurd (cc only never)
+store_stays (hunting own known G left fresh) m w p v h on shut =
+    shut_store G m w p v h (no_not _ on) shut
+store_stays (fenced checks own G) m w p v h on shut = shut_store G m w p v h (no_not _ on) shut
+
+unwritten_stays : (ws : List (ℕ × ℕ)) (m : Mem) (P : ℕ → Bool) (h : ℕ) → all_in P (written ws) ≡ true → P h ≡ false → apply_writes m ws h ≡ m h
+unwritten_stays [] _ _ _ _ _ = refl
+unwritten_stays (w ∷ ws) m P h all shut =
+    let (here, more) = both_true (P w.0) _ all in
+    unwritten_stays ws (V.upd_mem m w.0 w.1) P h more shut
+      ∙ rw ((eqb-eq-false_iff h w.0).1 (λ same. absurd (cc only (sym shut ∙ ap P same ∙ here)))) refl
+
+stays_apart : (G : ℕ → Bool) (m : Mem) (ws : List (ℕ × ℕ)) (h : ℕ) → stays_in G m ws ≡ true → G h ≡ false → apply_writes m ws h ≡ m h
+stays_apart G m ws h stays shut = by_test (eqb (apply_writes m ws h) (m h))
+    (λ same. (eqb-eq-true_iff _ _).0 same)
+    (λ other. unwritten_stays ws m (λ i. G i || eqb (apply_writes m ws i) (m i)) h stays (rw (shut, other) refl))
+
+pub kernel_stays : (chk : Mode) (g : Foreign) (args : List ℕ) (m : Mem) (h : ℕ) → bars chk g args m ≡ false → (is_checked chk ≡ true → g.pre args ≡ true)
+    → gate chk h ≡ false → apply_writes m (g.sem args m).1 h ≡ m h
+kernel_stays as_is _ _ _ _ _ _ never = absurd (cc only never)
+kernel_stays checked _ _ _ _ _ _ never = absurd (cc only never)
+kernel_stays (hunting _ none _ _ _) _ _ _ _ never _ _ = absurd (cc only never)
+kernel_stays (hunting _ (some kernels) G _ fresh) g args m h passes _ shut =
+    let may : may_call kernels G g args m ≡ true = (both_true (may_call kernels G g args m) _ (no_not _ passes)).0 in
+    unwritten_stays (g.sem args m).1 m G h (both_true _ _ (both_true (g.pre args) _ may).1).1 shut
+kernel_stays (fenced true _ G) g args m h passes pre shut = stays_apart G m (g.sem args m).1 h (no_not _ (rw (pre refl) at passes)) shut
+kernel_stays (fenced false _ G) g args m h passes _ shut = stays_apart G m (g.sem args m).1 h (no_not _ passes) shut
+
+-- A callee's own arrays lie in its frame, above its caller's.
+shut_grown : (chk : Mode) (prog : Program) (name : String) (g : Fn) (top k h : ℕ) → Frames chk prog → find_fn prog name ≡ some g → top % 4 ≡ 0 → 2 * h + 2 ≤ top + 8
+    → gate chk h ≡ false → gate (grown chk name (callee_top top g.locals k)) h ≡ false
+shut_grown as_is _ _ _ _ _ _ _ _ _ _ never = absurd (cc only never)
+shut_grown checked _ _ _ _ _ _ _ _ _ _ never = absurd (cc only never)
+shut_grown (hunting own _ G _ _) prog name g top k h frames found even below shut = by_test (own name (callee_top top g.locals k) h)
+    (λ yes. absurd (omega ((frames name g found top k h even yes).0, below))) (λ no. rw (shut, no) refl)
+shut_grown (fenced _ own G) prog name g top k h frames found even below shut = by_test (own name (callee_top top g.locals k) h)
+    (λ yes. absurd (omega ((frames name g found top k h even yes).0, below))) (λ no. rw (shut, no) refl)
+
+shut_wiped : (chk : Mode) (prog : Program) (name : String) (g : Fn) (top k h : ℕ) (m : Mem) → Frames chk prog → find_fn prog name ≡ some g → top % 4 ≡ 0 → 2 * h + 2 ≤ top + 8
+    → wiped chk name (callee_top top g.locals k) m h ≡ m h
+shut_wiped as_is _ _ _ _ _ _ _ _ _ _ _ = refl
+shut_wiped checked _ _ _ _ _ _ _ _ _ _ _ = refl
+shut_wiped (fenced _ _ _) _ _ _ _ _ _ _ _ _ _ _ = refl
+shut_wiped (hunting _ _ _ _ false) _ _ _ _ _ _ _ _ _ _ _ = refl
+shut_wiped (hunting own _ _ _ true) prog name g top k h m frames found even below = by_test (own name (callee_top top g.locals k) h)
+    (λ yes. absurd (omega ((frames name g found top k h even yes).0, below))) (λ no. rw no refl)
+
+frames_grown : (chk : Mode) (prog : Program) (name : String) (T : ℕ) → Frames chk prog → Frames (grown chk name T) prog
+frames_grown as_is _ _ _ it = it
+frames_grown checked _ _ _ it = it
+frames_grown (hunting _ _ _ _ _) _ _ _ it = it
+frames_grown (fenced _ _ _) _ _ _ it = it
+
+frames_charged : (chk : Mode) (prog : Program) (b : Stmts) → Frames chk prog → Frames (charged chk b) prog
+frames_charged as_is _ _ it = it
+frames_charged checked _ _ it = it
+frames_charged (hunting _ _ _ _ _) _ _ it = it
+frames_charged (fenced _ _ _) _ _ it = it
+
+gate_charged : (chk : Mode) (b : Stmts) → gate (charged chk b) ≡ gate chk
+gate_charged as_is _ = refl
+gate_charged checked _ = refl
+gate_charged (hunting _ _ _ _ _) _ = refl
+gate_charged (fenced _ _ _) _ = refl
+
+mod _ (prog : Program) (h : ℕ) where
+  -- The half word `h` ends up as in `m`.
+  abbrev Kept : Option Out → Mem → Type 0
+  Kept x m = (r : Out) → x ≡ some r → r.2 h ≡ m h
+
+  kept_end : (r0 : Out) (m : Mem) → r0.2 h ≡ m h → Kept (some r0) m
+  kept_end r0 m same r is = ap (λ (o : Out). o.2 h) (sym (some-injective _ _ is)) ∙ same
+
+  kept_test : (t : Bool) (x y : Option Out) (m : Mem) → Kept x m → (t ≡ false → Kept y m) → Kept (pick t x y) m
+  kept_test true _ _ _ first _ = first
+  kept_test false _ _ _ _ second = second refl
+
+  kept_cond : (x : Option Out) (k : Locals → Mem → Option Out) (m : Mem) → Kept x m → ((e1 : Locals) (m1 : Mem) → m1 h ≡ m h → Kept (k e1 m1) m) → Kept (after_cond x k) m
+  kept_cond none _ _ first _ = first
+  kept_cond (some (done, e1, m1)) k m first more = more e1 m1 (first _ refl)
+  kept_cond (some (exits _, _, _)) _ _ first _ = first
+  kept_cond (some (returns _, _, _)) _ _ first _ = first
+  kept_cond (some (aborts, _, _)) _ _ first _ = first
+
+  kept_block : (x : Option Out) (k : Locals → Mem → Option Out) (m : Mem) → Kept x m → ((e1 : Locals) (m1 : Mem) → m1 h ≡ m h → Kept (k e1 m1) m) → Kept (after_block x k) m
+  kept_block none _ _ first _ = first
+  kept_block (some (done, e1, m1)) k m first more = more e1 m1 (first _ refl)
+  kept_block (some (exits zero, e1, m1)) k m first more = more e1 m1 (first _ refl)
+  kept_block (some (exits (suc d), e1, m1)) _ m first _ = kept_end (exits d, e1, m1) m (first _ refl)
+  kept_block (some (returns _, _, _)) _ _ first _ = first
+  kept_block (some (aborts, _, _)) _ _ first _ = first
+
+  kept_call : (chk : Mode) (e : Locals) (x : Option Out) (k : ℕ → Mem → Option Out) (m : Mem) → Kept x m → ((v : ℕ) (m1 : Mem) → m1 h ≡ m h → Kept (k v m1) m)
+      → Kept (after_call chk x e k) m
+  kept_call _ _ none _ _ first _ = first
+  kept_call _ _ (some (returns v, e1, m1)) _ m first more = more v m1 (first _ refl)
+  kept_call _ e (some (aborts, e1, m1)) _ m first _ = kept_end (aborts, e, m1) m (first _ refl)
+  kept_call chk e (some (done, e1, m1)) _ m first _ = kept_test (is_hunting chk) _ none m (kept_end (aborts, e, m1) m (first _ refl)) (λ _ r is. absurd (none-ne-some r is))
+  kept_call chk e (some (exits _, e1, m1)) _ m first _ = kept_test (is_hunting chk) _ none m (kept_end (aborts, e, m1) m (first _ refl)) (λ _ r is. absurd (none-ne-some r is))
+
+  kept_from : (x : Option Out) (m1 m : Mem) → m1 h ≡ m h → Kept x m1 → Kept x m
+  kept_from _ _ _ same kept r is = kept r is ∙ same
+
+  abbrev StaysAt : ℕ → Type 0
+  StaysAt n = (chk : Mode) → Frames chk prog → gate chk h ≡ false → (top : ℕ) → top % 4 ≡ 0 → 2 * h + 2 ≤ top + 8
+      → (code : Stmts) (e : Locals) (m : Mem) → Kept (exec_with chk prog n top code e m) m
+
+  entry_stays : (n : ℕ) → StaysAt n → (chk : Mode) → Frames chk prog → gate chk h ≡ false → (top k : ℕ) → top % 4 ≡ 0 → 2 * h + 2 ≤ top + 8
+      → (name : String) (g : Fn) → find_fn prog name ≡ some g → (code : Stmts) (e : Locals) (m : Mem)
+      → Kept (enter_with chk prog n name (callee_top top g.locals k) code e m) m
+  entry_stays n ih chk frames shut top k even below name g found code e m =
+      let T : ℕ = callee_top top g.locals k in
+      let T_is : T ≡ top + 4 * (g.locals + 3) + 4 * k = refl in
+      let begins : wiped chk name T m h ≡ m h = shut_wiped chk prog name g top k h m frames found even below in
+      kept_test (is_late chk) _ _ m (kept_end (aborts, e, wiped chk name T m) m begins)
+        (λ _. kept_from _ (wiped chk name T m) m begins
+          (ih (grown chk name T) (frames_grown chk prog name T frames) (shut_grown chk prog name g top k h frames found even below shut) T (omega (even, T_is)) (omega (below, T_is))
+            code e (wiped chk name T m)))
+
+  pub stays : (n : ℕ) → StaysAt n
+  stays zero _ _ _ _ _ _ _ _ _ = λ r is. absurd (none-ne-some r is)
+  stays (suc _) _ _ _ _ _ _ snil e m = kept_end (done, e, m) m refl
+  stays (suc f) chk frames shut top even below (assign l rv ⸴ rest) e m =
+      kept_test (strays chk e m rv) _ _ m (kept_end (aborts, e, m) m refl) (λ _ r is.
+        let (v, _, is1) = bind_found (eval_rvalue e m top rv) _ is in stays f chk frames shut top even below rest (set_l e l v) m r is1)
+  stays (suc f) chk frames shut top even below (store w p v ⸴ rest) e m =
+      kept_test (misses chk m w (val e p)) _ _ m (kept_end (aborts, e, m) m refl) (λ on.
+        kept_from _ (store_effect m w (val e p) (val e v)) m (store_stays chk m w (val e p) (val e v) h on shut)
+          (stays f chk frames shut top even below rest e (store_effect m w (val e p) (val e v))))
+  stays (suc f) chk frames shut top even below (call l (fn name) args ⸴ rest) e m = λ r is.
+      let (g, found, is1) = bind_found (find_fn prog name) _ is in
+      kept_call chk e (enter_with chk prog f name (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) m) _ m
+        (entry_stays f (stays f) chk frames shut top (length args - 6) even below name g found g.body (entry_locals e args) m)
+        (λ v m1 same. kept_from _ m1 m same (stays f chk frames shut top even below rest (set_l e l v) m1)) r is1
+  stays (suc f) chk frames shut top even below (call l (foreign g) args ⸴ rest) e m =
+      let ws : List ℕ = map (val e) args in
+      let more : (is_checked chk ≡ true → g.pre ws ≡ true) → bars chk g ws m ≡ false → Kept (exec_with chk prog f top rest (put g e l (g.sem ws m).0) (apply_writes m (g.sem ws m).1)) m = λ pre passes.
+        kept_from _ (apply_writes m (g.sem ws m).1) m (kernel_stays chk g ws m h passes pre shut)
+          (stays f chk frames shut top even below rest (put g e l (g.sem ws m).0) (apply_writes m (g.sem ws m).1)) in
+      kept_test (bars chk g ws m) _ _ m (kept_end (aborts, e, m) m refl) (λ passes. by_test (is_checked chk)
+        (λ yes. by_test (g.pre ws)
+          (λ met. rw (yes, met) (more (λ _. met) passes))
+          (λ no. rw (yes, no) (λ r is. absurd (none-ne-some r is))))
+        (λ no. rw no (more (λ yes. absurd (cc only (sym no ∙ yes))) passes)))
+  stays (suc f) chk frames shut top even below (cond o a b ⸴ rest) e m =
+      kept_cond (exec_with chk prog f top (pick (eqb (val e o) 0) b a) e m) _ m (stays f chk frames shut top even below (pick (eqb (val e o) 0) b a) e m)
+        (λ e1 m1 same. kept_from _ m1 m same (stays f chk frames shut top even below rest e1 m1))
+  stays (suc f) chk frames shut top even below (block b ⸴ rest) e m =
+      kept_block (exec_with chk prog f top b e m) _ m (stays f chk frames shut top even below b e m)
+        (λ e1 m1 same. kept_from _ m1 m same (stays f chk frames shut top even below rest e1 m1))
+  stays (suc f) chk frames shut top even below (loop b ⸴ rest) e m =
+      kept_block (exec_with chk prog f top b e m) _ m (stays f chk frames shut top even below b e m)
+        (λ e1 m1 same. kept_test (is_due chk b) _ _ m (kept_end (aborts, e1, m1) m same)
+          (λ _. kept_from _ m1 m same (stays f (charged chk b) (frames_charged chk prog b frames) (ap (λ (G : ℕ → Bool). G h) (gate_charged chk b) ∙ shut) top even below (loop b ⸴ rest) e1 m1)))
+  stays (suc _) _ _ _ _ _ _ (exit d ⸴ _) e m = kept_end (exits d, e, m) m refl
+  stays (suc _) _ _ _ _ _ _ (ret o ⸴ _) e m = kept_end (returns (val e o), e, m) m refl
+  stays (suc _) chk _ _ _ _ _ (abort ⸴ _) e m = λ r is. ap (λ (o : Out). o.2 h) (panicked_out chk (aborts, e, m) r is).1
+
+-- ## A call and the fence
+
+-- A callee that returned: with the fence its run ends early, or it left alone what lies outside the fence and below its frame.
+pub call_fenced : (prog : Program) (chk : Mode) (G : ℕ → Bool) → OwnsFor chk prog → (n : ℕ) (name : String) (g : Fn) → find_fn prog name ≡ some g
+    → (top k : ℕ) → top % 4 ≡ 0 → (ent : Locals) (m : Mem) (r : Out)
+    → enter_with chk prog n name (callee_top top g.locals k) g.body ent m ≡ some r → Goes r
+    → ((e1 : Locals) × (m1 : Mem) × (enter_with (fence prog G chk) prog n name (callee_top top g.locals k) g.body ent m ≡ some (aborts, e1, m1)))
+      ⊎ ((h : ℕ) → G h ≡ false → 2 * h + 2 ≤ top + 8 → r.2 h ≡ m h)
+call_fenced prog chk G owns n name g found top k even ent m r ran goes =
+    elim (entered prog n (follows prog n) chk (fence prog G chk) (fence_alike prog G chk) name (callee_top top g.locals k) g.body ent m r ran goes) [
+      | inr early ↦ inl early
+      | inl same ↦ inr (λ h shut below.
+          entry_stays prog h n (stays prog h n) (fence prog G chk) (fence_frames prog G chk owns) (ap (λ (G : ℕ → Bool). G h) (gate_fence chk) ∙ shut) top k even below name g found g.body ent m r same)
+    ]
+  where
+    gate_fence : (chk : Mode) → gate (fence prog G chk) ≡ G
+    gate_fence as_is = refl
+    gate_fence checked = refl
+    gate_fence (fenced _ _ _) = refl
+    gate_fence (hunting _ _ _ _ true) = refl
+    gate_fence (hunting _ _ _ _ false) = refl
+
+-- ## The caller's blocks
+
+-- `h` lies in a kept block below `n`.
+abbrev pub any_kept : Map → (n h : ℕ) → Bool
+any_kept _ zero _ = false
+any_kept bm (suc i) h = elim (bm i) [ some (rs, tb, te) ↦ leb tb (2 * h) && leb (2 * h + 2) te | none ↦ false ] || any_kept bm i h
+
+-- What a call may change: the kept blocks, and the `w` words at `x` that the caller has given the callee for its result.
+abbrev pub open_to : Map → (n x w : ℕ) → ℕ → Bool
+open_to bm n x w h = any_kept bm n h || (leb x (2 * h) && leb (2 * h + 2) (x + 4 * w))
+
+or_true : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+or_true true _ = refl
+or_true false is = is
+
+either : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true _ _ = inl refl
+either false _ is = inr is
+
+kept_found : (bm : Map) (n h : ℕ) → any_kept bm n h ≡ true → InKept bm h
+kept_found _ zero _ never = absurd (cc only never)
+kept_found bm (suc i) h is = elim (either _ (any_kept bm i h) is) [
+  | inr later ↦ kept_found bm i h later
+  | inl here ↦ elim (none_or_some (bm i)) [
+      | inl none_is ↦ absurd (cc only (rw none_is at here))
+      | inr ((rs, tb, te), at) ↦
+          let (low, high) = both_true (leb tb (2 * h)) (leb (2 * h + 2) te) (rw at at here) in
+          (i, rs, tb, te, at, (leb-eq-true_iff tb (2 * h)).0 low, (leb-eq-true_iff (2 * h + 2) te).0 high)
+    ]
+]
+
+kept_open : (bm : Map) (n h : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → id < n → tb ≤ 2 * h → 2 * h + 2 ≤ te → any_kept bm n h ≡ true
+kept_open _ zero _ _ _ _ _ _ lt _ _ = absurd (omega lt)
+kept_open bm (suc i) h id rs tb te at lt low high = by_test (eqb id i)
+    (λ same.
+      let here : bm i ≡ some (rs, tb, te) = subst (λ j. bm j ≡ some (rs, tb, te)) ((eqb-eq-true_iff id i).0 same) at in
+      rw (here, (leb-eq-true_iff tb (2 * h)).1 low, (leb-eq-true_iff (2 * h + 2) te).1 high) refl)
+    (λ other. or_true _ (kept_open bm i h id rs tb te at (omega (lt, (eqb-eq-false_iff id i).0 other)) low high))
+
+-- The fence lets a call touch what it could touch before.
+pub fence_touches : (prog : Program) (chk : Mode) (bm : Map) (memory : Memory) (x w : ℕ) → Fits bm memory → Touches chk bm
+    → Touches (fence prog (open_to bm (length memory) x w) chk) bm
+fence_touches prog chk bm memory x w fits touches = at_mode chk touches
+  where
+    G : ℕ → Bool
+    G = open_to bm (length memory) x w
+    opens : (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → G h ≡ true
+    opens id rs tb te at h low high = rw (kept_open bm (length memory) h id rs tb te at (fits_below fits id rs tb te at) low high) refl
+    at_mode : (chk : Mode) → Touches chk bm → Touches (fence prog G chk) bm
+    at_mode as_is _ = opens
+    at_mode checked _ = opens
+    at_mode (fenced _ _ _) _ = opens
+    at_mode (hunting _ _ _ _ true) touches = λ id rs tb te at. ((touches id rs tb te at).0, opens id rs tb te at)
+    at_mode (hunting _ _ _ _ false) touches = λ id rs tb te at. ((touches id rs tb te at).0, opens id rs tb te at)
+
+pub fence_spans : (prog : Program) (chk : Mode) (bm : Map) (n x w : ℕ) → x % 4 ≡ 0 → Spans (fence prog (open_to bm n x w) chk) x w
+fence_spans prog chk bm n x w even i lt = at_mode chk
+  where
+    G : ℕ → Bool
+    G = open_to bm n x w
+    k : ℕ
+    k = (x + 4 * i) / 2
+    in_range : (h : ℕ) → x ≤ 2 * h → 2 * h + 2 ≤ x + 4 * w → G h ≡ true
+    in_range h low high = or_true (any_kept bm n h) (rw ((leb-eq-true_iff x (2 * h)).1 low, (leb-eq-true_iff (2 * h + 2) (x + 4 * w)).1 high) refl)
+    first : G (k - k % 2) ≡ true
+    first = in_range (k - k % 2) (omega even) (omega (even, lt))
+    second : G (k - k % 2 + 1) ≡ true
+    second = in_range (k - k % 2 + 1) (omega even) (omega (even, lt))
+    at_mode : (chk : Mode) → is_off (fence prog G chk) bits32 (x + 4 * i) ≡ true → ⊥
+    at_mode as_is off = absurd (cc only (rw (first, second) at off))
+    at_mode checked off = absurd (cc only (rw (first, second) at off))
+    at_mode (fenced _ _ _) off = absurd (cc only (rw (first, second) at off))
+    at_mode (hunting _ _ _ _ true) off = absurd (cc only (rw (first, second) at off))
+    at_mode (hunting _ _ _ _ false) off = absurd (cc only (rw (first, second) at off))
+
+-- A run at the fence hunts, so nothing is asked about its panics.
+pub fence_hunts : (prog : Program) (G : ℕ → Bool) (chk : Mode) (name : String) (top : ℕ) → is_hunting (grown (fence prog G chk) name top) ≡ true
+fence_hunts _ _ as_is _ _ = refl
+fence_hunts _ _ checked _ _ = refl
+fence_hunts _ _ (fenced _ _ _) _ _ = refl
+fence_hunts _ _ (hunting _ _ _ _ true) _ _ = refl
+fence_hunts _ _ (hunting _ _ _ _ false) _ _ = refl
+
+pub fence_kernels : (prog : Program) (G : ℕ → Bool) (chk : Mode) → has_kernels chk ≡ true → has_kernels (fence prog G chk) ≡ true
+fence_kernels _ _ as_is never = never
+fence_kernels _ _ checked _ = refl
+fence_kernels _ _ (fenced _ _ _) is = is
+fence_kernels _ _ (hunting _ _ _ _ true) is = is
+fence_kernels _ _ (hunting _ _ _ _ false) is = is
+
+pub same_fence : (prog : Program) (G : ℕ → Bool) (chk : Mode) → SameHunt chk (fence prog G chk)
+same_fence _ _ as_is never = absurd (cc only never)
+same_fence _ _ checked never = absurd (cc only never)
+same_fence _ _ (fenced _ _ _) never = absurd (cc only never)
+same_fence prog G (hunting _ (some _) _ _ true) seeks = (seeks, refl, refl)
+same_fence prog G (hunting _ (some _) _ _ false) seeks = (seeks, refl, refl)
+same_fence _ _ (hunting _ none _ _ true) never = absurd (cc only never)
+same_fence _ _ (hunting _ none _ _ false) never = absurd (cc only never)
+
+-- The caller's blocks lie outside the fence and below the callee's frame.
+pub held_left : {c : Cx} {next : ℕ} (top : ℕ) (bm : Map) (locals : RattleDenotation.Expressions.Locals) (m m' : Mem) (n x w : ℕ) → Good c next
+    → 4 * (next + 1) ≤ top → top ≤ 4294967296 → BlocksApart c top x (x + 4 * w)
+    → ((h : ℕ) → open_to bm n x w h ≡ false → 2 * h + 2 ≤ top + 8 → m' h ≡ m h)
+    → Held c top bm locals m → Held c top bm locals m'
+held_left {c} {next} top bm locals m m' n x w good room small apart left held l b w' at =
+    let (al, clear, words) = held l b w' at in
+    let (below, wide) = good.block_below l b w' at in
+    let addr : V.frame_addr top b ≡ (top - 4 * (b + 2)) % 4294967296 = refl in
+    let same : (h : ℕ) → V.frame_addr top b ≤ 2 * h → 2 * h + 2 ≤ V.frame_addr top b + 4 * w' → m' h ≡ m h = λ h lo hi.
+      by_test (open_to bm n x w h)
+        (λ opens. elim (either _ (leb x (2 * h) && leb (2 * h + 2) (x + 4 * w)) opens) [
+          | inl kept ↦
+              let (id, rs, tb, te, at_bm, t_lo, t_hi) = kept_found bm n h kept in
+              elim (clear id rs tb te at_bm) [ | inl before ↦ absurd (omega (before, t_hi, lo)) | inr after ↦ absurd (omega (after, t_lo, hi)) ]
+          | inr given ↦
+              let (low, high) = both_true (leb x (2 * h)) (leb (2 * h + 2) (x + 4 * w)) given in
+              let low' : x ≤ 2 * h = (leb-eq-true_iff x (2 * h)).0 low in
+              let high' : 2 * h + 2 ≤ x + 4 * w = (leb-eq-true_iff (2 * h + 2) (x + 4 * w)).0 high in
+              elim (apart l b w' at) [ | inl before ↦ absurd (omega (before, high', lo)) | inr after ↦ absurd (omega (after, low', hi)) ]
+        ])
+        (λ shut. left h shut (omega (hi, addr, below, wide, room, small))) in
+    (al, clear, λ v has. ((words v has).0 ∙ sym (block_same m m' top b w' al same), written_same m m' (V.frame_addr top b) w' al same (words v has).1))
+
+-- No words given.
+pub none_given : (c : Cx) (top : ℕ) → BlocksApart c top 0 (0 + 4 * 0)
+none_given _ _ _ _ _ _ = inl omega

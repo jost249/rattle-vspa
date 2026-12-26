@@ -1,0 +1,213 @@
+-- **Where `panics` or `place_panics` holds (`Panics.antt`), Rattle's own assignment or store is a fault**: its tree is `fault` at the root, for a store
+-- of a NaN after the choice of its bits. So these are causes of a fault, and nothing else is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, as_usize, concrete, gives, with_layout
+from RattleDenotation.Denotation use Flow, finish_with, normally, run_action, run_rvalue
+from RattleDenotation.Intrinsics use as_word
+from RattleLists.Cases use none_or_some
+from std.Logic use inl, inr
+from RattleDenotation.Expressions use Locals, evaluate, holds_of, read, read_as, store_action, with_field, with_place
+from RattleDenotation.Operations use Call, Op
+from RattleLanguage.Layout use Layout, layout_of, layout_within, shape_of
+from RattleLanguage.Layout.Shapes use elements
+from RattleLanguage.Operators use binary_value, cast_value, is_shift, unary_value
+from RattleLanguage.Options use bind, is_some
+use RattleLanguage.Syntax as R
+from RattleLanguage.Syntax use Operand, Place, Rvalue, Ty, assign, store
+from RattleLanguage.Types use Concrete, array_of, scalar, simd_of, variants_of
+from RattleLanguage.Value use Pointer, Value, eqb_IntTy, has_nan, int, ptr
+from RattleLists.Cases use by_test
+from RattleTrees.Node use choose, fault, ω, ◌⊕◌
+from RattleTrees.Proofs.Tree use fault-bind, node-bind, pure-bind, root-node
+from RattleTrees.Tree use Tree, node, pure, root, ◌>>=◌
+from VspaTranslation.Alike use Doomed, later, now
+from VspaTranslation.Plain use run_statement
+from VspaTranslation.Panics use binary_panics, cast_panics, checks, holds, index_panics, neg_panics, panics, past, place_panics, returns
+from native.Bool use ltb, ltb-eq-false_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+holds_bound : {A : Type 0} (x : Option A) (f : A → Option Bool) → holds (bind x f) ≡ true → (a : A) × (x ≡ some a) × (holds (f a) ≡ true)
+holds_bound none _ never = absurd (cc only never)
+holds_bound (some a) _ it = (a, refl, it)
+
+returns_bound : {A : Type 0} (x : Option A) (f : A → Option Action) → returns (bind x f) ≡ true → (a : A) × (x ≡ some a) × (returns (f a) ≡ true)
+returns_bound none _ never = absurd (cc only never)
+returns_bound (some a) _ it = (a, refl, it)
+
+none_of : {A : Type 0} (x : Option A) → not (is_some x) ≡ true → x ≡ none
+none_of none _ = refl
+none_of (some _) never = absurd (cc only never)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true _ it = (refl, it)
+both false _ never = absurd (cc only never)
+
+counted : (l : Layout) (start count : ℕ) → length (elements l start count) ≡ count
+counted _ _ zero = refl
+counted l start (suc count) = ap suc (counted l (start + l.size) count)
+
+count_fits : (l : Layout) (start count : ℕ) {index : ℕ} → count ≤ index → length (elements l start count) ≤ index
+count_fits l start count {index} fits = subst⁻¹ (λ n. n ≤ index) (counted l start count) fits
+
+-- The three operators that `panics` looks into have no value there.
+no_binary : (operator : R.BinaryOp) (a b : Value) → binary_panics operator a b ≡ true → binary_value operator a b ≡ none
+no_binary operator (int ty a) (int right_ty b) it =
+    none_of _ (both (is_shift operator || eqb_IntTy ty right_ty) _ (both (checks operator) _ it).1).1
+no_binary _ _ _ never = absurd (cc only never)
+
+no_neg : (a : Value) → neg_panics a ≡ true → unary_value R.neg a ≡ none
+no_neg (int ty a) it = none_of _ it
+no_neg _ never = absurd (cc only never)
+
+no_cast : (own : Concrete) (a : Value) → cast_panics own a ≡ true → elim own [ scalar ty ↦ cast_value ty a | _ ↦ none ] ≡ none
+no_cast (scalar (Ty.int to)) (int ty a) it = none_of _ it
+no_cast _ _ never = absurd (cc only never)
+
+mod _ (context : Context) (locals : Locals) where
+  -- `B` has no value wherever `A` has one.
+  abbrev Ends : (A B : Pointer → Concrete → Option Action) → Type 0
+  Ends A B = (P : Pointer) (own : Concrete) → returns (A P own) ≡ true → B P own ≡ none
+
+  laid : (ty : Concrete) (next : Layout → Option Action) → returns (with_layout context ty next) ≡ true
+      → (L : Layout) × (layout_of context.declarations ty ≡ some L) × (returns (next L) ≡ true)
+  laid ty next = by_layout (layout_of context.declarations ty) refl
+    where
+      by_layout : (l : Option Layout) → layout_of context.declarations ty ≡ l → returns (with_layout context ty next) ≡ true
+          → (L : Layout) × (layout_of context.declarations ty ≡ some L) × (returns (next L) ≡ true)
+      by_layout none is it = absurd (cc only (rw is at it))
+      by_layout (some L) is it = (L, is, rw is at it)
+
+  field_ends : (variant index : ℕ) (A B : Pointer → Concrete → Option Action) → Ends A B
+      → Ends (with_field context locals variant index A) (with_field context locals variant index B)
+  field_ends variant index A B ends P own it =
+      let (L, L_is, it1) = laid own _ it in
+      let (S, S_is, it2) = returns_bound (shape_of context.declarations own) _ it1 in
+      let (fld, fld_is, it3) = returns_bound (bind (get_elem? S.variants variant) λ fields. get_elem? fields index) _ it2 in
+      let (vs, vs_is, it4) = returns_bound (variants_of context.declarations own) _ it3 in
+      let (T, T_is, it5) = returns_bound (bind (get_elem? vs variant) λ types. get_elem? types index) _ it4 in
+      rw (L_is, S_is, fld_is, vs_is, T_is) (ends _ T it5)
+
+  ends_at : (place : Place) (A B : Pointer → Concrete → Option Action) → Ends A B
+      → returns (with_place context locals place A) ≡ true → with_place context locals place B ≡ none
+  ends_at (R.deref source ty) A B ends it =
+      let (P, P_is, it1) = returns_bound (bind (read context locals source) as_pointer) _ it in
+      let (own, own_is, it2) = returns_bound (concrete context ty) _ it1 in
+      rw (P_is, own_is) (ends P own it2)
+  ends_at (R.field_of place variant index) A B ends it = ends_at place _ _ (field_ends variant index A B ends) it
+  ends_at (R.further place source) A B ends it =
+      let (count, count_is, it1) = returns_bound (bind (read context locals source) (as_word context)) _ it in
+      rw count_is (ends_at place _ _ (λ P own it. let (L, L_is, it2) = laid own _ it in rw L_is (ends _ own it2)) it1)
+  ends_at (R.unaligned place) A B ends it = ends_at place A B ends it
+  ends_at (R.element_of place source) A B ends it =
+      let (index, index_is, it1) = returns_bound (bind (read context locals source) (as_usize context)) _ it in
+      rw index_is (ends_at place _ _ (by_type index) it1)
+    where
+      by_type : (index : ℕ) (P : Pointer) (own : Concrete)
+          → returns (elim own [
+              | array_of element count ↦ with_field context locals 0 index A P (array_of element count)
+              | simd_of lane count ↦ with_field context locals 0 index A P (simd_of lane count)
+              | _ ↦ none
+            ]) ≡ true
+          → elim own [
+              | array_of element count ↦ with_field context locals 0 index B P (array_of element count)
+              | simd_of lane count ↦ with_field context locals 0 index B P (simd_of lane count)
+              | _ ↦ none
+            ] ≡ none
+      by_type index P (array_of element count) it = field_ends 0 index A B ends P (array_of element count) it
+      by_type index P (simd_of lane count) it = field_ends 0 index A B ends P (simd_of lane count) it
+      by_type _ _ _ never = absurd (cc only never)
+
+  -- An array with a layout has no element past its end.
+  no_element : (index : ℕ) (B : Pointer → Concrete → Option Action) (P : Pointer) (own : Concrete) → returns (past context index P own) ≡ true
+      → elim own [
+          | array_of element count ↦ with_field context locals 0 index B P (array_of element count)
+          | simd_of lane count ↦ with_field context locals 0 index B P (simd_of lane count)
+          | _ ↦ none
+        ] ≡ none
+  no_element index B P (array_of E len) it =
+      let (L, L_is, it1) = laid (array_of E len) _ it in
+      by_test (ltb index len)
+        (λ near. absurd (cc only (rw near at it1)))
+        (λ far. rw L_is (by_inner (layout_within context.declarations context.declarations.limits.max_type_depth E) refl ((ltb-eq-false_iff index len).0 far)))
+    where
+      by_inner : (l : Option Layout) → layout_within context.declarations context.declarations.limits.max_type_depth E ≡ l → len ≤ index
+          → bind (shape_of context.declarations (array_of E len)) (λ shape.
+              bind (bind (get_elem? shape.variants 0) λ fields. get_elem? fields index) λ field.
+              bind (variants_of context.declarations (array_of E len)) λ variants.
+              bind (bind (get_elem? variants 0) λ types. get_elem? types index) λ field_type.
+              B (RattleDenotation.Expressions.offset_by P field.offset) field_type) ≡ none
+      by_inner none is _ = rw is refl
+      by_inner (some l) is far = rw (is, native.List.get_elem?-eq-none (elements l 0 len) (count_fits l 0 len far)) refl
+  no_element index B P own it = absurd (cc only (laid own (λ _. cond (index_panics own index) (gives (ptr P)) none) it).2)
+
+  -- Where one of the place's indices is past its array, nothing is done with the place.
+  pub no_place : (place : Place) → place_panics context locals place ≡ true → (B : Pointer → Concrete → Option Action) → with_place context locals place B ≡ none
+  no_place (R.field_of place _ _) it _ = no_place place it _
+  no_place (R.further place source) it B = elim (none_or_some (bind (read context locals source) (as_word context))) [
+    | inl is ↦ rw is refl
+    | inr (count, is) ↦ rw is (no_place place it _)
+  ]
+  no_place (R.unaligned place) it B = no_place place it B
+  no_place (R.element_of place source) it B = by_test (place_panics context locals place)
+      (λ inner. elim (none_or_some (bind (read context locals source) (as_usize context))) [
+        | inl is ↦ rw is refl
+        | inr (index, is) ↦ rw is (no_place place inner _)
+      ])
+      (λ no.
+        let (index, index_is, it1) = returns_bound (bind (read context locals source) (as_usize context)) _ (rw no at it) in
+        rw index_is (ends_at place (past context index) _ (no_element index B) it1))
+  no_place (R.deref _ _) never _ = absurd (cc only never)
+
+  no_value : (rvalue : Rvalue) → panics context locals rvalue ≡ true → evaluate context locals rvalue ≡ none
+  no_value (R.binary operator ty left right) it =
+      let (a, a_is, it1) = holds_bound (read_as context locals ty left) _ it in
+      let (b, b_is, it2) = holds_bound (read context locals right) _ it1 in
+      rw (a_is, b_is, no_binary operator a b it2) refl
+  no_value (R.unary R.neg ty source) it =
+      let (a, a_is, it1) = holds_bound (read_as context locals ty source) _ it in
+      rw (a_is, no_neg a it1) refl
+  no_value (R.cast from_ty to source) it =
+      let (a, a_is, it1) = holds_bound (read_as context locals from_ty source) _ it in
+      let (own, own_is, it2) = holds_bound (concrete context to) _ it1 in
+      rw (a_is, own_is, no_cast own a it2) refl
+  no_value (R.load place) it = no_place place it _
+  no_value (R.address_of place) it = no_place place it _
+  no_value (R.variant_at place) it = no_place place it _
+  no_value _ never = absurd (cc only never)
+
+  runs_none : (rvalue : Rvalue) → panics context locals rvalue ≡ true → run_rvalue context.declarations.target rvalue none ≡ node fault
+  runs_none (R.intrinsic _ _) never = absurd (cc only never)
+  runs_none _ _ = refl
+
+  mod _ (types : List Ty) where
+    -- An assignment that `panics` is a fault in Rattle.
+    pub assign_faults : (target : R.Local) (rvalue : Rvalue) → panics context locals rvalue ≡ true
+        → run_statement context types (assign target rvalue) locals ≡ node fault
+    assign_faults target rvalue it =
+        ap (λ action. run_rvalue context.declarations.target rvalue action >>= finish_with context types locals target) (no_value rvalue it)
+        ∙ ap (λ t. t >>= finish_with context types locals target) (runs_none rvalue it)
+        ∙ fault-bind _
+
+    -- So is a store whose place has an index past its array, whatever bits it chooses for a NaN before.
+    pub store_faults : (place : Place) (source : Operand) → place_panics context locals place ≡ true
+        → Doomed (root (run_statement context types (store place source) locals))
+    store_faults place source it = by_bits (holds_of (read context locals source) has_nan)
+      where
+        rest : ℕ → Tree (Op ⊕ Call) Flow
+        rest nans = run_action (store_action context locals place source nans) >>= λ _. pure (normally locals)
+
+        ends : (nans : ℕ) → Doomed (root (rest nans))
+        ends nans = subst⁻¹ (λ t. Doomed (root t))
+          (ap (λ action. run_action action >>= λ _. pure (normally locals)) (no_place place it _) ∙ fault-bind _)
+          (subst⁻¹ (λ n. Doomed n) (root-node fault) now)
+
+        by_bits : (nan : Bool) → Doomed (root (cond nan (node (choose ω pure)) (pure 0) >>= rest))
+        by_bits false = subst⁻¹ (λ t. Doomed (root t)) (pure-bind 0 rest) (ends 0)
+        by_bits true = subst⁻¹ (λ t. Doomed (root t)) (node-bind (choose ω pure) rest)
+          (subst⁻¹ (λ n. Doomed n) (root-node _)
+            (later _ λ choice. subst⁻¹ (λ t. Doomed (root t)) (pure-bind choice rest) (ends choice)))

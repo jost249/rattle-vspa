@@ -18,15 +18,16 @@ from RattleLanguage.Layout use Layout, layout_of
 use RattleLanguage.MemoryOp as Memory
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, find_static
 from RattleLanguage.Options use bind, is_some, only_if
-from RattleLanguage.Proofs.Value use fits_iff
+from RattleLanguage.Proofs.Value use fits_iff, fits_usize_lem
 from RattleLanguage.Syntax use
     Body, Function, Impl, ImplConstant, Local, Static, StaticId, TermIndex, TraitId, Ty, assign,
     bool, const_parameter, constant, copy, deref, forwarded, in_static, int, isize, load,
-    local_types, raw_pointer, return, skip, type_overflow, u64, usize, ◌⨾◌
-from RattleLanguage.Target use address_space, unsigned_word, word_bytes, x86_64
+    local_types, raw_pointer, return, skip, type_overflow, u32, u64, usize, ◌⨾◌
+from RattleLanguage.Target use
+    PointerSize, address_space, bits32, bits64, unsigned_word, word_bytes, x86_64
 from RattleLanguage.Types use
-    Concrete, Declarations, Environment, a_const, as_const, concrete_type, from_args, lookup,
-    same_type, to_args, witness_of
+    Concrete, Declarations, Environment, a_const, as_const, concrete_type, fits_usize, from_args,
+    lookup, same_type, to_args, witness_of
 from RattleLanguage.Value use Pointer, Value, fits, ptr, width
 from RattleMirOptimizer.Constants use
     Fetches, IsConstant, IsListed, IsResolved, as_number, as_scalar, by_loading, is_plain
@@ -44,7 +45,7 @@ from RattleMirOptimizer.Proofs.Refinement.Relation use Code, Refines, Same, Sett
 from RattleTables.Table use IsIn
 from RattleTrees.Proofs.Tree use bind_assoc, fault-bind, pure-bind, trigger-bind
 from RattleTrees.Tree use pure, ◌>>=◌
-from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb, ltb-eq-true_iff
 from native.List use get_elem?
 from std.Bool use cond, false≢true, true, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -126,6 +127,41 @@ number_fits c n is_x86 small =
       rw is_word ((fits_iff u64 (pos n)).1 (omega, omega only small)) in
     int_constant c usize ty refl n (rw is_word small)
     ∙ ap (λ it. some (Value.int ty (cond it (pos n) (difference n (2 ^ width ty))))) is_small
+
+-- The same on any target, for a number that one of its words holds.
+pub number_fits_at : (c : Context) (n : ℕ)
+    → fits_usize c.declarations.target n ≡ true
+    → scalar_value c usize n ≡ some (usize_value c n)
+number_fits_at c n holds = by_size c.declarations.target.pointer_size refl
+  where
+    below : ltb n (address_space c.declarations.target) ≡ true
+    below = sym (fits_usize_lem c.declarations.target n) ∙ holds
+
+    by_size : (size : PointerSize)
+        → c.declarations.target.pointer_size ≡ size
+        → scalar_value c usize n ≡ some (usize_value c n)
+    by_size bits32 is =
+        let ty = word_of c in
+        let is_word : ty ≡ u32 = ap (λ s. elim s [ bits32 ↦ u32 | bits64 ↦ u64 ]) is in
+        let space : address_space c.declarations.target ≡ 2 ^ 32 =
+          ap (λ s. 256 ^ elim s [ bits32 ↦ 4 | bits64 ↦ 8 ]) is in
+        let small : n < 2 ^ 32 =
+          (ltb-eq-true_iff n (2 ^ 32)).0 (ap (ltb n) (sym space) ∙ below) in
+        let is_small : fits ty (pos n) ≡ true =
+          rw is_word ((fits_iff u32 (pos n)).1 (omega, omega only small)) in
+        int_constant c usize ty refl n (rw is_word small)
+        ∙ ap (λ it. some (Value.int ty (cond it (pos n) (difference n (2 ^ width ty))))) is_small
+    by_size bits64 is =
+        let ty = word_of c in
+        let is_word : ty ≡ u64 = ap (λ s. elim s [ bits32 ↦ u32 | bits64 ↦ u64 ]) is in
+        let space : address_space c.declarations.target ≡ 2 ^ 64 =
+          ap (λ s. 256 ^ elim s [ bits32 ↦ 4 | bits64 ↦ 8 ]) is in
+        let small : n < 2 ^ 64 =
+          (ltb-eq-true_iff n (2 ^ 64)).0 (ap (ltb n) (sym space) ∙ below) in
+        let is_small : fits ty (pos n) ≡ true =
+          rw is_word ((fits_iff u64 (pos n)).1 (omega, omega only small)) in
+        int_constant c usize ty refl n (rw is_word small)
+        ∙ ap (λ it. some (Value.int ty (cond it (pos n) (difference n (2 ^ width ty))))) is_small
 
 abbrev pub returning_only : Ty → (bits : ℕ) → Function
 returning_only ty bits = record {

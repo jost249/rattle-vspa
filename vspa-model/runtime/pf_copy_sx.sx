@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Runtime of the VSPA backend (docs/BACKEND.md 11.17): the copy kernel that the fill pass calls.
+// The function is the one proved in VspaModel/Proofs/Copy.lean, line by line the same as in
+// tests/machine/vspa/timedomain.sx (tests/backend/runtime/check.py compares them).
+//
+// Y = hfx(X * 1): copy of n >= 1 lines through the AU (one line = 64 halfwords).
+// void pf_copy_sx(uint32_t *Y, const uint32_t *X, unsigned n)
+// a0 = Y, a1 = X, g0 = n; period 2, 5 prologue iterations.
+// Loads run up to a few lines past X (reads only).
+//
+// Pipeline rules (measured on the simulator, vspa2_16au):
+//   M1 ld at t puts the line into the single internal data register at t+3;
+//      the next ld's data overwrites it, so its ld.normal must come before.
+//   M2 rd Sn reads the VRA state from before its own instruction.
+//   M3 an AU op uses the newest rd snapshot that is at least 2 instructions old.
+//   M4 wr writes the result of the AU op issued exactly 4 instructions earlier.
+//   M5 fnop is a full no-op: other operations in its instruction are lost.
+
+#define _VR (__AU_COUNT__ * 4)
+
+    .section .text
+
+    .global _pf_copy_sx
+    .type _pf_copy_sx, @function
+_pf_copy_sx:
+    clr.VRA;
+    set.VRAptr rS0, 0*_VR;
+    set.VRAptr rS1, 1*_VR;
+    set.VRAptr rS2, 3*_VR;
+    set.VRAptr rV, 2*_VR;
+    set.VRAptr rSt, 2;
+    set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0straight, S1real1, S2zeros;
+    set.loop g0, 2;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight; loop_begin;
+    st.laddr [a0]+1; ld.normal R0; loop_end;
+    rts;
+    fnop;
+    fnop;
+    .size _pf_copy_sx, . - _pf_copy_sx

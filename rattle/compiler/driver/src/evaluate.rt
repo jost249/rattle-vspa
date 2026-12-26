@@ -63,7 +63,7 @@ impl Loaded {
     pub fn new(scope: &Scope) -> Self {
         Loaded {
             outputs: HashMap::new(),
-            program: PartialProgram::new(scope.computing.limits),
+            program: PartialProgram::new(scope.computing.limits, scope.computing.word),
             simple_types: SimpleTypes::new(),
             allowance: None,
             with_chosen_nans: HashSet::new(),
@@ -179,7 +179,8 @@ impl Run {
 
     /// Keeps its statics from other runs.
     pub fn isolate(&mut self, scope: &Scope) {
-        self.private = Some(Box::new(PartialProgram::new(scope.computing.limits)));
+        let program = PartialProgram::new(scope.computing.limits, scope.computing.word);
+        self.private = Some(Box::new(program));
     }
 
     /// Adds the statics to `out`, or gives an item to lower and pass to [`Run::end_loading`] first.

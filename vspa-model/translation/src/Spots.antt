@@ -1,0 +1,706 @@
+-- Words of the program's memory behind a pointer local, other than `*q` (`Translate.spot_of`): a field of a struct, an element of an
+-- array, and the word some words further on. Where the twin's code computes the address, Rattle's place is a pointer that this
+-- address stands for, at the word's type; where the twin panics on an index, Rattle finds no element.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, as_usize, concrete
+from RattleDenotation.Expressions use Locals, needed_align, offset_by, read, with_field, with_place
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleIntegers.Integer use pos, ◌*ℤ◌
+from RattleLanguage.Layout use Layout, layout_within, shape_of
+from RattleLanguage.Layout.Shapes use Field, Shape, array_shape, elements
+from RattleLanguage.Options use bind, repeat
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, Declarations, array_of, simd_of, variants_of
+from RattleLanguage.Value use BlockId, Pointer, Value, ptr
+from RattleLists.Cases use by_test, none_or_some
+from RattleMemory.Memory use Memory, block_id
+from VspaTranslation.DeepPlaces use DeepOK, PartIs, chain_acts
+from VspaTranslation.TreeTypes use TreesOK
+from VspaTranslation.Ending use Watch
+from VspaTranslation.Mir use sappend, ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.Grows use good_mono
+from VspaTranslation.Arrays use array_layout
+from VspaTranslation.LineStructs use LinesOK, number_room
+from VspaTranslation.EnumLayout use EnumDeclared
+from VspaTranslation.MixedPlaces use ByteEnum, BytesOK, FieldItem, MixedOK, PlainOK, RoomsOK
+from VspaTranslation.Offsets use PlacesOK, placed_field
+from VspaTranslation.MemWords use elem_count, elem_element, elem_found, elem_sized, number_elem
+from VspaTranslation.Operands use local_found, operand_reads, operand_stable
+from VspaTranslation.Places use
+    element_word, elements_at, elements_within, index_is, low_further, pointer_of, pointer_word
+from VspaTranslation.Relation use Base, Good, framed, Low, Map, Reach, Rel, word_ty_found, word_type
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.StructLayout use concrete_word, nth_map, word_at_depth, word_concrete
+from VspaTranslation.Translate use
+    boolw, field_place, is_none, mixed_field, field_tags, Item, item_rows, item_word, tag_item, word_item, tag_spot, Kind, Tree, a_struct, a_word, chain_at, chain_of, chain_word, is_word_part, part_word, Cx, Spot, Word, array_words, element_spot, nested_spot, row_of, field_spot, guard_code, further_spot, i32w, is_pointer, kind_of, line_spot, elem_bytes, elem_shift, elem_word, local_of, mem_word, operand_of, resolve, spot_of, u32w, usizew
+from VspaTranslation.Trees use Acts, Claim, acts_on, acts_with_layout
+from VspaTranslation.Twin use exec_assign_cons, exec_guarded
+from VspaTranslation.Values use IsWord
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The word `w` stands for the pointer `Q` wherever `Q` has a block or an address that is a word. (Any other pointer
+-- is of no use: a load or a store through it fails, and it has no word type.)
+abbrev pub Stands : Map → Pointer → ℕ → Type 0
+Stands bm Q w = (Q.address < 4294967296) ⊎ ((id : BlockId) × (block_id Q ≡ some id)) → Low bm (ptr Q) w
+
+pub stands_moved : (bm : Map) (P : Pointer) (n w w' : ℕ) → Low bm (ptr P) w → w' ≡ (w + n) % 4294967296 → Stands bm (offset_by P n) w'
+stands_moved bm P n w w' low moved some_use = elim low [
+  | inl (none_id, addr) ↦ elim some_use [
+    | inl fits ↦ inl (none_id, omega (addr, moved, fits))
+    | inr (id, has) ↦ absurd (none-ne-some _ (sym none_id ∙ has))
+  ]
+  | inr (inl (id, rs, tb, te, has, at, modeq)) ↦ inr (inl (id, rs, tb, te, has, at, omega (modeq, moved)))
+  | inr (inr it) ↦ inr (inr it)
+]
+
+-- And on from there: an address further on that fits, or has a block, is one from a pointer that fits, or has it.
+pub stands_on : (bm : Map) (P : Pointer) (n w w' : ℕ) → Stands bm P w → w' ≡ (w + n) % 4294967296 → Stands bm (offset_by P n) w'
+stands_on bm P n w w' stands moved some_use = stands_moved bm P n w w' (stands (elim some_use [
+    | inl fits ↦ inl (omega fits)
+    | inr has ↦ inr has
+  ])) moved some_use
+
+below_set : (e : V.Locals) (t v i : ℕ) → i < t → V.set_l e t v i ≡ e i
+below_set e t v i below = rw ((eqb-eq-false_iff i t).1 λ same. omega (same, below)) refl
+
+self_set : (e : V.Locals) (d v : ℕ) → V.set_l e d v d ≡ v
+self_set e d v = rw ((eqb-eq-true_iff d d).1 refl) refl
+
+nth_repeat : (n i : ℕ) (E T : Concrete) → get_elem? (repeat n E) i ≡ some T → E ≡ T
+nth_repeat zero i E T never = absurd (none-ne-some _ never)
+nth_repeat (suc n) zero E T is = some-injective _ _ is
+nth_repeat (suc n) (suc i) E T is = nth_repeat n i E T is
+
+-- What a body's context knows of the structs in memory: a field's place, and a field's at any depth.
+abbrev pub SpotsOK : Context → Cx → Type 0
+SpotsOK context c = PlacesOK context c.places × DeepOK context c.deep × TreesOK false context c.nests × MixedOK context c.mixed × BytesOK context c.bytes × PlainOK context c.mixed × RoomsOK context c.rooms
+
+-- What the type of field `f` is where `Translate.tag_spot` finds it: an enum of one byte, with the variants of `Translate.field_tags`.
+abbrev pub IsTag : Context → Cx → Ty → (v f : ℕ) → Concrete → Type 0
+IsTag context c ty v f C =
+    ByteEnum context.declarations C × ((vs : List (List Word)) → field_tags c ty v f ≡ some vs → EnumDeclared context.declarations vs C)
+
+its_word : (declarations : Declarations) (it : Item) (k : Word) (C : Concrete) → item_word it ≡ some k → FieldItem declarations it C → C ≡ word_concrete declarations.target k
+its_word declarations (word_item j) k C is its_type = its_type ∙ ap (word_concrete declarations.target) (some-injective _ _ is)
+its_word _ (tag_item _) _ _ never _ = absurd (none-ne-some _ never)
+
+its_tag : (declarations : Declarations) (it : Item) (C : Concrete) (Rows : List (List Word) → Type 0) → ((vs : List (List Word)) → Rows vs → item_rows it ≡ some vs)
+    → item_word it ≡ none → FieldItem declarations it C → ByteEnum declarations C × ((vs : List (List Word)) → Rows vs → EnumDeclared declarations vs C)
+its_tag _ (word_item _) _ _ _ never _ = absurd (none-ne-some _ (sym never))
+its_tag declarations (tag_item us) C Rows rows _ (byte, declared) =
+    (byte, λ vs at. subst (λ (vs : List (List Word)). EnumDeclared declarations vs C) (some-injective _ _ (rows vs at)) declared)
+
+pub chain_align : (deep : Ty → Option Tree) (place : R.Place) (q o : ℕ) (k : Kind) → chain_of deep place ≡ some (q, o, k) → (a : ℕ) → needed_align place a ≡ a
+chain_align deep (R.deref (R.copy _) _) q o k _ a = refl
+chain_align deep (R.field_of place zero f) q o k is a =
+    let ((q', o', k'), before, _) = bind_found (chain_of deep place) _ is in chain_align deep place q' o' k' before a
+chain_align _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+
+-- The place asks for the alignment of its type.
+pub spot_align : (c : Cx) (next : ℕ) (place : R.Place) (s : Spot) → spot_of c next place ≡ some s → (a : ℕ) → needed_align place a ≡ a
+spot_align c next (R.field_of (R.deref (R.copy q) ty) v f) s _ a = refl
+spot_align c next (R.field_of (R.field_of place zero g) zero f) s is a =
+    let ((q, o, k), chained, _) = bind_found (chain_of c.deep (R.field_of (R.field_of place zero g) zero f)) _ is in
+    chain_align c.deep (R.field_of (R.field_of place zero g) zero f) q o k chained a
+spot_align c next (R.element_of (R.deref (R.copy q) arr) i) s _ a = refl
+spot_align c next (R.further (R.deref (R.copy q) el) i) s _ a = refl
+spot_align c next (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) s _ a = refl
+spot_align c next (R.element_of (R.field_of (R.element_of (R.deref (R.copy q) arr) i) zero zero) j) s _ a = refl
+spot_align _ _ _ _ never _ = absurd (none-ne-some _ never)
+
+pub guard_append : (bare : Bool) (f : ℕ) (a : V.Operand) (len : ℕ) (rest more : V.Stmts)
+    → sappend (guard_code bare f a len rest) more ≡ guard_code bare f a len (sappend rest more)
+guard_append true f a len rest more = refl
+guard_append false f a len rest more = refl
+
+-- What an element of an array is done with.
+abbrev pub in_array : Context → Locals → (idx : ℕ) → (Pointer → Concrete → Option Action) → Pointer → Concrete → Option Action
+in_array context locals idx on pointer = elim [
+  | array_of element count ↦ with_field context locals 0 idx on pointer (array_of element count)
+  | simd_of lane count ↦ with_field context locals 0 idx on pointer (simd_of lane count)
+  | _ ↦ none
+]
+
+-- An element that is an array of `w` words, or a struct that is one.
+pub row_within : (depth : ℕ) (context : Context) (c : Cx) → context.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32 → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → Resolves context c.terms → LinesOK context c.lines
+    → (el : Ty) (w : ℕ) → row_of c el ≡ some w → (E : Concrete) → concrete context el ≡ some E → (L : Layout)
+    → layout_within context.declarations depth E ≡ some L → L.size ≡ 4 * w
+row_within depth context c narrow aligned res lines el wd is E e_is L L_is = by_words (array_words c.terms 4 el) refl
+  where
+    by_words : (x : Option ℕ) → array_words c.terms 4 el ≡ x → L.size ≡ 4 * wd
+    by_words (some w) words =
+        let same : w ≡ wd = some-injective _ _ (rw words at is) in
+        (array_layout context narrow aligned c.terms res 4 el wd (words ∙ ap some same) E e_is
+          depth L L_is).0
+    by_words none words =
+        let ((n, k, al), line, made) = bind_found (c.lines el) _ (rw words at is) in
+        let (_, _, _, size) = lines el n k al E line e_is in
+        (size depth L L_is).0 ∙ ap (λ x. 4 * x) (some-injective _ _ made)
+
+pub row_size : (context : Context) (c : Cx) → context.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32 → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → Resolves context c.terms → LinesOK context c.lines
+    → (el : Ty) (w : ℕ) → row_of c el ≡ some w → (E : Concrete) → concrete context el ≡ some E → (L : Layout)
+    → layout_within context.declarations context.declarations.limits.max_type_depth E ≡ some L → L.size ≡ 4 * w
+row_size context = row_within context.declarations.limits.max_type_depth context
+
+mod _ (watch : Watch) (context : Context) (bm : Map) {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+    {chk : VspaTranslation.Mir.Mode} (prog : V.Program) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  -- What a pointer local holds.
+  pub pointer_read : (q lq : ℕ) (P : Pointer) → Rel context bm base c locals memory e → local_of c q ≡ some lq
+      → bind (read context locals (R.copy q)) as_pointer ≡ some P
+      → Low bm (ptr P) (e lq) × Reach bm memory (ptr P) × (e lq < 4294967296)
+  pointer_read q lq P rel local_q found =
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      let (v, at_q, as_p) = bind_found (locals q) as_pointer found in
+      let v_is : v ≡ ptr P = pointer_of v P as_p in
+      let (is_v, low) = rw at_q at (rel.words q kq kind_q) in
+      let (_, _, small_q) = pointer_word kq P (e q) (subst (λ y. IsWord kq y (e q)) v_is is_v) in
+      (subst⁻¹ (λ i. Low bm (ptr P) (e i)) same_q (subst (λ y. Low bm y (e q)) v_is low),
+       subst (Reach bm memory) v_is (rel.reach q kq kind_q v at_q),
+       subst⁻¹ (λ i. e i < 4294967296) same_q small_q)
+
+  -- Its local is no temporary.
+  pub pointer_below : Good c next → (q lq : ℕ) → local_of c q ≡ some lq → lq < next
+  pointer_below good q lq local_q =
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      omega (same_q, VspaTranslation.Relation.below_of_kind c q kq kind_q, good.locals_below)
+
+  abbrev pub ThenAt : (top : ℕ) → V.Stmts → V.Mem → V.Out → (Pointer → Concrete → Option Action) → Claim Value → (a : ℕ) → Concrete → Type 0
+  ThenAt top t m o on Post a T =
+      (e1 : V.Locals) (f : ℕ) → ((j : ℕ) → j < next → e1 j ≡ e j) → V.exec_with chk prog f top t e1 m ≡ some o
+      → (Q : Pointer) → Stands bm Q (e1 a) → Reach bm memory (ptr Q) → e1 a < 4294967296 → Acts watch (on Q T) memory Post
+
+  -- What is left to show once the address is computed: the twin runs `t` from locals `e1` that agree with `e` below `next`,
+  -- and `e1 a` stands for the pointer `Q` that Rattle's place is.
+  abbrev pub Then : (top : ℕ) → V.Stmts → V.Mem → V.Out → (Pointer → Concrete → Option Action) → Claim Value → (a : ℕ) → Word → Type 0
+  Then top t m o on Post a k =
+      (e1 : V.Locals) (f : ℕ) → ((j : ℕ) → j < next → e1 j ≡ e j) → V.exec_with chk prog f top t e1 m ≡ some o
+      → (Q : Pointer) → Stands bm Q (e1 a) → Reach bm memory (ptr Q) → e1 a < 4294967296 → Acts watch (on Q (word_concrete target k)) memory Post
+
+  -- `n` bytes further on than a pointer local `lq`: the local itself, or the temporary.
+  offset_acts : (lq n : ℕ) (k : Word) (T : Concrete) (P : Pointer) (s : Spot) → Low bm (ptr P) (e lq) → Reach bm memory (ptr P) → e lq < 4294967296
+      → cond (eqb n 0) (V.snil, lq, k, next) (V.assign next (V.binary V.add (V.loc lq) (V.const n)) ⸴ V.snil, next, k, next + 1) ≡ s
+      → (g top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog g top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → ThenAt top t m o on Post s.1 T
+      → Acts watch (on (offset_by P n) T) memory Post
+  offset_acts lq n k T P s low reach small made g0 top t m o h on Post later = by_test (eqb n 0)
+      (λ here.
+        let at_zero : n ≡ 0 = (eqb-eq-true_iff n 0).0 here in
+        let made' : ◌≡◌ {A = Spot} (V.snil, lq, k, next) s = rw here at made in
+        let h' = subst⁻¹ (λ (s : Spot). V.exec_with chk prog g0 top (sappend s.0 t) e m ≡ some o) made' h in
+        let later' = subst⁻¹ (λ (s : Spot). ThenAt top t m o on Post s.1 T) made' later in
+        later' e g0 (λ _ _. refl) h' (offset_by P n) (stands_moved bm P n (e lq) (e lq) low (omega (at_zero, small))) reach small)
+      (λ there.
+        let made' : ◌≡◌ {A = Spot} (V.assign next (V.binary V.add (V.loc lq) (V.const n)) ⸴ V.snil, next, k, next + 1) s = rw there at made in
+        let h' = subst⁻¹ (λ (s : Spot). V.exec_with chk prog g0 top (sappend s.0 t) e m ≡ some o) made' h in
+        let later' = subst⁻¹ (λ (s : Spot). ThenAt top t m o on Post s.1 T) made' later in
+        let (g, v, ev, h2) = exec_assign_cons prog g0 top next (V.binary V.add (V.loc lq) (V.const n)) _ e m o h' in
+        let v_is : (e lq + n) % 4294967296 ≡ v = some-injective _ _ ev in
+        let at_a : V.set_l e next v next ≡ (e lq + n) % 4294967296 = self_set e next v ∙ sym v_is in
+        later' (V.set_l e next v) g (below_set e next v) h2 (offset_by P n) (stands_moved bm P n (e lq) _ low at_a) reach (omega at_a))
+
+  -- A field at any depth of a struct whose words lie in a row.
+  pub chain_spot_acts : Good c next → Rel context bm base c locals memory e → SpotsOK context c
+      → (place : R.Place) (q o : ℕ) (k : Kind) → chain_of c.deep place ≡ some (q, o, k) → (s : Spot) → chain_at c next (q, o, k) ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (oo : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some oo
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → ((T : Concrete) → PartIs context.declarations k T → ThenAt top t m oo on Post s.1 T)
+      → Acts watch (with_place context locals place on) memory Post
+  chain_spot_acts good rel ok place q o k chained s is n top t m oo h on Post later =
+      let (lq, local_q, r1) = bind_found (local_of c q) _ is in
+      let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+      by_test (is_pointer kq)
+        (λ yes. chain_acts watch context rel.narrow rel.aligned c.deep ok.1 locals memory place q o k chained on Post λ P found T it.
+          let (low, reach, small) = pointer_read q lq P rel local_q found in
+          offset_acts lq (4 * o) (part_word k) T P s low reach small (some-injective _ _ (rw yes at r2)) n top t m oo h on Post (later T it))
+        (λ no. absurd (none-ne-some _ (rw no at r2)))
+
+  -- What is known of a field: where it lies, and of its type.
+  abbrev pub FieldAt : Ty → (v f n : ℕ) → (Concrete → Type 0) → Type 0
+  FieldAt ty v f n Is = (own : Concrete) (S : Shape) → concrete context ty ≡ some own → shape_of context.declarations own ≡ some S
+      → (fld : Field) × (bind (get_elem? S.variants v) (λ fields. get_elem? fields f) ≡ some fld) × (fld.offset ≡ n)
+        × ((vs : List (List Concrete)) → variants_of context.declarations own ≡ some vs
+            → (C : Concrete) × (bind (get_elem? vs v) (λ types. get_elem? types f) ≡ some C) × Is C)
+
+  -- A field that is a word: of a struct or an enum of words, or of a struct with other fields too (`Cx.mixed`).
+  field_found : SpotsOK context c → (ty : Ty) (v f : ℕ) (p : ℕ × Word) → field_place c ty v f ≡ some p → FieldAt ty v f p.0 (λ C. C ≡ word_concrete target p.1)
+  field_found ok ty v f p is own S own_is S_is = elim (none_or_some (c.places ty v)) [
+    | inr (ps, places) ↦
+        let p_at : get_elem? ps f ≡ some p = rw places at is in
+        let (fs, variants_is, put, types) = ok.0 ty v ps own S places own_is S_is in
+        let (fld, fld_is, off, _) = placed_field target fs ps f p put p_at in
+        (fld, rw variants_is fld_is, off, λ vs vs_is.
+          (word_concrete target p.1, rw (types vs vs_is) (nth_map (word_concrete target) _ f p.1 (nth_map (λ (p : ℕ × Word). p.1) ps f p p_at)), refl))
+    | inl other ↦
+        let (it, it_is, r) = bind_found (mixed_field c ty v f) _ (rw other at is) in
+        let (k, k_is, made) = bind_found (item_word it.1) _ r in
+        by_variant v it k it_is k_is (some-injective _ _ made)
+  ]
+    where
+      by_variant : (v : ℕ) (it : ℕ × Item) (k : Word) → mixed_field c ty v f ≡ some it → item_word it.1 ≡ some k → ◌≡◌ {A = ℕ × Word} (it.0, k) p
+          → (fld : Field) × (bind (get_elem? S.variants v) (λ fields. get_elem? fields f) ≡ some fld) × (fld.offset ≡ p.0)
+            × ((vs : List (List Concrete)) → variants_of context.declarations own ≡ some vs
+                → (C : Concrete) × (bind (get_elem? vs v) (λ types. get_elem? types f) ≡ some C) × (C ≡ word_concrete target p.1))
+      by_variant zero it k it_is k_is made =
+          let (ms, ms_is, at) = bind_found (c.mixed ty) _ it_is in
+          let (fld, fld_is, off, types) = ok.3 ty ms own S ms_is own_is S_is f it at in
+          (fld, fld_is, off ∙ ap (λ (p : ℕ × Word). p.0) made, λ vs vs_is.
+            let (C, C_is, its_type) = types vs vs_is in
+            (C, C_is, its_word context.declarations it.1 k C k_is its_type ∙ ap (λ (p : ℕ × Word). word_concrete target p.1) made))
+      by_variant (suc _) _ _ never _ _ = absurd (none-ne-some _ never)
+
+  -- The place of a field `n` bytes into the struct or enum at `q`.
+  field_core : Rel context bm base c locals memory e → (q lq : Local) (ty : Ty) (v f n : ℕ) (Is : Concrete → Type 0) → FieldAt ty v f n Is → local_of c q ≡ some lq
+      → (k : Word) (s : Spot) → cond (eqb n 0) (V.snil, lq, k, next) (V.assign next (V.binary V.add (V.loc lq) (V.const n)) ⸴ V.snil, next, k, next + 1) ≡ s
+      → (g top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog g top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → ((C : Concrete) → Is C → ThenAt top t m o on Post s.1 C)
+      → Acts watch (with_place context locals (R.field_of (R.deref (R.copy q) ty) v f) on) memory Post
+  field_core rel q lq ty v f n Is field local_q k s made g top t m o h on Post later =
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+      let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+      acts_on watch (concrete context ty) _ λ own own_is.
+      acts_with_layout watch context own _ λ _ _.
+      acts_on watch (shape_of context.declarations own) _ λ S S_is.
+      let (fld, fld_is, off, types) = field own S own_is S_is in
+      acts_on watch (bind (get_elem? S.variants v) λ fields. get_elem? fields f) _ λ fld' fld'_is.
+      let same : fld ≡ fld' = some-injective _ _ (sym fld_is ∙ fld'_is) in
+      acts_on watch (variants_of context.declarations own) _ λ variants variants_found.
+      let (C, C_is, its) = types variants variants_found in
+      acts_on watch (bind (get_elem? variants v) λ types. get_elem? types f) _ λ T T_is.
+      let T_same : C ≡ T = some-injective _ _ (sym C_is ∙ T_is) in
+      subst (λ (g : Field). Acts watch (on (offset_by P g.offset) T) memory Post) same
+        (subst⁻¹ (λ x. Acts watch (on (offset_by P x) T) memory Post) off
+          (subst (λ x. Acts watch (on (offset_by P n) x) memory Post) T_same
+            (offset_acts lq n k C P s low_P reach_P small made g top t m o h on Post (later C its))))
+
+  pub field_acts : Good c next → Rel context bm base c locals memory e → SpotsOK context c
+      → (q : Local) (ty : Ty) (v f : ℕ) (s : Spot) → field_spot c next q ty v f ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals (R.field_of (R.deref (R.copy q) ty) v f) on) memory Post
+  field_acts good rel ok q ty v f s is n top t m o h on Post later =
+      let (lq, local_q, r1) = bind_found (local_of c q) _ is in
+      let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+      let (p, p_at, r4) = bind_found (field_place c ty v f) _ r2 in
+      by_test (is_pointer kq)
+        (λ yes.
+          let made = some-injective _ _ (rw yes at r4) in
+          field_core rel q lq ty v f p.0 (λ C. C ≡ word_concrete target p.1) (field_found ok ty v f p p_at) local_q p.1 s made n top t m o h on Post
+            (λ C C_is. subst⁻¹ (λ C. ThenAt top t m o on Post s.1 C) C_is
+              (subst (λ (k : Word). ThenAt top t m o on Post s.1 (word_concrete target k)) (spot_word lq p s made) later)))
+        (λ no. absurd (none-ne-some _ (rw no at r4)))
+    where
+      spot_word : (lq : ℕ) (p : ℕ × Word) (s : Spot)
+          → cond (eqb p.0 0) (V.snil, lq, p.1, next) (V.assign next (V.binary V.add (V.loc lq) (V.const p.0)) ⸴ V.snil, next, p.1, next + 1) ≡ s → s.2 ≡ p.1
+      spot_word lq p s made = by_test (eqb p.0 0)
+          (λ yes. ap (λ (s : Spot). s.2) (sym (rw yes at made)))
+          (λ no. ap (λ (s : Spot). s.2) (sym (rw no at made)))
+
+  -- A field that is an enum of one byte.
+  pub tag_acts : Rel context bm base c locals memory e → SpotsOK context c
+      → (q : Local) (ty : Ty) (v f : ℕ) (s : V.Stmts × ℕ) → tag_spot c next q ty v f ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → ((C : Concrete) → IsTag context c ty v f C → ThenAt top t m o on Post s.1 C)
+      → Acts watch (with_place context locals (R.field_of (R.deref (R.copy q) ty) v f) on) memory Post
+  tag_acts rel ok q ty v f s is n top t m o h on Post later =
+      let (lq, local_q, r1) = bind_found (local_of c q) _ is in
+      let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+      let (it, it_is, r3) = bind_found (mixed_field c ty v f) _ r2 in
+      by_test (is_pointer kq && is_none (item_word it.1))
+        (λ yes.
+          let made = some-injective _ _ (rw yes at r3) in
+          let spot : Spot = (s.0, s.1, boolw, cond (eqb it.0 0) next (next + 1)) in
+          field_core rel q lq ty v f it.0 (IsTag context c ty v f) (at_variant v it (no_word (item_word it.1) (grind_qf only yes)) it_is) local_q boolw spot
+            (its_spot lq it.0 made) n top t m o h on Post later)
+        (λ no. absurd (none-ne-some _ (rw no at r3)))
+    where
+      no_word : (w : Option Word) → is_none w ≡ true → w ≡ none
+      no_word none _ = refl
+      no_word (some _) never = absurd (cc only never)
+      its_spot : (lq o : ℕ) → cond (eqb o 0) (V.snil, lq) (V.assign next (V.binary V.add (V.loc lq) (V.const o)) ⸴ V.snil, next) ≡ s
+          → ◌≡◌ {A = Spot} (cond (eqb o 0) (V.snil, lq, boolw, next) (V.assign next (V.binary V.add (V.loc lq) (V.const o)) ⸴ V.snil, next, boolw, next + 1))
+              (s.0, s.1, boolw, cond (eqb o 0) next (next + 1))
+      its_spot lq o made = by_test (eqb o 0)
+        (λ yes. rw yes (ap (λ (s : V.Stmts × ℕ). (s.0, s.1, boolw, next)) (rw yes at made)))
+        (λ no. rw no (ap (λ (s : V.Stmts × ℕ). (s.0, s.1, boolw, next + 1)) (rw no at made)))
+      at_variant : (v : ℕ) (it : ℕ × Item) → item_word it.1 ≡ none → mixed_field c ty v f ≡ some it → FieldAt ty v f it.0 (IsTag context c ty v f)
+      at_variant zero it tag it_is own S own_is S_is =
+          let (ms, ms_is, at) = bind_found (c.mixed ty) _ it_is in
+          let (fld, fld_is, off, types) = ok.3 ty ms own S ms_is own_is S_is f it at in
+          (fld, fld_is, off, λ vs vs_is.
+            let (C, C_is, its_type) = types vs vs_is in (C, C_is, its_tag context.declarations it.1 C (λ vs. field_tags c ty zero f ≡ some vs)
+              (λ vs rows. subst (λ (x : Option (ℕ × Item)). bind x (λ m. item_rows m.1) ≡ some vs) it_is rows) tag its_type))
+      at_variant (suc _) _ _ never _ _ _ _ = absurd (none-ne-some _ never)
+
+  -- The twin's code for element `idx` of `len` numbers at the pointer `P` of the local `q`, once Rattle has found that there is one.
+  pub indexed : Good c next → (lq : ℕ) → lq < next
+      → (i : R.Operand) (x : V.Operand) → operand_of c i ≡ some x → (len idx : ℕ) → idx ≡ V.val e x → idx < len
+      → (P : Pointer) → Stands bm P (e lq) → Reach bm memory (ptr P) → (k : Word) (offset : ℕ) → offset ≡ idx * elem_bytes k
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out)
+      → V.exec_with chk prog n top (guard_code c.bare next x len (V.assign (next + 1) (V.binary V.shift_left x (V.const (elem_shift k)))
+          ⸴ V.assign (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) ⸴ t)) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post (next + 1) k
+      → Acts watch (on (offset_by P offset) (word_concrete target k)) memory Post
+  indexed good lq lq_low i x ox len idx idx_is inside P low_P reach_P k offset off n top t m o h' on Post later' =
+      by_test (ltb (V.val e x) len)
+        (λ below.
+          let (g1, e1, agree1, h1) = exec_guarded prog c.bare n top next x len _ e m o h' below in
+          let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (next + 1) (V.binary V.shift_left x (V.const (elem_shift k))) _ e1 m o h1 in
+          let v2_is : V.apply V.shift_left (V.val e1 x) (elem_shift k) ≡ v2 = some-injective _ _ ev2 in
+          let e2 = V.set_l e1 (next + 1) v2 in
+          let (g3, v3, ev3, h3) = exec_assign_cons prog g2 top (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) _ e2 m o h2 in
+          let v3_is : V.apply V.add (e2 lq) (e2 (next + 1)) ≡ v3 = some-injective _ _ ev3 in
+          let e3 = V.set_l e2 (next + 1) v3 in
+          let agree2 : (j : ℕ) → j < next → e2 j ≡ e j = λ j lt. below_set e1 (next + 1) v2 j (omega lt) ∙ agree1 j lt in
+          let agree3 : (j : ℕ) → j < next → e3 j ≡ e j = λ j lt. below_set e2 (next + 1) v3 j (omega lt) ∙ agree2 j lt in
+          let sx : V.val e1 x ≡ V.val e x = operand_stable i x good ox e e1 agree1 in
+          let sq : e2 lq ≡ e lq = agree2 lq lq_low in
+          let at_a : e3 (next + 1) ≡ (e lq + V.val e x * elem_bytes k) % 4294967296 =
+            self_set e2 (next + 1) v3 ∙ sym v3_is
+              ∙ ap₂ (λ a b. V.apply V.add a b) sq (self_set e1 (next + 1) v2 ∙ sym v2_is ∙ ap (λ u. V.apply V.shift_left u (elem_shift k)) sx)
+              ∙ elem_element k (e lq) (V.val e x) in
+          let back : V.val e x * elem_bytes k ≡ offset = sym (off ∙ ap (λ i. i * elem_bytes k) idx_is) in
+          later' e3 g3 agree3 h3 (offset_by P offset)
+            (stands_on bm P offset (e lq) (e3 (next + 1)) low_P (at_a ∙ ap (λ u. (e lq + u) % 4294967296) back))
+            reach_P (omega at_a))
+        (λ past. absurd (omega (inside, idx_is, (ltb-eq-false_iff (V.val e x) len).0 past)))
+
+  pub element_acts : Good c next → Rel context bm base c locals memory e → Resolves context c.terms
+      → (q : Local) (arr : Ty) (i : R.Operand) (r : Ty) → resolve c.terms 8 arr ≡ r → (s : Spot) → element_spot c next q i r ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals (R.element_of (R.deref (R.copy q) arr) i) on) memory Post
+  element_acts good rel res q arr i (Ty.array el len) arr_is s is n top t m o h on Post later = by_test (ltb len 4294967296)
+      (λ fits.
+        let (k, el_word, r1) = bind_found (elem_word (resolve c.terms 8 el)) _ (rw fits at is) in
+        let (lq, local_q, r2) = bind_found (local_of c q) _ r1 in
+        let (x, ox, made0) = bind_found (operand_of c i) _ r2 in
+        let made = some-injective _ _ made0 in
+        let h' = subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+          (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) made h) in
+        let later' = subst⁻¹ (λ (s : Spot). Then top t m o on Post s.1 s.2) made later in
+        acts_on watch (bind (read context locals i) (as_usize context)) _ λ idx idx_found.
+        let (vi, read_i, as_idx) = bind_found (read context locals i) _ idx_found in
+        let (ki, is_i, _, _) = operand_reads context target i x ox rel vi read_i in
+        let idx_is : idx ≡ V.val e x = index_is target rel.narrow ki vi (V.val e x) idx is_i as_idx in
+        acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+        let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+        acts_on watch (concrete context arr) _ λ C c_is.
+        let r_is : concrete context (Ty.array el len) ≡ some C = rw arr_is at (res.0 8 arr C c_is) in
+        let (E, e_is, made_C) = bind_found (concrete context el) _ r_is in
+        let C_is : C ≡ array_of E len = sym (some-injective _ _ made_C) in
+        let E_is : word_concrete target k ≡ E = some-injective _ _
+          (sym (concrete_word target context.environment k)
+            ∙ subst (λ y. concrete context y ≡ some E) (elem_found (resolve c.terms 8 el) k el_word).0 (res.0 8 el E e_is)) in
+        rw C_is (acts_with_layout watch context (array_of E len) _ λ _ _.
+          acts_on watch (shape_of context.declarations (array_of E len)) _ λ shape s_is.
+          let (L, L_is, sh) = bind_found (layout_within context.declarations context.declarations.limits.max_type_depth E) _ s_is in
+          let shape_is : array_shape L len ≡ shape = some-injective _ _ sh in
+          acts_on watch (bind (get_elem? shape.variants 0) λ fields. get_elem? fields idx) _ λ fld f_is.
+          let at_fld : get_elem? (elements L 0 len) idx ≡ some fld = rw (sym shape_is) at f_is in
+          let inside : idx < len = elements_within L 0 len idx fld at_fld in
+          let size : L.size ≡ elem_bytes k = ap (λ (l : Layout). l.size) (word_at_depth context.declarations context.declarations.limits.max_type_depth k L
+              (subst⁻¹ (λ E. layout_within context.declarations context.declarations.limits.max_type_depth E ≡ some L) E_is L_is))
+            ∙ (elem_sized target rel.narrow rel.little rel.aligned k (elem_found _ k el_word).1).0 in
+          let off : fld.offset ≡ 0 + idx * elem_bytes k = rw size at (elements_at L 0 len idx fld at_fld) in
+          acts_on watch (variants_of context.declarations (array_of E len)) _ λ vs vs_is.
+          acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types idx) _ λ T T_is.
+          let T_same : E ≡ T = nth_repeat len idx E T (rw (sym (some-injective _ _ vs_is)) at T_is) in
+          subst (λ y. Acts watch (on (offset_by P fld.offset) y) memory Post) (E_is ∙ T_same)
+            (indexed good lq (pointer_below good q lq local_q) i x ox len idx idx_is inside P (λ _. low_P) reach_P k fld.offset (omega off) n top t m o h' on Post later')))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+  element_acts _ _ _ _ _ _ _ _ _ never _ _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+
+  -- Element `idx` of the array that is all of a struct at `P`, a pointer that the twin's local `lq` stands for.
+  pub line_in : Good c next → Rel context bm base c locals memory e → LinesOK context c.lines
+      → (ty : Ty) (len : ℕ) (k : Word) (al : ℕ) → c.lines ty ≡ some (len, k, al) → (own : Concrete) → concrete context ty ≡ some own
+      → (lq : ℕ) → lq < next → (i : R.Operand) (x : V.Operand) → operand_of c i ≡ some x → (idx : ℕ) → idx ≡ V.val e x
+      → (P : Pointer) → Stands bm P (e lq) → Reach bm memory (ptr P)
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out)
+      → V.exec_with chk prog n top (guard_code c.bare next x len (V.assign (next + 1) (V.binary V.shift_left x (V.const 2))
+          ⸴ V.assign (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) ⸴ t)) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post (next + 1) k
+      → Acts watch (with_field context locals 0 0 (in_array context locals idx on) P own) memory Post
+  line_in good rel ok ty len k al line own own_is lq lq_low i x ox idx idx_is P stands_P reach_P n top t m o h' on Post later =
+      let (which, types, shapes, _) = ok ty len k al own line own_is in
+      let whole_offset : (n : ℕ) → n ≡ 0 + idx * 4 → n ≡ idx * elem_bytes k = λ n off. off ∙ omega ∙ ap (λ b. idx * b) (sym (number_elem k which).1) in
+      acts_with_layout watch context own _ λ _ _.
+      acts_on watch (shape_of context.declarations own) _ λ S S_is.
+      let (fld, variants_is, start) = shapes S S_is in
+      acts_on watch (bind (get_elem? S.variants 0) λ fields. get_elem? fields 0) _ λ fld' fld'_is.
+      let same : fld ≡ fld' = some-injective _ _ (rw variants_is at fld'_is) in
+      acts_on watch (variants_of context.declarations own) _ λ vs vs_is.
+      acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types 0) _ λ A A_is.
+      let A_same : array_of (word_concrete target k) len ≡ A = some-injective _ _ (rw (types vs vs_is) at A_is) in
+      rw (sym A_same) (acts_with_layout watch context (array_of (word_concrete target k) len) _ λ _ _.
+        acts_on watch (shape_of context.declarations (array_of (word_concrete target k) len)) _ λ shape s_is.
+        let (L, L_is, sh) = bind_found (layout_within context.declarations context.declarations.limits.max_type_depth (word_concrete target k)) _ s_is in
+        let shape_is : array_shape L len ≡ shape = some-injective _ _ sh in
+        acts_on watch (bind (get_elem? shape.variants 0) λ fields. get_elem? fields idx) _ λ f f_is.
+        let at_f : get_elem? (elements L 0 len) idx ≡ some f = rw (sym shape_is) at f_is in
+        let size : L.size ≡ 4 = ap (λ (l : Layout). l.size) (word_at_depth context.declarations context.declarations.limits.max_type_depth k L L_is)
+          ∙ (number_room context.declarations rel.narrow rel.aligned k which).0 in
+        let off : f.offset ≡ 0 + idx * 4 = rw size at (elements_at L 0 len idx f at_f) in
+        acts_on watch (variants_of context.declarations (array_of (word_concrete target k) len)) _ λ ws ws_is.
+        acts_on watch (bind (get_elem? ws 0) λ types. get_elem? types idx) _ λ T T_is.
+        let T_same : word_concrete target k ≡ T = nth_repeat len idx (word_concrete target k) T (rw (sym (some-injective _ _ ws_is)) at T_is) in
+        let at_start : fld'.offset ≡ 0 = ap (λ (g : Field). g.offset) (sym same) ∙ start in
+        let whole : offset_by P f.offset ≡ offset_by (offset_by P fld'.offset) f.offset =
+          ap (λ a. record P { address = a }) (omega at_start) in
+        subst (λ y. Acts watch (on (offset_by (offset_by P fld'.offset) f.offset) y) memory Post) T_same
+          (subst (λ p. Acts watch (on p (word_concrete target k)) memory Post) whole
+            (indexed good lq lq_low i x ox len idx idx_is (elements_within L 0 len idx f at_f) P stands_P reach_P k f.offset (whole_offset _ off)
+              n top t m o (subst⁻¹ (λ sh. V.exec_with chk prog n top (guard_code c.bare next x len (V.assign (next + 1) (V.binary V.shift_left x (V.const sh))
+                ⸴ V.assign (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) ⸴ t)) e m ≡ some o) (number_elem k which).0 h') on Post later)))
+
+  -- Element `i` of the array that is all of the struct at `q`.
+  pub line_acts : Good c next → Rel context bm base c locals memory e → LinesOK context c.lines
+      → (q : Local) (ty : Ty) (i : R.Operand) (s : Spot) → line_spot c next q i ty ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) on) memory Post
+  line_acts good rel ok q ty i s is n top t m o h on Post later =
+      let ((len, k, al), line, r1) = bind_found (c.lines ty) _ is in
+      let (lq, local_q, r2) = bind_found (local_of c q) _ r1 in
+      let (x, ox, made0) = bind_found (operand_of c i) _ r2 in
+      let made = some-injective _ _ made0 in
+      let h' = subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+        (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) made h) in
+      let later' = subst⁻¹ (λ (s : Spot). Then top t m o on Post s.1 s.2) made later in
+      acts_on watch (bind (read context locals i) (as_usize context)) _ λ idx idx_found.
+      let (vi, read_i, as_idx) = bind_found (read context locals i) _ idx_found in
+      let (ki, is_i, _, _) = operand_reads context target i x ox rel vi read_i in
+      let idx_is : idx ≡ V.val e x = index_is target rel.narrow ki vi (V.val e x) idx is_i as_idx in
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+      let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+      acts_on watch (concrete context ty) _ λ own own_is.
+      line_in good rel ok ty len k al line own own_is lq (pointer_below good q lq local_q) i x ox idx idx_is P (λ _. low_P) reach_P n top t m o h' on Post later'
+
+  -- The one array of the struct at `q` lies where the struct does.
+  pub start_acts : Rel context bm base c locals memory e → LinesOK context c.lines
+      → (q lq : Local) (ty : Ty) (l : ℕ × Word × ℕ) → c.lines ty ≡ some l → local_of c q ≡ some lq
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value)
+      → ((P : Pointer) → Low bm (ptr P) (e lq) → Reach bm memory (ptr P) → e lq < 4294967296 → (T : Concrete) → Acts watch (on P T) memory Post)
+      → Acts watch (with_place context locals (R.field_of (R.deref (R.copy q) ty) 0 0) on) memory Post
+  start_acts rel ok q lq ty l line local_q on Post later =
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+      let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+      acts_on watch (concrete context ty) _ λ own own_is.
+      let (which, types, shapes, _) = ok ty l.0 l.1 l.2 own line own_is in
+      acts_with_layout watch context own _ λ _ _.
+      acts_on watch (shape_of context.declarations own) _ λ S S_is.
+      let (fld, variants_is, start) = shapes S S_is in
+      acts_on watch (bind (get_elem? S.variants 0) λ fields. get_elem? fields 0) _ λ fld' fld'_is.
+      let same : fld ≡ fld' = some-injective _ _ (rw variants_is at fld'_is) in
+      acts_on watch (variants_of context.declarations own) _ λ vs vs_is.
+      acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types 0) _ λ A A_is.
+      let at_start : fld'.offset ≡ 0 = ap (λ (g : Field). g.offset) (sym same) ∙ start in
+      let whole : P ≡ offset_by P fld'.offset = ap (λ a. record P { address = a }) (omega at_start) in
+      subst (λ p. Acts watch (on p A) memory Post) whole (later P low_P reach_P small A)
+
+  -- Element `i` of an array of `w`-word rows at `q`: the twin's local `next + 1` gets its address, and runs `more`.
+  pub row_acts : Good c next → Rel context bm base c locals memory e → Resolves context c.terms → LinesOK context c.lines
+      → (q lq : Local) (arr el : Ty) (i : R.Operand) (x : V.Operand) (len w : ℕ) → resolve c.terms 8 arr ≡ Ty.array el len → row_of c el ≡ some w
+      → local_of c q ≡ some lq → operand_of c i ≡ some x
+      → (n top : ℕ) (more : V.Stmts) (m : V.Mem) (o : V.Out)
+      → V.exec_with chk prog n top (guard_code c.bare next x len (V.assign (next + 1) (V.binary V.multiply x (V.const (4 * w)))
+          ⸴ V.assign (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) ⸴ more)) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value)
+      → ((e1 : V.Locals) (f : ℕ) → ((j : ℕ) → j < next → e1 j ≡ e j) → V.exec_with chk prog f top more e1 m ≡ some o
+          → (Q : Pointer) → Stands bm Q (e1 (next + 1)) → Reach bm memory (ptr Q) → e1 (next + 1) < 4294967296
+          → (E : Concrete) → concrete context el ≡ some E → Acts watch (on Q E) memory Post)
+      → Acts watch (with_place context locals (R.element_of (R.deref (R.copy q) arr) i) on) memory Post
+  row_acts good rel res lines q lq arr el i x len w arr_is row local_q ox n top more m o h on Post later =
+      acts_on watch (bind (read context locals i) (as_usize context)) _ λ idx idx_found.
+      let (vi, read_i, as_idx) = bind_found (read context locals i) _ idx_found in
+      let (ki, is_i, _, _) = operand_reads context target i x ox rel vi read_i in
+      let idx_is : idx ≡ V.val e x = index_is target rel.narrow ki vi (V.val e x) idx is_i as_idx in
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+      let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+      acts_on watch (concrete context arr) _ λ C c_is.
+      let r_is : concrete context (Ty.array el len) ≡ some C = rw arr_is at (res.0 8 arr C c_is) in
+      let (E, e_is, made_C) = bind_found (concrete context el) _ r_is in
+      let C_is : C ≡ array_of E len = sym (some-injective _ _ made_C) in
+      rw C_is (acts_with_layout watch context (array_of E len) _ λ _ _.
+        acts_on watch (shape_of context.declarations (array_of E len)) _ λ shape s_is.
+        let (L, L_is, sh) = bind_found (layout_within context.declarations context.declarations.limits.max_type_depth E) _ s_is in
+        let shape_is : array_shape L len ≡ shape = some-injective _ _ sh in
+        acts_on watch (bind (get_elem? shape.variants 0) λ fields. get_elem? fields idx) _ λ fld f_is.
+        let at_fld : get_elem? (elements L 0 len) idx ≡ some fld = rw (sym shape_is) at f_is in
+        let inside : idx < len = elements_within L 0 len idx fld at_fld in
+        let size : L.size ≡ 4 * w = row_size context c rel.narrow rel.aligned res lines el w row E e_is L L_is in
+        let off : fld.offset ≡ 0 + idx * (4 * w) = rw size at (elements_at L 0 len idx fld at_fld) in
+        acts_on watch (variants_of context.declarations (array_of E len)) _ λ vs vs_is.
+        acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types idx) _ λ T T_is.
+        let T_same : E ≡ T = nth_repeat len idx E T (rw (sym (some-injective _ _ vs_is)) at T_is) in
+        subst (λ y. Acts watch (on (offset_by P fld.offset) y) memory Post) T_same (by_test (ltb (V.val e x) len)
+          (λ below.
+            let (g1, e1, agree1, h1) = exec_guarded prog c.bare n top next x len _ e m o h below in
+            let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (next + 1) (V.binary V.multiply x (V.const (4 * w))) _ e1 m o h1 in
+            let v2_is : (V.val e1 x * (4 * w)) % 4294967296 ≡ v2 = some-injective _ _ ev2 in
+            let e2 = V.set_l e1 (next + 1) v2 in
+            let (g3, v3, ev3, h3) = exec_assign_cons prog g2 top (next + 1) (V.binary V.add (V.loc lq) (V.loc (next + 1))) _ e2 m o h2 in
+            let v3_is : (e2 lq + e2 (next + 1)) % 4294967296 ≡ v3 = some-injective _ _ ev3 in
+            let e3 = V.set_l e2 (next + 1) v3 in
+            let agree2 : (j : ℕ) → j < next → e2 j ≡ e j = λ j lt. below_set e1 (next + 1) v2 j (omega lt) ∙ agree1 j lt in
+            let agree3 : (j : ℕ) → j < next → e3 j ≡ e j = λ j lt. below_set e2 (next + 1) v3 j (omega lt) ∙ agree2 j lt in
+            let sx : V.val e1 x ≡ V.val e x = operand_stable i x good ox e e1 agree1 in
+            let sq : e2 lq ≡ e lq = agree2 lq (pointer_below good q lq local_q) in
+            let first : e2 (next + 1) ≡ (idx * (4 * w)) % 4294967296 =
+              self_set e1 (next + 1) v2 ∙ sym v2_is ∙ ap (λ u. (u * (4 * w)) % 4294967296) (sx ∙ sym idx_is) in
+            let at_a : e3 (next + 1) ≡ (e lq + fld.offset) % 4294967296 =
+              omega (self_set e2 (next + 1) v3, v3_is, sq, first, off) in
+            later e3 g3 agree3 h3 (offset_by P fld.offset) (stands_moved bm P fld.offset (e lq) (e3 (next + 1)) low_P at_a) reach_P (omega at_a) E e_is)
+          (λ past. absurd (omega (inside, idx_is, (ltb-eq-false_iff (V.val e x) len).0 past)))))
+
+  pub further_acts : Good c next → Rel context bm base c locals memory e
+      → (q : Local) (el : Ty) (i : R.Operand) (s : Spot) → further_spot c next q i el ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → Then top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals (R.further (R.deref (R.copy q) el) i) on) memory Post
+  further_acts good rel q el i s is n top t m o h on Post later =
+      let (k, el_word, r1) = bind_found (elem_word el) _ is in
+      let (lq, local_q, r2) = bind_found (local_of c q) _ r1 in
+      let (x, ox, made0) = bind_found (operand_of c i) _ r2 in
+      let made = some-injective _ _ made0 in
+      let h' = subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) made h in
+      let later' = subst⁻¹ (λ (s : Spot). Then top t m o on Post s.1 s.2) made later in
+      acts_on watch (bind (read context locals i) (as_word context)) _ λ z z_found.
+      let (vi, read_i, as_z) = bind_found (read context locals i) _ z_found in
+      let (ki, is_i, _, _) = operand_reads context target i x ox rel vi read_i in
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+      let (low_P, reach_P, small) = pointer_read q lq P rel local_q found in
+      acts_on watch (concrete context el) _ λ E e_is.
+      let E_is : word_concrete target k ≡ E = some-injective _ _
+        (sym (concrete_word target context.environment k) ∙ subst (λ y. concrete context y ≡ some E) (elem_found el k el_word).0 e_is) in
+      acts_with_layout watch context E _ λ L L_is.
+      let size : L.size ≡ elem_bytes k = ap (λ (l : Layout). l.size) (word_at_depth context.declarations (suc context.declarations.limits.max_type_depth) k L
+          (subst⁻¹ (λ E. layout_within context.declarations (suc context.declarations.limits.max_type_depth) E ≡ some L) E_is L_is))
+        ∙ (elem_sized target rel.narrow rel.little rel.aligned k (elem_found _ k el_word).1).0 in
+      let at : (moved_by context P (z *ℤ pos L.size)).address ≡ (P.address + V.val e x * elem_bytes k) % 4294967296 =
+        rw (size, rel.narrow) (elem_count context rel.narrow k ki vi (V.val e x) z is_i as_z P.address) in
+      let (g1, v1, ev1, h1) = exec_assign_cons prog n top next (V.binary V.shift_left x (V.const (elem_shift k))) _ e m o h' in
+      let v1_is : V.apply V.shift_left (V.val e x) (elem_shift k) ≡ v1 = some-injective _ _ ev1 in
+      let e1 = V.set_l e next v1 in
+      let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top next (V.binary V.add (V.loc lq) (V.loc next)) _ e1 m o h1 in
+      let v2_is : V.apply V.add (e1 lq) (e1 next) ≡ v2 = some-injective _ _ ev2 in
+      let e2 = V.set_l e1 next v2 in
+      let agree1 : (j : ℕ) → j < next → e1 j ≡ e j = λ j lt. below_set e next v1 j lt in
+      let agree2 : (j : ℕ) → j < next → e2 j ≡ e j = λ j lt. below_set e1 next v2 j lt ∙ agree1 j lt in
+      let sq : e1 lq ≡ e lq = operand_stable (R.copy q) (V.loc lq) good (rw local_q refl) e e1 agree1 in
+      let at_a : e2 next ≡ (e lq + V.val e x * elem_bytes k) % 4294967296 =
+        self_set e1 next v2 ∙ sym v2_is ∙ ap₂ (λ a b. V.apply V.add a b) sq (self_set e next v1 ∙ sym v1_is) ∙ elem_element k (e lq) (V.val e x) in
+      subst (λ y. Acts watch (on (moved_by context P (z *ℤ pos L.size)) y) memory Post) E_is
+        (later' e2 g2 agree2 h2 (moved_by context P (z *ℤ pos L.size))
+          (λ _. low_further context bm P (z *ℤ pos L.size) (V.val e x * elem_bytes k) (e lq) (e2 next) low_P at at_a) reach_P (omega at_a))
+
+mod _ (watch : Watch) (context : Context) (bm : Map) {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+    {chk : VspaTranslation.Mir.Mode} (prog : V.Program) where
+  abbrev At : (top : ℕ) → V.Stmts → V.Mem → V.Out → (Pointer → Concrete → Option Action) → Claim Value → (a : ℕ) → Concrete → Type 0
+  At = ThenAt watch context bm {base = base} {c = c} {next = next} {locals = locals} {memory = memory} {e = e} {chk = chk} prog
+  abbrev After : (top : ℕ) → V.Stmts → V.Mem → V.Out → (Pointer → Concrete → Option Action) → Claim Value → (a : ℕ) → Word → Type 0
+  After = Then watch context bm {base = base} {c = c} {next = next} {locals = locals} {memory = memory} {e = e} {chk = chk} prog
+
+  -- `lines[i].words[j]`.
+  nested_acts : Good c next → Rel context bm base c locals memory e → Resolves context c.terms → LinesOK context c.lines
+      → (q : Local) (arr : Ty) (i j : R.Operand) (r : Ty) → resolve c.terms 8 arr ≡ r → (s : Spot) → nested_spot c next q i j r ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → After top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals (R.element_of (R.field_of (R.element_of (R.deref (R.copy q) arr) i) zero zero) j) on) memory Post
+  nested_acts good rel res lines q arr i j (Ty.array el len) arr_is s is n top t m o h on Post later = by_test (ltb len 4294967296)
+      (λ fits.
+        let (w, row, r0) = bind_found (row_of c el) _ (rw fits at is) in
+        let ((len', k, al), line, r1) = bind_found (c.lines el) _ r0 in
+        let (lq, local_q, r2) = bind_found (local_of c q) _ r1 in
+        let (x, ox, r3) = bind_found (operand_of c i) _ r2 in
+        let (y, oy, made0) = bind_found (operand_of c j) _ r3 in
+        let made = some-injective _ _ made0 in
+        let inner : V.Stmts = V.assign (next + 2 + 1) (V.binary V.shift_left y (V.const 2))
+          ⸴ V.assign (next + 2 + 1) (V.binary V.add (V.loc (next + 1)) (V.loc (next + 2 + 1))) ⸴ V.snil in
+        let outer : V.Stmts = guard_code c.bare (next + 2) y len' inner in
+        let h1 = subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+          (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) made h) in
+        let later' = subst⁻¹ (λ (s : Spot). After top t m o on Post s.1 s.2) made later in
+        acts_on watch (bind (read context locals j) (as_usize context)) _ λ idx idx_found.
+        let (vj, read_j, as_idx) = bind_found (read context locals j) _ idx_found in
+        let (kj, is_j, _, _) = operand_reads context context.declarations.target j y oy rel vj read_j in
+        let idx_is : idx ≡ V.val e y = index_is context.declarations.target rel.narrow kj vj (V.val e y) idx is_j as_idx in
+        row_acts watch context bm prog good rel res lines q lq arr el i x len w arr_is row local_q ox n top
+          (sappend outer t) m o h1 (with_field context locals 0 0 (in_array context locals idx on)) Post
+          (λ e1 f agree run Q stands reach small E e_is.
+            line_in watch context bm {next = next + 2} prog (good_mono good omega) (framed context good rel agree) lines el len' k al line E e_is (next + 1) omega
+              j y oy idx (idx_is ∙ sym (operand_stable j y good oy e e1 agree)) Q stands reach f top t m o
+              (subst (λ (code : V.Stmts). V.exec_with chk prog f top code e1 m ≡ some o) (guard_append c.bare (next + 2) y len' inner t) run) on Post
+              (λ e2 g agree2. later' e2 g (λ u lt. agree2 u (omega lt) ∙ agree u lt))))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+  nested_acts _ _ _ _ _ _ _ _ _ _ _ never _ _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+
+  word_acts : Good c next → Rel context bm base c locals memory e → SpotsOK context c
+      → (place : R.Place) (s : Spot) → chain_word c next place ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → After top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals place on) memory Post
+  word_acts good rel ok place s is n top t m o h on Post later =
+      let ((q, w, k), chained, r1) = bind_found (chain_of c.deep place) _ is in by_kind q w k chained r1
+    where
+      at_word : (q w : ℕ) (k : Word) (s : Spot) → chain_at c next (q, w, a_word k) ≡ some s → s.2 ≡ k
+      at_word q w k s is =
+          let (_, _, r1) = bind_found (local_of c q) _ is in
+          let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+          by_test (is_pointer kq)
+            (λ yes. by_test (eqb (4 * w) 0)
+              (λ here. ap (λ (s : Spot). s.2) (sym (some-injective _ _ (rw (yes, here) at r2))))
+              (λ there. ap (λ (s : Spot). s.2) (sym (some-injective _ _ (rw (yes, there) at r2)))))
+            (λ no. absurd (none-ne-some _ (rw no at r2)))
+      by_kind : (q w : ℕ) (k : Kind) → chain_of c.deep place ≡ some (q, w, k)
+          → cond (is_word_part k) (bind (chain_at c next (q, w, k)) λ t. some (t.0, t.1, t.2, next + 3)) none ≡ some s → Acts watch (with_place context locals place on) memory Post
+      by_kind q w (a_word k) chained r1 =
+          let (s', at, made) = bind_found (chain_at c next (q, w, a_word k)) _ r1 in
+          let same : ◌≡◌ {A = Spot} (s'.0, s'.1, s'.2, next + 3) s = some-injective _ _ made in
+          chain_spot_acts watch context bm prog good rel ok place q w (a_word k) chained s' at n top t m o
+            (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) same h) on Post
+            (λ T it. subst⁻¹ (λ (T : Concrete). At top t m o on Post s'.1 T) (it.0 ∙ ap (word_concrete context.declarations.target) (sym (at_word q w k s' at)))
+              (subst⁻¹ (λ (s : Spot). After top t m o on Post s.1 s.2) same later))
+      by_kind _ _ (a_struct _) _ never = absurd (none-ne-some _ never)
+      by_kind _ _ (VspaTranslation.Translate.a_choice _) _ never = absurd (none-ne-some _ never)
+
+  -- Such a place, once the twin's code has run.
+  pub spot_acts : Good c next → Rel context bm base c locals memory e → Resolves context c.terms → SpotsOK context c → LinesOK context c.lines
+      → (place : R.Place) (s : Spot) → spot_of c next place ≡ some s
+      → (n top : ℕ) (t : V.Stmts) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o
+      → (on : Pointer → Concrete → Option Action) (Post : Claim Value) → After top t m o on Post s.1 s.2
+      → Acts watch (with_place context locals place on) memory Post
+  spot_acts good rel res ok lines (R.field_of (R.deref (R.copy q) ty) v f) s is n top t m o h on Post later =
+      elim (none_or_some (field_spot c next q ty v f)) [
+        | inr (s', spot) ↦
+            let same : ◌≡◌ {A = Spot} (s'.0, s'.1, s'.2, next + 3) s = some-injective _ _ (rw spot at is) in
+            field_acts watch context bm prog good rel ok q ty v f s' spot n top t m o
+              (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) same h) on Post
+              (subst⁻¹ (λ (s : Spot). After top t m o on Post s.1 s.2) same later)
+        | inl nowhere ↦ word_acts good rel ok (R.field_of (R.deref (R.copy q) ty) v f) s (rw nowhere at is) n top t m o h on Post later
+      ]
+  spot_acts good rel res ok lines (R.field_of (R.field_of place zero g) zero f) s is n top t m o h on Post later =
+      word_acts good rel ok (R.field_of (R.field_of place zero g) zero f) s is n top t m o h on Post later
+  spot_acts good rel res ok lines (R.element_of (R.deref (R.copy q) arr) i) s is n top t m o h on Post later =
+      element_acts watch context bm prog good rel res q arr i (resolve c.terms 8 arr) refl s is n top t m o h on Post later
+  spot_acts good rel res ok lines (R.further (R.deref (R.copy q) el) i) s is n top t m o h on Post later =
+      further_acts watch context bm prog good rel q el i s is n top t m o h on Post later
+  spot_acts good rel res ok lines (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) s is n top t m o h on Post later =
+      line_acts watch context bm prog good rel lines q ty i s is n top t m o h on Post later
+  spot_acts good rel res ok lines (R.element_of (R.field_of (R.element_of (R.deref (R.copy q) arr) i) zero zero) j) s is n top t m o h on Post later =
+      nested_acts good rel res lines q arr i j (resolve c.terms 8 arr) refl s is n top t m o h on Post later
+  spot_acts _ _ _ _ _ _ _ never _ _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)

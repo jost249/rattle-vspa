@@ -1,0 +1,173 @@
+-- Enums behind references: the variant's number, and the fields of a variant (`EnumPlaces.antt`, tests/agree/fixtures/behind). `weigh`
+-- (milestone crate with enums) matches on a reference to an enum. Written for the test: `tune`, which also writes fields, through the
+-- reference and through the address of one, of an enum whose fields lie in memory in another order than by number. Dumped by the
+-- backend: `weigh`'s and its callees' MIR, and FromRattle's `Fn`s for all of them, as tests/agree/PrintFn.lean prints them.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.Callees use Callee, Each, Has, Right, caller_aborts, caller_sound, names_of, types_of
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use TypeDefs, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- The definitions of `tune`'s enum and of `weigh`'s.
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id 9006) (some record {generics = record {parameter_count = 0; terms = []}; variants = (M.int M.u32 ∷ M.int M.i32 ∷ []) ∷ [] ∷ (M.usize ∷ []) ∷ []; repr = record {orders = (1 ∷ 0 ∷ []) ∷ [] ∷ [] ∷ []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false})
+    (pick (eqb id 18065) (some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; variants = [] ∷ (M.int M.u32 ∷ []) ∷ (M.int M.u32 ∷ M.int M.u32 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none)
+
+abbrev pub tune_mir : Function
+tune_mir = record {generics = record {parameter_count = 0; terms = M.named_term 9006 [] ∷ []}; parameters = M.non_null ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.int M.i32 ∷ M.non_null ∷ M.int M.u32 ∷ M.usize ∷ []; body = M.seq (M.block (M.seq (M.block (M.seq (M.assign 2 (M.variant_at (M.deref (M.copy 0) (M.generic 0)))) (M.seq (M.switch (M.copy 2) (M.arm (0 ∷ []) M.skip (M.otherwise (M.seq (M.exit 0) M.skip)))) (M.seq (M.assign 3 (M.load (M.field_of (M.deref (M.copy 0) (M.generic 0)) 0 1))) (M.seq (M.store (M.field_of (M.deref (M.copy 0) (M.generic 0)) 0 1) (M.constant (M.int M.i32) 7)) (M.seq (M.assign 4 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 0)) 0 0))) (M.seq (M.assign 5 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.return (M.copy 5)) M.skip))))))))) (M.seq (M.assign 2 (M.variant_at (M.deref (M.copy 0) (M.generic 0)))) (M.seq (M.switch (M.copy 2) (M.arm (2 ∷ []) M.skip (M.otherwise (M.seq (M.exit 0) M.skip)))) (M.seq (M.assign 6 (M.load (M.field_of (M.deref (M.copy 0) (M.generic 0)) 2 0))) (M.seq (M.store (M.field_of (M.deref (M.copy 0) (M.generic 0)) 2 0) (M.constant M.usize 9)) (M.seq (M.return (M.copy 1)) M.skip))))))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub tune_fn : V.Fn
+tune_fn = record { name = "tune"; params = 2; locals = 30; body = (V.scons (V.block (V.scons (V.block (V.scons (V.assign 2 (V.load V.bits32 (V.loc 0))) (V.scons (V.assign 10 (V.binary V.is_equal (V.loc 2) (V.const 0))) (V.scons (V.cond (V.loc 10) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.assign 3 (V.load V.bits32 (V.loc 12))) (V.scons (V.assign 15 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 15) (V.const 7)) (V.scons (V.assign 18 (V.binary V.add (V.loc 0) (V.const 8))) (V.scons (V.assign 4 (V.copy (V.loc 18))) (V.scons (V.assign 5 (V.load V.bits32 (V.loc 4))) (V.scons (V.store V.bits32 (V.loc 4) (V.loc 1)) (V.scons (V.ret (V.loc 5)) V.snil))))))))))))) (V.scons (V.assign 2 (V.load V.bits32 (V.loc 0))) (V.scons (V.assign 22 (V.binary V.is_equal (V.loc 2) (V.const 2))) (V.scons (V.cond (V.loc 22) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.assign 24 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.assign 6 (V.load V.bits32 (V.loc 24))) (V.scons (V.assign 27 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 27) (V.const 9)) (V.scons (V.ret (V.loc 1)) V.snil)))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+abbrev pub wrapping_add_mir : Function
+wrapping_add_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 11 (M.binary (M.add M.wrapping) (M.int M.u32) (M.copy 9) (M.copy 10))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 11))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub wrapping_add_fn : V.Fn
+wrapping_add_fn = record { name = "wrapping_add"; params = 2; locals = 24; body = (V.scons (V.block (V.scons (V.assign 21 (V.copy (V.loc 0))) (V.scons (V.assign 20 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 21))) (V.scons (V.assign 23 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 20))) (V.scons (V.assign 22 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 23))) (V.scons (V.assign 10 (V.copy (V.loc 22))) (V.scons (V.assign 11 (V.binary V.add (V.loc 9) (V.loc 10))) (V.scons (V.assign 2 (V.copy (V.loc 11))) V.snil))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+abbrev pub wrapping_sub_mir : Function
+wrapping_sub_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 11 (M.binary (M.sub M.wrapping) (M.int M.u32) (M.copy 9) (M.copy 10))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 11))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub wrapping_sub_fn : V.Fn
+wrapping_sub_fn = record { name = "wrapping_sub"; params = 2; locals = 24; body = (V.scons (V.block (V.scons (V.assign 21 (V.copy (V.loc 0))) (V.scons (V.assign 20 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 21))) (V.scons (V.assign 23 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 20))) (V.scons (V.assign 22 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 23))) (V.scons (V.assign 10 (V.copy (V.loc 22))) (V.scons (V.assign 11 (V.binary V.subtract (V.loc 9) (V.loc 10))) (V.scons (V.assign 2 (V.copy (V.loc 11))) V.snil))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+abbrev pub wrapping_mul_mir : Function
+wrapping_mul_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 11 (M.binary (M.mul M.wrapping) (M.int M.u32) (M.copy 9) (M.copy 10))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 11))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub wrapping_mul_fn : V.Fn
+wrapping_mul_fn = record { name = "wrapping_mul"; params = 2; locals = 24; body = (V.scons (V.block (V.scons (V.assign 21 (V.copy (V.loc 0))) (V.scons (V.assign 20 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 21))) (V.scons (V.assign 23 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 20))) (V.scons (V.assign 22 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 23))) (V.scons (V.assign 10 (V.copy (V.loc 22))) (V.scons (V.assign 11 (V.binary V.multiply (V.loc 9) (V.loc 10))) (V.scons (V.assign 2 (V.copy (V.loc 11))) V.snil))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+abbrev pub weigh_shape_mir : Function
+weigh_shape_mir = record {generics = record {parameter_count = 0; terms = M.named_term 18065 [] ∷ M.type_term (M.int M.u32) ∷ M.type_term M.unit ∷ M.type_term M.non_null ∷ []}; parameters = M.non_null ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 2 M.non_null (M.seq (M.store (M.deref (M.copy 2) M.non_null) (M.copy 0)) (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 34 (M.variant_at (M.deref (M.copy 31) (M.generic 0)))) (M.seq (M.switch (M.copy 34) (M.arm (0 ∷ []) M.skip (M.otherwise (M.seq (M.exit 0) M.skip)))) (M.seq (M.exit 1) M.skip))))) (M.seq (M.exit 1) M.skip))) (M.seq (M.assign 4 (M.operand (M.constant (M.int M.u32) 1))) (M.seq (M.assign 3 (M.operand (M.copy 4))) (M.seq (M.exit 1) M.skip))))) (M.seq (M.block (M.seq (M.block (M.seq (M.with_storage 5 (M.int M.u32) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 34 (M.variant_at (M.deref (M.copy 31) (M.generic 0)))) (M.seq (M.switch (M.copy 34) (M.arm (1 ∷ []) M.skip (M.otherwise (M.seq (M.exit 0) M.skip)))) (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 6 (M.load (M.field_of (M.deref (M.copy 31) (M.generic 0)) 1 0))) (M.seq (M.store (M.deref (M.copy 5) (M.int M.u32)) (M.copy 6)) (M.seq (M.exit 1) M.skip)))))))) (M.seq (M.exit 1) M.skip))) (M.seq (M.with_storage 10 (M.int M.u32) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.assign 7 (M.load (M.deref (M.copy 5) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.operand (M.constant (M.int M.u32) 2))) (M.seq (M.store (M.deref (M.copy 10) (M.int M.u32)) (M.copy 9)) (M.seq (M.assign 11 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 12 (M.load (M.deref (M.copy 10) (M.int M.u32)))) (M.seq (M.call 13 (M.function 14187 []) (M.copy 11 ∷ M.copy 12 ∷ [])) M.skip)))))))) M.skip)) (M.seq (M.assign 3 (M.operand (M.copy 13))) M.skip)))) (M.seq (M.exit 1) M.skip))) (M.seq (M.block (M.seq (M.block (M.seq (M.with_storage 15 (M.int M.u32) (M.seq (M.with_storage 14 (M.int M.u32) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 34 (M.variant_at (M.deref (M.copy 31) (M.generic 0)))) (M.seq (M.switch (M.copy 34) (M.arm (2 ∷ []) M.skip (M.otherwise (M.seq (M.exit 0) M.skip)))) (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 16 (M.load (M.field_of (M.deref (M.copy 31) (M.generic 0)) 2 0))) (M.seq (M.store (M.deref (M.copy 14) (M.int M.u32)) (M.copy 16)) (M.seq (M.assign 31 (M.load (M.deref (M.copy 2) M.non_null))) (M.seq (M.assign 17 (M.load (M.field_of (M.deref (M.copy 31) (M.generic 0)) 2 1))) (M.seq (M.store (M.deref (M.copy 15) (M.int M.u32)) (M.copy 17)) (M.seq (M.exit 1) M.skip))))))))))) (M.seq (M.exit 1) M.skip))) (M.seq (M.with_storage 27 (M.int M.u32) (M.seq (M.with_storage 25 (M.int M.u32) (M.seq (M.with_storage 21 (M.int M.u32) (M.seq (M.with_storage 19 (M.int M.u32) (M.seq (M.assign 18 (M.load (M.deref (M.copy 14) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 19) (M.int M.u32)) (M.copy 18)) (M.seq (M.assign 20 (M.operand (M.constant (M.int M.u32) 3))) (M.seq (M.store (M.deref (M.copy 21) (M.int M.u32)) (M.copy 20)) (M.seq (M.assign 22 (M.load (M.deref (M.copy 19) (M.int M.u32)))) (M.seq (M.assign 23 (M.load (M.deref (M.copy 21) (M.int M.u32)))) (M.seq (M.call 24 (M.function 14189 []) (M.copy 22 ∷ M.copy 23 ∷ [])) M.skip)))))))) M.skip)) (M.seq (M.store (M.deref (M.copy 25) (M.int M.u32)) (M.copy 24)) (M.seq (M.assign 26 (M.load (M.deref (M.copy 15) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 27) (M.int M.u32)) (M.copy 26)) (M.seq (M.assign 28 (M.load (M.deref (M.copy 25) (M.int M.u32)))) (M.seq (M.assign 29 (M.load (M.deref (M.copy 27) (M.int M.u32)))) (M.seq (M.call 30 (M.function 14188 []) (M.copy 28 ∷ M.copy 29 ∷ [])) M.skip)))))))) M.skip)) (M.seq (M.assign 3 (M.operand (M.copy 30))) M.skip)))) M.skip)) (M.seq (M.exit 1) M.skip))) (M.seq M.unreachable M.skip))) M.skip))) M.skip))) M.skip))) (M.seq (M.assign 1 (M.operand (M.copy 3))) M.skip))) (M.seq (M.return (M.copy 1)) M.skip)}
+
+abbrev pub weigh_shape_fn : V.Fn
+weigh_shape_fn = record { name = "weigh"; params = 1; locals = 73; body = (V.scons (V.block (V.scons (V.assign 39 (V.copy (V.loc 0))) (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 34 (V.load V.bits32 (V.loc 31))) (V.scons (V.assign 43 (V.binary V.is_equal (V.loc 34) (V.const 0))) (V.scons (V.cond (V.loc 43) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.exit 1) V.snil)))))) (V.scons (V.exit 1) V.snil))) (V.scons (V.assign 4 (V.copy (V.const 1))) (V.scons (V.assign 3 (V.copy (V.loc 4))) (V.scons (V.exit 1) V.snil))))) (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 34 (V.load V.bits32 (V.loc 31))) (V.scons (V.assign 49 (V.binary V.is_equal (V.loc 34) (V.const 1))) (V.scons (V.cond (V.loc 49) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 51 (V.binary V.add (V.loc 31) (V.const 4))) (V.scons (V.assign 6 (V.load V.bits32 (V.loc 51))) (V.scons (V.assign 45 (V.copy (V.loc 6))) (V.scons (V.exit 1) V.snil)))))))))) (V.scons (V.exit 1) V.snil))) (V.scons (V.assign 7 (V.copy (V.loc 45))) (V.scons (V.assign 55 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.const 2))) (V.scons (V.assign 54 (V.copy (V.loc 9))) (V.scons (V.assign 11 (V.copy (V.loc 55))) (V.scons (V.assign 12 (V.copy (V.loc 54))) (V.scons (V.call 13 (V.fn "wrapping_add") ((V.loc 11) ∷ (V.loc 12) ∷ [])) (V.scons (V.assign 3 (V.copy (V.loc 13))) (V.scons (V.exit 1) V.snil))))))))))) (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 34 (V.load V.bits32 (V.loc 31))) (V.scons (V.assign 61 (V.binary V.is_equal (V.loc 34) (V.const 2))) (V.scons (V.cond (V.loc 61) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 63 (V.binary V.add (V.loc 31) (V.const 4))) (V.scons (V.assign 16 (V.load V.bits32 (V.loc 63))) (V.scons (V.assign 57 (V.copy (V.loc 16))) (V.scons (V.assign 31 (V.copy (V.loc 39))) (V.scons (V.assign 66 (V.binary V.add (V.loc 31) (V.const 8))) (V.scons (V.assign 17 (V.load V.bits32 (V.loc 66))) (V.scons (V.assign 56 (V.copy (V.loc 17))) (V.scons (V.exit 1) V.snil)))))))))))))) (V.scons (V.exit 1) V.snil))) (V.scons (V.assign 18 (V.copy (V.loc 57))) (V.scons (V.assign 72 (V.copy (V.loc 18))) (V.scons (V.assign 20 (V.copy (V.const 3))) (V.scons (V.assign 71 (V.copy (V.loc 20))) (V.scons (V.assign 22 (V.copy (V.loc 72))) (V.scons (V.assign 23 (V.copy (V.loc 71))) (V.scons (V.call 24 (V.fn "wrapping_mul") ((V.loc 22) ∷ (V.loc 23) ∷ [])) (V.scons (V.assign 70 (V.copy (V.loc 24))) (V.scons (V.assign 26 (V.copy (V.loc 56))) (V.scons (V.assign 69 (V.copy (V.loc 26))) (V.scons (V.assign 28 (V.copy (V.loc 70))) (V.scons (V.assign 29 (V.copy (V.loc 69))) (V.scons (V.call 30 (V.fn "wrapping_sub") ((V.loc 28) ∷ (V.loc 29) ∷ [])) (V.scons (V.assign 3 (V.copy (V.loc 30))) (V.scons (V.exit 1) V.snil))))))))))))))))) V.snil)) V.snil))) V.snil))) (V.scons (V.assign 1 (V.copy (V.loc 3))) V.snil)))) (V.scons (V.ret (V.loc 1)) V.snil)) }
+
+abbrev pub wrapping_add_callee : Callee
+wrapping_add_callee = record { id = 14187; name = "wrapping_add"; made = none; mir = wrapping_add_mir; fn = wrapping_add_fn }
+
+abbrev pub wrapping_sub_callee : Callee
+wrapping_sub_callee = record { id = 14188; name = "wrapping_sub"; made = none; mir = wrapping_sub_mir; fn = wrapping_sub_fn }
+
+abbrev pub wrapping_mul_callee : Callee
+wrapping_mul_callee = record { id = 14189; name = "wrapping_mul"; made = none; mir = wrapping_mul_mir; fn = wrapping_mul_fn }
+
+-- The stack each takes above its caller's frame.
+abbrev pub stack_need : String → ℕ
+stack_need nm = pick (V.same_name nm "tune") (4 * (tune_fn.locals + 3))
+    (pick (V.same_name nm "wrapping_add") (4 * (wrapping_add_fn.locals + 3))
+    (pick (V.same_name nm "wrapping_sub") (4 * (wrapping_sub_fn.locals + 3))
+    (pick (V.same_name nm "wrapping_mul") (4 * (wrapping_mul_fn.locals + 3))
+    ((4 * (weigh_shape_fn.locals + 3) + 4 * (wrapping_add_fn.locals + 3) + 4 * (wrapping_sub_fn.locals + 3) + 4 * (wrapping_mul_fn.locals + 3))))))
+
+-- `tune`: fields of two variants, read and written.
+abbrev pub tune_calls : List Callee
+tune_calls = []
+
+pub tune_translates : translate_with (types_of defs tune_calls) no_foreigns (names_of tune_calls) "tune" tune_mir ≡ some tune_fn
+tune_translates = refl
+
+abbrev pub tune_prog : V.Program
+tune_prog = tune_fn ∷ map (λ (c : Callee). c.fn) tune_calls
+
+tune_right : Each (Right defs tune_calls tune_prog stack_need) tune_calls
+tune_right = tt
+
+pub tune_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) tune_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "tune" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec tune_prog n (V.callee_top top tune_fn.locals (length xs - 6)) tune_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations tune_mir [] values result)
+        memory (Returned bm v m' memory)
+tune_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs tune_calls tune_prog stack_need
+      defs_ok has tune_right "tune" tune_mir tune_fn tune_translates (need_at_of stack_need "tune" tune_fn refl)
+
+pub tune_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) tune_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "tune" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec tune_prog n (V.callee_top top tune_fn.locals (length xs - 6)) tune_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations tune_mir [] values result)
+        memory (λ _ _. ⊥)
+tune_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs tune_calls tune_prog stack_need
+      defs_ok has tune_right "tune" tune_mir tune_fn tune_translates (need_at_of stack_need "tune" tune_fn refl)
+
+-- `weigh`: a match on a reference to an enum of three variants.
+abbrev pub weigh_shape_calls : List Callee
+weigh_shape_calls = wrapping_add_callee ∷ wrapping_sub_callee ∷ wrapping_mul_callee ∷ []
+
+pub weigh_shape_translates : translate_with (types_of defs weigh_shape_calls) no_foreigns (names_of weigh_shape_calls) "weigh" weigh_shape_mir ≡ some weigh_shape_fn
+weigh_shape_translates = refl
+
+abbrev pub weigh_shape_prog : V.Program
+weigh_shape_prog = weigh_shape_fn ∷ map (λ (c : Callee). c.fn) weigh_shape_calls
+
+weigh_shape_right : Each (Right defs weigh_shape_calls weigh_shape_prog stack_need) weigh_shape_calls
+weigh_shape_right = ((refl, refl, need_at_of stack_need "wrapping_add" wrapping_add_fn refl), ((refl, refl, need_at_of stack_need "wrapping_sub" wrapping_sub_fn refl), ((refl, refl, need_at_of stack_need "wrapping_mul" wrapping_mul_fn refl), tt)))
+
+pub weigh_shape_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) weigh_shape_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "weigh" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec weigh_shape_prog n (V.callee_top top weigh_shape_fn.locals (length xs - 6)) weigh_shape_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations weigh_shape_mir [] values result)
+        memory (Returned bm v m' memory)
+weigh_shape_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs weigh_shape_calls weigh_shape_prog stack_need
+      defs_ok has weigh_shape_right "weigh" weigh_shape_mir weigh_shape_fn weigh_shape_translates (need_at_of stack_need "weigh" weigh_shape_fn refl)
+
+pub weigh_shape_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) weigh_shape_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "weigh" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec weigh_shape_prog n (V.callee_top top weigh_shape_fn.locals (length xs - 6)) weigh_shape_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations weigh_shape_mir [] values result)
+        memory (λ _ _. ⊥)
+weigh_shape_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs weigh_shape_calls weigh_shape_prog stack_need
+      defs_ok has weigh_shape_right "weigh" weigh_shape_mir weigh_shape_fn weigh_shape_translates (need_at_of stack_need "weigh" weigh_shape_fn refl)

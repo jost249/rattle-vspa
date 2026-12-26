@@ -1,0 +1,36 @@
+    .section .text
+    .global _own_shuf192
+    .type _own_shuf192, @function
+_own_shuf192:
+    clr.VRA;
+    set.prec half, half_fixed, half_fixed, single, half_fixed;
+    add a1, 64;
+    set.Smode S0real1, S1r2c_re0, S2zeros; rd S2;
+    set.VRAptr rS1, 32; set.VRAincr rS1, 32;
+    set.VRAptr rV, 448; set.VRAincr rV, 0;
+    set.VRAptr rSt, 7;
+    set.VRArange1 rS1, 0, 160;
+    set.loop g0, 7;
+    nop;
+    ld.laddr [a1]-1;
+    nop;
+    ld.laddr [a1]+2;
+    ld.normal R0;
+    ld.laddr [a1]+2;
+    rd S0; rd S1; ld.normal R1; set.Smode S1r2c_re0;
+    rd S0; rd S1; set.Smode S1r2c_im0;
+    rmad; rd S0; rd S1; ld.normal R2; ld.laddr [a1]-1;
+    rmac; rd S0; rd S1; set.Smode S1r2c_re0;
+    rmad; rd S0; rd S1; ld.laddr [a1]+2;
+    rmac; rd S0; rd S1; ld.normal R0; set.Smode S1r2c_im0;
+    rmad; ld.laddr [a1]+2; loop_begin;
+    wr.straight; rmac; rd S0; rd S1; ld.normal R1; set.Smode S1r2c_re0;
+    rd S0; rd S1; st.laddr [a0]+1; set.Smode S1r2c_im0;
+    wr.straight; rmad; rd S0; rd S1; ld.normal R2; ld.laddr [a1]-1;
+    rmac; rd S0; rd S1; st.laddr [a0]+1; set.Smode S1r2c_re0;
+    wr.straight; rmad; rd S0; rd S1; ld.laddr [a1]+2;
+    rmac; rd S0; rd S1; st.laddr [a0]+1; ld.normal R0; set.Smode S1r2c_im0; loop_end;
+    rts;
+    nop;
+    nop;
+    .size _own_shuf192, . - _own_shuf192

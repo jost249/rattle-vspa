@@ -1,0 +1,157 @@
+-- The proved kernels as callees of the twin (`VspaModel/Backend/Mir.lean`, "Kernels as callees"):
+-- `Mir.sumLo2`, `Mir.bitrev` and `Mir.copy`, transcribed. Arguments are Rattle byte
+-- addresses (pointers) and words; memory is by half-word. The meanings use the AnTT mirror of the
+-- kernels' specs (`vspa.Vspa.Kernels`: `sum_lo2`, `copy_word`, `rev10`), which
+-- `antt/tests/mirror_lean.py` tests against Lean's `sumLo2Spec`, `copyWord` and `rev10`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from native.List use get_or
+from Prim.Native.String use String
+from VspaCode.Kernels use LineKernel, LineKernelWith, line_asks, number_asks, with_number
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb, ltb
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from vspa.Vspa.Kernels use copy_word, rev10, sum_lo2, upto
+use VspaTranslation.Mir as V
+
+-- Lean `(List.range n).flatMap f`.
+abbrev pub writes_over : List ℕ → (ℕ → List (ℕ × ℕ)) → List (ℕ × ℕ)
+writes_over [] _ = []
+writes_over (g ∷ gs) f = f g ++ writes_over gs f
+
+-- Lean `wordWrites h v`: the two half-words of `v` at the word of half-word `h`.
+abbrev pub word_writes : (h v : ℕ) → List (ℕ × ℕ)
+word_writes h v = (h - h % 2, v % 65536) ∷ (h - h % 2 + 1, v / 65536 % 65536) ∷ []
+
+-- Lean `args.getD i 0`.
+abbrev pub arg : List ℕ → ℕ → ℕ
+arg args i = get_or args i 0
+
+-- The 32 words of a line from half-word `h` on.
+abbrev pub line_at : V.Mem → ℕ → List ℕ
+line_at m h = map (λ i. V.read_word m (h + 2 * i)) (upto 0 32)
+
+-- ## Preconditions (`VspaModel/Backend/KernelPre.lean`, `VecKernels.lean`), decided
+--
+-- Lean's `sumLo2PreB`, `bitrevPreB` (`Pre`) and `copyPreB` (`CpPre`) on the byte arguments, field
+-- by field; `X >>> 1` of a word is `X / 2`.
+
+abbrev pub sum_lo2_pre : List ℕ → Bool
+sum_lo2_pre args = eqb (arg args 0 % 4) 0 && leb (arg args 0 / 2 + 64) 4294967296
+
+abbrev pub bitrev_pre : List ℕ → Bool
+bitrev_pre args =
+    let A : ℕ = arg args 0 / 2 in
+    let X : ℕ = arg args 1 / 2 in
+    eqb (A % 2048) 0 && ltb (A + 2048 + 64) 4294967296 && eqb (X % 64) 0 && ltb (X + 64 * 33) 4294967296
+      && (leb (X / 2 + 1024) (A / 2) || leb (A / 2 + 1024) (X / 2))
+      && eqb (arg args 0 % 2) 0 && eqb (arg args 1 % 2) 0
+
+abbrev pub copy_pre : List ℕ → Bool
+copy_pre args =
+    let X : ℕ = arg args 1 / 2 in
+    let Y : ℕ = arg args 0 / 2 in
+    let n : ℕ = arg args 2 in
+    ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296
+      && ltb (Y + 64 * (n + 1)) 4294967296 && (leb (X / 2 + 32 * (n + 5)) (Y / 2) || leb (Y / 2 + 32 * n) (X / 2))
+      && leb n 65536 && eqb (arg args 0 % 2) 0 && eqb (arg args 1 % 2) 0
+
+-- `pf_sum_lo2_sx(line)`: twice the sum of the low 15 bits of the line's 32 words.
+abbrev pub sum_lo2_k : V.Foreign
+sum_lo2_k = record {
+  result = true;
+  pre = sum_lo2_pre;
+  sym = "pf_sum_lo2_sx";
+  kinds = V.ptr ∷ [];
+  sem = λ args m. (sum_lo2 (line_at m (arg args 0 / 2)), []);
+}
+
+-- `pf_bitrev_sx(dst, src)`: `dst[rev10 g] = src[g]` for `g < 1024`.
+abbrev pub bitrev_k : V.Foreign
+bitrev_k = record {
+  result = false;
+  pre = bitrev_pre;
+  sym = "pf_bitrev_sx";
+  kinds = V.ptr ∷ V.ptr ∷ [];
+  sem = λ args m. (0, writes_over (upto 0 1024) λ g.
+    word_writes (arg args 0 / 2 + 2 * rev10 g) (V.read_word m (arg args 1 / 2 + 2 * g)));
+}
+
+-- `pf_copy_sx(y, x, n)`: `y[g] = copy_word x[g]` for `g < 32 n`.
+abbrev pub copy_k : V.Foreign
+copy_k = record {
+  result = false;
+  pre = copy_pre;
+  sym = "pf_copy_sx";
+  kinds = V.ptr ∷ V.ptr ∷ V.int ∷ [];
+  sem = λ args m. (0, writes_over (upto 0 (32 * arg args 2)) λ g.
+    word_writes (arg args 0 / 2 + 2 * g) (copy_word (V.read_word m (arg args 1 / 2 + 2 * g))));
+}
+
+-- ## Kernels over lines (`VspaCode.Kernels.LineKernel`)
+--
+-- Lean's `LineKernel.g`, for any `y`, inputs and count: the same arguments, precondition, reads and writes, with `made` for Lean's `el`.
+
+abbrev pub after_first : List ℕ → List ℕ
+after_first [] = []
+after_first (_ ∷ args) = args
+
+-- The count stands behind the inputs.
+abbrev pub count_after : List (ℕ → ℕ) → List ℕ → ℕ
+count_after [] (n ∷ _) = n
+count_after (_ ∷ fs) (_ ∷ args) = count_after fs args
+count_after _ [] = 0
+
+abbrev pub line_count : LineKernel → List ℕ → ℕ
+line_count kernel args = count_after kernel.inputs (after_first args)
+
+-- The words of each input.
+abbrev pub blocks : V.Mem → (n : ℕ) → List (ℕ → ℕ) → List ℕ → List (List ℕ)
+blocks m n (f ∷ fs) (x ∷ xs) = map (λ g. V.read_word m (x / 2 + 2 * g)) (upto 0 (32 * f n)) ∷ blocks m n fs xs
+blocks _ _ _ _ = []
+
+abbrev kinds_after : List (ℕ → ℕ) → List V.CArg
+kinds_after [] = V.int ∷ []
+kinds_after (_ ∷ fs) = V.ptr ∷ kinds_after fs
+
+abbrev pub line_made : LineKernel → V.Mem → List ℕ → List ℕ
+line_made kernel m args = kernel.made (line_count kernel args) (blocks m (line_count kernel args) kernel.inputs (after_first args))
+
+abbrev pub line_k : String → LineKernel → V.Foreign
+line_k sym kernel = record {
+  result = false;
+  pre = λ args. line_asks kernel (arg args 0) (after_first args) (line_count kernel args);
+  sym = sym;
+  kinds = V.ptr ∷ kinds_after kernel.inputs;
+  sem = λ args m. (0, writes_over (upto 0 (32 * kernel.lines (line_count kernel args))) λ g.
+    word_writes (arg args 0 / 2 + 2 * g) (get_or (line_made kernel m args) g 0));
+}
+
+-- ## Kernels over lines with one more number, which stands behind the count
+
+abbrev pub number_after : List (ℕ → ℕ) → List ℕ → ℕ
+number_after [] (_ ∷ t ∷ _) = t
+number_after [] (_ ∷ []) = 0
+number_after [] [] = 0
+number_after (_ ∷ fs) (_ ∷ args) = number_after fs args
+number_after (_ ∷ _) [] = 0
+
+abbrev pub line_number : LineKernelWith → List ℕ → ℕ
+line_number kernel args = number_after kernel.inputs (after_first args)
+
+abbrev kinds_with : List (ℕ → ℕ) → List V.CArg
+kinds_with [] = V.int ∷ V.int ∷ []
+kinds_with (_ ∷ fs) = V.ptr ∷ kinds_with fs
+
+-- The kernel without that argument, for the number that a call has.
+abbrev pub line_at_number : LineKernelWith → List ℕ → LineKernel
+line_at_number kernel args = with_number kernel (line_number kernel args)
+
+abbrev pub with_k : String → LineKernelWith → V.Foreign
+with_k sym kernel = record {
+  result = false;
+  pre = λ args. number_asks kernel (line_number kernel args) && (line_k sym (line_at_number kernel args)).pre args;
+  sym = sym;
+  kinds = V.ptr ∷ kinds_with kernel.inputs;
+  sem = λ args m. (line_k sym (line_at_number kernel args)).sem args m;
+}

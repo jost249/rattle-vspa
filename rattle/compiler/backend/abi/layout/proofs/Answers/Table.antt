@@ -18,12 +18,16 @@ from Rattle.layout.specs.Lemmas.Finding use one_more_place
 from Rattle.layout.specs.Lemmas.Laying use after_reading, begins, fails_early, means_at, resumed
 from Rattle.layout.specs.Lemmas.Lists use each_with_last
 from Rattle.layout.specs.Lemmas.Meanings use
-    Grows-so, Grows-then, Step-grows, Step-knowing, Step-read, Step-so, Step-then, still_allows
+    Grows-so, Grows-then, Step-grows, Step-knowing, Step-read, Step-so, Step-stay, Step-then,
+    still_allows
 from Rattle.layout.specs.Lemmas.Memos use instance_fails, shared_is_right, variants_are
 from Rattle.layout.specs.Lemmas.Opening use resumes_at_once
 from Rattle.layout.specs.Lemmas.Owning use Adds-none, Tends-stay
 from Rattle.layout.specs.Lemmas.Ranges use still_at
+from Rattle.layout.specs.Types.Memo use Memo
 from Rattle.layout.specs.Types.MemoEntry use view_fields as entry_fields
+from Rattle.layout.specs.Word use target_of
+from RattleLanguage.Types use Declarations
 from Rattle.mir.contracts {𝓁} use packed-PackedDeclaration-read-Hidden
 from Rattle.mir.specs.Items use type_definition_of
 from RattleLanguage.Layout use layout_within
@@ -101,6 +105,10 @@ table-impl-Table-a-instance-returns-in-Some generics known = bridge.but known.ar
             (entries.Held.Shared known.args.id known.borrow-place.result) (grind_qf)).1
           (record {
             is_for = (refl, grind);
+            word =
+                ap (λ (it : Memo). it.word)
+                  ((simp (known.end-items, known.end-self) at
+                    (bridge.beside known.args.items.new known.borrow-place.ensures.memo)).0);
             place = grind length-append;
             named = record { node = _; at = known.requires.at; suits = tt };
             step =
@@ -239,7 +247,14 @@ table-impl-Table-a-lay_out_generic-lay_out-outcome-requires-clause-shallow gener
     let waits = rw known.in-Waits.is at known.loop-progress.invariant.2 in
     still_allows generics.S-Lookup.source {depth = suc known.max_type_depth-max_depth.result} _
       (omega,
-        λ program is_in. omega only (known.max_type_depth-max_depth.ensures.value program is_in))
+        λ program is_in.
+          (omega only (known.max_type_depth-max_depth.ensures.value program is_in),
+            known.word.ensures.value program is_in
+            ∙ ap target_of
+                (known.is.ensures.value (grind_qf only known.if-not-is.is)
+                  ∙ known.word-2.ensures.value
+                  ∙ ap (λ (it : Memo). it.word) known.memo.ensures.value
+                  ∙ sym waits.word)))
       (waits.step.precedes, omega only waits.is_for.1)
 
 pub table-impl-Table-a-lay_out_generic-returns-in_err-progress-2-clause-root :
@@ -278,7 +293,13 @@ table-impl-Table-a-lay_out_generic-loop-progress-preserved generics known =
     let next =
       resumed known.in-Waits.field-0 known.lay_out-outcome.result known.resume-progress.result
         (rw known.in-Waits.is at known.loop-progress.invariant.2) (omega,
-          λ program is_in. omega only (known.max_type_depth-max_depth.ensures.value program is_in))
+          λ program is_in.
+            (omega only (known.max_type_depth-max_depth.ensures.value program is_in),
+              known.word.ensures.value program is_in
+              ∙ ap target_of
+                  (known.is.ensures.value (grind_qf only known.if-not-is.is)
+                    ∙ known.word-2.ensures.value
+                    ∙ ap (λ (it : Memo). it.word) known.memo.ensures.value)))
         known.lay_out-outcome.ensures.value known.resume-progress.ensures.resumes in
     (_, known.loop-progress.invariant.1,
       rw (known.resume-progress.ensures.nodes, known.resume-progress.ensures.kept)
@@ -308,3 +329,42 @@ table-impl-Table-a-work_out-returns generics known = elim known.match-get.branch
   | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ search (bounds, entry_fields)
   | inr (inr (inr (inr (inr (inr (inr way)))))) ↦ search (bounds, entry_fields)
 ]
+
+-- A table for another target lays out nothing.
+pub table-impl-Table-a-lay_out_fully-returns-then-not-is-clause-step :
+    ⦃hidden-0 : id-IdVec-read-Hidden⦄ ⦃hidden-1 : packed-PackedDeclaration-read-Hidden⦄
+    → goal.table-impl-Table-a-lay_out_fully-returns-then-not-is-clause-step-goal
+table-impl-Table-a-lay_out_fully-returns-then-not-is-clause-step generics known =
+    rw (known.end-items, known.end-self) (Step-stay λ _ _ valid. (valid, λ never. absurd never))
+
+pub table-impl-Table-a-lay_out_generic-returns-then-not-is-clause-root :
+    ⦃hidden-0 : id-IdVec-read-Hidden⦄ ⦃hidden-1 : packed-PackedDeclaration-read-Hidden⦄
+    → goal.table-impl-Table-a-lay_out_generic-returns-then-not-is-clause-root-goal
+table-impl-Table-a-lay_out_generic-returns-then-not-is-clause-root generics known =
+    rw (known.end-items, known.end-self) (Step-stay λ _ _ _ _. tt)
+
+pub table-impl-Table-a-lay_out_fully-lay_out-requires-clause-shallow :
+    ⦃hidden-0 : id-IdVec-read-Hidden⦄ ⦃hidden-1 : packed-PackedDeclaration-read-Hidden⦄
+    → goal.table-impl-Table-a-lay_out_fully-lay_out-requires-clause-shallow-goal
+table-impl-Table-a-lay_out_fully-lay_out-requires-clause-shallow generics known =
+    (omega,
+      λ program is_in.
+        (omega only (known.max_type_depth-max_depth.ensures.value program is_in),
+          known.word.ensures.value program is_in
+          ∙ ap target_of
+              (known.is.ensures.value (grind_qf only known.if-not-is.is)
+                ∙ known.word-2.ensures.value
+                ∙ ap (λ (it : Memo). it.word) known.memo.ensures.value)))
+
+pub table-impl-Table-a-lay_out_generic-defined-progress-requires-clause-shallow :
+    ⦃hidden-0 : id-IdVec-read-Hidden⦄ ⦃hidden-1 : packed-PackedDeclaration-read-Hidden⦄
+    → goal.table-impl-Table-a-lay_out_generic-defined-progress-requires-clause-shallow-goal
+table-impl-Table-a-lay_out_generic-defined-progress-requires-clause-shallow generics known =
+    (omega,
+      λ program is_in.
+        (omega only (known.max_type_depth-max_depth.ensures.value program is_in),
+          known.word.ensures.value program is_in
+          ∙ ap target_of
+              (known.is.ensures.value (grind_qf only known.if-not-is.is)
+                ∙ known.word-2.ensures.value
+                ∙ ap (λ (it : Memo). it.word) known.memo.ensures.value)))

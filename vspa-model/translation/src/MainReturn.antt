@@ -1,0 +1,250 @@
+-- The message program's `main` where `run` returns: if the twin's guarded run of `run` ends with the value `v` and the memory `m'`, then Rattle's
+-- `main` comes back from its call, with a value that is `v` if it is a `u32`, and with bytes in its storage that are those of `m'` (`returns_so`).
+-- What the soundness theorem says of the memory gets there by way of a `probe`: a caller that loads the storage and compares it.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Call, Op, on_memory
+from RattleDenotation.Platform use Event, SystemCall
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Pointer, Value, bool, int
+from RattleLists.Cases use same_some
+from RattleMachine.Machine use Starts, State, Steps, first_step, halted, moves, no_steps, returned, running
+from RattleMachine.Thread use Caller, Computation, at_node, calls
+from RattleMachine.World use World, sent_numbers
+from RattleMemory.Memory use Block, Memory, load_bytes, pointer_into
+from RattleMemory.Result use done
+from RattleTrees.Node use op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use bind-pure, pure-bind, root-node
+from RattleTrees.Tree use Tree, node, pure, root, ◌>>=◌
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.Relation use pair_at
+from VspaTranslation.Arrives use Arrival, arrives, returning_rules
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Ending use Asks, Meets, Rules, SettlesIn, Sought, any_run, asked_run, done_first, gives_value, goes_back, late, remembers, run_by_fours, same_done
+from VspaTranslation.Inked use IsNumber, Numbers, function_inks
+from VspaTranslation.Kept use NoOwn, strict, watch_of
+from VspaTranslation.MainRuns use AtCall, Message, P, after_call, after_body, answered, calls_it, its_end, locals_9, received_log
+from VspaTranslation.MainTwin use TwinHas, nth_there, alike, block_kept, fine, it, runs, values
+from VspaTranslation.Message use message_prog, message_run_mir, message_run_sound
+from VspaTranslation.MessageAnswers use Alike, Fits, its_program, message_main
+use VspaTranslation.Mir as V
+from VspaTranslation.MirFacts use exec_unchecked
+from VspaTranslation.Places use load_is
+from VspaTranslation.Reached use Safe, never_faults_on, steps_on
+from VspaTranslation.Sent use IsSent, is_value, matches, matches_if, sent_is, value_is
+from VspaTranslation.Steps use Returned
+from VspaTranslation.Told use Kernels, told_exec
+from VspaTranslation.Translate use u32w
+from VspaTranslation.Trees use Gives
+from VspaTranslation.Walk use NeverFaults, awake, turn
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What a load, and then a value, say of a proof that they settle.
+mod _ (rules : Rules) where
+  loads_on : {left : Option ℕ} (pointer : _) (size align : ℕ) (next : Bytes → Computation) (memory : Memory) (bytes : Bytes) → left ≡ none
+      → SettlesIn rules left (at_node (op (inl (on_memory (load pointer size align))) next) []) memory
+      → load_bytes memory pointer size align ≡ done bytes → SettlesIn rules none (at_node (root (next bytes)) []) memory
+  loads_on pointer size align next memory bytes free (late is) _ = absurd (none-ne-some _ (sym free ∙ is))
+  loads_on pointer size align next memory bytes free (remembers _ _ _ asks _ each) loads =
+      subst (λ left. SettlesIn rules left (at_node (root (next bytes)) []) memory) free (each tt bytes memory (met rules.seeks asks) (rw loads refl))
+    where
+      met : (seeks : Sought) (asks : Asks seeks (load pointer size align)) → Meets seeks (load pointer size align) asks tt
+      met any_run _ = tt
+      met run_by_fours _ = tt
+      met asked_run _ = tt
+
+  valued : {left : Option ℕ} (value : Value) (memory : Memory) → left ≡ none → SettlesIn rules left (at_node (ret value) []) memory → rules.Returns value
+  valued value memory free (late is) = absurd (none-ne-some _ (sym free ∙ is))
+  valued value memory free (gives_value it) = it
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value)
+    (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign)
+    (its_receive : system_calls "vspa_receive" ≡ some receive)
+    (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first
+      → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first)
+    (first : State) (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first)
+    (message : List ℕ) (its_message : Message message)
+    (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) (twin : TwinHas message G e x top m)
+    (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (n v : ℕ) (e' : V.Locals) (m' : V.Mem)
+    (ran : runs more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message G e x top m twin kernels own n
+      ≡ inr (V.returns v, e', m')) where
+  abbrev program : Program
+  program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign
+
+  abbrev never : NeverFaults program first
+  never = fine more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message
+
+  abbrev main : AtCall more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive message
+  main = it more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message
+
+  abbrev storage : Pointer
+  storage = P more_types impls any_trait thread_locals more_functions statics system_calls foreign main.id main.a
+
+  abbrev world : World
+  world = main.nine.world
+
+  abbrev arguments : List Value
+  arguments = values more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message
+
+  abbrev both_have : Alike more_types impls any_trait thread_locals more_functions statics system_calls foreign arguments world G e (x ∷ []) top m
+  both_have = alike more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message G e x top m twin
+
+  -- The result is `v`, and the bytes are the twin's.
+  abbrev pub check : Value → Bytes → Bool
+  check value bytes = is_value value v && matches 4160 m' (twin.at / 2) bytes
+
+  abbrev probe : Caller
+  probe value = node (op (inl (on_memory (load storage 8320 1))) λ bytes. pure (bool (check value bytes)))
+
+  abbrev Passes : Value → Type 0
+  Passes value = value ≡ bool true
+
+  abbrev body : Computation
+  body = denotation program.declarations message_run_mir [] arguments (scalar (M.int M.u32))
+
+  gives : Gives (watch_of program (strict Passes)) body world.memory (Returned both_have.blocks v m' world.memory)
+  gives = message_run_sound program Passes refl refl omega (λ id d is. rw is refl) both_have.blocks message_prog n arguments (scalar (M.int M.u32)) e (x ∷ []) top
+      m v e' m' world.memory both_have.args both_have.kept both_have.mirror both_have.lo both_have.hi both_have.clear both_have.above both_have.fits both_have.below both_have.even
+      (exec_unchecked message_prog n _ _ _ _ _ (told_exec kernels own message_prog _ n _ _ _ _ _ ran))
+
+  passes : (value : Value) (later : Memory) (bytes : Bytes) → Returned both_have.blocks v m' world.memory value later → load_bytes later storage 8320 1 ≡ done bytes
+      → check value bytes ≡ true
+  passes value later bytes (k, is_word, _, _, _, _, mirror) loads =
+      let (_, id, block, (has_id, has_block), at, live, inside) = load_facts later storage 8320 1 bytes omega loads in
+      let is_id : main.id ≡ id = same_some has_id in
+      let there : both_have.blocks id ≡ some (suc main.a, twin.at, twin.at + 8320) =
+        subst (λ i. both_have.blocks i ≡ some (suc main.a, twin.at, twin.at + 8320)) is_id
+          (block_kept more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message G e x top m twin) in
+      rw (value_is k value v is_word)
+        (matches_if 4160 m' (twin.at / 2) bytes λ i lt x0 x1 p0 p1 is0 is1.
+          let next : suc main.a + 2 * i + 1 ≡ suc main.a + (2 * i + 1) = omega in
+          pair_at mirror id (suc main.a) twin.at (twin.at + 8320) there block has_block live (twin.at / 2 + i) (suc main.a + 2 * i) x0 x1 p0 p1
+            (omega (twin.whole)) (grind_qf only (inside, lt))
+            (sym (at (2 * i) (omega only lt)) ∙ is0) (ap block.contents next ∙ sym (at (2 * i + 1) (omega only lt)) ∙ is1))
+
+  probed : (value : Value) (later : Memory) → Returned both_have.blocks v m' world.memory value later
+      → SettlesIn (returning_rules false program Passes) none (at_node (root (pure value)) [ probe ]) later
+  probed value later has =
+      subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n [ probe ]) later) (root-node (ret value))
+        (goes_back (subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) later) (root-node _)
+          (remembers (load storage 8320 1) (λ bytes. pure (bool (check value bytes))) tt tt
+            (λ choice answer last _ is. let (_, _, same) = done_first (load_bytes later storage 8320 1) _ is in
+              subst NoOwn (ap (λ (it : Bytes × Memory). it.1) (same_done same)) has.4)
+            (λ choice answer last _ is.
+              let (bytes, loads, same) = done_first (load_bytes later storage 8320 1) (λ bytes. done (bytes, later)) is in
+              let is_it : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) (same_done same) in
+              subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) last) (root-node (ret (bool (check value answer))))
+                (gives_value (ap bool (passes value later answer has (loads ∙ ap done is_it))))))))
+
+  settles : SettlesIn (returning_rules false program Passes) none (at_node (root body) [ probe ]) world.memory
+  settles = subst (λ t. SettlesIn (returning_rules false program Passes) none (at_node (root t) [ probe ]) world.memory) (bind-pure body) (gives.then pure [ probe ] probed)
+
+  abbrev locals : Locals
+  locals = locals_9 more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive main.id main.a main.nine.v1 main.nine.v2 main.nine.v6
+
+  -- What `main` does after the call.
+  abbrev pub goes_on_with : Value → Computation
+  goes_on_with = after_call more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive main.id main.a locals
+    (after_body more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive main.id main.a pure)
+
+  abbrev caller : Caller
+  caller value = pure value >>= goes_on_with
+
+  filled : Numbers 8320 main.id main.a world.memory
+  filled =
+      let (its, holds) = main.nine.holds in
+      record {
+        block = its.block; there = its.there; placed = its.placed;
+        filled = λ i lt. subst⁻¹ IsNumber (holds i lt ∙ nth_there message i (subst⁻¹ (λ n. i < n) its_message.count lt)) tt
+      }
+
+  -- `main` is back from its call.
+  pub record Back : Type 0 where
+    pub value : Value
+    pub later : World
+    pub still : awake program later
+    pub traced : later.trace ≡ received_log message
+    pub numbers : Numbers 8320 main.id main.a later.memory
+    pub checked : (bytes : Bytes) → load_bytes later.memory storage 8320 1 ≡ done bytes → check value bytes ≡ true
+    pub steps : Steps program first (running [ at_node (root (goes_on_with value)) [ pure ] ] later)
+
+  pub returns_so : Back
+  returns_so =
+      let called = calls_it more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive main.id main.a main.nine.v1 main.nine.v2 main.nine.v6
+        world _ _ main.nine.steps in
+      let entered = steps_on called (first_step (turn program _ world main.nine.holds.0.still (moves (calls _ _ _))) (no_steps _)) in
+      let its : Arrival false program Passes probe caller [ pure ] 8320 main.id main.a (received_log message) (running [ at_node (root body) (caller ∷ [ pure ]) ] world) =
+        arrives false program Passes probe caller [ pure ] 8320 main.id main.a (received_log message) {node = root body} {memory = world.memory} settles
+          (function_inks program main.id refl (λ _. false) (λ _ never. absurd (cc only never)) message_run_mir refl arguments (scalar (M.int M.u32))) world main.nine.holds.0.still refl main.nine.holds.0.traced filled
+          (never_faults_on entered never) in
+      record {
+        value = its.value; later = its.world; still = its.still; traced = its.traced; numbers = its.numbers;
+        checked = λ bytes loads. is_true _ (valued (returning_rules false program Passes) (bool (check its.value bytes)) its.world.memory refl
+          (subst (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) its.world.memory) (root-node (ret (bool (check its.value bytes))))
+            (loads_on (returning_rules false program Passes) storage 8320 1 (λ bytes. pure (bool (check its.value bytes))) its.world.memory bytes refl
+              (subst (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) its.world.memory) (root-node _) its.settles) loads)));
+        steps = subst (λ t. Steps program first (running [ at_node (root t) [ pure ] ] its.world)) (pure-bind its.value goes_on_with) (steps_on entered its.steps)
+      }
+    where
+      is_true : (test : Bool) → bool test ≡ bool true → test ≡ true
+      is_true true _ = refl
+      is_true false clash = absurd (cc only clash)
+
+  -- The message's first word, which `main` read before the call, is the one that the twin reads.
+  its_first : main.nine.v6 ≡ int M.u32 (pos (V.load_value m V.bits32 twin.at))
+  its_first =
+      let (bytes, loads, decodes) = main.nine.loaded in
+      let there = block_kept more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts message its_message G e x top m twin in
+      (load_is program.declarations.target refl refl omega u32w both_have.blocks m world.memory (pointer_into main.id (suc main.a + 0)) twin.at bytes main.nine.v6 both_have.mirror
+        (inr (inl (main.id, suc main.a, twin.at, twin.at + 8320, refl, there, ap (λ n. n % 4294967296) (sums twin.at main.a))))
+        (λ id is gone. absurd (none-ne-some _ (sym gone ∙ ap both_have.blocks (sym (same_some is)) ∙ there)))
+        (omega (twin.ends)) loads decodes (inl refl)).0
+    where
+      sums : (n a : ℕ) → n + suc a ≡ suc a + 0 + n
+      sums n a = omega
+
+  -- What `main` sends as its answer, and that it returns 0 then.
+  pub record Answered : Type 0 where
+    pub sent : List ℕ
+    pub is_sent : IsSent 4160 m' (twin.at / 2) sent
+    pub steps : Steps program first (halted (returned (int M.u8 (pos 0))) (received_log message ++ answered (V.load_value m V.bits32 twin.at) v sent))
+
+  pub main_answers : system_calls "vspa_complete" ≡ some complete → Answered
+  main_answers its_complete =
+      let back = returns_so in
+      let end = its_end more_types impls any_trait thread_locals more_functions statics system_calls foreign first never its_receive its_complete main.id main.a
+        main.nine.v1 main.nine.v2 main.nine.v6 (V.load_value m V.bits32 twin.at) its_first back.value back.later back.still back.steps in
+      let (first_ok, bytes_ok) = both (is_value back.value v) (matches 4160 m' (twin.at / 2) end.bytes) (back.checked end.bytes end.loads) in
+      let its_status : end.status ≡ v = grind_qf only (subst (λ value. is_value value v ≡ true) end.value_is first_ok) in
+      record {
+        sent = sent_numbers 8320 end.bytes λ _. 0;
+        is_sent = sent_is 4160 m' (twin.at / 2) end.bytes (λ _. 0) (all_numbers back.later.memory end.bytes back.numbers end.loads) bytes_ok;
+        steps = subst (λ (it : ℕ × List Event). Steps program first (halted (returned (int M.u8 (pos 0))) (it.1 ++ answered (V.load_value m V.bits32 twin.at) it.0 (sent_numbers 8320 end.bytes λ _. 0))))
+          (λ i. (its_status i, back.traced i)) end.steps
+      }
+    where
+      both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+      both true b is = (refl, is)
+      both false _ clash = absurd (cc only clash)
+
+      all_numbers : (memory : Memory) (bytes : Bytes) → Numbers 8320 main.id main.a memory → load_bytes memory storage 8320 1 ≡ done bytes → (i : ℕ) → i < 8320 → IsNumber (bytes i)
+      all_numbers memory bytes its loads i lt =
+          let (_, id, block, (has_id, has_block), at, _, _) = load_facts memory storage 8320 1 bytes omega loads in
+          let same : its.block ≡ block = same_some (sym its.there ∙ ap (get_elem? memory) (same_some has_id) ∙ has_block) in
+          subst⁻¹ IsNumber (at i lt ∙ ap (λ (b : Block). b.contents (suc main.a + i)) (sym same)) (its.filled i lt)

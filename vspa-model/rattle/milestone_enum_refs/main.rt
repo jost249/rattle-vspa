@@ -1,0 +1,219 @@
+#![targets("x86_64-linux", "vspa2")]
+
+// Enums behind references, through the VSPA backend's UNPROVED route
+// (docs/BACKEND.md). Each root takes two words; tests/backend runs it on the ISS against a
+// Lean copy (`VspaModel/Backend/Test.lean`, `rattleRefs`).
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Idle,
+    Run,
+    Stop,
+}
+
+struct Machine {
+    mode: Mode,
+    on: bool,
+    steps: u32,
+}
+
+fn advance(m: &mut Machine, x: u32) {
+    match m.mode {
+        Mode::Idle => {
+            m.mode = Mode::Run;
+        }
+        Mode::Run => {
+            if x > 9 {
+                m.mode = Mode::Stop;
+                m.on = false;
+            }
+        }
+        Mode::Stop => {
+            m.mode = Mode::Idle;
+            m.on = true;
+        }
+    }
+    m.steps = m.steps.wrapping_add(x);
+}
+
+fn mode_number(m: &Mode) -> u32 {
+    match m {
+        Mode::Idle => 1,
+        Mode::Run => 2,
+        Mode::Stop => 3,
+    }
+}
+
+/// A state machine behind `&mut`: a tag and a `bool` of one byte each beside a word.
+pub fn state_machine(a: u32, b: u32) -> u32 {
+    let mut m = Machine { mode: Mode::Idle, on: true, steps: b };
+    let mut i: u32 = 0;
+    while i < 5 {
+        advance(&mut m, (a >> i) & 15);
+        i += 1;
+    }
+    let k = mode_number(&m.mode);
+    let k = if m.on { k + 16 } else { k };
+    m.steps.wrapping_mul(64) ^ k
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Dot,
+    Line(u32),
+    Rect(u32, u32),
+}
+
+fn grow(s: &mut Shape, by: u32) {
+    match s {
+        Shape::Dot => {
+            *s = Shape::Line(by);
+        }
+        Shape::Line(l) => {
+            *l = l.wrapping_mul(by);
+        }
+        Shape::Rect(w, h) => {
+            let old = *w;
+            *w = *h;
+            *h = old ^ by;
+        }
+    }
+}
+
+fn weigh(s: &Shape) -> u32 {
+    match *s {
+        Shape::Dot => 1,
+        Shape::Line(l) => l.wrapping_add(2),
+        Shape::Rect(w, h) => w.wrapping_mul(3).wrapping_sub(h),
+    }
+}
+
+/// Payloads changed in place through `&mut`, and the whole enum replaced.
+pub fn grow_shape(a: u32, b: u32) -> u32 {
+    let mut s = if a % 3 == 0 {
+        Shape::Dot
+    } else if a % 3 == 1 {
+        Shape::Line(b)
+    } else {
+        Shape::Rect(a, b)
+    };
+    grow(&mut s, a);
+    let first = weigh(&s);
+    grow(&mut s, b);
+    first.wrapping_mul(5) ^ weigh(&s)
+}
+
+struct Slot<'a> {
+    at: Option<&'a u32>,
+    n: u32,
+}
+
+fn read_slot(s: &Slot) -> u32 {
+    match s.at {
+        Some(p) => p.wrapping_add(s.n),
+        None => s.n ^ 0x55,
+    }
+}
+
+fn clear_slot(s: &mut Slot) {
+    s.at = None;
+    s.n = s.n ^ 1;
+}
+
+/// `Option<&u32>` behind a reference: one word, 0 for `None`.
+pub fn maybe_ref(a: u32, b: u32) -> u32 {
+    let mut s = Slot { at: if a % 2 == 0 { Some(&a) } else { None }, n: b };
+    let first = read_slot(&s);
+    clear_slot(&mut s);
+    first.wrapping_mul(3) ^ read_slot(&s)
+}
+
+#[derive(Clone, Copy)]
+enum Cmd {
+    Nop,
+    Go(Mode),
+    Wait(bool, u32),
+}
+
+struct Queue {
+    first: Option<Mode>,
+    cmd: Cmd,
+    last: Option<Cmd>,
+}
+
+fn cmd_code(c: &Cmd) -> u32 {
+    match c {
+        Cmd::Nop => 4,
+        Cmd::Go(m) => 8 + mode_number(m),
+        Cmd::Wait(fast, n) => {
+            if *fast { n.wrapping_mul(2) } else { *n }
+        }
+    }
+}
+
+fn shift(q: &mut Queue, m: Mode) {
+    q.last = Some(q.cmd);
+    q.cmd = match q.first {
+        Some(old) => Cmd::Go(old),
+        None => Cmd::Nop,
+    };
+    q.first = if mode_number(&m) == 2 { None } else { Some(m) };
+}
+
+/// Enums in enums behind a reference: tags in the niches of tags and of a `bool`.
+pub fn nested_enums(a: u32, b: u32) -> u32 {
+    let m = if a % 3 == 0 {
+        Mode::Idle
+    } else if a % 3 == 1 {
+        Mode::Run
+    } else {
+        Mode::Stop
+    };
+    let mut q = Queue { first: Some(m), cmd: Cmd::Wait(b % 2 == 0, a), last: None };
+    shift(&mut q, m);
+    let one = match &q.last {
+        Some(c) => cmd_code(c),
+        None => 100,
+    };
+    let two = cmd_code(&q.cmd);
+    shift(&mut q, Mode::Run);
+    let three = match &q.last {
+        Some(c) => cmd_code(c),
+        None => 100,
+    };
+    let four = cmd_code(&q.cmd);
+    let five = match q.first {
+        Some(_) => 1,
+        None => 0,
+    };
+    let rest = two * 4096 + three * 256 + four * 16 + five;
+    one ^ rest
+}
+
+fn swap_options(x: &mut Option<u32>, y: &mut Option<u32>) {
+    let t = *x;
+    *x = *y;
+    *y = t;
+}
+
+/// Whole `Option<u32>`s moved between two references.
+pub fn swap_opts(a: u32, b: u32) -> u32 {
+    let mut x = a.checked_add(b);
+    let mut y = if b % 2 == 0 { Some(b) } else { None };
+    swap_options(&mut x, &mut y);
+    let x = match x {
+        Some(v) => v ^ 21,
+        None => 5,
+    };
+    let y = match y {
+        Some(v) => v,
+        None => 9,
+    };
+    x.wrapping_mul(3).wrapping_add(y)
+}
+
+fn main() -> u8 {
+    let x = state_machine(4, 1) ^ grow_shape(5, 3) ^ maybe_ref(6, 1) ^ nested_enums(7, 2)
+        ^ swap_opts(1, 2);
+    (x & 0xff) as u8
+}

@@ -1,0 +1,41 @@
+-- The two bytes of a half word, and what a store of one byte makes of it (`Mir.set_byte`): that byte is the new one, the other stays.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from VspaTranslation.Relation use ByteIs
+use VspaTranslation.Mir as V
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_and-two-pow-sub-one, bit_and-zero, bit_or_comm, mul-two-pow-bit_or
+from std.Path use ap, ap₂, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+upper : (h : ℕ) → bit_and h 65280 ≡ h / 256 % 256 * 256
+upper h =
+    let above : bit_and h 65280 / 256 ≡ h / 256 % 256 = bit_and-div-two-pow 8 h 65280 ∙ bit_and-two-pow-sub-one 8 (h / 256) in
+    let below : bit_and h 65280 % 256 ≡ 0 = bit_and-mod-two-pow 8 h 65280 ∙ bit_and-zero (h % 256) in
+    omega (above, below)
+
+pub set_low : (h v : ℕ) → V.set_byte h 0 v ≡ h / 256 % 256 * 256 + v % 256
+set_low h v = ap (λ a. bit_or a (v % 256)) (upper h) ∙ mul-two-pow-bit_or 8 (h / 256 % 256) (v % 256) omega
+
+pub set_high : (h v : ℕ) → V.set_byte h 1 v ≡ v % 256 * 256 + h % 256
+set_high h v = ap (λ a. bit_or a (v % 256 * 256)) (bit_and-two-pow-sub-one 8 h) ∙ bit_or_comm (h % 256) (v % 256 * 256)
+    ∙ mul-two-pow-bit_or 8 (v % 256) (h % 256) omega
+
+-- The byte that is stored.
+pub set_there : (k h v x : ℕ) → k < 2 → x ≡ v % 256 → ByteIs k (V.set_byte h k v) x
+set_there zero h v x _ is = subst⁻¹ (λ n. ByteIs 0 n x) (set_low h v) (omega is, omega, omega is)
+set_there (suc zero) h v x _ is = subst⁻¹ (λ n. ByteIs 1 n x) (set_high h v) (omega is, omega, omega is)
+set_there (suc (suc _)) _ _ _ never _ = absurd (omega never)
+
+-- And the other one.
+pub set_beside : (j k h v x : ℕ) → j < 2 → k < 2 → (j ≡ k → ⊥) → ByteIs k h x → ByteIs k (V.set_byte h j v) x
+set_beside zero zero _ _ _ _ _ differ _ = absurd (differ (λ _. zero))
+set_beside zero (suc zero) h v x _ _ _ (small, whole, is) = subst⁻¹ (λ n. ByteIs 1 n x) (set_low h v) (small, omega, omega (is, whole))
+set_beside (suc zero) zero h v x _ _ _ (small, whole, is) = subst⁻¹ (λ n. ByteIs 0 n x) (set_high h v) (small, omega, omega (is, whole))
+set_beside (suc zero) (suc zero) _ _ _ _ _ differ _ = absurd (differ (λ _. 1))
+set_beside (suc (suc _)) _ _ _ _ never _ _ _ = absurd (omega never)
+set_beside _ (suc (suc _)) _ _ _ _ never _ _ = absurd (omega never)
+
+-- A load of byte `k` of the half word `v`.
+pub byte_read : (k v x : ℕ) → k < 2 → ByteIs k v x → v / 2 ^ (8 * k) % 256 ≡ x
+byte_read zero v x _ (_, _, is) = omega is
+byte_read (suc zero) v x _ (_, whole, is) = omega (is, whole)
+byte_read (suc (suc _)) _ _ never _ = absurd (omega never)

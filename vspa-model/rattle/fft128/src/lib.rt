@@ -1,0 +1,26 @@
+//! Fourier transforms of 128 complex samples in one call. The transform does not fit into the registers, so three kernels do it one behind the other, from memory to memory.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use kernel_fft128_1::Fft1281;
+use kernel_fft128_2::Fft1282;
+use kernel_fft128_3::Fft1283;
+use line_kernels::{Line, apply2};
+
+/// `n` transforms. `x` has the samples, 128 for each, two signed fixed-point halves of a word: 4 lines for each transform. `y` gets the results in single precision, in natural order
+/// and not scaled: 8 lines for each. `table` has the factors, 18 lines, as kernels/fft128_1/fft128_table.h has them for the transform and for the inverse one. `room` is as long as `y`,
+/// and holds what is in between.
+#[total]
+pub fn fft128(y: &mut [Line], x: &[Line], table: &[Line], room: &mut [Line], n: u32)
+    requires { 0 < n }
+    requires { n ≤ 65536 }
+    requires { length y.old ≡ 8 * n }
+    requires { length x.now ≡ 4 * n }
+    requires { length table.now ≡ 18 }
+    requires { length room.old ≡ 8 * n }
+    ensures { specs.words_of y.new ≡ specs.fft128 n (specs.words_of x.now) (specs.words_of table.now) }
+{
+    apply2::<Fft1281>(y, x, &table[..3], n);
+    apply2::<Fft1282>(room, y, &table[..6], n);
+    apply2::<Fft1283>(y, room, table, n);
+}

@@ -1,0 +1,211 @@
+-- A guarded run that reads only what was written: Lean's `execU` (`Backend/ExecU.lean`), equation by equation. `exec_u` is `Told.exec_told` with one
+-- more part of the state, the bytes `R` that may be read. A store adds the bytes that it writes, and a function begins without those of its
+-- arrays. Where it has a result, `exec_told` has the same (`u_told`), unless it is stuck, and `NotStuckU` proves that it is not.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Prim.Native.String use String
+from RattleLists.Cases use by_test, none_or_some
+from VspaTranslation.Mir use
+    Foreign, Kernels, Locals, Mem, Out, Program, Res, Rvalue, Stmts, Width, Word, abort, aborts, addr_of, all_in, apply_writes, assign, binary, bits16, bits32, bits8, block,
+    block_at, call, callee_top, cond, copy, done, entry_locals, exit, exits, find_fn, fn, foreign, load, loop, may_call, may_touch, put, ret, returns, set_l, snil,
+    store, store_effect, unary, val, ◌⸴◌
+from VspaTranslation.Told use Stop, Told, exec_told, guarded_value, or_stuck, out_of_fuel, stuck, told_block, told_call, told_cond
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, map, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The bytes that may be read
+
+-- What an access touches: Lean's `bytesAt`.
+abbrev pub bytes_at : Width → (p : ℕ) → List ℕ
+bytes_at bits8 p = p ∷ []
+bytes_at bits16 p = (2 * (p / 2)) ∷ (2 * (p / 2) + 1) ∷ []
+bytes_at bits32 p = (4 * (p / 4)) ∷ (4 * (p / 4) + 1) ∷ (4 * (p / 4) + 2) ∷ (4 * (p / 4) + 3) ∷ []
+
+abbrev pub has : List ℕ → ℕ → Bool
+has [] _ = false
+has (x ∷ rest) b = eqb x b || has rest b
+
+-- `readOk`.
+abbrev pub can_read : (R : ℕ → Bool) → Locals → Rvalue → Bool
+can_read R e (load w p) = all_in R (bytes_at w (val e p))
+can_read _ _ (addr_of _) = true
+can_read _ _ (block_at _ _) = true
+can_read _ _ (copy _) = true
+can_read _ _ (unary _ _) = true
+can_read _ _ (binary _ _ _) = true
+
+abbrev pub with_store : (R : ℕ → Bool) → Width → (p : ℕ) → ℕ → Bool
+with_store R w p = λ b. R b || has (bytes_at w p) b
+
+abbrev pub has_half : List (ℕ × ℕ) → ℕ → Bool
+has_half [] _ = false
+has_half (w ∷ rest) h = eqb w.0 h || has_half rest h
+
+abbrev pub with_writes : (R : ℕ → Bool) → List (ℕ × ℕ) → ℕ → Bool
+with_writes R ws = λ b. R b || has_half ws (b / 2)
+
+-- What a callee may read at its start (`A`: its arrays), and what the caller may afterwards.
+abbrev pub without : (G R A : ℕ → Bool) → ℕ → Bool
+without G R A = λ b. G (b / 2) && (R b && pick (A (b / 2)) false true)
+
+abbrev pub in_guard : (G R : ℕ → Bool) → ℕ → Bool
+in_guard G R = λ b. G (b / 2) && R b
+
+abbrev pub both_bytes : (R : ℕ → Bool) → (h : ℕ) → Bool
+both_bytes R h = R (2 * h) && R (2 * h + 1)
+
+abbrev pub reads_written : Kernels → (R : ℕ → Bool) → Foreign → List Word → Bool
+reads_written kernels R g args = elim (kernels g) [ some reads ↦ all_in (both_bytes R) (reads args) | none ↦ false ]
+
+-- ## The run
+
+abbrev pub OutU : Type 0
+OutU = Res × Locals × Mem × (ℕ → Bool)
+
+abbrev pub ToldU : Type 0
+ToldU = Stop ⊎ OutU
+
+abbrev pub u_block : ToldU → (Locals → Mem → (ℕ → Bool) → ToldU) → ToldU
+u_block (inr (done, e, m, R)) k = k e m R
+u_block (inr (exits zero, e, m, R)) k = k e m R
+u_block (inr (exits (suc d), e, m, R)) _ = inr (exits d, e, m, R)
+u_block r _ = r
+
+abbrev pub u_cond : ToldU → (Locals → Mem → (ℕ → Bool) → ToldU) → ToldU
+u_cond (inr (done, e, m, R)) k = k e m R
+u_cond r _ = r
+
+abbrev pub u_call : (G : ℕ → Bool) → ToldU → Locals → (Word → Mem → (ℕ → Bool) → ToldU) → ToldU
+u_call G (inr (returns v, _, m, R)) _ k = k v m (in_guard G R)
+u_call G (inr (aborts, _, m, R)) e _ = inr (aborts, e, m, in_guard G R)
+u_call _ (inr _) _ _ = inl stuck
+u_call _ (inl why) _ _ = inl why
+
+abbrev pub u_else : {A : Type 0} → Option A → (A → ToldU) → ToldU
+u_else none _ = inl stuck
+u_else (some a) k = k a
+
+abbrev pub exec_u : Kernels → (own : String → (top : ℕ) → ℕ → Bool) → Program → (G R : ℕ → Bool) → (fuel top : ℕ) → Stmts → Locals → Mem → ToldU
+exec_u kernels own _ _ _ zero _ _ _ _ = inl out_of_fuel
+exec_u kernels own _ _ R (suc _) _ snil e m = inr (done, e, m, R)
+exec_u kernels own prog G R (suc f) top (assign l rv ⸴ rest) e m =
+    pick (can_read R e rv) (u_else (guarded_value G e m top rv) λ v. exec_u kernels own prog G R f top rest (set_l e l v) m) (inl stuck)
+exec_u kernels own prog G R (suc f) top (store w p v ⸴ rest) e m =
+    pick (may_touch G w (val e p)) (exec_u kernels own prog G (with_store R w (val e p)) f top rest e (store_effect m w (val e p) (val e v))) (inl stuck)
+exec_u kernels own prog G R (suc f) top (call l (fn name) args ⸴ rest) e m = u_else (find_fn prog name) λ g.
+    let its : ℕ = callee_top top g.locals (length args - 6) in
+    u_call G (exec_u kernels own prog (λ h. G h || own name its h) (without G R (own name its)) f its g.body (entry_locals e args) m) e
+      λ v m' R'. exec_u kernels own prog G R' f top rest (set_l e l v) m'
+exec_u kernels own prog G R (suc f) top (call l (foreign g) args ⸴ rest) e m =
+    let r = g.sem (map (val e) args) m in
+    pick (may_call kernels G g (map (val e) args) m && reads_written kernels R g (map (val e) args))
+      (exec_u kernels own prog G (with_writes R r.1) f top rest (put g e l r.0) (apply_writes m r.1)) (inl stuck)
+exec_u kernels own prog G R (suc f) top (cond o a b ⸴ rest) e m =
+    u_cond (exec_u kernels own prog G R f top (pick (eqb (val e o) 0) b a) e m) λ e' m' R'. exec_u kernels own prog G R' f top rest e' m'
+exec_u kernels own prog G R (suc f) top (block b ⸴ rest) e m =
+    u_block (exec_u kernels own prog G R f top b e m) λ e' m' R'. exec_u kernels own prog G R' f top rest e' m'
+exec_u kernels own prog G R (suc f) top (loop b ⸴ rest) e m =
+    u_block (exec_u kernels own prog G R f top b e m) λ e' m' R'. exec_u kernels own prog G R' f top (loop b ⸴ rest) e' m'
+exec_u _ _ _ _ R (suc _) _ (exit d ⸴ _) e m = inr (exits d, e, m, R)
+exec_u _ _ _ _ R (suc _) _ (ret o ⸴ _) e m = inr (returns (val e o), e, m, R)
+exec_u _ _ _ _ R (suc _) _ (abort ⸴ _) e m = inr (aborts, e, m, R)
+
+-- ## What it gives, `exec_told` gives
+
+-- The run `t` does as `u`, unless `u` is stuck.
+abbrev pub Same : ToldU → Told → Type 0
+Same (inl stuck) _ = Unit
+Same (inl out_of_fuel) t = t ≡ inl out_of_fuel
+Same (inr (r, e, m, _)) t = t ≡ inr (r, e, m)
+
+same_block : (u : ToldU) (t : Told) (k : Locals → Mem → (ℕ → Bool) → ToldU) (k' : Locals → Mem → Told)
+    → Same u t → ((e : Locals) (m : Mem) (R : ℕ → Bool) → Same (k e m R) (k' e m)) → Same (u_block u k) (told_block t k')
+same_block (inl stuck) _ _ _ _ _ = tt
+same_block (inl out_of_fuel) _ _ _ is _ = rw is refl
+same_block (inr (done, e, m, R)) _ _ _ is more = rw is (more e m R)
+same_block (inr (exits zero, e, m, R)) _ _ _ is more = rw is (more e m R)
+same_block (inr (exits (suc d), e, m, R)) _ _ _ is _ = rw is refl
+same_block (inr (returns v, e, m, R)) _ _ _ is _ = rw is refl
+same_block (inr (aborts, e, m, R)) _ _ _ is _ = rw is refl
+
+same_cond : (u : ToldU) (t : Told) (k : Locals → Mem → (ℕ → Bool) → ToldU) (k' : Locals → Mem → Told)
+    → Same u t → ((e : Locals) (m : Mem) (R : ℕ → Bool) → Same (k e m R) (k' e m)) → Same (u_cond u k) (told_cond t k')
+same_cond (inl stuck) _ _ _ _ _ = tt
+same_cond (inl out_of_fuel) _ _ _ is _ = rw is refl
+same_cond (inr (done, e, m, R)) _ _ _ is more = rw is (more e m R)
+same_cond (inr (exits d, e, m, R)) _ _ _ is _ = rw is refl
+same_cond (inr (returns v, e, m, R)) _ _ _ is _ = rw is refl
+same_cond (inr (aborts, e, m, R)) _ _ _ is _ = rw is refl
+
+same_call : (G : ℕ → Bool) (u : ToldU) (t : Told) (e : Locals) (k : Word → Mem → (ℕ → Bool) → ToldU) (k' : Word → Mem → Told)
+    → Same u t → ((v : Word) (m : Mem) (R : ℕ → Bool) → Same (k v m R) (k' v m)) → Same (u_call G u e k) (told_call t e k')
+same_call G (inl stuck) _ _ _ _ _ _ = tt
+same_call G (inl out_of_fuel) _ _ _ _ is _ = rw is refl
+same_call G (inr (returns v, _, m, R)) _ _ _ _ is more = rw is (more v m (in_guard G R))
+same_call G (inr (aborts, _, m, R)) _ _ _ _ is _ = rw is refl
+same_call G (inr (done, _, _, _)) _ _ _ _ _ _ = tt
+same_call G (inr (exits _, _, _, _)) _ _ _ _ _ _ = tt
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : Program) where
+  pub u_told : (G R : ℕ → Bool) (n top : ℕ) (code : Stmts) (e : Locals) (m : Mem)
+      → Same (exec_u kernels own prog G R n top code e m) (exec_told kernels own prog G n top code e m)
+  u_told G R zero _ _ _ _ = refl
+  u_told G R (suc n) _ snil _ _ = refl
+  u_told G R (suc n) top (assign l rv ⸴ rest) e m = by_test (can_read R e rv)
+    (λ yes. elim (none_or_some (guarded_value G e m top rv)) [
+      | inl none_is ↦ rw (yes, none_is) tt
+      | inr (v, some_is) ↦ rw (yes, some_is) (u_told G R n top rest (set_l e l v) m)
+    ])
+    (λ no. rw no tt)
+  u_told G R (suc n) top (store w p v ⸴ rest) e m = by_test (may_touch G w (val e p))
+    (λ yes. rw yes (u_told G (with_store R w (val e p)) n top rest e (store_effect m w (val e p) (val e v))))
+    (λ no. rw no tt)
+  u_told G R (suc n) top (call l (fn name) args ⸴ rest) e m = elim (none_or_some (find_fn prog name)) [
+    | inl none_is ↦ rw none_is tt
+    | inr (g, some_is) ↦
+        let its : ℕ = callee_top top g.locals (length args - 6) in
+        rw some_is (same_call G _ _ e _ _ (u_told (λ h. G h || own name its h) (without G R (own name its)) n its g.body (entry_locals e args) m)
+          (λ v m' R'. u_told G R' n top rest (set_l e l v) m'))
+  ]
+  u_told G R (suc n) top (call l (foreign g) args ⸴ rest) e m =
+      let r = g.sem (map (val e) args) m in
+      by_test (may_call kernels G g (map (val e) args) m)
+        (λ yes. by_test (reads_written kernels R g (map (val e) args))
+          (λ there. rw (yes, there) (u_told G (with_writes R r.1) n top rest (put g e l r.0) (apply_writes m r.1)))
+          (λ no. rw (yes, no) tt))
+        (λ no. rw no tt)
+  u_told G R (suc n) top (cond o a b ⸴ rest) e m =
+      same_cond _ _ _ _ (u_told G R n top (pick (eqb (val e o) 0) b a) e m) (λ e' m' R'. u_told G R' n top rest e' m')
+  u_told G R (suc n) top (block b ⸴ rest) e m =
+      same_block _ _ _ _ (u_told G R n top b e m) (λ e' m' R'. u_told G R' n top rest e' m')
+  u_told G R (suc n) top (loop b ⸴ rest) e m =
+      same_block _ _ _ _ (u_told G R n top b e m) (λ e' m' R'. u_told G R' n top (loop b ⸴ rest) e' m')
+  u_told G R (suc n) _ (exit _ ⸴ _) _ _ = refl
+  u_told G R (suc n) _ (ret _ ⸴ _) _ _ = refl
+  u_told G R (suc n) _ (abort ⸴ _) _ _ = refl
+
+  -- **Where it is not stuck, it has the result of `exec_told`.**
+  pub u_result : (G R : ℕ → Bool) (n top : ℕ) (code : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → (exec_u kernels own prog G R n top code e m ≡ inl stuck → ⊥) → exec_told kernels own prog G n top code e m ≡ inr o
+      → (R' : ℕ → Bool) × (exec_u kernels own prog G R n top code e m ≡ inr (o.0, o.1, o.2, R'))
+  u_result G R n top code e m o free is = by_end (exec_u kernels own prog G R n top code e m) refl (u_told G R n top code e m)
+    where
+      by_end : (u : ToldU) → exec_u kernels own prog G R n top code e m ≡ u → Same u (exec_told kernels own prog G n top code e m)
+          → (R' : ℕ → Bool) × (exec_u kernels own prog G R n top code e m ≡ inr (o.0, o.1, o.2, R'))
+      by_end (inl stuck) at _ = absurd (free at)
+      by_end (inl out_of_fuel) _ same = absurd (cc only (same, is))
+      by_end (inr (r, e', m', R')) at same =
+          let o_is : ◌≡◌ {A = Out} (r, e', m') o = ap out_of (sym same ∙ is) in
+          (R', at ∙ ap kept o_is)
+        where
+          kept : Out → ToldU
+          kept x = inr (x.0, x.1, x.2, R')
+          out_of : Told → Out
+          out_of (inr x) = x
+          out_of (inl _) = o

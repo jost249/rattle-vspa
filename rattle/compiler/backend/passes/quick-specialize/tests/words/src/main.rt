@@ -1,0 +1,157 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Parts are from rattle/compiler/backend/passes/quick-specialize/tests/constants/src/tests.rt, changed.
+
+//! Specializes one program for a target with 32-bit words (vspa2) and for x86-64, and prints what
+//! each made of it. `stdout` says what it has to print.
+
+use base::{ItemId, Name};
+use layout::Word;
+use limits::CompilationConfig;
+use mir::GenericArg::Known;
+use mir::ImplConstant::{ConstParameter, InStatic};
+use mir::{
+    BodyBuf, Constant, Declaration, Entry, Function, FunctionRef, Generics, Impl, ImplConstant,
+    IntTy, List, Operand, PackedDeclaration, PackedFunction, Statement, Static, Term, TermBuf, Ty,
+};
+use specializer::{DEFAULT_FUEL, Declared, Defined, Hint, Library, Policy, Session, Shelf};
+
+const BYTE: Ty = Ty::Int(IntTy::U8);
+
+/// One more than the largest `usize` of a 32-bit target.
+const WIDE: u64 = 1 << 32;
+
+fn id(name: &str) -> ItemId {
+    ItemId::root(name)
+}
+
+fn function(parameter_count: u32, terms: &TermBuf, first: &Statement<'_>) -> PackedFunction {
+    let mut body = BodyBuf::new();
+    body.push(first);
+    body.push(&Statement::Return(Operand::Copy(0)));
+    PackedFunction::new(&Function {
+        generics: Generics {
+            parameter_count,
+            terms: terms.as_list(),
+        },
+        parameters: List::empty(),
+        result: Ty::Term(0),
+        variables: List::new(&[Ty::Term(0), Ty::RawPointer]),
+        entry: Entry::Start,
+        body: body.as_body(),
+    })
+}
+
+/// Returns the constant `count` of `Outer<Inner, count>` as a `usize`. With a `length`, it also
+/// names the type `[(); length]`.
+fn caller(count: u64, length: Option<u64>) -> PackedFunction {
+    let mut terms = TermBuf::new();
+    terms.push(&Term::Type(Ty::Usize));
+    terms.push(&Term::Impl(id("Inner"), List::empty()));
+    terms.push(&Term::Const(count));
+    terms.push(&Term::Impl(id("Outer"), List::new(&[1, 2])));
+    if let Some(length) = length {
+        terms.push(&Term::FixedArray(Ty::Unit, length));
+    }
+    let callee = FunctionRef::Function(id("reader"), List::new(&[Known(0), Known(3)]));
+    function(0, &terms, &Statement::Call(0, callee, List::empty()))
+}
+
+fn implementing(
+    name: &str,
+    parameter_count: u32,
+    constants: &[ImplConstant],
+) -> (ItemId, PackedDeclaration) {
+    let item = Impl {
+        trait_id: id(name),
+        generics: Generics {
+            parameter_count,
+            terms: List::empty(),
+        },
+        parts: List::empty(),
+        constants: List::new(constants),
+        methods: List::empty(),
+    };
+    (id(name), PackedDeclaration::new(&Declaration::Impl(item)))
+}
+
+fn declarations() -> Vec<(ItemId, PackedDeclaration)> {
+    let seven = Static {
+        id: id("SEVEN"),
+        terms: List::empty(),
+        ty: BYTE,
+        initial: Constant::Scalar(BYTE, 7),
+        writable: false,
+    };
+    vec![
+        (id("SEVEN"), PackedDeclaration::new(&Declaration::Static(seven))),
+        implementing("Inner", 0, &[InStatic(id("SEVEN"))]),
+        implementing("Outer", 2, &[ConstParameter(1)]),
+    ]
+}
+
+fn defined<'a>(name: &'a Name, body: &'a PackedFunction, is_generic: bool) -> Defined<'a> {
+    Defined {
+        name,
+        header: None,
+        body: Some(body),
+        hint: Hint::Unmarked,
+        is_generic,
+    }
+}
+
+/// The number that `main` returns at once, if the specializer for `word` makes it so.
+fn folded(word: Word, count: u64, length: Option<u64>) -> Option<u64> {
+    let read = Statement::ReadConstant(0, Known(1), id("Outer"), 0);
+    let (main, reader) = (caller(count, length), function(2, &TermBuf::new(), &read));
+    let (declarations, name) = (declarations(), Name::new("item"));
+    let mut shelf = Shelf::new();
+    for (own, declaration) in &declarations {
+        shelf.declare(*own, Declared { name: &name, declaration });
+    }
+    shelf.define(id("main"), defined(&name, &main, false));
+    shelf.define(id("reader"), defined(&name, &reader, true));
+    let library = Library::for_word(&shelf, Vec::new(), CompilationConfig::default(), word);
+    let mut session = Session::new(id("app"), &library, Policy::new(DEFAULT_FUEL));
+    let Ok(mut written) = session.function(id("main")) else {
+        return None;
+    };
+    returned(&written.pack())
+}
+
+fn returned(function: &PackedFunction) -> Option<u64> {
+    match function.get().body.next()? {
+        Statement::Return(Operand::Constant(_, bits)) => Some(bits),
+        _ => None,
+    }
+}
+
+/// What the specializer for `word` made of `main`. `why` says what makes it decline, if it does.
+fn show(word: Word, count: u64, length: Option<u64>, why: &str) {
+    let target = match word {
+        Word::Bits32 => "vspa2 ",
+        Word::Bits64 => "x86_64",
+    };
+    let array = match length {
+        Some(length) => format!(", [(); {length}]"),
+        None => String::new(),
+    };
+    match folded(word, count, length) {
+        Some(value) => println!("{target}  Outer<Inner, {count}>{array}: specialized, main returns {value}"),
+        None => println!("{target}  Outer<Inner, {count}>{array}: declined, {why}"),
+    }
+}
+
+/// A length of `2 ^ 32 - 1` or more is too long for the bound of a type at both words, so
+/// `[(); 2 ^ 33]` is declined at both. At 32 bits the length check declines it first.
+fn main() {
+    let constant = "the constant doesn't fit a 32-bit usize";
+    let array = "an array too long to count has no bound";
+    for word in [Word::Bits64, Word::Bits32] {
+        show(word, 3, None, "");
+        show(word, WIDE - 1, None, "");
+        show(word, WIDE, None, constant);
+        show(word, 3, Some(WIDE / 2), "");
+        show(word, 3, Some(2 * WIDE), array);
+    }
+}

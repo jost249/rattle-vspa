@@ -8,6 +8,7 @@ use crate::checked::Output;
 use base::ItemId;
 use codegen::Named;
 use interpreter::{Computation, Options, Program};
+use layout::Word;
 use limits::CompilationConfig;
 use lower::Lowered;
 use mir::{
@@ -26,9 +27,9 @@ pub(super) struct PartialProgram {
 }
 
 impl PartialProgram {
-    pub(super) fn new(limits: CompilationConfig) -> Self {
+    pub(super) fn new(limits: CompilationConfig, word: Word) -> Self {
         PartialProgram {
-            program: Program::new(limits),
+            program: Program::for_word(limits, word),
             tried: HashSet::new(),
             mentioned: Vec::new(),
         }

@@ -5,6 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.codegen.specs.Lemmas.Lists use map_both
+from Rattle.layout.specs.Word use target_of
 from Rattle.mir.specs.Items use method_of
 from Rattle.mir.specs.Meaning use generic_arg_of, term_of, ty_of
 from Rattle.mir.specs.Types.Items.ItemMethod use Method
@@ -22,6 +23,7 @@ from Rattle.specializer.specs.Lemmas.Terms.Interning use value_as_built
 from Rattle.specializer.specs.Lemmas.Terms.Lists use
     at_below, by_cases, in_at, in_parts, is_below, mapped_at, mapped_from, none_beyond, or_is,
     take_next
+from Rattle.specializer.specs.Lemmas.Terms.Words use payload_means
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use
     as_valued, closed_holds, meant_by_parameter, meant_by_values, value_holds_in, value_inside,
     value_means
@@ -211,11 +213,14 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
       → (term < length (graph_of terms))
         × (meant scope (graph_of terms) term ≡ valued (concrete_type declarations.target [] ty))
   scalar_means scope term ty there =
-      let head = table.is_graph.has_scalars term (is_below scalars term there) in
+      let small = is_below scalars term there in
+      let head = table.is_graph.has_scalars term small in
       (is_below (graph_of terms) term head,
         value_as_built table.is_graph term _ head scope refl
-          ∙ ap (λ found. valued (found >>= concrete_type x86_64 [])) there
-          ∙ ap (λ target. valued (concrete_type target [] ty)) (sym table.lists.is_for_x86))
+          ∙ ap valued (payload_means table.is_graph.word term small)
+          ∙ ap (λ found. valued (found >>= concrete_type (target_of table.is_graph.word) [])) there
+          ∙ ap (λ word. valued (concrete_type (target_of word) [] ty)) table.graph_word
+          ∙ ap (λ target. valued (concrete_type target [] ty)) (sym table.lists.is_for_target))
 
   mod _ {scope : Scope} {own : List ℕ} (environment : Environment)
       (it : Mean scope (graph_of terms) own (map valued environment)) where
@@ -452,12 +457,21 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
               ]))
 
   pub const_means : (term number : ℕ)
-      → number < 2 ^ 64
+      → fits_usize declarations.target number ≡ true
       → value_of terms term ≡ some (a_const number)
       → Means term (Mir.const_term number)
-  const_means term number small has = λ _ _ _ _. (value_inside closed (graph_of terms) term has,
-      closed_holds _ (graph_of terms) term (value_means _ has)
-        ∙ rw (fits_word declarations number table.lists.is_for_x86 small))
+  const_means term number fits has = λ _ _ _ _. (value_inside closed (graph_of terms) term has,
+      closed_holds _ (graph_of terms) term (value_means _ has) ∙ rw fits)
+
+  -- A constant that no word of the target holds means nothing, as `nothing` does.
+  pub too_wide_means : (number : ℕ)
+      → fits_usize declarations.target number ≡ false
+      → Means nothing (Mir.const_term number)
+  too_wide_means number wide = λ depth values _ _.
+      (is_below (graph_of terms) nothing table.is_graph.has_nothing,
+        meant_by_values (scope_at declarations depth values) (graph_of terms) nothing _
+          table.is_graph table.is_graph.has_nothing (λ never. cc only never)
+        ∙ rw wide)
 
   abbrev Known : (term : ℕ) → Kind → (payload : ℕ) → List ℕ → List GenericArg → Type 0
   Known term kind payload first more =

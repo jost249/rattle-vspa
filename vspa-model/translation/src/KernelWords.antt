@@ -1,0 +1,222 @@
+-- The arithmetic between a kernel's clause, which speaks of blocks as lists of words (`copied`, `reversed` of `vspa.Vspa.Kernels`),
+-- and the twin's kernel, which speaks of the half-words it writes (`copy_k`, `bitrev_k`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_or, get_or-append, get_or-append_right, length, length-append, take
+from RattleLists.Cases use below_or_beyond, by_test
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use
+    copied, copy_word, rev10, rev10_lt, rev10_rev10, reversed, upto
+from VspaTranslation.KernelCode use Small, size_of, words_from, write_to
+from VspaTranslation.Kernels use word_writes, writes_over
+from VspaTranslation.KernelWrites use copy_word_lt, map_map, map_upto_ext
+from VspaTranslation.KernelWrites use get_or_upto
+from VspaTranslation.Stores use ww_hi, ww_lo, ww_other
+use VspaTranslation.Mir as V
+
+-- ## Lists over `upto`
+
+pub upto_long : (s n : ℕ) → length (upto s n) ≡ n
+unfolding upto
+upto_long s zero = refl
+upto_long s (suc n) = ap suc (upto_long (suc s) n)
+
+pub map_long : (f : ℕ → ℕ) (s n : ℕ) → length (map f (upto s n)) ≡ n
+unfolding upto
+map_long f s zero = refl
+map_long f s (suc n) = ap suc (map_long f (suc s) n)
+
+take_upto : (f : ℕ → ℕ) (n more s : ℕ) → take n (map f (upto s (more + n))) ≡ map f (upto s n)
+unfolding upto
+take_upto f zero more s = refl
+take_upto f (suc n) more s =
+    let more_first : more + suc n ≡ suc (more + n) = omega in
+    ap (λ c. take (suc n) (map f (upto s c))) more_first ∙ ap (λ it. f s ∷ it) (take_upto f n more (suc s))
+
+pub shifted : (f : ℕ → ℕ) (a n s : ℕ) → map f (upto (a + s) n) ≡ map (λ i. f (a + i)) (upto s n)
+unfolding upto
+shifted f a zero s = refl
+shifted f a (suc n) s = ap (λ it. f (a + s) ∷ it) (ap (λ it. map f (upto it n)) omega ∙ shifted f a n (suc s))
+
+small_upto : (f : ℕ → ℕ) (n s : ℕ) → ((g : ℕ) → g < s + n → f g < 4294967296) → Small (map f (upto s n))
+unfolding upto
+small_upto f zero s each i = omega
+small_upto f (suc n) s each zero = each s omega
+small_upto f (suc n) s each (suc i) = small_upto f n (suc s) (λ g lt. each g (omega lt)) i
+
+-- A list is its words.
+pub words_of : (ws : List ℕ) (s : ℕ) → ws ≡ map (λ i. get_or ws (i - s) 0) (upto s (length ws))
+unfolding upto
+words_of [] s = refl
+words_of (w ∷ ws) s =
+    let here : 0 ≡ s - s = omega in
+    ap₂ (λ a it. a ∷ it) (ap (λ i. get_or (w ∷ ws) i 0) here)
+      (words_of ws (suc s)
+       ∙ map_upto_ext (λ i. get_or ws (i - suc s) 0) (λ i. get_or (w ∷ ws) (i - s) 0) (suc s) (length ws)
+           λ i lo _. let e : suc (i - suc s) ≡ i - s = omega lo in ap (λ j. get_or (w ∷ ws) j 0) e)
+
+-- ## What is read and what is written, by index
+
+pub read_words : (m : V.Mem) (w : ℕ) → w % 4 ≡ 0 → (count from : ℕ)
+    → words_from m (w + 4 * from) count ≡ map (λ g. V.read_word m (w / 2 + 2 * g)) (upto from count)
+unfolding words_from upto
+read_words m w w4 zero from = refl
+read_words m w w4 (suc count) from =
+    let at : (w + 4 * from) / 2 ≡ w / 2 + 2 * from = omega w4 in
+    let next : w + 4 * from + 4 ≡ w + 4 * suc from = omega in
+    ap₂ (λ a it. a ∷ it) (ap (V.read_word m) at) (ap (λ it. words_from m it count) next ∙ read_words m w w4 count (suc from))
+
+pub size_long : (ws : List ℕ) → size_of ws ≡ 4 * length ws
+size_long [] = refl
+size_long (_ ∷ ws) = omega (size_long ws)
+
+pub written : (v : ℕ → ℕ) (y : ℕ) → y % 4 ≡ 0 → (count from : ℕ) (now : V.Mem)
+    → write_to now (y + 4 * from) (map v (upto from count))
+      ≡ V.apply_writes now (writes_over (upto from count) λ g. word_writes (y / 2 + 2 * g) (v g))
+unfolding write_to upto
+written v y y4 zero from now = refl
+written v y y4 (suc count) from now =
+    let at_y : (y + 4 * from) / 2 ≡ y / 2 + 2 * from = omega y4 in
+    let next_y : y + 4 * from + 4 ≡ y + 4 * suc from = omega in
+    (λ i. write_to (V.write_word now (at_y i) (v from)) (next_y i) (map v (upto (suc from) count)))
+    ∙ written v y y4 count (suc from) (V.write_word now (y / 2 + 2 * from) (v from))
+
+-- The same from the block's start.
+pub read_block : (m : V.Mem) (w : ℕ) → w % 4 ≡ 0 → (count : ℕ)
+    → words_from m w count ≡ map (λ g. V.read_word m (w / 2 + 2 * g)) (upto 0 count)
+read_block m w w4 count = let start : w ≡ w + 4 * 0 = omega in ap (λ a. words_from m a count) start ∙ read_words m w w4 count 0
+
+pub write_block : (v : ℕ → ℕ) (y : ℕ) → y % 4 ≡ 0 → (count : ℕ) (now : V.Mem)
+    → write_to now y (map v (upto 0 count)) ≡ V.apply_writes now (writes_over (upto 0 count) λ g. word_writes (y / 2 + 2 * g) (v g))
+write_block v y y4 count now =
+    let start : y ≡ y + 4 * 0 = omega in ap (λ a. write_to now a (map v (upto 0 count))) start ∙ written v y y4 count 0 now
+
+-- ## `copied`
+
+take_map : (f : ℕ → ℕ) (n : ℕ) (ws : List ℕ) → map f (take n ws) ≡ take n (map f ws)
+take_map f zero ws = refl
+take_map f (suc n) [] = refl
+take_map f (suc n) (w ∷ ws) = ap (λ it. f w ∷ it) (take_map f n ws)
+
+pub copied_words : (r : ℕ → ℕ) (n : ℕ) → copied n (map r (upto 0 (32 * (n + 5)))) ≡ map (λ g. copy_word (r g)) (upto 0 (32 * n))
+copied_words r n =
+    let lines : 32 * (n + 5) ≡ 160 + 32 * n = omega in
+    ap (λ it. map copy_word (take (32 * n) (map r (upto 0 it)))) lines
+    ∙ ap (map copy_word) (take_upto r (32 * n) 160 0)
+    ∙ map_map copy_word r (upto 0 (32 * n))
+
+pub copied_small : (r : ℕ → ℕ) (n : ℕ) → Small (map (λ g. copy_word (r g)) (upto 0 n))
+copied_small r n = small_upto _ n 0 λ g _. copy_word_lt (r g)
+
+-- ## `reversed`
+
+pub reversed_words : (r : ℕ → ℕ) → reversed (map r (upto 0 1024)) ≡ map (λ g. r (rev10 g)) (upto 0 1024)
+unfolding reversed
+reversed_words r = map_upto_ext _ _ 0 1024 λ g _ lt. get_or_upto r 0 1024 0 (rev10 g) (rev10_lt g (omega lt)) ∙ ap r omega
+
+pub reversed_small : (r : ℕ → ℕ) → Small (map r (upto 0 1024)) → Small (map (λ g. r (rev10 g)) (upto 0 1024))
+reversed_small r small = small_upto _ 1024 0 λ g lt.
+    let place : rev10 g < 1024 = rev10_lt g (omega lt) in
+    let at : get_or (map r (upto 0 1024)) (rev10 g) 0 ≡ r (rev10 g) = get_or_upto r 0 1024 0 (rev10 g) place ∙ ap r omega in
+    omega (at, small (rev10 g))
+
+-- The words `v g` written to places `p g`, for the `n` from `s` on.
+abbrev pub scatter : (b : ℕ) (p v : ℕ → ℕ) (s n : ℕ) → List (ℕ × ℕ)
+scatter b p v s n = writes_over (upto s n) λ g. word_writes (b + 2 * p g) (v g)
+
+scatter_other : (b : ℕ) → b % 2 ≡ 0 → (p v : ℕ → ℕ) (n s : ℕ) (m : V.Mem) (a : ℕ)
+    → ((g : ℕ) → s ≤ g → g < s + n → (a < b + 2 * p g) ⊎ (b + 2 * p g + 2 ≤ a))
+    → V.apply_writes m (scatter b p v s n) a ≡ m a
+unfolding upto
+scatter_other b even p v zero s m a out = refl
+scatter_other b even p v (suc n) s m a out =
+    let here = out s omega omega in
+    let m1 : V.Mem = V.write_word m (b + 2 * p s) (v s) in
+    scatter_other b even p v n (suc s) m1 a (λ g lo hi. out g (omega lo) (omega hi))
+    ∙ ww_other m (b + 2 * p s) (v s) a (omega even)
+        (λ same. elim here [ | inl lt ↦ omega (lt, same) | inr ge ↦ omega (ge, same) ])
+        (λ same. elim here [ | inl lt ↦ omega (lt, same) | inr ge ↦ omega (ge, same) ])
+
+-- Where no two places are the same, each word stays.
+scatter_at : (b : ℕ) → b % 2 ≡ 0 → (p v : ℕ → ℕ) (N : ℕ) → ((g h : ℕ) → g < N → h < N → p g ≡ p h → g ≡ h)
+    → (n s : ℕ) (m : V.Mem) (g : ℕ) → s + n ≤ N → s ≤ g → g < s + n
+    → (V.apply_writes m (scatter b p v s n) (b + 2 * p g) ≡ v g % 65536)
+      × (V.apply_writes m (scatter b p v s n) (b + 2 * p g + 1) ≡ v g / 65536 % 65536)
+unfolding upto
+scatter_at b even p v N apart zero s m g _ lo hi = absurd (omega (lo, hi))
+scatter_at b even p v N apart (suc n) s m g all lo hi =
+    let m1 : V.Mem = V.write_word m (b + 2 * p s) (v s) in
+    by_test (eqb g s)
+      (λ yes.
+        let same : g ≡ s = (eqb-eq-true_iff g s).0 yes in
+        let far : (h : ℕ) → suc s ≤ h → h < suc s + n → (p g < p h) ⊎ (p h < p g) =
+          λ h h_lo h_hi. elim (below_or_beyond (p g) (p h)) [
+            | inl lt ↦ inl lt
+            | inr le ↦ elim (below_or_beyond (p h) (p g)) [
+              | inl lt ↦ inr lt
+              | inr le' ↦
+                  let one : g ≡ h = apart g h (omega (hi, all)) (omega (h_hi, all)) (omega (le, le')) in
+                  absurd (omega (one, same, h_lo))
+            ]
+          ] in
+        (scatter_other b even p v n (suc s) m1 (b + 2 * p g) (λ h h_lo h_hi.
+            elim (far h h_lo h_hi) [ | inl lt ↦ inl (omega lt) | inr lt ↦ inr (omega lt) ])
+         ∙ ap (λ h. m1 (b + 2 * p h)) same ∙ ww_lo m (b + 2 * p s) (v s) (omega even) ∙ ap (λ h. v h % 65536) (sym same),
+         scatter_other b even p v n (suc s) m1 (b + 2 * p g + 1) (λ h h_lo h_hi.
+            elim (far h h_lo h_hi) [ | inl lt ↦ inl (omega lt) | inr lt ↦ inr (omega lt) ])
+         ∙ ap (λ h. m1 (b + 2 * p h + 1)) same ∙ ww_hi m (b + 2 * p s) (v s) (omega even) ∙ ap (λ h. v h / 65536 % 65536) (sym same)))
+      (λ no.
+        let after : g ≡ s → ⊥ = (eqb-eq-false_iff g s).0 no in
+        scatter_at b even p v N apart n (suc s) m1 g (omega all) (omega (lo, after)) (omega hi))
+
+-- Writing word `rev10 g` of a block to place `g` is writing word `g` to place `rev10 g`.
+pub reversed_writes : (m : V.Mem) (b : ℕ) → b % 2 ≡ 0 → (r : ℕ → ℕ)
+    → V.apply_writes m (writes_over (upto 0 1024) λ g. word_writes (b + 2 * g) (r (rev10 g)))
+      ≡ V.apply_writes m (writes_over (upto 0 1024) λ g. word_writes (b + 2 * rev10 g) (r g))
+reversed_writes m b even r = fun_ext each
+  where
+    injective : (g h : ℕ) → g < 1024 → h < 1024 → rev10 g ≡ rev10 h → g ≡ h
+    injective g h g_lt h_lt same = sym (rev10_rev10 g g_lt) ∙ ap rev10 same ∙ rev10_rev10 h h_lt
+
+    outside : (a : ℕ) → (a < b) ⊎ (b + 2048 ≤ a)
+        → V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024) a ≡ V.apply_writes m (scatter b rev10 r 0 1024) a
+    outside a out =
+        scatter_other b even (λ g. g) (λ g. r (rev10 g)) 1024 0 m a
+          (λ g _ hi. elim out [ | inl lt ↦ inl (omega lt) | inr ge ↦ inr (omega (ge, hi)) ])
+        ∙ sym (scatter_other b even rev10 r 1024 0 m a
+          (λ g _ hi. let place : rev10 g < 1024 = rev10_lt g (omega hi) in
+            elim out [ | inl lt ↦ inl (omega lt) | inr ge ↦ inr (omega (ge, place)) ]))
+
+    inside : (j : ℕ) → j < 1024
+        → (V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024) (b + 2 * j) ≡ V.apply_writes m (scatter b rev10 r 0 1024) (b + 2 * j))
+          × (V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024) (b + 2 * j + 1)
+             ≡ V.apply_writes m (scatter b rev10 r 0 1024) (b + 2 * j + 1))
+    inside j lt =
+        let one = scatter_at b even (λ g. g) (λ g. r (rev10 g)) 1024 (λ _ _ _ _ same. same) 1024 0 m j omega omega (omega lt) in
+        let two = scatter_at b even rev10 r 1024 injective 1024 0 m (rev10 j) omega omega (omega only (rev10_lt j lt)) in
+        let back : rev10 (rev10 j) ≡ j = rev10_rev10 j lt in
+        let after : V.Mem = V.apply_writes m (scatter b rev10 r 0 1024) in
+        (one.0 ∙ sym two.0 ∙ ap (λ h. after (b + 2 * h)) back, one.1 ∙ sym two.1 ∙ ap (λ h. after (b + 2 * h + 1)) back)
+
+    each : (a : ℕ) → V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024) a ≡ V.apply_writes m (scatter b rev10 r 0 1024) a
+    each a = elim (below_or_beyond a b) [
+      | inl lt ↦ outside a (inl lt)
+      | inr ge ↦ elim (below_or_beyond a (b + 2048)) [
+        | inr past ↦ outside a (inr past)
+        | inl lt ↦
+            let j : ℕ = (a - b) / 2 in
+            let both = inside j (omega (ge, lt)) in
+            by_test (eqb ((a - b) % 2) 0)
+              (λ yes.
+                let at : a ≡ b + 2 * j = omega ((eqb-eq-true_iff ((a - b) % 2) 0).0 yes, ge) in
+                ap (V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024)) at ∙ both.0
+                  ∙ ap (V.apply_writes m (scatter b rev10 r 0 1024)) (sym at))
+              (λ no.
+                let odd : (a - b) % 2 ≡ 0 → ⊥ = (eqb-eq-false_iff ((a - b) % 2) 0).0 no in
+                let at : a ≡ b + 2 * j + 1 = omega (odd, ge) in
+                ap (V.apply_writes m (scatter b (λ g. g) (λ g. r (rev10 g)) 0 1024)) at ∙ both.1
+                  ∙ ap (V.apply_writes m (scatter b rev10 r 0 1024)) (sym at))
+      ]
+    ]

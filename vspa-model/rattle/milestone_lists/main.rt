@@ -1,0 +1,35 @@
+// Arrays given by their elements, `[x]` and `[x, y, z]`, in locals.
+
+fn set_first(x: &mut [u32; 1], v: u32) {
+    x[0] = x[0] ^ v;
+}
+
+// Length 1: from a variable, and from a constant.
+fn list_one(a: u32, b: u32) -> u32 {
+    let v = b ^ 9;
+    let mut c = [v];
+    c[0] = c[0] ^ (a << 3);
+    let d = [a];
+    c[0] ^ (d[0] >> 1)
+}
+
+// Length 3: elements that are variables, results and constants; the array assigned again from its own elements, and copied.
+fn list_three(a: u32, b: u32) -> u32 {
+    let mut x = [a, b, 7];
+    x = [x[2], x[0] ^ x[1], x[1]];
+    let y = x;
+    x[1] = b << 2;
+    (x[0] | x[1]) ^ (x[2] >> 3) ^ (y[1] << 1) ^ (y[2] & y[0])
+}
+
+// The same in a function that calls others, one of them with the array.
+fn list_call(a: u32, b: u32) -> u32 {
+    let mut c = [b];
+    set_first(&mut c, a);
+    let d = [c[0], a, b];
+    d[0].wrapping_mul(7).wrapping_add(d[1]) ^ d[2]
+}
+
+fn main() -> u8 {
+    ((list_one(3, 2) ^ list_three(5, 1) ^ list_call(4, 6)) & 0xff) as u8
+}

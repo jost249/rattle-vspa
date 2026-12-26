@@ -1,0 +1,9 @@
+// An array length that needs 33 bits, in a type. Names are resolved for no target, so the check of
+// the item refuses it, with the target.
+//= x86_64: valid
+//= vspa2: invalid: an array's length doesn't fit usize
+//= vspa2 checks: invalid: an array's length doesn't fit usize
+
+pub struct Huge {
+    pub bytes: [u8; 0x1_0000_0000],
+}

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// Runtime of the VSPA backend (docs/BACKEND.md 11.17): the copy kernel that the pass of 11.22 calls. The function is
+// the one proved in VspaModel/Proofs/CopyBits.lean, the same as in tests/machine/vspa/copybits.sx
+// (tests/backend/runtime/check.py compares them).
+//
+// Line copy that keeps every bit (pf_copy_sx goes through the AU and turns the half
+// 0x8000 into 0), and that loads no line behind the last source line.
+//
+// void pf_copybits_sx(uint32_t *Y, const uint32_t *X, unsigned n)
+// Y[i] = X[i] for the n lines (32 words each), 1 <= n <= 65536. X and Y on line boundaries, disjoint.
+// Changes a0-a2, R0 and the VRA pointers; no AU op, no set.prec, no set.Smode. 3n + 8 bundles.
+//
+// Period 3, one line in flight. Iteration i (0 <= i < n) loads line i, brings the line loaded before
+// it into R0 and stores that one through a2, whose value was a0 one iteration earlier. "The line
+// before line 0" is line 0 itself: the prologue loads it once more and starts a2 = Y, so iteration 0
+// stores line 0, iteration 1 stores it again, and n = 1 needs no case of its own. After the loop the
+// last line is still to be stored.
+
+    .section .text
+
+    .global _pf_copybits_sx
+    .type _pf_copybits_sx, @function
+_pf_copybits_sx:
+    clr.VRA;
+    set.loop g0, 3;
+    ld.laddr [a1]+0; mv a2, a0;
+    nop;
+    nop;
+    ld.laddr [a1]+1; ld.normal R0; loop_begin;
+    st.laddr [a2]+0;
+    mv a2, a0; add a0, 64; loop_end;
+    ld.normal R0; rts;
+    st.laddr [a2]+0;
+    nop;
+    .size _pf_copybits_sx, . - _pf_copybits_sx

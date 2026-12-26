@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the program does with a message.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+pub from Rattle.vspa_host.specs.Message use Own
+from Rattle.vspa_host.specs.Message use Exchange, for_room, is_message, with_answer, words_in
+from RattleDescriptions.Io.Sessions use Log, own_calls
+from native.Bool use eqb, leb
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub word : (message : List ℕ) (index : ℕ) → ℕ
+word message index = get_or message index 0
+
+abbrev pub are_apart : (y x n : ℕ) → Bool
+are_apart y x n = leb (x + n) y || leb (y + n) x
+
+abbrev pub is_inside : (line n : ℕ) → Bool
+is_inside line n = leb 1 line && leb (line + n) 65
+
+abbrev pub may_copy : (y x n : ℕ) → Bool
+may_copy y x n = (is_inside y n && is_inside x n) && are_apart y x n
+
+-- The lines from y on are those from x on, and every other word is as it was.
+abbrev pub copied : (y x n : ℕ) (before : List ℕ) → List ℕ
+copied y x n before =
+    take (32 * y) before ++ (take (32 * n) (drop (32 * x) before) ++ drop (32 * (y + n)) before)
+
+abbrev pub Answers : (before : List ℕ) (status : ℕ) (after : List ℕ) → Type 0
+Answers before status after =
+    let y = word before 1 in
+    let x = word before 2 in
+    let n = word before 3 in
+    cond (may_copy y x n) ((status ≡ 1) × (after ≡ copied y x n before))
+      ((status ≡ 2) × (after ≡ before))
+
+-- It asks for a message once, and answers it at most once. It makes no other call.
+abbrev pub Asked : List Exchange → Type 0
+Asked log = (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 2080)
+
+-- Either there was no message, or the program got one and answered it.
+abbrev pub Declines : List Exchange → Type 0
+Declines log =
+    (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 2080)
+    × (is_message 2080 asked.result ≡ false)
+
+abbrev pub Serves : List Exchange → Type 0
+Serves log =
+    (asked : Exchange) × (answer : Exchange) × (status : ℕ) × (after : List ℕ)
+    × (log ≡ [ asked, answer ])
+    × (asked.request ≡ for_room 2080)
+    × (length (get_or asked.received 0 []) ≡ 4 * 2080)
+    × Answers (words_in 2080 (get_or asked.received 0 [])) status after
+    × (answer.request ≡ with_answer (word (words_in 2080 (get_or asked.received 0 [])) 0) status 0 after)
+
+abbrev pub InOrder : List Exchange → Type 0
+InOrder log = Asked log ⊎ Serves log
+
+-- By the clause before, its own calls are all that it makes.
+abbrev pub Ends : (code : ℕ) → Log → Type 0
+Ends code log = cond (eqb code 0) (Serves (own_calls log)) (Declines (own_calls log))

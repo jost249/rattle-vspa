@@ -1,0 +1,376 @@
+-- A hunt that asks for written words ends where `exec_u` is stuck (`catches_u`), as `NotStuck.catches` has it for `exec_told`.
+--
+-- The hunt has a memory of its own, `n`, where a half word that nobody wrote holds 2^32 (`Mir.unwritten`). What it takes for written there is
+-- what the run `m` holds, and what the run may read (`Knows`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Prim.Native.String use String
+from RattleLists.Cases use both_true, by_test, none_or_some
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use Kernels, all_in, all_known, ◌⸴◌
+from VspaTranslation.ExecU use OutU, ToldU, both_bytes, bytes_at, exec_u, has, has_half, in_guard, reads_written, u_block, u_call, u_cond, with_store, with_writes, without
+from VspaTranslation.NotStuck use Aborted, Fact, Holds, aborted_block, aborted_call, aborted_cond, all_clean, always, assigned_holds, clean, clean_from, clean_program, forgotten, found_clean, has_fn, is_panic, nothing, the_panic, zero_holds
+from VspaTranslation.Told use out_of_fuel, stuck
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The two memories
+
+abbrev pub Knows : (G R : ℕ → Bool) → (n m : V.Mem) → Type 0
+Knows G R n m = (h : ℕ) → G h ≡ true → n h < 4294967296 → (n h ≡ m h) × (R (2 * h) ≡ true) × (R (2 * h + 1) ≡ true)
+
+-- ## Routines outside Rattle
+
+abbrev pub Agree : V.Mem → V.Mem → List ℕ → Type 0
+Agree _ _ [] = Unit
+Agree n m (h ∷ rest) = (n h ≡ m h) × Agree n m rest
+
+-- Lean's `SemReads`: the routine's meaning reads no more than its table says, where its precondition holds.
+abbrev pub SemReads : V.Foreign → (List ℕ → List ℕ) → Type 0
+SemReads g reads = (args : List ℕ) (n m : V.Mem) → g.pre args ≡ true → Agree n m (reads args) → g.sem args n ≡ g.sem args m
+
+-- No store of a byte: Lean's `execU` counts the bytes one by one, and the half words of the hunt can't.
+abbrev pub Whole : V.Width → Type 0
+Whole V.bits8 = ⊥
+Whole V.bits16 = Unit
+Whole V.bits32 = Unit
+
+abbrev mutual
+  pub ReadsOnly : Kernels → V.Stmts → Type 0
+  ReadsOnly _ V.snil = Unit
+  ReadsOnly kernels (V.scons s rest) = OneReads kernels s × ReadsOnly kernels rest
+
+  pub OneReads : Kernels → V.Stmt → Type 0
+  OneReads _ (V.assign _ _) = Unit
+  OneReads _ (V.store w _ _) = Whole w
+  OneReads _ (V.call _ (V.fn _) _) = Unit
+  OneReads kernels (V.call _ (V.foreign g) _) = (reads : List ℕ → List ℕ) → kernels g ≡ some reads → SemReads g reads
+  OneReads kernels (V.cond _ a b) = ReadsOnly kernels a × ReadsOnly kernels b
+  OneReads kernels (V.block b) = ReadsOnly kernels b
+  OneReads kernels (V.loop b) = ReadsOnly kernels b
+  OneReads _ (V.exit _) = Unit
+  OneReads _ (V.ret _) = Unit
+  OneReads _ V.abort = Unit
+
+-- Every routine that the program calls reads no more than its table says, and the program stores no single bytes.
+abbrev pub AllRead : Kernels → V.Program → Type 0
+AllRead _ [] = Unit
+AllRead kernels (g ∷ rest) = ReadsOnly kernels g.body × AllRead kernels rest
+
+pub found_reads : (kernels : Kernels) (fns : V.Program) (name : String) (g : V.Fn) → AllRead kernels fns → V.find_fn fns name ≡ some g → ReadsOnly kernels g.body
+found_reads kernels [] name g _ never = absurd (none-ne-some _ never)
+found_reads kernels (f ∷ rest) name g (here, there) is = by_test (V.same_name f.name name)
+    (λ yes. subst (λ (it : Option V.Fn). of_found it) (rw yes at is) here)
+    (λ no. found_reads kernels rest name g there (rw no at is))
+  where
+    of_found : Option V.Fn → Type 0
+    of_found (some it) = ReadsOnly kernels it.body
+    of_found none = Unit
+
+-- What the hunt finds written, the run may read, and it is the same.
+known_agree : (G R : ℕ → Bool) (n m : V.Mem) → Knows G R n m → (hs : List ℕ) → all_in G hs ≡ true → all_known n hs ≡ true
+    → Agree n m hs × (all_in (both_bytes R) hs ≡ true)
+known_agree G R n m knows [] _ _ = (tt, refl)
+known_agree G R n m knows (h ∷ rest) guard known =
+    let (g_h, g_rest) = both_true (G h) _ guard in
+    let (k_h, k_rest) = both_true (ltb (n h) 4294967296) _ known in
+    let (same, r0, r1) = knows h g_h ((ltb-eq-true_iff (n h) 4294967296).0 k_h) in
+    let (more, reads) = known_agree G R n m knows rest g_rest k_rest in
+    ((same, more), rw (r0, r1, reads) refl)
+
+-- What it writes is written, and the same.
+writes_known : (ws : List (ℕ × ℕ)) (n m : V.Mem) (h : ℕ) (K : Type 0) → (n h < 4294967296 → (n h ≡ m h) × K)
+    → V.apply_writes n ws h < 4294967296 → (V.apply_writes n ws h ≡ V.apply_writes m ws h) × (K ⊎ (has_half ws h ≡ true))
+writes_known [] n m h K before is = let (same, k) = before is in (same, inl k)
+writes_known (w ∷ ws) n m h K before is =
+    let (same, how) = writes_known ws (V.upd_mem n w.0 w.1) (V.upd_mem m w.0 w.1) h (K ⊎ (eqb w.0 h ≡ true))
+      (λ small. by_test (eqb h w.0)
+        (λ yes. (rw yes refl, inr ((eqb-eq-true_iff w.0 h).1 (sym ((eqb-eq-true_iff h w.0).0 yes)))))
+        (λ no. let (same, k) = before (rw no at small) in (rw no same, inl k))) is in
+    (same, elim how [
+      | inl (inl k) ↦ inl k
+      | inl (inr here) ↦ inr (rw here refl)
+      | inr later ↦ inr (or_right (eqb w.0 h) later)
+    ])
+  where
+    or_right : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+    or_right true _ = refl
+    or_right false it = it
+
+or_left : {a b : Bool} → a ≡ true → a || b ≡ true
+or_left it = rw it refl
+
+or_right : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+or_right true _ = refl
+or_right false it = it
+
+knows_writes : (G R : ℕ → Bool) (n m : V.Mem) (ws : List (ℕ × ℕ)) → Knows G R n m
+    → Knows G (with_writes R ws) (V.apply_writes n ws) (V.apply_writes m ws)
+knows_writes G R n m ws knows h guard small =
+    let h0 : 2 * h / 2 ≡ h = omega in
+    let h1 : (2 * h + 1) / 2 ≡ h = omega in
+    let (same, how) = writes_known ws n m h ((R (2 * h) ≡ true) × (R (2 * h + 1) ≡ true)) (λ low. let (same, r0, r1) = knows h guard low in (same, (r0, r1))) small in
+    elim how [
+      | inl (r0, r1) ↦ (same, or_left r0, or_left r1)
+      | inr there ↦ (same, or_right (R (2 * h)) (subst⁻¹ (λ x. has_half ws x ≡ true) h0 there), or_right (R (2 * h + 1)) (subst⁻¹ (λ x. has_half ws x ≡ true) h1 there))
+    ]
+
+-- ## Loads and stores
+
+is_eq : {a b : ℕ} → a ≡ b → eqb a b ≡ true
+is_eq {a} {b} = (eqb-eq-true_iff a b).1
+
+is_at : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+is_at a b = (eqb-eq-true_iff a b).1
+
+knows_load : (G R : ℕ → Bool) (n m : V.Mem) (w : V.Width) (p : ℕ) → Knows G R n m → V.may_touch G w p ≡ true → V.is_known w n p ≡ true
+    → (V.load_value n w p ≡ V.load_value m w p) × (all_in R (bytes_at w p) ≡ true)
+knows_load G R n m V.bits8 p knows guard known =
+    let (same, r0, r1) = knows (p / 2) guard ((ltb-eq-true_iff (n (p / 2)) 4294967296).0 known) in
+    let there : R p ≡ true = by_test (eqb (p % 2) 0)
+      (λ yes. subst (λ x. R x ≡ true) (omega ((eqb-eq-true_iff (p % 2) 0).0 yes)) r0)
+      (λ no. subst (λ x. R x ≡ true) (omega ((eqb-eq-false_iff (p % 2) 0).0 no)) r1) in
+    (ap (λ x. x / 2 ^ (8 * (p % 2)) % 256) same, rw there refl)
+knows_load G R n m V.bits16 p knows guard known =
+    let (same, r0, r1) = knows (p / 2) guard ((ltb-eq-true_iff (n (p / 2)) 4294967296).0 known) in (same, rw (r0, r1) refl)
+knows_load G R n m V.bits32 p knows guard known =
+    let h : ℕ = p / 2 in
+    let l : ℕ = h - h % 2 in
+    let (g0, g1) = both_true (G l) (G (l + 1)) guard in
+    let small : n (l + 1) * 65536 + n l < 4294967296 = (ltb-eq-true_iff (V.read_word n h) 4294967296).0 known in
+    let (same0, r0, r1) = knows l g0 (omega small) in
+    let (same1, r2, r3) = knows (l + 1) g1 (omega small) in
+    let q0 : R (4 * (p / 4)) ≡ true = subst (λ x. R x ≡ true) omega r0 in
+    let q1 : R (4 * (p / 4) + 1) ≡ true = subst (λ x. R x ≡ true) omega r1 in
+    let q2 : R (4 * (p / 4) + 2) ≡ true = subst (λ x. R x ≡ true) omega r2 in
+    let q3 : R (4 * (p / 4) + 3) ≡ true = subst (λ x. R x ≡ true) omega r3 in
+    (omega (same0, same1), rw (q0, q1, q2, q3) refl)
+
+knows_store : (G R : ℕ → Bool) (n m : V.Mem) (w : V.Width) (p x : ℕ) → Knows G R n m → V.may_touch G w p ≡ true
+    → (w ≡ V.bits8 → n (p / 2) < 4294967296) → Knows G (with_store R w p) (V.store_effect n w p x) (V.store_effect m w p x)
+knows_store G R n m V.bits8 p x knows guard whole h g_h small = by_test (eqb h (p / 2))
+    (λ yes.
+      let (same, r0, r1) = knows (p / 2) guard (whole refl) in
+      let h_is : p / 2 ≡ h = sym ((eqb-eq-true_iff h (p / 2)).0 yes) in
+      (rw (yes, same) refl, or_left (subst (λ i. R (2 * i) ≡ true) h_is r0), or_left (subst (λ i. R (2 * i + 1) ≡ true) h_is r1)))
+    (λ no. let (same, r0, r1) = knows h g_h (rw no at small) in (rw no same, or_left r0, or_left r1))
+knows_store G R n m V.bits16 p x knows guard _ h g_h small = by_test (eqb h (p / 2))
+    (λ yes.
+      let h_is : h ≡ p / 2 = (eqb-eq-true_iff h (p / 2)).0 yes in
+      (rw yes refl, or_right (R (2 * h)) (rw (is_eq (ap (λ i. 2 * i) (sym h_is))) refl),
+       or_right (R (2 * h + 1)) (or_right (eqb (2 * (p / 2)) (2 * h + 1)) (rw (is_eq (ap (λ i. 2 * i + 1) (sym h_is))) refl))))
+    (λ no. let (same, r0, r1) = knows h g_h (rw no at small) in (rw no same, or_left r0, or_left r1))
+knows_store G R n m V.bits32 p x knows guard _ h g_h small =
+    let l : ℕ = p / 2 - p / 2 % 2 in
+    let b0 : ℕ = 4 * (p / 4) in
+    by_test (eqb h (l + 1))
+      (λ yes.
+        let h_is : h ≡ l + 1 = (eqb-eq-true_iff h (l + 1)).0 yes in
+        (rw yes refl,
+         or_right (R (2 * h)) (or_right (eqb b0 (2 * h)) (or_right (eqb (b0 + 1) (2 * h)) (or_left (is_at (b0 + 2) (2 * h) (omega h_is))))),
+         or_right (R (2 * h + 1)) (or_right (eqb b0 (2 * h + 1)) (or_right (eqb (b0 + 1) (2 * h + 1)) (or_right (eqb (b0 + 2) (2 * h + 1)) (or_left (is_at (b0 + 3) (2 * h + 1) (omega h_is))))))))
+      (λ no1. by_test (eqb h l)
+        (λ yes.
+          let h_is : h ≡ l = (eqb-eq-true_iff h l).0 yes in
+          (rw (no1, yes) refl, or_right (R (2 * h)) (or_left (is_at b0 (2 * h) (omega h_is))),
+           or_right (R (2 * h + 1)) (or_right (eqb b0 (2 * h + 1)) (or_left (is_at (b0 + 1) (2 * h + 1) (omega h_is))))))
+        (λ no0. let (same, r0, r1) = knows h g_h (rw (no1, no0) at small) in (rw (no1, no0) same, or_left r0, or_left r1)))
+
+-- ## Calls
+
+-- A callee begins without its own arrays: the hunt has wiped them.
+knows_entry : (G R A : ℕ → Bool) (n m : V.Mem) → Knows G R n m → Knows (λ h. G h || A h) (without G R A) (λ h. pick (A h) V.unwritten (n h)) m
+knows_entry G R A n m knows h guard small = by_test (A h)
+    (λ yes. absurd (omega (rw yes at small)))
+    (λ no.
+      let g_h : G h ≡ true = by_test (G h) (λ yes. yes) (λ none. absurd (cc only (rw (no, none) at guard))) in
+      let (same, r0, r1) = knows h g_h (rw no at small) in
+      let h0 : 2 * h / 2 ≡ h = omega in
+      let h1 : (2 * h + 1) / 2 ≡ h = omega in
+      (rw no same, rw (h0, g_h, r0, no) refl, rw (h1, g_h, r1, no) refl))
+
+-- Its caller goes on with what it may touch.
+knows_back : (G R A : ℕ → Bool) (n m : V.Mem) → Knows (λ h. G h || A h) R n m → Knows G (in_guard G R) n m
+knows_back G R A n m knows h guard small =
+    let (same, r0, r1) = knows h (or_left guard) small in
+    let h0 : 2 * h / 2 ≡ h = omega in
+    let h1 : (2 * h + 1) / 2 ≡ h = omega in
+    (same, rw (h0, guard, r0) refl, rw (h1, guard, r1) refl)
+
+-- ## The hunt ends where a run is stuck
+
+-- As `NotStuck.Caught`, for the two memories.
+abbrev pub CaughtU : (G : ℕ → Bool) → ToldU → Option V.Out → Type 0
+CaughtU _ (inl stuck) r = Aborted r
+CaughtU _ (inl out_of_fuel) _ = Unit
+CaughtU _ (inr (V.aborts, _, _, _)) _ = Unit
+CaughtU G (inr (o, e, m, R)) r = ((n : V.Mem) × (r ≡ some (o, e, n)) × Knows G R n m) ⊎ Aborted r
+
+abort_caught : (G : ℕ → Bool) (t : ToldU) {r : Option V.Out} → Aborted r → CaughtU G t r
+abort_caught _ (inl stuck) it = it
+abort_caught _ (inl out_of_fuel) _ = tt
+abort_caught _ (inr (V.aborts, _, _, _)) _ = tt
+abort_caught _ (inr (V.done, _, _, _)) it = inr it
+abort_caught _ (inr (V.exits _, _, _, _)) it = inr it
+abort_caught _ (inr (V.returns _, _, _, _)) it = inr it
+
+-- What goes on does so from memories that agree.
+abbrev More : (G : ℕ → Bool) → (V.Locals → V.Mem → (ℕ → Bool) → ToldU) → (V.Locals → V.Mem → Option V.Out) → Type 0
+More G k k' = (e : V.Locals) (n m : V.Mem) (R : ℕ → Bool) → Knows G R n m → CaughtU G (k e m R) (k' e n)
+
+u_caught_block : (G : ℕ → Bool) (t : ToldU) (r : Option V.Out) (k : V.Locals → V.Mem → (ℕ → Bool) → ToldU) (k' : V.Locals → V.Mem → Option V.Out)
+    → CaughtU G t r → More G k k' → CaughtU G (u_block t k) (V.after_block r k')
+u_caught_block G (inl stuck) r k k' it _ = aborted_block k' it
+u_caught_block G (inl out_of_fuel) _ _ _ _ _ = tt
+u_caught_block G (inr (V.done, e, m, R)) r k k' (inl (n, is, knows)) more = rw is (more e n m R knows)
+u_caught_block G (inr (V.done, e, m, R)) r k k' (inr it) _ = abort_caught G (k e m R) (aborted_block k' it)
+u_caught_block G (inr (V.exits zero, e, m, R)) r k k' (inl (n, is, knows)) more = rw is (more e n m R knows)
+u_caught_block G (inr (V.exits zero, e, m, R)) r k k' (inr it) _ = abort_caught G (k e m R) (aborted_block k' it)
+u_caught_block G (inr (V.exits (suc d), e, m, R)) r k k' (inl (n, is, knows)) _ = inl (n, rw is refl, knows)
+u_caught_block G (inr (V.exits (suc d), e, m, R)) r k k' (inr it) _ = inr (aborted_block k' it)
+u_caught_block G (inr (V.returns v, e, m, R)) r k k' (inl (n, is, knows)) _ = inl (n, rw is refl, knows)
+u_caught_block G (inr (V.returns v, e, m, R)) r k k' (inr it) _ = inr (aborted_block k' it)
+u_caught_block G (inr (V.aborts, _, _, _)) _ _ _ _ _ = tt
+
+u_caught_cond : (G : ℕ → Bool) (t : ToldU) (r : Option V.Out) (k : V.Locals → V.Mem → (ℕ → Bool) → ToldU) (k' : V.Locals → V.Mem → Option V.Out)
+    → CaughtU G t r → More G k k' → CaughtU G (u_cond t k) (V.after_cond r k')
+u_caught_cond G (inl stuck) r k k' it _ = aborted_cond k' it
+u_caught_cond G (inl out_of_fuel) _ _ _ _ _ = tt
+u_caught_cond G (inr (V.done, e, m, R)) r k k' (inl (n, is, knows)) more = rw is (more e n m R knows)
+u_caught_cond G (inr (V.done, e, m, R)) r k k' (inr it) _ = abort_caught G (k e m R) (aborted_cond k' it)
+u_caught_cond G (inr (V.exits d, e, m, R)) r k k' (inl (n, is, knows)) _ = inl (n, rw is refl, knows)
+u_caught_cond G (inr (V.exits d, e, m, R)) r k k' (inr it) _ = inr (aborted_cond k' it)
+u_caught_cond G (inr (V.returns v, e, m, R)) r k k' (inl (n, is, knows)) _ = inl (n, rw is refl, knows)
+u_caught_cond G (inr (V.returns v, e, m, R)) r k k' (inr it) _ = inr (aborted_cond k' it)
+u_caught_cond G (inr (V.aborts, _, _, _)) _ _ _ _ _ = tt
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) where
+  abbrev pub hunt : (G : ℕ → Bool) → V.Mode
+  hunt G = V.hunting own (some kernels) G none true
+
+  u_caught_call : (G A : ℕ → Bool) (t : ToldU) (r : Option V.Out) (e : V.Locals) (k : ℕ → V.Mem → (ℕ → Bool) → ToldU) (k' : ℕ → V.Mem → Option V.Out)
+      → CaughtU (λ h. G h || A h) t r → ((v : ℕ) (n m : V.Mem) (R : ℕ → Bool) → Knows G R n m → CaughtU G (k v m R) (k' v n))
+      → CaughtU G (u_call G t e k) (V.after_call (hunt G) r e k')
+  u_caught_call G A (inl stuck) r e k k' it _ = aborted_call (hunt G) e k' it
+  u_caught_call G A (inl out_of_fuel) _ _ _ _ _ _ = tt
+  u_caught_call G A (inr (V.returns v, _, m, R)) r e k k' (inl (n, is, knows)) more = rw is (more v n m (in_guard G R) (knows_back G R A n m knows))
+  u_caught_call G A (inr (V.returns v, _, m, R)) r e k k' (inr it) _ = abort_caught G (k v m (in_guard G R)) (aborted_call (hunt G) e k' it)
+  u_caught_call G A (inr (V.done, _, m, _)) r e k k' (inl (n, is, _)) _ = (e, n, rw is refl)
+  u_caught_call G A (inr (V.done, _, m, _)) r e k k' (inr it) _ = aborted_call (hunt G) e k' it
+  u_caught_call G A (inr (V.exits _, _, m, _)) r e k k' (inl (n, is, _)) _ = (e, n, rw is refl)
+  u_caught_call G A (inr (V.exits _, _, m, _)) r e k k' (inr it) _ = aborted_call (hunt G) e k' it
+  u_caught_call G A (inr (V.aborts, _, _, _)) _ _ _ _ _ _ = tt
+
+  -- Where the hunt does not stop at a routine, the run may call it, and the routine does the same in both.
+  allowed_u : (G R : ℕ → Bool) (g : V.Foreign) (ws : List ℕ) (n m : V.Mem) → ((reads : List ℕ → List ℕ) → kernels g ≡ some reads → SemReads g reads)
+      → Knows G R n m → V.bars (hunt G) g ws n ≡ false → (V.may_call kernels G g ws m && reads_written kernels R g ws ≡ true) × (g.pre ws ≡ true) × (g.sem ws n ≡ g.sem ws m)
+  allowed_u G R g ws n m sem knows passes = elim (none_or_some (kernels g)) [
+    | inl none_is ↦ absurd (none_no (g.pre ws) (rw none_is at passes))
+    | inr (reads, is) ↦
+        let both : (g.pre ws && (all_in G (reads ws) && all_in G (V.written (g.sem ws n).1))) && all_known n (reads ws) ≡ true =
+          by_test ((g.pre ws && (all_in G (reads ws) && all_in G (V.written (g.sem ws n).1))) && all_known n (reads ws)) (λ yes. yes) (λ no. absurd (cc only (rw (is, no) at passes))) in
+        let (may, known) = both_true (g.pre ws && (all_in G (reads ws) && all_in G (V.written (g.sem ws n).1))) _ both in
+        let (pre, inside) = both_true (g.pre ws) _ may in
+        let (in_reads, in_writes) = both_true (all_in G (reads ws)) _ inside in
+        let (agree, there) = known_agree G R n m knows (reads ws) in_reads known in
+        let same : g.sem ws n ≡ g.sem ws m = sem reads is ws n m pre agree in
+        let in_writes' : all_in G (V.written (g.sem ws m).1) ≡ true = subst (λ (r : ℕ × List (ℕ × ℕ)). all_in G (V.written r.1) ≡ true) same in_writes in
+        (rw (is, pre, in_reads, in_writes', there) refl, pre, same)
+  ]
+    where
+      none_no : (b : Bool) → not ((b && false) && false) ≡ false → ⊥
+      none_no true never = cc only never
+      none_no false never = cc only never
+
+  -- `Translate.panic_if`: what follows runs only where the test is 0.
+  at_panic_u : (G R : ℕ → Bool) (f top : ℕ) (t : V.Operand) (rest : V.Stmts) (e : V.Locals) (n m : V.Mem) → Knows G R n m
+      → (eqb (V.val e t) 0 ≡ true → CaughtU G (exec_u kernels own prog G R f top rest e m) (V.exec_with (hunt G) prog f top rest e n))
+      → CaughtU G (exec_u kernels own prog G R (suc f) top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e m)
+          (V.exec_with (hunt G) prog (suc f) top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e n)
+  at_panic_u G R zero _ _ _ _ _ _ _ _ = tt
+  at_panic_u G R (suc f) top t rest e n m knows more = by_test (eqb (V.val e t) 0) (λ off. rw off (more off)) (λ on. rw on tt)
+
+  mod _ (all : clean_program prog ≡ true) (all_read : AllRead kernels prog) where
+    pub catches_from_u : (G R : ℕ → Bool) (f top : ℕ) (code : V.Stmts) (e : V.Locals) (n m : V.Mem) (known : Fact) → clean_from (has_fn prog) known code ≡ true → Holds known e → ReadsOnly kernels code
+        → Knows G R n m → CaughtU G (exec_u kernels own prog G R f top code e m) (V.exec_with (hunt G) prog f top code e n)
+    catches_from_u G R zero _ _ _ _ _ _ _ _ _ _ = tt
+    catches_from_u G R (suc f) _ V.snil e n m _ _ _ _ knows = inl (n, refl, knows)
+    catches_from_u G R (suc f) top (V.assign l (V.load w p) ⸴ rest) e n m known ok holds sems knows = by_test (V.may_touch G w (V.val e p))
+      (λ yes. by_test (V.is_known w n (V.val e p))
+        (λ written.
+          let (same, there) = knows_load G R n m w (V.val e p) knows yes written in
+          rw (yes, written, there, same) (catches_from_u G R f top rest _ n m _ ok (forgotten known e l _ holds) sems.1 knows))
+        (λ no. abort_caught G _ (e, n, rw (yes, no) refl)))
+      (λ no. abort_caught G _ (e, n, rw no refl))
+    catches_from_u G R (suc f) top (V.assign l (V.addr_of _) ⸴ rest) e n m known ok holds sems knows = catches_from_u G R f top rest _ n m _ ok (forgotten known e l _ holds) sems.1 knows
+    catches_from_u G R (suc f) top (V.assign l (V.block_at _ _) ⸴ rest) e n m known ok holds sems knows = catches_from_u G R f top rest _ n m _ ok (forgotten known e l _ holds) sems.1 knows
+    catches_from_u G R (suc f) top (V.assign l (V.copy x) ⸴ rest) e n m known ok holds sems knows = catches_from_u G R f top rest _ n m _ ok (forgotten known e l _ holds) sems.1 knows
+    catches_from_u G R (suc f) top (V.assign l (V.unary op x) ⸴ rest) e n m known ok holds sems knows = catches_from_u G R f top rest _ n m _ ok (forgotten known e l _ holds) sems.1 knows
+    catches_from_u G R (suc f) top (V.assign l (V.binary op x y) ⸴ rest) e n m known ok holds sems knows =
+        let (here, there) = both_true _ _ ok in
+        rw (always known op e y holds here) (catches_from_u G R f top rest _ n m _ there (assigned_holds known e l op x y holds) sems.1 knows)
+    catches_from_u G R (suc f) top (V.store w p v ⸴ rest) e n m known ok holds sems knows = by_test (V.may_touch G w (V.val e p))
+      (λ yes. rw yes (catches_from_u G (with_store R w (V.val e p)) f top rest e _ _ known ok holds sems.1
+        (knows_store G R n m w (V.val e p) (V.val e v) knows yes (one_byte w (V.val e p) sems.0))))
+      (λ no. abort_caught G _ (e, n, rw no refl))
+      where
+        one_byte : (w : V.Width) (p : ℕ) → Whole w → w ≡ V.bits8 → n (p / 2) < 4294967296
+        one_byte V.bits8 _ never _ = absurd never
+        one_byte V.bits16 _ _ never = absurd (cc only never)
+        one_byte V.bits32 _ _ never = absurd (cc only never)
+    catches_from_u G R (suc f) top (V.call l (V.fn name) args ⸴ rest) e n m known ok holds sems knows =
+        let (here, there) = both_true _ _ ok in
+        elim (none_or_some (V.find_fn prog name)) [
+          | inl none_is ↦ absurd (cc only (rw none_is at here))
+          | inr (g, is) ↦
+              let its : ℕ = V.callee_top top g.locals (length args - 6) in
+              rw is (u_caught_call G (own name its) _ _ e _ _
+                (catches_from_u (λ h. G h || own name its h) (without G R (own name its)) f its g.body (V.entry_locals e args) _ m nothing
+                  (found_clean prog prog name g all is) tt (found_reads kernels prog name g all_read is) (knows_entry G R (own name its) n m knows))
+                (λ v n' m' R' knows'. catches_from_u G R' f top rest (V.set_l e l v) n' m' nothing there tt sems.1 knows'))
+        ]
+    catches_from_u G R (suc f) top (V.call l (V.foreign g) args ⸴ rest) e n m known ok holds sems knows =
+        let ws : List ℕ = map (V.val e) args in
+        by_test (V.bars (hunt G) g ws n)
+          (λ barred. abort_caught G _ (e, n, rw barred refl))
+          (λ passes.
+            let (may, pre, same) = allowed_u G R g ws n m sems.0 knows passes in
+            let r : ℕ × List (ℕ × ℕ) = g.sem ws m in
+            rw (passes, may, same, pre) (catches_from_u G (with_writes R r.1) f top rest (V.put g e l r.0) _ _ nothing (both_true true _ ok).1 tt sems.1
+              (knows_writes G R n m r.1 knows)))
+    catches_from_u G R (suc f) top (V.cond t a b ⸴ rest) e n m known ok holds sems knows =
+        let (here, there) = both_true _ _ ok in
+        let (in_a, in_b) = both_true _ _ here in
+        by_test (is_panic a b)
+          (λ yes.
+            let (a_is, b_is) = the_panic a b yes in
+            subst⁻¹ (λ a. CaughtU G (exec_u kernels own prog G R (suc f) top (V.cond t a b ⸴ rest) e m) (V.exec_with (hunt G) prog (suc f) top (V.cond t a b ⸴ rest) e n)) a_is
+              (subst⁻¹ (λ b. CaughtU G (exec_u kernels own prog G R (suc f) top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e m)
+                  (V.exec_with (hunt G) prog (suc f) top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e n)) b_is
+                (at_panic_u G R f top t rest e n m knows λ off. catches_from_u G R f top rest e n m _ (rw yes at there) (zero_holds known e t holds off) sems.1 knows)))
+          (λ no. u_caught_cond G _ _ _ _
+            (by_test (eqb (V.val e t) 0)
+              (λ off. rw off (catches_from_u G R f top b e n m _ in_b (zero_holds known e t holds off) sems.0.1 knows))
+              (λ on. rw on (catches_from_u G R f top a e n m _ in_a holds sems.0.0 knows)))
+            (λ e' n' m' R' knows'. catches_from_u G R' f top rest e' n' m' nothing (rw no at there) tt sems.1 knows'))
+    catches_from_u G R (suc f) top (V.block b ⸴ rest) e n m known ok holds sems knows =
+        let (here, there) = both_true _ _ ok in
+        u_caught_block G _ _ _ _ (catches_from_u G R f top b e n m nothing here tt sems.0 knows) (λ e' n' m' R' knows'. catches_from_u G R' f top rest e' n' m' nothing there tt sems.1 knows')
+    catches_from_u G R (suc f) top (V.loop b ⸴ rest) e n m known ok holds sems knows =
+        u_caught_block G _ _ _ _ (catches_from_u G R f top b e n m nothing (both_true _ _ ok).0 tt sems.0 knows)
+          (λ e' n' m' R' knows'. by_test (V.counted b)
+            (λ yes. rw yes (catches_from_u G R' f top (V.loop b ⸴ rest) e' n' m' nothing ok tt sems knows'))
+            (λ no. rw no (catches_from_u G R' f top (V.loop b ⸴ rest) e' n' m' nothing ok tt sems knows')))
+    catches_from_u G R (suc f) _ (V.exit _ ⸴ _) _ n _ _ _ _ _ knows = inl (n, refl, knows)
+    catches_from_u G R (suc f) _ (V.ret _ ⸴ _) _ n _ _ _ _ _ knows = inl (n, refl, knows)
+    catches_from_u G R (suc f) _ (V.abort ⸴ _) _ _ _ _ _ _ _ _ = tt
+
+    pub catches_u : (G R : ℕ → Bool) (f top : ℕ) (code : V.Stmts) (e : V.Locals) (n m : V.Mem) → clean (has_fn prog) code ≡ true → ReadsOnly kernels code
+        → Knows G R n m → CaughtU G (exec_u kernels own prog G R f top code e m) (V.exec_with (hunt G) prog f top code e n)
+    catches_u G R f top code e n m ok = catches_from_u G R f top code e n m nothing ok tt

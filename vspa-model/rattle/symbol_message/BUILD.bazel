@@ -1,0 +1,15 @@
+# A program that another processor uses by messages, over a line kernel that is proved in Lean. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "symbol_message",
+    axioms = ["kernel_cmul_conj::cmul_conj_kernel"],
+    cc_deps = ["//rattle/line_message:own_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/kernel_cmul_conj",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

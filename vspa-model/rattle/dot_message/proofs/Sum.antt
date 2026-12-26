@@ -1,0 +1,45 @@
+-- The parts of a message, as lines and as words.
+from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.dot_message.specs use Correlated
+from Rattle.kernel_dot_conj.specs use dot_conj
+from Rattle.line_kernels.specs use words_of
+from Rattle.line_kernels.specs.Lemmas use AreWhole, whole_long, whole_take, words_between, words_of-append, words_take
+from Rattle.line_kernels.types use Line
+from native.Nat use min-eq_left
+from native.List use drop, drop-append_of_le, drop-take, drop_of_length-le, length, length-take_of_le, take, take-append_of_le, take-take, take_of_length-le
+from std.List use List, ◌++◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+pub correlated : (old a b y : List Line)
+    → AreWhole old → length old ≡ 41 → AreWhole y → length y ≡ 1
+    → a ≡ drop 1 (take 21 (take 40 old))
+    → b ≡ drop 21 (take 40 old)
+    → words_of y ≡ dot_conj 8 (words_of a) (words_of b)
+    → Correlated (words_of old) (words_of (take 40 old ++ y))
+unfolding Correlated
+correlated old a b y old_is old_long y_is y_long a_from b_from made =
+    let inputs = take 40 old in
+    let front = words_of inputs in
+    let inputs_is = whole_take 40 old old_is in
+    let inputs_long = length-take_of_le 40 old (omega only old_long) in
+    let front_long : length front ≡ 1280 = whole_long inputs inputs_is ∙ omega only inputs_long in
+    let result_long : length (words_of y) ≡ 32 = whole_long y y_is ∙ omega only y_long in
+    let all_is = words_of-append inputs y in
+    let inputs_words = words_take 40 old old_is (omega only old_long) in
+    let a_is : words_of a ≡ take 640 (drop 32 (words_of old)) =
+      ap words_of a_from ∙ words_between 1 21 inputs inputs_is omega (omega only inputs_long)
+      ∙ ap (λ w. take 640 (drop 32 w)) inputs_words ∙ within 32 640 (words_of old) omega in
+    let b_is : words_of b ≡ take 608 (drop 672 (words_of old)) =
+      ap words_of b_from ∙ words_between 21 40 old old_is omega (omega only old_long) in
+    (ap (λ w. take 32 (drop 1280 w)) all_is
+      ∙ ap (take 32) (drop-append_of_le 1280 front (words_of y) (omega only front_long)
+          ∙ ap (◌++ words_of y) (drop_of_length-le front {i = 1280} (omega only front_long)))
+      ∙ take_of_length-le (words_of y) {i = 32} (omega only result_long)
+      ∙ made ∙ (λ i. dot_conj 8 (a_is i) (b_is i)),
+      ap (take 1280) all_is ∙ take-append_of_le 1280 front (words_of y) (omega only front_long)
+      ∙ take_of_length-le front {i = 1280} (omega only front_long) ∙ inputs_words)
+  where
+  within : (a n : ℕ) (words : List ℕ) → a + n ≤ 1280 → take n (drop a (take 1280 words)) ≡ take n (drop a words)
+  within a n words inside =
+      let least : min n (1280 - a) ≡ n = min-eq_left (omega only inside) in
+      ap (take n) (drop-take a 1280 words) ∙ take-take n (1280 - a) (drop a words) ∙ ap (λ k. take k (drop a words)) least

@@ -1,0 +1,17 @@
+// A kernel declared as foreign code, with a contract, and a call of it.
+//= x86_64: valid
+//= vspa2: valid
+
+unsafe extern "C" {
+    #[link_name = "pf_sum_lo2_sx"]
+    pub safe fn sum_lo2_kernel(line: &[u32; 32]) -> u32
+        ensures { result < 4294967296 };
+
+    pub fn bitrev_kernel(dst: &mut [u32; 1024], src: &[u32; 1024]);
+
+    pub fn scaled(p: *mut [[i16; 2]; 8], n: usize, gain: f32, on: bool) -> i32;
+}
+
+pub fn twice(line: &[u32; 32]) -> u32 {
+    sum_lo2_kernel(line).wrapping_add(sum_lo2_kernel(line))
+}

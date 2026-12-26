@@ -4,8 +4,9 @@
 -- What is checked of a term before it is stored.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.specs.Internal.Terms.Meaning use
-    built, is_reduced, is_value, names_item, nothing
+    built, is_reduced, is_value, names_item, nothing, scalar_payload
 from Rattle.specializer.specs.Internal.Terms.Table use IsTable, no_index, value_of
 from Rattle.specializer.specs.Types.Terms use Terms
 from Rattle.specializer.types use terms-Kind as Kind, terms-Node as Node
@@ -41,6 +42,11 @@ mod _ (terms : Terms) where
           ⊎ ((term : ℕ) × (node : Node) × IsIn term arguments
               × (get_elem? terms.nodes term ≡ some node)
               × (node.is_open ≡ true))
+
+  -- Where words have 32 bits, a constant is one number below 2^32, with no high half.
+  abbrev pub IsAlone : Kind → List ℕ → Type 0
+  IsAlone kind arguments =
+      terms.noted.library.word ≡ Word.Bits32 → kind ≡ Kind.Const → arguments ≡ []
 
   -- Such a term would mean nothing by itself.
   abbrev pub MeansNothing : Kind → (payload : ℕ) → List ℕ → Type 0
@@ -97,9 +103,9 @@ mod _ (terms : Terms) where
   IsWellFormed Kind.Function _ arguments = AreValueKinds arguments
   IsWellFormed _ _ _ = Unit
 
-pub record IsScalar (index : ℕ) (node : Node) : Type 0 where
+pub record IsScalar (word : Word) (index : ℕ) (node : Node) : Type 0 where
   pub kind : node.kind ≡ Kind.Scalar
-  pub payload : node.payload ≡ index
+  pub payload : node.payload ≡ scalar_payload word index
   pub arguments : (node.arguments.start ≡ 0) × (node.arguments.len ≡ 0)
   pub is_closed : node.is_open ≡ false
   pub is_new : (node.memo ≡ no_index) × (node.stamp ≡ no_index)
@@ -111,9 +117,9 @@ pub record IsNothing (node : Node) : Type 0 where
   pub is_open : node.is_open ≡ true
   pub is_new : (node.memo ≡ no_index) × (node.stamp ≡ no_index)
 
-abbrev pub AreFirst : List Node → Type 0
-AreFirst nodes =
+abbrev pub AreFirst : Word → List Node → Type 0
+AreFirst word nodes =
     (length nodes ≡ nothing + 1)
     × ((index : ℕ) (node : Node)
         → get_elem? nodes index ≡ some node
-        → ((index < nothing) × IsScalar index node) ⊎ ((index ≡ nothing) × IsNothing node))
+        → ((index < nothing) × IsScalar word index node) ⊎ ((index ≡ nothing) × IsNothing node))

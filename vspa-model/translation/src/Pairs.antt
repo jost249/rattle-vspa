@@ -1,0 +1,75 @@
+-- Struct locals and struct results (`Cx.wide`, tests/agree/fixtures/structs). `make_pair` builds a struct of two
+-- words, copies and returns it; `swap2` does so for a tuple, a generic type of two parameters; both are dumped.
+-- `tagged`, written for the test, has fields of three word types, which its type's `repr` puts in another
+-- order in memory: the words at the result's address keep the order of the fields' numbers. Their MIR, and
+-- FromRattle's `Fn`s for them, as tests/agree/PrintFn.lean prints them.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use made_struct, Decls, TypeDefs, boolw, fn_result, no_foreigns, raww, translate_fn, u32w
+from native.Bool use eqb
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- The definitions of the dumped ones' types: `make_pair`'s and the tuples'.
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id 18069) (some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; variants = (M.int M.u32 ∷ M.int M.u32 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false})
+    (pick (eqb id 18446744090889420802) (some record {generics = record {parameter_count = 2; terms = []}; variants = (M.generic 0 ∷ M.generic 1 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none)
+
+abbrev pub types : Decls
+types = record { defs = defs; outs = λ _. none; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+-- The definition of `tagged`'s type.
+abbrev pub tagged_defs : TypeDefs
+tagged_defs id = pick (eqb id 9001) (some record {generics = record {parameter_count = 0; terms = []}; variants = (M.int M.u32 ∷ M.bool ∷ M.raw_pointer ∷ []) ∷ []; repr = record {orders = (2 ∷ 0 ∷ 1 ∷ []) ∷ []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none
+
+abbrev pub tagged_types : Decls
+tagged_types = record { defs = tagged_defs; outs = λ _. none; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+-- They call nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+abbrev pub make_pair_mir : Function
+make_pair_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 18069 [] ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.generic 1; variables = M.generic 1 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.generic 1 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 12 (M.int M.u32) (M.seq (M.with_storage 10 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.operand (M.constant (M.int M.u32) 5))) (M.seq (M.assign 8 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 9 (M.binary M.bit_xor (M.int M.u32) (M.copy 8) (M.copy 7))) M.skip)))))) (M.seq (M.store (M.deref (M.copy 10) (M.int M.u32)) (M.copy 9)) (M.seq (M.assign 11 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 12) (M.int M.u32)) (M.copy 11)) (M.seq (M.assign 13 (M.load (M.deref (M.copy 10) (M.int M.u32)))) (M.seq (M.assign 14 (M.load (M.deref (M.copy 12) (M.int M.u32)))) (M.seq (M.assign 15 (M.construct (M.generic 1) 0 (M.copy 13 ∷ M.copy 14 ∷ []))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 15))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub make_pair_fn : V.Fn
+make_pair_fn = record { name = "make_pair"; params = 3; locals = 33; body = (V.scons (V.assign 26 (V.copy (V.loc 2))) (V.scons (V.block (V.scons (V.assign 28 (V.copy (V.loc 0))) (V.scons (V.assign 27 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 28))) (V.scons (V.assign 31 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.const 5))) (V.scons (V.assign 8 (V.copy (V.loc 31))) (V.scons (V.assign 9 (V.binary V.lxor (V.loc 8) (V.loc 7))) (V.scons (V.assign 30 (V.copy (V.loc 9))) (V.scons (V.assign 11 (V.copy (V.loc 27))) (V.scons (V.assign 29 (V.copy (V.loc 11))) (V.scons (V.assign 13 (V.copy (V.loc 30))) (V.scons (V.assign 14 (V.copy (V.loc 29))) (V.scons (V.assign 15 (V.copy (V.loc 13))) (V.scons (V.assign 25 (V.copy (V.loc 14))) (V.scons (V.assign 2 (V.copy (V.loc 15))) (V.scons (V.assign 24 (V.copy (V.loc 25))) V.snil))))))))))))))))) (V.scons (V.assign 32 (V.binary V.add (V.loc 26) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 32) (V.loc 2)) (V.scons (V.assign 32 (V.binary V.add (V.loc 26) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 32) (V.loc 24)) (V.scons (V.ret (V.const 0)) V.snil))))))) }
+
+-- The translation is FromRattle's (checked against its literal), with these words as its result.
+pub make_pair_translates : translate_fn types no_foreigns names "make_pair" make_pair_mir ≡ some make_pair_fn
+make_pair_translates = refl
+
+pub make_pair_result : fn_result types make_pair_mir ≡ some (2, made_struct (u32w ∷ u32w ∷ []))
+make_pair_result = refl
+
+abbrev pub swap2_mir : Function
+swap2_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 18446744090889420802 (0 ∷ 0 ∷ []) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.generic 1; variables = M.generic 1 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.generic 1 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 11 (M.construct (M.generic 1) 0 (M.copy 9 ∷ M.copy 10 ∷ []))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 11))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub swap2_fn : V.Fn
+swap2_fn = record { name = "swap2"; params = 3; locals = 28; body = (V.scons (V.assign 22 (V.copy (V.loc 2))) (V.scons (V.block (V.scons (V.assign 24 (V.copy (V.loc 0))) (V.scons (V.assign 23 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 23))) (V.scons (V.assign 26 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 24))) (V.scons (V.assign 25 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 26))) (V.scons (V.assign 10 (V.copy (V.loc 25))) (V.scons (V.assign 11 (V.copy (V.loc 9))) (V.scons (V.assign 21 (V.copy (V.loc 10))) (V.scons (V.assign 2 (V.copy (V.loc 11))) (V.scons (V.assign 20 (V.copy (V.loc 21))) V.snil))))))))))))) (V.scons (V.assign 27 (V.binary V.add (V.loc 22) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 27) (V.loc 2)) (V.scons (V.assign 27 (V.binary V.add (V.loc 22) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 27) (V.loc 20)) (V.scons (V.ret (V.const 0)) V.snil))))))) }
+
+-- The translation is FromRattle's (checked against its literal), with these words as its result.
+pub swap2_translates : translate_fn types no_foreigns names "swap2" swap2_mir ≡ some swap2_fn
+swap2_translates = refl
+
+pub swap2_result : fn_result types swap2_mir ≡ some (2, made_struct (u32w ∷ u32w ∷ []))
+swap2_result = refl
+
+abbrev pub tagged_mir : Function
+tagged_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.int M.u32 ∷ M.raw_pointer ∷ []; result = M.generic 1; variables = M.generic 1 ∷ M.generic 1 ∷ []; body = M.seq (M.assign 2 (M.construct (M.generic 1) 0 (M.copy 0 ∷ M.constant M.bool 1 ∷ M.copy 1 ∷ []))) (M.seq (M.assign 3 (M.operand (M.copy 2))) (M.seq (M.return (M.copy 3)) M.skip))}
+
+abbrev pub tagged_fn : V.Fn
+tagged_fn = record { name = "tagged"; params = 3; locals = 10; body = (V.scons (V.assign 8 (V.copy (V.loc 2))) (V.scons (V.assign 2 (V.copy (V.loc 0))) (V.scons (V.assign 4 (V.copy (V.const 1))) (V.scons (V.assign 5 (V.copy (V.loc 1))) (V.scons (V.assign 3 (V.copy (V.loc 2))) (V.scons (V.assign 6 (V.copy (V.loc 4))) (V.scons (V.assign 7 (V.copy (V.loc 5))) (V.scons (V.assign 9 (V.binary V.add (V.loc 8) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 9) (V.loc 3)) (V.scons (V.assign 9 (V.binary V.add (V.loc 8) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 9) (V.loc 6)) (V.scons (V.assign 9 (V.binary V.add (V.loc 8) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 9) (V.loc 7)) (V.scons (V.ret (V.const 0)) V.snil)))))))))))))) }
+
+-- The translation is FromRattle's (checked against its literal), with these words as its result.
+pub tagged_translates : translate_fn tagged_types no_foreigns names "tagged" tagged_mir ≡ some tagged_fn
+tagged_translates = refl
+
+pub tagged_result : fn_result tagged_types tagged_mir ≡ some (3, made_struct (u32w ∷ boolw ∷ raww ∷ []))
+tagged_result = refl

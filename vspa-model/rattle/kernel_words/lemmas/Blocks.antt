@@ -1,0 +1,354 @@
+-- What loading and storing a block of words does, as rules of the logic.
+mod Blocks {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from VspaCode.Kernels use
+    Code as Tree_of, at_word, loading, storing, number_in, known, numbers_of, word_of, word_seen
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use
+    U32, as_same, as_word, numbers_from, of_four, past_word, word_at, word_decodes,
+    word_size, word_small
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists, given
+from RattleAssertions.Shares use Share, whole
+from Rattle.kernel_words.specs use Spells
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Moving {𝓁} use bytes_split
+from RattleDenotation.Operations use Call, Op, Request, RequestAnswer, on_world, plain
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, byte_number, from_offset, read_digits, read_number
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use Byte, Pointer, Provenance, Value, byte, int, no_provenance, uninit, unit
+from RattleOwnership.Builtin {𝓁} use HasBuiltins
+from RattleOwnership.Model use Model, number, number_of
+from RattleOwnership.Meaning {𝓁} use place
+from RattleOwnership.Place {𝓁} use points
+from RattleOwnership.References use scalar_model
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use AreBytes, IsPlace, Represents, int_type, layout_for
+from RattleSep.Operations.Plain {𝓁} use load_rule, store_rule, trimmed
+from RattleSep.Operations.Requests {𝓁} use requesting
+from RattleSep.Places.Restricted {𝓁} use read_small
+from RattleSep.Places.Typing use int_typed
+from RattleSep.Triple {𝓁} use bind_rule, frame, pure_rule
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, assoc, assoc', comm, itself, mono, rotate, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, for_each_beside, give
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen, weaken
+from RattleSpecs.Proofs.SepTripleStarting use from_each
+from RattleTrees.Node use fault, op
+from RattleTrees.Proofs.Tree use trigger-bind
+from RattleTrees.Tree use Tree, node, pure
+from RattleTriples.Locations use offset_by
+from RattleTriples.Memory {𝓁} use byte_at, bytes_at
+from RattleSep.Ghost {𝓁} use each_mono
+from RattleSep.Places.Runs {𝓁} use each_append, offset_twice
+from RattleTriples.Rule {𝓁} use Claim, Code
+from RattleTriples.Triple {𝓁} use Triple
+from RattleTypes.Builtin.Owned {𝓁} use scalar_place_in, scalar_place_out
+from RattleTypes.Slice.Buffers {𝓁} use AreNumbers
+from RattleTypes.Slice.Elements {𝓁} use places
+from native.List use get_or, length, take
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One word
+
+written_word : (w : ℕ) → w < 4294967296 → word_at (numbers_of w) ≡ w
+written_word w small = omega
+
+are_numbers : (w : ℕ) → AreNumbers 4 (numbers_of w)
+are_numbers w i _ = (refl, omega)
+
+are_bytes : (w : ℕ) → AreBytes (numbers_of w)
+are_bytes w i = grind
+
+abbrev pub Small : List ℕ → Type 0
+Small ws = (i : ℕ) → get_or ws i 0 < 4294967296
+
+one_seen : (x : Byte) (n : ℕ) → byte_number x ≡ some n → number_in x ≡ some n
+one_seen x n = elim x as (λ x. byte_number x ≡ some n → number_in x ≡ some n) [
+  | byte _ _ ↦ λ e. e
+  | _ ↦ λ e. absurd (cc only e)
+]
+
+one_more : (count : ℕ) → 4 * suc count ≡ 4 + 4 * count
+one_more _ = omega
+
+seen_four : (a b c d : Byte)
+    → word_seen (elim [ | zero ↦ number_in a | suc zero ↦ number_in b | suc (suc zero) ↦ number_in c | _ ↦ number_in d ])
+      ≡ read_digits 4 (elim [ | zero ↦ a | suc zero ↦ b | suc (suc zero) ↦ c | _ ↦ d ])
+seen_four (byte a _) (byte b _) (byte c _) (byte d _) = ap some omega
+seen_four uninit _ _ _ = refl
+seen_four (byte _ _) uninit _ _ = refl
+seen_four (byte _ _) (byte _ _) uninit _ = refl
+seen_four (byte _ _) (byte _ _) (byte _ _) uninit = refl
+
+seen_read : (b : Bytes) → word_seen (λ i. number_in (b i)) ≡ read_number little_endian 4 b
+seen_read b = seen_four (b 0) (b 1) (b 2) (b 3)
+
+mod _ ⦃D : RattleLanguage.Types.Declarations⦄ (little : D.target.endianness ≡ little_endian) where
+  -- The bytes that the code writes for a word are that word.
+  represents : (p : Pointer) (w : ℕ)
+      → IsPlace (int_type u32) p
+      → w < 4294967296
+      → Represents (int_type u32) p (int u32 (pos w)) (numbers_of w)
+  represents p w is_place small =
+      let b = numbers_of w in
+      record {
+        place = is_place;
+        typed = int_typed u32 (pos w) (grind_qf only small);
+        decodes =
+            word_decodes little b
+            ∙ ap (λ n. RattleLanguage.Options.bind n as_word) (of_four b (are_numbers w))
+            ∙ ap as_word (written_word w small)
+            ∙ as_same w small;
+        are_bytes = are_bytes w;
+      }
+
+-- What a place with a word gives.
+record Opened ⦃D : RattleLanguage.Types.Declarations⦄ (p : Pointer) (m : Model) : Type 0 where
+  bytes : Bytes
+  value : Value
+  it : Represents (int_type u32) p value bytes
+  named : scalar_model value ≡ m
+  are : AreNumbers 4 bytes
+  is : number (word_at bytes) ≡ m
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄
+    (little : S.declarations.target.endianness ≡ little_endian) where
+  open_word : (p : Pointer) (m : Model)
+      → place U32 m p ⊢ exists λ (z : Opened p m). bytes_at whole p 4 z.bytes
+  unfolding points
+  open_word p m =
+      scalar_place_out (Ty.int u32) m p
+      ⨾ for_each λ v. for_each λ b. for_each λ it.
+        let known = numbers_from little b v.0 it.are_bytes it.decodes in
+        along (λ n. bytes_at whole p n b) (word_size little)
+        ⨾ choosing _
+            (record {
+              bytes = b;
+              value = v.0;
+              it = it;
+              named = v.1;
+              are = known.0;
+              is = ap scalar_model known.1 ∙ v.1;
+            })
+            itself
+
+  close_word : (p : Pointer) (w : ℕ)
+      → IsPlace (int_type u32) p
+      → w < 4294967296
+      → bytes_at whole p 4 (numbers_of w) ⊢ place U32 (number w) p
+  unfolding points
+  close_word p w is_place small =
+      along (λ n. bytes_at whole p n (numbers_of w)) (sym (word_size little))
+      ⨾ choosing _ (numbers_of w) (give (represents little p w is_place small))
+      ⨾ scalar_place_in (Ty.int u32) p _
+
+  close_same : (p : Pointer) (m : Model) (z : Opened p m) → bytes_at whole p 4 z.bytes ⊢ place U32 m p
+  unfolding points
+  close_same p m z =
+      along (λ n. bytes_at whole p n z.bytes) (sym (word_size little))
+      ⨾ choosing _ z.bytes (give z.it)
+      ⨾ scalar_place_in (Ty.int u32) p z.value
+      ⨾ along (λ n. place U32 n p) z.named
+
+  mod _ {c : Claim} where
+    -- One access, then the rest of the code.
+    after_access : {P F : Assertion} (request : Request) {Φ : RequestAnswer request → Assertion}
+        {Q : Value → Assertion} (rest : RequestAnswer request → Code Value)
+        → Triple c P (requesting request) Φ
+        → ((answer : RequestAnswer request) → Triple c (Φ answer ∗ F) (rest answer) Q)
+        → Triple c (P ∗ F) (node (op (inl (on_world request)) rest)) Q
+    after_access {P} {F} request {Q} rest access goes =
+        subst (λ t. Triple c (P ∗ F) t Q) (trigger-bind (inl (on_world request)) rest)
+          (bind_rule rest (frame F access) goes)
+
+  seen_word : (b : Bytes) → AreNumbers 4 b → word_seen (λ i. number_in (trimmed 4 b i)) ≡ some (word_at b)
+  seen_word b are = λ i.
+      word_seen λ n. elim n [
+        | zero ↦ one_seen (b 0) _ (are 0 omega).0 i
+        | suc zero ↦ one_seen (b 1) _ (are 1 omega).0 i
+        | suc (suc zero) ↦ one_seen (b 2) _ (are 2 omega).0 i
+        | suc (suc (suc zero)) ↦ one_seen (b 3) _ (are 3 omega).0 i
+        | _ ↦ none
+      ]
+
+  abbrev pub words : Pointer → List ℕ → Assertion
+  words p numbers = places U32 p (map number numbers)
+
+  head_is : (w : ℕ) (b : Bytes) → AreNumbers 4 b → number (word_at b) ≡ number w → word_at b ≡ w
+  head_is _ _ _ is = ap number_of is
+
+  small_cons : (w : ℕ) (ws : List ℕ) → w < 4294967296 → Small ws → Small (w ∷ ws)
+  small_cons w ws one rest zero = one
+  small_cons w ws one rest (suc i) = rest i
+
+  -- The code of a kernel first looks whether its pointers are on whole words.
+  pub on_words : (address : ℕ) (code : Tree_of) → address % 4 ≡ 0 → code ≡ at_word address code
+  on_words address code on = ap (λ r. cond (eqb r 0) code (node fault)) (sym on)
+
+  -- The words stay, and the code goes on with them.
+  pub loading_rule : (c : Claim) (q : Pointer) (count : ℕ) (xs : List ℕ) {F : Assertion}
+        {Q : Value → Assertion} (next : List ℕ → Tree_of)
+      → length xs ≡ count
+      → (Small xs → Triple c (words q xs ∗ F) (next xs) Q)
+      → Triple c (words q xs ∗ F) (loading q.provenance q.address count next) Q
+  unfolding loading
+  loading_rule c q zero [] _ _ goes = goes λ i. omega
+  loading_rule c q zero (_ ∷ _) _ long _ = absurd (omega only long)
+  loading_rule c q (suc _) [] _ long _ = absurd (omega only long)
+  loading_rule c q (suc count) (w ∷ xs) {F} {Q} next long goes =
+      let q' = offset_by q 4 in
+      let start : words q (w ∷ xs) ∗ F
+          ⊢ exists λ (z : Opened q (number w)). bytes_at whole q 4 z.bytes ∗ words q' xs ∗ F =
+        assoc _ _ _ ⨾ by do
+          from [ "from", "rest", "frame" ]
+          z ← obtain "from" (open_word q (number w))
+          exact [ "from", "rest", "frame" ] (
+              choosing _ z (mono itself (mono
+                (along (λ r. places U32 r (map number xs)) (sym (past_word little q))) itself)))
+      in
+      strengthen start (from_each λ (z : Opened q (number w)).
+        after_access (plain (load q 4 1)) _ (load_rule whole q 4 1 z.bytes omega) λ found.
+          strengthen (for_each_beside _ _ λ e. choosing _ e itself) (from_each λ e.
+            let rest_of = λ (seen : ℕ). loading q.provenance (q.address + 4) count λ rest. next (seen ∷ rest) in
+            let same : word_seen (λ i. number_in (found i)) ≡ some w =
+                ap (λ (b : Bytes). word_seen λ i. number_in (b i)) (sym e)
+                ∙ seen_word z.bytes z.are ∙ ap some (head_is w z.bytes z.are z.is) in
+            let is_small : w < 4294967296 =
+                subst (λ n. n < 4294967296) (head_is w z.bytes z.are z.is) (word_small z.bytes z.are) in
+            subst (λ o. Triple c (bytes_at whole q 4 z.bytes ∗ words q' xs ∗ F) (known o rest_of) Q) (sym same) (strengthen (by do
+                from [ "head", "rest", "frame" ]
+                exact [ "rest", "head", "frame" ] (
+                  mono itself (mono (close_same q (number w) z) itself)))
+              (loading_rule c q' count xs (λ rest. next (w ∷ rest)) (omega only long) λ smalls.
+                (strengthen (by do
+                      from [ "rest", "head", "frame" ]
+                      exact [ "head", "rest", "frame" ] (
+                        mono itself (mono (along (λ r. places U32 r (map number xs)) (past_word little q)) itself)
+                        ⨾ assoc' _ _ _))
+                    (goes (small_cons w xs is_small smalls)))))))
+
+  -- As `Spells`, where the lowest byte comes first.
+  abbrev Seen : Bytes → List ℕ → Type 0
+  Seen _ [] = Unit {0}
+  Seen held (word ∷ rest) =
+      (word_seen (λ i. number_in (held i)) ≡ some word) × word < 4294967296 × Seen (from_offset 4 held) rest
+
+  seen_words : (held : Bytes) (words : List ℕ) → AreBytes held → Spells held words → Seen held words
+  seen_words _ [] _ _ = tt
+  seen_words held (word ∷ rest) good (first, more) =
+      let read = (λ i. read_number (sym little i) 4 held) ∙ first in
+      (seen_read held ∙ read, omega only (read_small little_endian 4 held word good read),
+        seen_words (from_offset 4 held) rest (λ i. good (4 + i)) more)
+
+  -- A share of the block's bytes will do.
+  abbrev pub lent : Pointer → Share → List ℕ → Bytes → Assertion
+  lent p share words held =
+      given (Spells held words) (given (AreBytes held) (bytes_at share p (4 * length words) held))
+
+  seen_same : (b : Bytes) → word_seen (λ i. number_in (trimmed 4 b i)) ≡ word_seen (λ i. number_in (b i))
+  seen_same b = refl
+
+  bytes_rejoin : {share : Share} (p : Pointer) (m n : ℕ) (b : Bytes)
+      → bytes_at share p m b ∗ bytes_at share (offset_by p m) n (from_offset m b) ⊢ bytes_at share p (m + n) b
+  unfolding bytes_at
+  bytes_rejoin {share} p m n b =
+      mono itself (each_mono n _ (λ j. byte_at share (offset_by p (m + j)) (b (m + j)))
+        λ j _. along (λ x. byte_at share x (b (m + j))) (offset_twice p m j))
+      ⨾ each_append m n λ i. byte_at share (offset_by p i) (b i)
+
+  lent_bytes : (c : Claim) (share : Share) (x : Pointer) (count : ℕ) (held : Bytes) (xs : List ℕ) {F : Assertion}
+        {Q : Value → Assertion} (next : List ℕ → Tree_of)
+      → Seen held xs
+      → length xs ≡ count
+      → (Small xs → Triple c (bytes_at share x (4 * count) held ∗ F) (next xs) Q)
+      → Triple c (bytes_at share x (4 * count) held ∗ F) (loading x.provenance x.address count next) Q
+  unfolding loading
+  lent_bytes c share x zero held [] _ _ _ goes = goes λ i. omega
+  lent_bytes c share x zero held (_ ∷ _) _ _ long _ = absurd (omega only long)
+  lent_bytes c share x (suc _) held [] _ _ long _ = absurd (omega only long)
+  lent_bytes c share x (suc count) held (w ∷ xs) {F} {Q} next spelled long goes =
+      let x' = offset_by x 4 in
+      let later = from_offset 4 held in
+      let head = bytes_at share x 4 held in
+      let tail = bytes_at share x' (4 * count) later in
+      let rest_of = λ (seen : ℕ). loading x.provenance (x.address + 4) count λ rest. next (seen ∷ rest) in
+      strengthen (
+          mono (along (λ n. bytes_at share x n held) (one_more count) ⨾ bytes_split x 4 (4 * count) held) itself
+          ⨾ assoc _ _ _)
+        (after_access (plain (load x 4 1)) _ (load_rule share x 4 1 held omega) λ found.
+          strengthen (for_each_beside _ _ λ e. choosing _ e itself) (from_each λ e.
+            let same : word_seen (λ i. number_in (found i)) ≡ some w =
+                ap (λ (b : Bytes). word_seen λ i. number_in (b i)) (sym e) ∙ seen_same held ∙ spelled.0 in
+            subst (λ o. Triple c (head ∗ tail ∗ F) (known o rest_of) Q) (sym same) (
+              strengthen (by do
+                  from [ "head", "tail", "frame" ]
+                  exact [ "tail", "frame", "head" ] itself) (
+                lent_bytes c share x' count later xs (λ rest. next (w ∷ rest)) spelled.2
+                  (omega only long) λ smalls.
+                    strengthen (by do
+                        from [ "tail", "frame", "head" ]
+                        exact [ "head", "tail", "frame" ] (
+                          assoc' _ _ _
+                          ⨾ mono (
+                              bytes_rejoin x 4 (4 * count) held
+                              ⨾ along (λ n. bytes_at share x n held) (sym (one_more count)))
+                            itself))
+                      (goes (small_cons w xs spelled.1 smalls))))))
+
+  pub lent_rule : (c : Claim) (share : Share) (x : Pointer) (count : ℕ) (held : Bytes) (xs : List ℕ) {F : Assertion}
+        {Q : Value → Assertion} (next : List ℕ → Tree_of)
+      → length xs ≡ count
+      → (Small xs → Triple c (lent x share xs held ∗ F) (next xs) Q)
+      → Triple c (lent x share xs held ∗ F) (loading x.provenance x.address count next) Q
+  lent_rule c share x count held xs {F} {Q} next long goes =
+      strengthen (for_each_beside _ _ λ spelled. for_each_beside _ _ λ good. choosing _ (spelled, good) itself)
+        (from_each λ ((spelled, good) : Spells held xs × AreBytes held).
+        subst (λ n. Triple c (bytes_at share x (4 * length xs) held ∗ F) (loading x.provenance x.address n next) Q) long
+          (lent_bytes c share x (length xs) held xs next (seen_words held xs good spelled) refl λ small.
+            strengthen (mono (give good ⨾ give spelled) itself) (goes small)))
+
+  -- Whatever the block held, it holds these words when the code goes on.
+  pub storing_rule : (c : Claim) (p : Pointer) (ys ws : List ℕ) {F : Assertion} {Q : Value → Assertion}
+        (next : Tree_of)
+      → length ys ≡ length ws
+      → Small ws
+      → Triple c (words p ws ∗ F) next Q
+      → Triple c (words p ys ∗ F) (storing p.provenance p.address ws next) Q
+  unfolding storing
+  storing_rule c p [] [] _ _ _ goes = goes
+  storing_rule c p (_ ∷ _) [] _ long _ _ = absurd (omega only long)
+  storing_rule c p [] (_ ∷ _) _ long _ _ = absurd (omega only long)
+  storing_rule c p (old ∷ ys) (w ∷ ws) {F} next long small goes =
+      let p' = offset_by p 4 in
+      let start : words p (old ∷ ys) ∗ F
+          ⊢ exists λ (z : Opened p (number old)). bytes_at whole p 4 z.bytes ∗ words p' ys ∗ F =
+        assoc _ _ _ ⨾ by do
+          from [ "to", "rest", "frame" ]
+          z ← obtain "to" (open_word p (number old))
+          exact [ "to", "rest", "frame" ] (
+              choosing _ z (mono itself (mono
+                (along (λ r. places U32 r (map number ys)) (sym (past_word little p))) itself)))
+      in
+      strengthen start (from_each λ (z : Opened p (number old)).
+        after_access (plain (store p 4 1 (numbers_of w))) _ (store_rule p 4 1 z.bytes (numbers_of w) omega) λ _.
+          strengthen (by do
+              from [ "head", "rest", "frame" ]
+              exact [ "rest", "head", "frame" ] (
+                mono itself (mono (close_word p w z.it.place (small 0)) itself)))
+            (storing_rule c p' ys ws next (omega only long) (λ i. small (suc i))
+              (strengthen (by do
+                  from [ "rest", "head", "frame" ]
+                  exact [ "head", "rest", "frame" ] (
+                    mono itself (mono (along (λ r. places U32 r (map number ws)) (past_word little p)) itself)
+                    ⨾ assoc' _ _ _))
+                goes)))

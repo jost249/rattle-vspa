@@ -1,0 +1,29 @@
+// Called functions with stack arrays: `mix` has one, `nest` has one and calls `mix` twice, and the entry function has one as well.
+fn mix(x: u32, n: u32) -> u32 {
+    let mut t = [0u32; 5];
+    let mut i: u32 = 0;
+    while i < 5 {
+        t[i as usize] = x ^ n.wrapping_mul(i);
+        i = i.wrapping_add(1);
+    }
+    t[(n & 3) as usize].wrapping_add(t[4])
+}
+
+fn nest(x: u32) -> u32 {
+    let mut u = [0u32; 2];
+    u[0] = mix(x, 3);
+    u[1] = mix(u[0], x);
+    u[0] ^ u[(x & 1) as usize]
+}
+
+fn array_calls(a: u32, b: u32) -> u32 {
+    let mut w = [0u32; 3];
+    w[0] = a;
+    w[1] = nest(b);
+    w[2] = nest(w[1]);
+    w[(b & 1) as usize].wrapping_add(w[2])
+}
+
+fn main() -> u8 {
+    (array_calls(3, 4) & 0xff) as u8
+}

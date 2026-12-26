@@ -180,7 +180,7 @@ mod _ (b : Builder) (row : Instruction) (store : Store) (made : Constant) (value
         × (scene.world.frame.reading.value made.ty ≡ concrete scene.world.frame.context Mir.usize)
   word sees =
       let is = scalar_is sees sound.table 2 Mir.usize refl in
-      rw is_word ((_, is, refl), is ∙ rw (sees.same_program, sound.table.lists.is_for_x86) refl)
+      rw is_word ((_, is, refl), is ∙ rw sees.same_program refl)
 
   pub number_holds :
       (made.size_of ≡ no_index) × (row.op ≡ Op.ConstValue) × HasValue b.terms row.c
@@ -262,7 +262,7 @@ mod _ (b : Builder) (row sum address : Instruction) (count ty : ℕ) (is : row.o
                 inr (constant_of size, own, layout,
                   in_world b.store scene.world.frame.store _ size
                     sees.foresees.expects.store.constants (large, found),
-                  rw (is_word, sees.same_program, sound.table.lists.is_for_x86)
+                  rw (is_word, sees.same_program)
                     (scalar_is sees sound.table 2 Mir.usize refl),
                   reads_closed sees ty own (rw term at value), rw sees.same_program laid, bits)
           ]))

@@ -167,6 +167,7 @@ terms-make-impl-Terms-a-item-returns-clause-steps known =
                 shapes = λ _ is_in. inl is_in;
                 denote = λ _ _ it. it;
                 can_load = λ right. right;
+                same_word = refl;
                 handles = λ it. it;
                 laid = λ it. it;
                 output = inl refl;
@@ -245,7 +246,7 @@ terms-make-impl-Terms-a-new-returns-clause-table known = λ declarations lists l
       own = known.new-6.result;
       aside = known.new-7.result;
       shapes = known.new-8.result;
-      layouts = known.with_capacity-3.result;
+      layouts = known.for_word.result;
       handles = known.new-9.result;
       gathered = known.new-10.result;
       noted = record { library = known.new-11.result; ids = known.new-12.result };
@@ -271,11 +272,13 @@ terms-make-impl-Terms-a-new-returns-clause-table known = λ declarations lists l
         noted_written = grind_qf;
       } in
     first_are_a_table declarations _ (known.new-11.ensures.value declarations lists limits)
-      known.first_nodes-nodes.ensures.first (known.new-3.ensures.value, known.new-4.ensures.value,
+      (rw (← known.new-11.ensures.word) at known.first_nodes-nodes.ensures.first)
+        (known.new-3.ensures.value, known.new-4.ensures.value,
         maps.has_none known.with_capacity-2.result known.with_capacity-2.ensures.value)
-      known.new-8.ensures.value (known.with_capacity-3.ensures.value declarations,
+      known.new-8.ensures.value (known.for_word.ensures.value declarations,
         known.new-9.ensures.value, known.new-14.ensures.value)
       (known.new-13.ensures.value.0, known.new-13.ensures.value.1)
+      (known.for_word.ensures.word ∙ sym known.new-11.ensures.word)
 
 pub terms-make-impl-Terms-a-number-returns-then-len-eq0 :
     goal.terms-make-impl-Terms-a-number-returns-then-len-eq0-goal
@@ -442,3 +445,25 @@ terms-make-push_all-loop-term-preserved known =
 
 pub terms-make-push_all-returns : goal.terms-make-push_all-returns-goal
 terms-make-push_all-returns known = grind (usual, common_steps)
+
+pub terms-make-impl-Terms-a-borrow-returns-clause-table :
+    goal.terms-make-impl-Terms-a-borrow-returns-clause-table-goal
+terms-make-impl-Terms-a-borrow-returns-clause-table known = λ declarations has table.
+    let same = sym known.add.ensures.word in
+    rw known.end-self (record {
+      lists = known.add.ensures.value declarations has table.lists;
+      are_placed = table.are_placed;
+      is_graph = table.is_graph;
+      graph_word = table.graph_word ∙ same;
+      remembers = table.remembers;
+      recipes = table.recipes;
+      numbers = table.numbers;
+      finds = table.finds;
+      are_numbered = table.are_numbered;
+      shapes = table.shapes;
+      can_load = table.can_load;
+      layouts_word = table.layouts_word ∙ same;
+      handles = table.handles;
+      laid = table.laid;
+      output = table.output;
+    })

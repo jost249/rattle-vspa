@@ -1,0 +1,270 @@
+-- An array of `u32` as its bytes, on a target that is little-endian.
+mod Words {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Moving {𝓁} use
+    bytes_join, bytes_split, in_back, in_front, joined, joined_are_bytes
+from VspaCode.Kernels use word_of
+from RattleAssertions.Assertion {𝓁} use Resources, emp, ◌⊢◌
+from RattleAssertions.Quantifiers use exists
+from RattleAssertions.Shares use whole
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, byte_number, from_list, from_offset, in_range, range, read_number
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use int_layout, is_byte
+from RattleLanguage.Options use all, bind
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use address_space, little_endian
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Byte, Pointer, Value, byte, from_bits, int, no_provenance, uninit
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, Scalar
+from RattleOwnership.Model use Model, number, number_of
+from RattleOwnership.Name {𝓁} use Name
+from RattleOwnership.Place {𝓁} use points
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use
+    AreBytes, IsValidTarget, Represents, int_type, layout_for, or_else, type_size
+from RattleSep.Places.Restricted {𝓁} use read_small
+from RattleSep.Places.Shapes use either_way, int_aligned
+from RattleSep.Places.Typing use int_typed, layout_is
+from RattleSep.Statements.Operands {𝓁} use same_bits
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, first, forget, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, ◌>>=◌, ◌>>◌
+from RattleTriples.Locations use offset_by
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Builtin.Owned {𝓁} use scalar_place_in, scalar_place_out
+from RattleTypes.Slice.Buffers {𝓁} use AreNumbers, IsNumber, byte_value
+from RattleTypes.Slice.Elements {𝓁} use next_element, places, same_address
+from native.Bool use ltb
+from native.List use length
+from std.Bool use cond, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub U32 : Name
+U32 = Scalar (Ty.int u32)
+
+-- ---- One word
+
+abbrev pub word_at : Bytes → ℕ
+word_at b = word_of (byte_value (b 0)) (byte_value (b 1)) (byte_value (b 2)) (byte_value (b 3))
+
+abbrev pub four : (a b c d : Option ℕ) → Option ℕ
+four a b c d =
+    bind a λ a.
+    bind
+      (bind b λ b.
+        bind (bind c λ c. bind (bind d λ d. some (d + 256 * 0)) λ d. some (c + 256 * d))
+          λ c. some (b + 256 * c))
+      λ b. some (a + 256 * b)
+
+pub of_four : (b : Bytes)
+    → AreNumbers 4 b
+    → four (byte_number (b 0)) (byte_number (b 1)) (byte_number (b 2)) (byte_number (b 3))
+      ≡ some (word_at b)
+of_four b is =
+    (λ i. four ((is 0 omega).0 i) ((is 1 omega).0 i) ((is 2 omega).0 i) ((is 3 omega).0 i))
+    ∙ ap some omega
+
+is_number : (x : Byte) (n : ℕ) → is_byte x ≡ true → byte_number x ≡ some n → IsNumber x
+is_number uninit _ _ e = absurd (cc only e)
+is_number (byte n _) _ good _ = (refl, grind_qf only good)
+
+record AreFour (a b c d : Option ℕ) : Type 0 where
+  a_is : (n : ℕ) × (a ≡ some n)
+  b_is : (n : ℕ) × (b ≡ some n)
+  c_is : (n : ℕ) × (c ≡ some n)
+  d_is : (n : ℕ) × (d ≡ some n)
+
+four_known : (a b c d : Option ℕ) (as_value : ℕ → Option Value) (v : Value)
+    → bind (four a b c d) as_value ≡ some v
+    → AreFour a b c d
+four_known (some a) (some b) (some c) (some d) _ _ _ =
+    record { a_is = (a, refl); b_is = (b, refl); c_is = (c, refl); d_is = (d, refl) }
+four_known none _ _ _ _ _ e = absurd (cc only e)
+four_known (some _) none _ _ _ _ e = absurd (cc only e)
+four_known (some _) (some _) none _ _ _ e = absurd (cc only e)
+four_known (some _) (some _) (some _) none _ _ e = absurd (cc only e)
+
+pub word_small : (b : Bytes) → AreNumbers 4 b → word_at b < 4294967296
+word_small b is =
+    omega only ((is 0 omega).1, (is 1 omega).1, (is 2 omega).1, (is 3 omega).1)
+
+abbrev pub as_word : ℕ → Option Value
+as_word bits = some (int u32 (from_bits u32 bits))
+
+pub as_same : (n : ℕ) → n < 4294967296 → as_word n ≡ some (int u32 (pos n))
+as_same n small = ap (λ k. some (int u32 k)) (same_bits u32 n (grind_qf only small))
+
+-- What holds in either byte order.
+mod _ ⦃D : Declarations⦄ where
+  word_layout : layout_for (int_type u32) ≡ int_layout D.target u32
+  word_layout = layout_is (int_type u32) (int_layout D.target u32) refl
+
+  pub word_wide : type_size (int_type u32) ≡ 4
+  word_wide = ap (λ (l : Layout). l.size) word_layout
+
+  pub word_read : (b : Bytes) (v : Value)
+      → AreBytes b
+      → (layout_for (int_type u32)).decode b ≡ some v
+      → (n : ℕ) × (read_number D.target.endianness 4 b ≡ some n) × (int u32 (pos n) ≡ v)
+  word_read b v good e =
+      let known : (o : Option ℕ)
+          → read_number D.target.endianness 4 b ≡ o
+          → bind o as_word ≡ some v
+          → (n : ℕ) × (read_number D.target.endianness 4 b ≡ some n) × (int u32 (pos n) ≡ v) =
+        λ o. elim o as (λ o.
+          read_number D.target.endianness 4 b ≡ o
+          → bind o as_word ≡ some v
+          → (n : ℕ) × (read_number D.target.endianness 4 b ≡ some n) × (int u32 (pos n) ≡ v)) [
+          | none ↦ λ _ clash. absurd (cc only clash)
+          | some n ↦ λ is found.
+              (n, is,
+                ap (or_else v)
+                  (sym (as_same n (omega only (read_small D.target.endianness 4 b n good is))) ∙ found))
+        ] in
+      known (read_number D.target.endianness 4 b) refl (sym (ap (λ (l : Layout). l.decode b) word_layout) ∙ e)
+
+mod _ ⦃D : Declarations⦄ (little : D.target.endianness ≡ little_endian) where
+  pub word_size : type_size (int_type u32) ≡ 4
+  word_size = word_wide
+
+  pub word_decodes : (b : Bytes)
+      → (layout_for (int_type u32)).decode b
+        ≡ bind
+            (four (byte_number (b 0)) (byte_number (b 1)) (byte_number (b 2)) (byte_number (b 3)))
+            as_word
+  word_decodes b =
+      ap (λ (l : Layout). l.decode b) word_layout
+      ∙ λ i. bind (RattleLanguage.Bytes.read_number (little i) 4 b) as_word
+
+  pub numbers_from : (b : Bytes) (v : Value)
+      → AreBytes b
+      → (layout_for (int_type u32)).decode b ≡ some v
+      → AreNumbers 4 b × (int u32 (pos (word_at b)) ≡ v)
+  numbers_from b v good e =
+      let known =
+        four_known (byte_number (b 0)) (byte_number (b 1)) (byte_number (b 2)) (byte_number (b 3))
+          as_word v (sym (word_decodes b) ∙ e) in
+      let is : AreNumbers 4 b = elim [
+        | zero ↦ λ _. is_number (b 0) known.a_is.0 (good 0) known.a_is.1
+        | suc zero ↦ λ _. is_number (b 1) known.b_is.0 (good 1) known.b_is.1
+        | suc (suc zero) ↦ λ _. is_number (b 2) known.c_is.0 (good 2) known.c_is.1
+        | suc (suc (suc zero)) ↦ λ _. is_number (b 3) known.d_is.0 (good 3) known.d_is.1
+        | suc (suc (suc (suc i))) ↦ λ below. absurd (omega only below)
+      ] in
+      (is,
+        ap (or_else v)
+          (sym (as_same (word_at b) (word_small b is))
+            ∙ sym (ap (λ n. bind n as_word) (of_four b is))
+            ∙ sym (word_decodes b)
+            ∙ e))
+
+  represents : IsValidTarget D.target
+      → (p : Pointer) (b : Bytes)
+      → 0 < p.address
+      → p.address % 4 ≡ 0
+      → p.address + 4 < address_space D.target
+      → AreNumbers 4 b
+      → AreBytes b
+      → Represents (int_type u32) p (int u32 (pos (word_at b))) b
+  represents valid p b not_null aligned in_space is good =
+      let small = word_small b is in
+      let typed = int_typed u32 (pos (word_at b)) (grind_qf only small) in
+      record {
+        place = record {
+          has_layout = typed.has_layout;
+          valid_target = valid;
+          aligned =
+              ap (λ (l : Layout). p.address % l.align) word_layout
+              ∙ int_aligned valid u32 p.address aligned;
+          not_null = not_null;
+          in_space = omega only (in_space, word_size);
+        };
+        typed = typed;
+        decodes =
+            word_decodes b ∙ ap (λ n. bind n as_word) (of_four b is)
+            ∙ as_same (word_at b) small;
+        are_bytes = good;
+      }
+
+-- ---- All of them
+
+abbrev pub word_models : (count : ℕ) → Bytes → List Model
+word_models zero _ = []
+word_models (suc count) b = number (word_at b) ∷ word_models count (from_offset 4 b)
+
+pub word_count : (count : ℕ) (b : Bytes) → length (word_models count b) ≡ count
+word_count zero _ = refl
+word_count (suc count) b = ap suc (word_count count (from_offset 4 b))
+
+one_more : (count : ℕ) → 4 * suc count ≡ 4 + 4 * count
+one_more _ = omega
+
+joined_numbers : (size : ℕ) (a b : Bytes)
+    → AreNumbers 4 a → AreNumbers size b → AreNumbers (4 + size) (joined 4 a b)
+joined_numbers size a b first later i below =
+    either_way IsNumber (ltb i 4) (a i) (b (i - 4)) (λ inside. first i (grind only inside))
+      λ outside. later (i - 4) (grind only (below, outside))
+
+same_models : (count : ℕ) (a b : Bytes)
+    → ((i : ℕ) → a i ≡ b i)
+    → word_models count a ≡ word_models count b
+same_models count a b same i = word_models count λ n. same n i
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄
+    (little : S.declarations.target.endianness ≡ little_endian) where
+  word_in : (p : Pointer) (b : Bytes)
+      → 0 < p.address
+      → p.address % 4 ≡ 0
+      → p.address + 4 < address_space S.declarations.target
+      → AreNumbers 4 b
+      → AreBytes b
+      → bytes_at whole p 4 b ⊢ points (int_type u32) whole p (int u32 (pos (word_at b)))
+  unfolding points
+  word_in p b not_null aligned in_space is good =
+      along (λ n. bytes_at whole p n b) (sym (word_size little))
+      ⨾ choosing _ b (
+        give (represents little S.valid_target p b not_null aligned in_space is good))
+
+  pub past_word : (p : Pointer) → offset_by p 4 ≡ next_element U32 p
+  past_word p =
+      same_address p (p.address + 4) (next_element U32 p).address (omega only (word_size little))
+
+  -- For a buffer that was filled.
+  pub words_from_bytes : (count : ℕ) (p : Pointer) (b : Bytes)
+      → 0 < p.address
+      → p.address % 4 ≡ 0
+      → p.address + 4 * count < address_space S.declarations.target
+      → AreNumbers (4 * count) b
+      → AreBytes b
+      → bytes_at whole p (4 * count) b ⊢ places U32 p (word_models count b)
+  words_from_bytes zero _ _ _ _ _ _ _ = forget
+  words_from_bytes (suc count) p b not_null aligned in_space is good =
+      along (λ n. bytes_at whole p n b) (one_more count)
+      ⨾ bytes_split p 4 (4 * count) b
+      ⨾ mono
+          (word_in p b not_null aligned (omega only in_space) (λ i below. is i (omega only below))
+              good
+            ⨾ scalar_place_in (Ty.int u32) p _)
+          (words_from_bytes count (offset_by p 4) (from_offset 4 b) (omega only not_null)
+              (omega only aligned) (omega only in_space)
+              (λ i below. is (4 + i) (omega only below)) (λ i. good (4 + i))
+            ⨾ along (λ q. places U32 q (word_models count (from_offset 4 b))) (past_word p))
+
+  no_bytes : (p : Pointer) (b : Bytes) → emp ⊢ bytes_at whole p 0 b
+  unfolding bytes_at
+  no_bytes _ _ = itself
+
+  word_out : (p : Pointer) (v : Value)
+      → points (int_type u32) whole p v
+        ⊢ exists λ (z : (b : Bytes) × AreNumbers 4 b × AreBytes b × (int u32 (pos (word_at b)) ≡ v)).
+          bytes_at whole p 4 z.0
+  unfolding points
+  word_out p v = for_each λ b. for_each λ it.
+      let is = numbers_from little b v it.are_bytes it.decodes in
+      along (λ n. bytes_at whole p n b) (word_size little)
+      ⨾ choosing _ (b, is.0, it.are_bytes, is.1) itself

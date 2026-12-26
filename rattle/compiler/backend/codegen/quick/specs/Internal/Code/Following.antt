@@ -11,13 +11,14 @@ from Rattle.specializer.specs.Internal.Ready use IsReady
 from Rattle.specializer.specs.Internal.View use reading_of
 from Rattle.specializer.specs.Types.Specializer use Specializer
 from RattleDenotation.Program use Program
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
 from native.List use get_elem?
 from std.Logic use ◌⊎◌
 from std.Option use some
 from std.Path use ◌≡◌
 
--- What the buffers remember of types is still so.
+-- What the buffers remember of types is still so. The forms are x86-64's.
 abbrev pub IsFollowing : Buffers → Specializer → Program → Type 0
 IsFollowing buffers specializer program =
     (term : ℕ) (known : Known)
@@ -30,5 +31,6 @@ abbrev pub StillFollows : (old new : Buffers) (before after : Specializer) → T
 StillFollows old new before after =
     (program : Program)
     → IsReady before program
+    → program.declarations.target ≡ x86_64
     → IsFollowing old before program
     → IsFollowing new after program

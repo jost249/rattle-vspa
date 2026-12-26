@@ -3,7 +3,7 @@
 
 -- What is found out about types.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.layout.specs.Soundness use element_type, field_type
 from Rattle.specializer.specs.Internal.Lists use grown
 from Rattle.specializer.specs.Internal.Terms.Meaning use Graph, Head, closed, value_in
@@ -18,6 +18,7 @@ from Rattle.specializer.types use
 from RattleLanguage.Layout use Layout, layout_of
 from RattleLanguage.Options use is_some
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use max_type_size
 from RattleLanguage.Types use Concrete, Declarations, array_of, instance_of, simd_of
 from RattleTables.Table use IsIn
 from native.List use get_elem?, length, set
@@ -103,6 +104,7 @@ pub record AllFit (declarations : Declarations) (graph : Graph) (fields : List �
   pub each : (field : ℕ) (ty : Concrete)
       → IsIn field fields
       → value_in closed graph field ≡ some ty
+      → 16 * room ≤ max_type_size declarations.target
       → Fits declarations height room ty
 
 -- Each field of a variant has its value.

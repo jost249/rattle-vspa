@@ -29,6 +29,7 @@ use ahead::StandIns;
 use base::{ItemId, Span};
 use early::EarlyValues;
 use in_place::Resolved;
+use layout::Word;
 use limits::{
     CONSTANT_BYTES_KEPT_TO_LOWER, CompilationConfig, LEAST_CONSTANT_BYTES, MAX_CONSTANT_TRIES,
     MAX_SHORT_CONSTANT_ROUNDS,
@@ -47,6 +48,8 @@ use worker::{Settled, Worker};
 pub struct Computing {
     pub(crate) imported: Imported,
     pub(crate) limits: CompilationConfig,
+    /// The width of the target's words, at which values are computed.
+    pub(crate) word: Word,
     /// The crate's computable items, in source order.
     pub(crate) items: Vec<ItemId>,
     /// The constants among them that have a body to compute.
@@ -142,10 +145,11 @@ fn add_stand_ins(item: &Item, out: &mut Vec<Found>) {
 }
 
 impl Computing {
-    pub fn new(imported: Imported, limits: CompilationConfig) -> Self {
+    pub fn new(imported: Imported, limits: CompilationConfig, word: Word) -> Self {
         Computing {
             imported,
             limits,
+            word,
             items: Vec::new(),
             written: Vec::new(),
             generic: Vec::new(),

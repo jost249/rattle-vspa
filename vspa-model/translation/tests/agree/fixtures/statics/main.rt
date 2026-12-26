@@ -1,0 +1,63 @@
+#![targets("x86_64-linux", "vspa2")]
+// Tables that are read: statics of words, of 16-bit integers, of one word, and of lines. None is written.
+
+#[repr(C, align(128))]
+struct Line { words: [u32; 32] }
+
+static WORDS: [u32; 16] = [1, 4, 9, 16, 25, 36, 49, 64, 0x8000_0000, 100, 0xFFFF_FFFF, 144, 169, 196, 225, 256];
+static TAPS: [i16; 8] = [-1, 3, -300, 20000, 32767, -32768, 17, -5];
+static GAINS: [u16; 5] = [1, 65535, 32768, 7, 300];
+static SIGNED: [i32; 4] = [-7, 2147483647, -2147483648, 0];
+static SEED: u32 = 0x9e37_79b9;
+static SAME: [u32; 32] = [0x5a5a_0001; 32];
+static LINES: [Line; 2] = [Line { words: [3; 32] }, Line { words: [0xC0DE; 32] }];
+
+fn word(a: u32, b: u32) -> u32 {
+    WORDS[(a & 15) as usize] ^ b
+}
+
+// Eight taps over eight samples made from the arguments.
+fn filter(a: u32, b: u32) -> u32 {
+    let mut s: i32 = 0;
+    let mut i: usize = 0;
+    while i < 8 {
+        let x = (a.wrapping_mul(i as u32).wrapping_add(b) & 0x7FFF) as i32;
+        s = s.wrapping_add(x.wrapping_mul(TAPS[i] as i32));
+        i = i.wrapping_add(1);
+    }
+    (s.wrapping_mul(3) & 0x7FFF_FFFF) as u32
+}
+
+fn gain(a: u32, b: u32) -> u32 {
+    let mut i: usize = (b & 7) as usize;
+    if i > 4 { i = 4; }
+    a.wrapping_mul(GAINS[i] as u32).wrapping_add(GAINS[1] as u32)
+}
+
+// A table out of range panics.
+fn checked(a: u32, b: u32) -> u32 {
+    let v = SIGNED[(a & 7) as usize];
+    if v < 0 { b ^ SEED } else { b }
+}
+
+fn picked(t: &[u32; 16], i: u32) -> u32 {
+    t[(i & 15) as usize]
+}
+
+// A table behind a reference, and one with the same shape on the stack.
+fn passed(a: u32, b: u32) -> u32 {
+    let mut own = [0u32; 16];
+    own[(b & 15) as usize] = a;
+    picked(&WORDS, b).wrapping_add(picked(&own, a))
+}
+
+fn lines(a: u32, b: u32) -> u32 {
+    let l = (a & 1) as usize;
+    let w = (b & 31) as usize;
+    LINES[l].words[w].wrapping_mul(b).wrapping_add(SAME[w])
+}
+
+fn main() -> u8 {
+    let x = word(1, 2) ^ filter(3, 4) ^ gain(5, 6) ^ checked(1, 8) ^ passed(9, 10) ^ lines(1, 12);
+    (x & 0xff) as u8
+}

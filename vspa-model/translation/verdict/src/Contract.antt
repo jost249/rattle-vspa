@@ -1,0 +1,184 @@
+-- A run of the MIR that the backend reads, if it returns, meets the contract of `main` (`returns_meet`): what the verdict says of the written
+-- program holds of the specialized one, for each run that is known to end.
+--
+-- `specialized_is_safe` says only that such a run doesn't fault. That it also shows no more than the written program may comes from its second
+-- half, which is about whole behaviors: so the finished run is made endless by pauses, and shows its last state from then on.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌≤◌
+from RattleBare.Safe use running, specialized_is_safe
+from RattleBehavior.Behavior use
+    Behavior, Explanation, HangingCalls, MayAsk, Shows, Source, Status, at_most, exited, has_aborted, has_exited, has_returned, is_deadlocked, is_running, refusals_in, status_for,
+    takes_at_most
+from RattleBehavior.Budget use RuntimeConfig, Usage, usage
+from RattleBehavior.Proofs.Behavior use keeps_safety
+from RattleDenotation.Platform use Event, calls_in, requested
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use FunctionId, u8, user_abort
+from RattleLanguage.Value use int
+from RattleMachine.Fairness use IsFair, Run, in_calls, is_runnable, missed_writes
+from RattleMachine.Machine use Outcome, Starts, State, Step, Steps, first_step, halted, no_steps, pauses, returned, schedules, stopped, trace_of, wakes_up
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions
+from RattleSpecializer.Specialized use AreSpecialized
+from VspaVerdict.Verdict use given_out, no_more
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.Path use ap, refl, subst, subst⁻¹, ◌≡◌
+
+-- ## A finished run, with pauses for ever
+
+mod _ {program : Program} where
+  abbrev state_at : {first last : State} → Steps program first last → (time : ℕ) → State
+  state_at (no_steps last) _ = last
+  state_at (first_step {a = first} _ _) zero = first
+  state_at (first_step _ rest) (suc time) = state_at rest time
+
+  at_first : {first last : State} (steps : Steps program first last) → state_at steps 0 ≡ first
+  at_first (no_steps _) = refl
+  at_first (first_step _ _) = refl
+
+  step_at : {first last : State} (steps : Steps program first last) (time : ℕ) → Step program (state_at steps time) (state_at steps (suc time))
+  step_at (no_steps last) _ = pauses last
+  step_at (first_step {a = first} step rest) zero = subst⁻¹ (Step program first) (at_first rest) step
+  step_at (first_step _ rest) (suc time) = step_at rest time
+
+  abbrev for_ever : {first last : State} → Steps program first last → Run program
+  for_ever steps = record { state = state_at steps; step = step_at steps }
+
+  -- `time` steps after the end.
+  abbrev past : {first last : State} → Steps program first last → (time : ℕ) → ℕ
+  past (no_steps _) time = time
+  past (first_step _ rest) time = suc (past rest time)
+
+  at_last : {first last : State} (steps : Steps program first last) (time : ℕ) → state_at steps (past steps time) ≡ last
+  at_last (no_steps _) _ = refl
+  at_last (first_step _ rest) time = at_last rest time
+
+  it_goes_on : {first last : State} (steps : Steps program first last) (time : ℕ) → past steps (suc time) ≡ suc (past steps time)
+  it_goes_on (no_steps _) _ = refl
+  it_goes_on (first_step _ rest) time = ap (λ n. suc n) (it_goes_on rest time)
+
+  is_past : {first last : State} (steps : Steps program first last) (time : ℕ) → past steps 0 ≤ time → state_at steps time ≡ last
+  is_past (no_steps _) _ _ = refl
+  is_past (first_step _ rest) zero late = absurd (omega late)
+  is_past (first_step _ rest) (suc time) late = is_past rest time (omega late)
+
+  none_missed : {before after : State} (step : Step program before after) (how : Outcome) (trace : List Event) → before ≡ halted how trace → missed_writes step ≡ []
+  none_missed (schedules _ _ _ _ _ _ _) _ _ never = absurd (cc only never)
+  none_missed (wakes_up _ _ _ _) _ _ _ = refl
+  none_missed (pauses _) _ _ _ = refl
+
+  is_it_fair : {first : State} (how : Outcome) (trace : List Event) (steps : Steps program first (halted how trace)) (may_hang : HangingCalls)
+      → IsFair (in_calls may_hang) (for_ever steps)
+  is_it_fair how trace steps may_hang = record {
+      to_threads = λ id now. (now + past steps 0, omega,
+        λ turn. absurd (none_runs (subst (λ state. is_runnable (in_calls may_hang) state id ≡ true) (is_past steps (now + past steps 0) omega) turn)));
+      to_writes = λ now. (past steps 0, λ time late. rw (none_missed (step_at steps time) how trace (is_past steps time late)) refl);
+    }
+    where
+      none_runs : false ≡ true → ⊥
+      none_runs never = cc only never
+
+-- ## What it shows
+
+mod _ (config : RuntimeConfig) (program : Program) (main : FunctionId) where
+  abbrev its_source : Source
+  its_source = running config program main
+
+  abbrev at_the_end : (code : ℕ) → List Event → Behavior
+  at_the_end code trace _ = record {
+    status = exited code;
+    trace = calls_in trace;
+    ledger = record {
+      asked = λ _. 0;
+      refused_maps = λ has_size. refusals_in has_size (λ _. false) trace;
+      refused_threads = refusals_in (λ _. false) (λ _. true) trace;
+    };
+  }
+
+  its_explanation : {first : State} (code : ℕ) (trace : List Event) (may_hang : HangingCalls) → Starts program (main_call main) first
+      → Steps program first (halted (returned (int u8 (pos code))) trace) → Explanation its_source may_hang (at_the_end code trace)
+  its_explanation {first} code trace may_hang starts steps = record {
+    run = for_ever steps;
+    starts = subst⁻¹ (Starts program (main_call main)) (at_first steps) starts;
+    is_fair = is_it_fair (returned (int u8 (pos code))) trace steps may_hang;
+    clock = past steps;
+    never_goes_back = λ time. rw (it_goes_on steps time) omega;
+    never_stops = λ target. (target, reaches steps target);
+    explains = λ time. subst⁻¹ (λ state. Ends (usage its_source.config (for_ever steps) (past steps time)) state) (at_last steps time)
+      (has_returned, tt, λ _. omega, λ most. no_more (at_most most) (takes_at_most its_source.config most) trace);
+  }
+    where
+      Ends : Usage → State → Type 0
+      Ends used state =
+          Shows state (exited code) (calls_in trace)
+          × MayAsk its_source.config state used (λ _. 0)
+          × ((has_size : ℕ → Bool) → refusals_in has_size (λ _. false) (trace_of state) ≤ refusals_in has_size (λ _. false) trace)
+          × ((most : ℕ) → refusals_in (at_most most) (takes_at_most its_source.config most) (trace_of state)
+              ≤ refusals_in (at_most most) (λ _. false) trace + refusals_in (λ _. false) (λ _. true) trace)
+
+      reaches : {a b : State} (steps : Steps program a b) (time : ℕ) → time ≤ past steps time
+      reaches (no_steps _) _ = omega
+      reaches (first_step _ rest) time = let before = reaches rest time in omega (before)
+
+-- ## The contract
+
+last_of : {A : Type 0} (xs ys : List A) (x y : A) → xs ++ [ x ] ≡ ys ++ [ y ] → (xs ≡ ys) × (x ≡ y)
+last_of [] [] x y is = (refl, cc only is)
+last_of [] (_ ∷ []) x y is = absurd (cc only is)
+last_of [] (_ ∷ (_ ∷ _)) x y is = absurd (cc only is)
+last_of (_ ∷ []) [] x y is = absurd (cc only is)
+last_of (_ ∷ (_ ∷ _)) [] x y is = absurd (cc only is)
+last_of (a ∷ xs) (b ∷ ys) x y is =
+    let (same, last) = last_of xs ys x y (cc only is) in
+    let first : a ≡ b = cc only is in
+    (λ i. first i ∷ same i, last)
+
+mod _ {κ μ} {program : Program} {main : FunctionId} {claim : Claim {κ, μ}} (correct : IsCorrect program main claim) (code : ℕ) where
+  -- The end of a run that shows an exit with `code` meets the contract, with the calls that it shows.
+  meets : {first last : State} {status : Status} {shown : List Event} → Starts program (main_call main) first → Steps program first last
+      → Shows last status shown → status ≡ exited code → ∥ claim.ensures code shown ∥₁
+  meets _ _ is_running never = absurd (cc only never)
+  meets _ _ (is_deadlocked _) never = absurd (cc only never)
+  meets _ _ (has_aborted {kind}) never = absurd (no_exit kind never)
+    where
+      no_exit : (kind : _) → status_for kind ≡ exited code → ⊥
+      no_exit user_abort never = cc only never
+      no_exit _ never = cc only never
+  meets {first} starts steps (has_returned {code = its} {trace}) same =
+      ∥∥₁_map (correct.ends_well (returned (int u8 (pos its))) trace (first, starts, steps))
+        λ (status, _, value, holds). subst (λ n. claim.ensures n (calls_in trace)) (cc only (value, same)) holds
+  meets {first} starts steps (has_exited {code = its} earlier id last arguments) same =
+      ∥∥₁_map (correct.ends_well stopped (earlier ++ [ requested id last ]) (first, starts, steps))
+        λ (before, event, status, trace_is, exits, holds).
+          let (before_is, event_is) = last_of before earlier event (requested id last) trace_is in
+          let request_is : exits.request ≡ last = cc only (exits.is_it, event_is) in
+          let status_is : status ≡ its = cc only (exits.arguments, arguments, request_is) in
+          let code_is : status % 256 ≡ code = cc only (status_is, same) in
+          subst (λ (it : ℕ × List Event). claim.ensures it.0 (calls_in it.1)) (λ i. (code_is i, before_is i)) holds
+
+mod _ {κ μ} {program : Program} {Input : Type 0} {loader : Loader Input} {main : FunctionId}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program main claim)
+    (input : Input) (may_give : loader.may_give input ≡ true)
+    (functions : Functions) (specialized : AreSpecialized (loaded loader program main input) functions)
+    (ignore_ids : CallsIgnoreIds program.system_calls) where
+  -- If a run of the specialized program returns, `main`'s contract holds of the value and of the system calls so far.
+  pub returns_meet : (first : State) → Starts (given_out config correct input may_give functions specialized ignore_ids) (main_call main) first
+      → (code : ℕ) (trace : List Event)
+      → Steps (given_out config correct input may_give functions specialized ignore_ids) first (halted (returned (int u8 (pos code))) trace)
+      → ∥ (claim input).ensures code (calls_in trace) ∥₁
+  returns_meet first starts code trace steps =
+      let may_hang : HangingCalls = λ _ _. false in
+      ∥∥₁_elim ((specialized_is_safe config correct input may_give functions specialized ignore_ids).1 may_hang (at_the_end config given main code trace)
+          ∣ its_explanation config given main code trace may_hang starts steps ∣₁)
+        ∥∥₁_prop λ it.
+          let (begin, last, its_start, its_steps, shows) = keeps_safety it 0 in
+          meets (correct.given input (record { is_given = may_give; starts = (begin, its_start) })) code its_start its_steps shows refl
+    where
+      given : Program
+      given = given_out config correct input may_give functions specialized ignore_ids

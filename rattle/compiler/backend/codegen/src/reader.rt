@@ -108,4 +108,8 @@ impl<'a> Items<'a> for Reader<'a> {
     fn limits(&self) -> CompilationConfig {
         self.limits
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }

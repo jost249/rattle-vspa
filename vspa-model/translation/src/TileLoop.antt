@@ -1,0 +1,113 @@
+-- The twin's `tile_loop` (FromRattle's `tileLoop`): `n` words at `d`, word `i` being word `i % M` of the `M` at `s`, for two runs that lie
+-- apart. What it leaves is `write_mem` of those words.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from VspaTranslation.Copies use read_after_writes, write_mem
+from VspaTranslation.Loops use Flag, Round, for_runs, set_other, set_same
+from VspaTranslation.Mir use Locals, Mem, Out, Program, Stmts, add, binary, const, done, exec_with, loc, set_l, snil, ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.Touches use Known, Spans, ran_at, ran_load_at
+from VspaTranslation.Translate use bin, tile_loop
+use VspaTranslation.Twin
+from VspaTranslation.Twin use exec_assign_cons
+from VspaTranslation.Written use written_at
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Nat use mod-le, mod-lt
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Word `i` of what is written.
+abbrev pub tiled : Mem → (s M : ℕ) → ℕ → ℕ
+tiled m s M i = V.read_word m ((s + 4 * (i % M)) / 2)
+
+abbrev pub tile_body : (t M : ℕ) → Stmts
+tile_body t M =
+    bin (t + 2) V.remainder (loc t) (const M) ⸴ bin (t + 2) V.shift_left (loc (t + 2)) (const 2) ⸴ bin (t + 3) add (loc (t + 6)) (loc (t + 2))
+      ⸴ V.assign (t + 4) (V.load V.bits32 (loc (t + 3))) ⸴ bin (t + 2) V.shift_left (loc t) (const 2) ⸴ bin (t + 3) add (loc (t + 5)) (loc (t + 2))
+      ⸴ V.store V.bits32 (loc (t + 3)) (loc (t + 4)) ⸴ snil
+
+abbrev pub Tiled : (t s d M : ℕ) (m0 : Mem) (e0 : Locals) → ℕ → Locals → Mem → Type 0
+Tiled t s d M m0 e0 i e m =
+    (e (t + 6) ≡ s) × (e (t + 5) ≡ d) × (m ≡ write_mem m0 d (tiled m0 s M) i) × ((j : ℕ) → j < t → e j ≡ e0 j)
+
+mod _ {chk : VspaTranslation.Mir.Mode} (prog : Program) (top t s d M n : ℕ) (m0 : Mem) (e0 : Locals) where
+  pub tile_round : Known chk m0 s M → Spans chk s M → Spans chk d n → 0 < M → s + 4 * M ≤ 4294967296 → d + 4 * n ≤ 4294967296
+      → s % 4 ≡ 0 → d % 4 ≡ 0 → (s + 4 * M ≤ d) ⊎ (d + 4 * n ≤ s)
+      → Round {chk = chk} prog top t (t + 1) n (tile_body t M) (Tiled t s d M m0 e0)
+  tile_round known_s passes_s passes_d pos room_s room_d s4 d4 apart i lt g e m o (at_s, at_d, at_m, keep) at_i h =
+      let r : ℕ = i % M in
+      let r_lt : r < M = mod-lt i pos in
+      let r_le : r ≤ i = mod-le i M in
+      let not0 : eqb M 0 ≡ false = (eqb-eq-false_iff M 0).1 omega in
+      let (g1, v1, ev1, h1) = exec_assign_cons prog g top (t + 2) (binary V.remainder (loc t) (const M)) _ e m o h in
+      let e1 : Locals = set_l e (t + 2) v1 in
+      let v1_is : v1 ≡ r = sym (some-injective _ _ (rw not0 at ev1)) ∙ ap (λ (x : ℕ). x % M) at_i in
+      let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (t + 2) (binary V.shift_left (loc (t + 2)) (const 2)) _ e1 m o h1 in
+      let e2 : Locals = set_l e1 (t + 2) v2 in
+      let e1_2 : e1 (t + 2) ≡ r = set_same e (t + 2) v1 ∙ v1_is in
+      let v2_is : v2 ≡ 4 * r = sym (some-injective _ _ ev2) ∙ omega (e1_2, r_lt, room_s) in
+      let (g3, v3, ev3, h3) = exec_assign_cons prog g2 top (t + 3) (binary add (loc (t + 6)) (loc (t + 2))) _ e2 m o h2 in
+      let e3 : Locals = set_l e2 (t + 3) v3 in
+      let e2_2 : e2 (t + 2) ≡ 4 * r = set_same e1 (t + 2) v2 ∙ v2_is in
+      let e2_s : e2 (t + 6) ≡ s = set_other e1 (t + 2) v2 (t + 6) omega ∙ set_other e (t + 2) v1 (t + 6) omega ∙ at_s in
+      let v3_is : v3 ≡ s + 4 * r = sym (some-injective _ _ ev3) ∙ omega (e2_s, e2_2, r_lt, room_s) in
+      let e3_3 : e3 (t + 3) ≡ s + 4 * r = set_same e2 (t + 3) v3 ∙ v3_is in
+      let v4 : ℕ = V.load_value m V.bits32 (e3 (t + 3)) in
+      let e4 : Locals = set_l e3 (t + 4) v4 in
+      let apart_i : (s + 4 * r + 4 ≤ d) ⊎ (d + 4 * i ≤ s + 4 * r) = elim apart [
+        | inl lo ↦ inl (omega (lo, r_lt))
+        | inr hi ↦ inr (omega (hi, lt)) ] in
+      let there : V.read_word m ((s + 4 * r) / 2) ≡ tiled m0 s M i =
+        ap (λ (mm : Mem). V.read_word mm ((s + 4 * r) / 2)) at_m ∙ read_after_writes m0 d (tiled m0 s M) (s + 4 * r) i d4 (omega s4) apart_i in
+      let (g4, h4) = ran_load_at chk _ e3_3 (VspaTranslation.Twin.exec_load_cons prog g3 top (t + 4) V.bits32 (loc (t + 3)) _ e3 m o h3) (passes_s r r_lt)
+        (λ wants. subst⁻¹ (λ x. x < 4294967296) there (written_at {m = m0} {a = s} (known_s wants) r r_lt)) in
+      let v4_is : v4 ≡ tiled m0 s M i = ap (λ (a : ℕ). V.load_value m V.bits32 a) e3_3 ∙ there in
+      let (g5, v5, ev5, h5) = exec_assign_cons prog g4 top (t + 2) (binary V.shift_left (loc t) (const 2)) _ e4 m o h4 in
+      let e5 : Locals = set_l e4 (t + 2) v5 in
+      let e4_at : (j : ℕ) → (j ≡ t + 2 → ⊥) → (j ≡ t + 3 → ⊥) → (j ≡ t + 4 → ⊥) → e4 j ≡ e j =
+        λ j n2 n3 n4. set_other e3 (t + 4) v4 j n4 ∙ set_other e2 (t + 3) v3 j n3 ∙ set_other e1 (t + 2) v2 j n2 ∙ set_other e (t + 2) v1 j n2 in
+      let e4_i : e4 t ≡ i = e4_at t omega omega omega ∙ at_i in
+      let v5_is : v5 ≡ 4 * i = sym (some-injective _ _ ev5) ∙ omega (e4_i, lt, room_d) in
+      let (g6, v6, ev6, h6) = exec_assign_cons prog g5 top (t + 3) (binary add (loc (t + 5)) (loc (t + 2))) _ e5 m o h5 in
+      let e6 : Locals = set_l e5 (t + 3) v6 in
+      let e5_2 : e5 (t + 2) ≡ 4 * i = set_same e4 (t + 2) v5 ∙ v5_is in
+      let e5_d : e5 (t + 5) ≡ d = set_other e4 (t + 2) v5 (t + 5) omega ∙ e4_at (t + 5) omega omega omega ∙ at_d in
+      let v6_is : v6 ≡ d + 4 * i = sym (some-injective _ _ ev6) ∙ omega (e5_d, e5_2, lt, room_d) in
+      let e6_3 : e6 (t + 3) ≡ d + 4 * i = set_same e5 (t + 3) v6 ∙ v6_is in
+      let o_is = ran_at chk _ e6_3 (VspaTranslation.Twin.exec_store prog g6 top V.bits32 (loc (t + 3)) (loc (t + 4)) e6 m o h6) (passes_d i lt) in
+      let e6_4 : e6 (t + 4) ≡ tiled m0 s M i =
+        set_other e5 (t + 3) v6 (t + 4) omega ∙ set_other e4 (t + 2) v5 (t + 4) omega ∙ set_same e3 (t + 4) v4 ∙ v4_is in
+      let e6_at : (j : ℕ) → (j ≡ t + 2 → ⊥) → (j ≡ t + 3 → ⊥) → (j ≡ t + 4 → ⊥) → e6 j ≡ e j =
+        λ j n2 n3 n4. set_other e5 (t + 3) v6 j n3 ∙ set_other e4 (t + 2) v5 j n2 ∙ e4_at j n2 n3 n4 in
+      let m' : Mem = V.store_effect m V.bits32 (e6 (t + 3)) (e6 (t + 4)) in
+      let m'_is : m' ≡ write_mem m0 d (tiled m0 s M) (suc i) = rw (e6_3, e6_4, at_m) refl in
+      (e6, m', o_is, e6_at t omega omega omega ∙ at_i,
+       (set_other e6 t (suc i) (t + 6) omega ∙ e6_at (t + 6) omega omega omega ∙ at_s,
+        set_other e6 t (suc i) (t + 5) omega ∙ e6_at (t + 5) omega omega omega ∙ at_d,
+        m'_is,
+        λ j below. set_other e6 t (suc i) j omega ∙ e6_at j omega omega omega ∙ keep j below))
+
+  tile_flag : Flag {chk = chk} prog top t (t + 1) n (tile_body t M) (Tiled t s d M m0 e0)
+  tile_flag i e m v (at_s, at_d, at_m, keep) =
+      (set_other e (t + 1) v (t + 6) omega ∙ at_s, set_other e (t + 1) v (t + 5) omega ∙ at_d, at_m,
+       λ j below. set_other e (t + 1) v j omega ∙ keep j below)
+
+-- What `tile_loop` does, with the target's address in `t + 5` and the source's in `t + 6`.
+pub tile_runs : {chk : VspaTranslation.Mir.Mode} (prog : Program) (g top t M n : ℕ) (e : Locals) (m : Mem) (o : Out)
+    → Known chk m (e (t + 6)) M → Spans chk (e (t + 6)) M → Spans chk (e (t + 5)) n → 0 < M
+    → e (t + 6) + 4 * M ≤ 4294967296 → e (t + 5) + 4 * n ≤ 4294967296 → n < 4294967296
+    → e (t + 6) % 4 ≡ 0 → e (t + 5) % 4 ≡ 0 → (e (t + 6) + 4 * M ≤ e (t + 5)) ⊎ (e (t + 5) + 4 * n ≤ e (t + 6))
+    → exec_with chk prog g top (tile_loop t (t + 5) (t + 6) M n) e m ≡ some o
+    → (e' : Locals) × (o ≡ (done, e', write_mem m (e (t + 5)) (tiled m (e (t + 6)) M) n)) × ((j : ℕ) → j < t → e' j ≡ e j)
+tile_runs {chk = chk} prog g top t M n e m o known_s passes_s passes_d pos room_s room_d small s4 d4 apart h =
+    let s : ℕ = e (t + 6) in
+    let d : ℕ = e (t + 5) in
+    let p0 : Tiled t s d M m e 0 (set_l e t 0) m =
+      (set_other e t 0 (t + 6) omega, set_other e t 0 (t + 5) omega, refl, λ j below. set_other e t 0 j omega) in
+    let off : eqb t (t + 1) ≡ false = (eqb-eq-false_iff t (t + 1)).1 omega in
+    let (e', m', o_is, (_, _, m_is, keep)) =
+      for_runs prog top t (t + 1) n (tile_body t M) (Tiled t s d M m e) off small
+        (tile_round prog top t s d M n m e known_s passes_s passes_d pos room_s room_d s4 d4 apart) (tile_flag {chk = chk} prog top t s d M n m e) g e m o p0 h in
+    (e', o_is ∙ ap (λ (y : Mem). (done, e', y)) m_is, keep)

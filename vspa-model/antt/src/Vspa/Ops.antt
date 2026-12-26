@@ -1,0 +1,134 @@
+-- Mirror of VspaModel/Arith/Ops.lean, `Cfg.manual` only: truncating fp32 multiply / add /
+-- multiply-add, complex multiply-add, and the `half_fixed` (SM16) store/load and the
+-- SM16 ⇄ Q15 conversions. With no Inf/NaN in `Cfg.manual`, Lean's `Val` is always `.fin`, so
+-- the operations go straight from `decode` to `round_enc`.
+from Prim.Native.Nat use log2, min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, beq, cond, xor, ◌&&◌
+from vspa.Vspa.F32 use Exact, F32, Half, bias, decode, exp_field, f32_neg, frac_field, round_enc
+
+-- ## Exact arithmetic on decoded values
+
+-- Exact product (Lean `mulExact`): exponents add, so the biased ones lose one bias.
+unfoldable pub mul_exact : Exact → Exact → Exact
+mul_exact x y = record { neg = xor x.neg y.neg; mag = x.mag * y.mag; eb = x.eb + y.eb - bias }
+
+-- A result of magnitude `m` and sign `s` at exponent `e`; an exact zero is +0 unless both
+-- addends are −0 (Lean `addExact`, branch `s = 0`).
+unfoldable pub sum_or_zero : Bool → Bool → ℕ → Bool → ℕ → Exact
+sum_or_zero sx sy m s e =
+    cond (eqb m 0) (record { neg = sx && sy; mag = 0; eb = bias })
+      (record { neg = s; mag = m; eb = e })
+
+-- Signed sum of the aligned significands `±a` and `±b` at exponent `e`.
+unfoldable pub add_aligned : Bool → Bool → ℕ → ℕ → ℕ → Exact
+add_aligned sx sy a b e =
+    cond (beq sx sy) (sum_or_zero sx sy (a + b) sx e)
+      (cond (ltb b a) (sum_or_zero sx sy (a - b) sx e) (sum_or_zero sx sy (b - a) sy e))
+
+-- Exact sum (Lean `addExact`): align both significands at the smaller exponent.
+unfoldable pub add_exact : Exact → Exact → Exact
+add_exact x y =
+    add_aligned x.neg y.neg (x.mag * 2 ^ (x.eb - min x.eb y.eb))
+      (y.mag * 2 ^ (y.eb - min x.eb y.eb)) (min x.eb y.eb)
+
+-- ## Lane operations
+
+-- `a · b`, truncated to fp32 (Lean `smul Cfg.manual`).
+unfoldable pub smul : F32 → F32 → F32
+smul a b = round_enc (mul_exact (decode a) (decode b))
+
+-- `a + b`, truncated to fp32: the exact-sum step inside `smad` / `cmad` (Lean `sadd Cfg.manual`).
+unfoldable pub sadd : F32 → F32 → F32
+sadd a b = round_enc (add_exact (decode a) (decode b))
+
+-- One `rmad` lane `c + a · b`, two truncations: product, then sum (Lean `smad`).
+unfoldable pub smad : F32 → F32 → F32 → F32
+smad a b c = sadd c (smul a b)
+
+-- The constant 1.0 (Lean `F32.one`, `S1real1`).
+abbrev pub f32_one : F32
+f32_one = 0x3f800000
+
+-- The add as the AU does it, `a · 1.0 + b` (Lean `saddAu`, the oracle op `sadd`).
+unfoldable pub sadd_au : F32 → F32 → F32
+sadd_au a b = smad a f32_one b
+
+-- Flip the sign bit, `x ^^^ 0x80000000` on 32 bits (Lean `fneg`).
+unfoldable pub fneg : F32 → F32
+fneg x = (x + 2 ^ 31) % 2 ^ 32
+
+-- Clear the sign bit, `x &&& 0x7fffffff` on 32 bits.
+unfoldable pub fabs : F32 → F32
+fabs x = x % 2 ^ 31
+
+-- A complex lane pair (real, imaginary). Lean `C32`.
+abbrev pub C32 : Type 0
+C32 = F32 × F32
+
+-- One `cmad` complex lane `c + a · b`, every product and sum truncated (Lean `cmad`):
+-- re = c.re + ((a.re·b.re) + (−a.im)·b.im), im = c.im + ((a.re·b.im) + a.im·b.re).
+unfoldable pub cmad : C32 → C32 → C32 → C32
+cmad a b c = (sadd c.0 (sadd (smul a.0 b.0) (smul (fneg a.1) b.1)),
+    sadd c.1 (sadd (smul a.0 b.1) (smul a.1 b.0)))
+
+-- ## 16-bit encodings
+
+-- `half_fixed` as stored in the VRA/DMEM: sign bit + 15-bit magnitude, value ±m / 2^15.
+pub record SM16 : Type 0 where
+  pub bits : Half
+
+-- Two's-complement Q1.15, value k / 2^15. Never the VRA `half_fixed` format.
+pub record Q15 : Type 0 where
+  pub bits : Half
+
+-- Sign bit of a 16-bit pattern (Lean `BitVec.msb` at width 16).
+unfoldable pub half_neg : Half → Bool
+half_neg b = eqb (b / 2 ^ 15 % 2) 1
+
+-- Two's complement → signed magnitude on raw bits: 0x8000 (−32768) saturates to 0xFFFF
+-- (Lean `q15ToSm16Bits`). `2^16 − b` is `-b` on 16 bits for 0x8001 ≤ b.
+unfoldable pub q15_to_sm16_bits : Half → Half
+q15_to_sm16_bits b0 =
+    cond (eqb (b0 % 2 ^ 16) 0x8000) 0xFFFF
+      (cond (eqb (b0 % 2 ^ 16 / 2 ^ 15) 1) (0x8000 + (2 ^ 16 - b0 % 2 ^ 16)) (b0 % 2 ^ 16))
+
+-- Signed magnitude → two's complement on raw bits: −0 (0x8000) becomes 0 (Lean `sm16ToQ15Bits`).
+unfoldable pub sm16_to_q15_bits : Half → Half
+sm16_to_q15_bits b0 =
+    cond (eqb (b0 % 2 ^ 16 / 2 ^ 15) 1) ((2 ^ 16 - b0 % 2 ^ 15) % 2 ^ 16) (b0 % 2 ^ 16)
+
+unfoldable pub q15_to_sm16 : Q15 → SM16
+q15_to_sm16 q = record { bits = q15_to_sm16_bits q.bits }
+
+unfoldable pub sm16_to_q15 : SM16 → Q15
+sm16_to_q15 s = record { bits = sm16_to_q15_bits s.bits }
+
+-- ## `half_fixed` store and load
+
+-- Magnitude of the store: min(⌊|x| · 2^15⌋, 0x7FFF). |x| = sig · 2^(e − 150), so for
+-- 1 ≤ e ≤ 126 it is `sig >> (135 − e)`.
+unfoldable pub st_hfx_mag : F32 → ℕ
+st_hfx_mag x =
+    cond (ltb 126 (exp_field x)) 0x7FFF
+      (cond (eqb (exp_field x) 0) 0 ((frac_field x + 2 ^ 23) / 2 ^ (135 - exp_field x)))
+
+-- Bits of `wr` with AUprec = single, Vprec = half_fixed: fp32 → SM16, truncating and saturating
+-- at 1 − 2⁻¹⁵, the sign bit copied, also for a magnitude 0 (Lean `(stHfx Cfg.manual x).bits`).
+unfoldable pub st_hfx_bits : F32 → Half
+st_hfx_bits x = cond (f32_neg x) 0x8000 0 + st_hfx_mag x
+
+unfoldable pub st_hfx : F32 → SM16
+st_hfx x = record { bits = st_hfx_bits x }
+
+-- `rd` with Sxprec = half_fixed, AUprec = single: SM16 → fp32, exact, the sign of zero kept.
+-- p = log2 m is the place of the leading one; value 2^(p − 15) · 1.f (Lean `ldHfx`, whose
+-- cascade on the leading one is `log2` here).
+unfoldable pub ld_hfx_bits : Half → F32
+ld_hfx_bits h = cond (eqb (h % 2 ^ 15) 0) (h % 2 ^ 16 / 2 ^ 15 * 2 ^ 31) (
+    h % 2 ^ 16 / 2 ^ 15 * 2 ^ 31
+    + (log2 (h % 2 ^ 15) + 112) * 2 ^ 23
+    + h % 2 ^ 15 * 2 ^ (23 - log2 (h % 2 ^ 15)) % 2 ^ 23)
+
+unfoldable pub ld_hfx : SM16 → F32
+ld_hfx h = ld_hfx_bits h.bits

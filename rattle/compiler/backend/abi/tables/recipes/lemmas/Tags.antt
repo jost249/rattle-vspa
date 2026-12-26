@@ -22,6 +22,7 @@ use RattleLanguage.Layout.Shapes as shapes
 from RattleLanguage.Layout.Shapes use index_of_tag, is_number, tag_of_variant, variant_of_tag
 from RattleLanguage.Options use bind, is_some, only_if
 from RattleLanguage.Syntax use TypeDefinition
+from RattleLanguage.Target use x86_64
 from RattleLists.Cases use by_test, none_or_some, not_none, unless_true
 from RattleLists.Elements use is_below
 from RattleTables.Metadata use
@@ -225,7 +226,7 @@ mod _ (own : Shape) (shape : shapes.Shape) (matches : Matches own shape) where
         by_steps steps same = grind_qf only (same, it.unless_enum is_struct)
 
   mod _ (definition : TypeDefinition) (words : List ℕ) (tags : Tags)
-      (is_valid : is_valid_repr definition.repr (map length definition.variants) ≡ true)
+      (is_valid : is_valid_repr x86_64 definition.repr (map length definition.variants) ≡ true)
       (has : AreTags definition own tags) (are_words : AreWords definition.repr.discriminants words)
       (it : AreExplicit own shape.tag.size words (tag_size_of definition) tags) where
     is_width : IsWidth shape.tag.size
@@ -256,7 +257,7 @@ mod _ (own : Shape) (shape : shapes.Shape) (matches : Matches own shape) where
         let repr = definition.repr in
         let count = length (map length definition.variants) in
         let each : all_below count (has_own_tag repr) ≡ true =
-          last_of (is_supported_repr repr)
+          last_of (is_supported_repr x86_64 repr)
             (all_below count λ it.
               is_order (get_or (map length definition.variants) it 0) (get_or repr.orders it []))
             (all_below count (has_own_tag repr)) is_valid in

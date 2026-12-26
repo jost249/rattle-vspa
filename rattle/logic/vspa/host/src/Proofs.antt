@@ -1,0 +1,83 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/logic/linux/host/src/Proofs.antt, changed.
+
+-- The bare VSPA2 has what crates ask of a host. There is no fact that pointers have 64 bits, nor one
+-- about mappings, threads or system calls but `report` and the two for messages, so the link refuses a crate that asks for these.
+
+mod Proofs {𝓁} where
+from RattleDescriptions.Linking.HostFacts {𝓁} use
+    HasSystemCall, HasTarget, Supports, SupportsAtomicPointers, SupportsSystemCalls, fact_for_call
+from RattleDescriptions.Program use MainContract, claim_of
+from RattleLanguage.Limits use CompilationConfig
+from RattleLinuxSignatures.Signatures use named
+from RattleOwnership.Values use IsValidTarget
+from RattleSep.Operations.Reports {𝓁} use report_signature
+from RattleSpecs.ThisTarget use targeting
+from RattleStatements.Linking.Bare {𝓁} use reports_silently_in
+from RattleStatements.Linking.Launching {𝓁} use no_loader
+from RattleStatements.Linking.Programs {𝓁} use KnownHost, nothing_foreign
+from RattleVspaHost.Host {𝓁} use vspa2_host
+from RattleVspaHost.Inputs use bare_claim, bare_loader, vspa2_calls
+from RattleVspaHost.MessageFacts use can_complete, can_receive
+from RattleVspaHost.Target use vspa2
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub vspa2_is_valid : IsValidTarget vspa2
+vspa2_is_valid = record {
+  pointer_align = (2, refl);
+  int_max_align = (3, refl);
+  max_atomic_size = (2, refl);
+  page_size = (12, refl);
+  pointers_fit = omega;
+  has_futexes = omega;
+}
+
+pub supports_core : (limits : CompilationConfig) → Supports (vspa2_host limits)
+supports_core _ = record { aligns_atomics = omega; aligns_pages = refl }
+
+pub supports_atomic_pointers :
+    (limits : CompilationConfig) → SupportsAtomicPointers (vspa2_host limits)
+supports_atomic_pointers _ = record { aligned = refl; wide = omega; aligns_words = omega }
+
+abbrev pub known_vspa2 : (limits : CompilationConfig) → KnownHost (vspa2_host limits)
+known_vspa2 limits = record {
+  valid = vspa2_is_valid;
+  foreign = nothing_foreign;
+  loading = no_loader;
+  facts = [
+    record { id = 0; Holds = Supports; proof = supports_core limits },
+    record { id = 1; Holds = SupportsAtomicPointers; proof = supports_atomic_pointers limits },
+    record { id = 3; Holds = HasTarget (targeting vspa2); proof = record { it = refl } },
+    record {
+      id = 6;
+      Holds = SupportsSystemCalls;
+      proof = record { it = refl; is_little_endian = refl };
+    },
+    record {
+      id = fact_for_call "report";
+      Holds = HasSystemCall "report" report_signature;
+      proof = reports_silently_in vspa2 vspa2_calls refl;
+    },
+    record {
+      id = fact_for_call "vspa_receive";
+      Holds = HasSystemCall "vspa_receive" (named "vspa_receive");
+      proof = can_receive;
+    },
+    record {
+      id = fact_for_call "vspa_complete";
+      Holds = HasSystemCall "vspa_complete" (named "vspa_complete");
+      proof = can_complete;
+    },
+  ];
+}
+
+-- So a proof for this host is one of the theorem's statement, which names no level.
+pub loader_is_bare :
+    (limits : CompilationConfig) → (known_vspa2 limits).loading.launcher.loader ≡ bare_loader
+loader_is_bare _ = refl
+
+pub claim_is_bare {κ μ} : (limits : CompilationConfig) (main : MainContract {κ, μ})
+    → (λ input. claim_of main ((known_vspa2 limits).loading.launcher.model input)) ≡ bare_claim main
+claim_is_bare _ _ = refl

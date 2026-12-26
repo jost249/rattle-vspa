@@ -1,0 +1,553 @@
+-- With enough fuel, a guarded run ends, or the hunt with a bound on its rounds and calls ends with a panic (`enough`). For
+-- clean code (`NotStuck.clean_program`). The rounds of the twin's own loops do not count for that bound, so of them it asks that they count up to a
+-- bound of their own (`all_steady`), as those do that fill or copy a known number of words.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLists.Cases use both_true, by_test, none_or_some
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.MirFacts use exec_le
+from VspaTranslation.NotStuck use
+    Aborted, Caught, Fact, Holds, aborted_block, aborted_call, aborted_caught, aborted_cond, always, assigned_holds, catches_from, clean, clean_from, clean_program, forgotten, found_clean, has_fn, is_panic, nothing, the_panic,
+    zero_holds
+from VspaTranslation.Mir use may_call
+from VspaTranslation.Told use
+    Kernels, Told, exec_told, guarded_value, or_stuck, out_of_fuel, stuck, told_block, told_call, told_cond
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, map, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The code covered
+
+-- `i + 1`, and the end of the code.
+abbrev pub is_next : ℕ → V.Rvalue → Bool
+is_next i (V.binary V.add (V.loc j) (V.const (suc zero))) = eqb j i
+is_next _ _ = false
+
+abbrev pub is_last : V.Stmts → Bool
+is_last V.snil = true
+is_last _ = false
+
+-- Code that runs straight on and ends with `i := i + 1`, the only place where it writes `i`.
+abbrev pub ticks : (i : ℕ) → V.Stmts → Bool
+ticks i (V.assign l rv ⸴ rest) = pick (eqb l i) (is_next i rv && is_last rest) (ticks i rest)
+ticks i (V.store _ _ _ ⸴ rest) = ticks i rest
+ticks _ _ = false
+
+-- The body of a loop of the twin's own that counts up to its bound (`Translate.for_below`).
+abbrev pub counts_up : V.Stmts → Bool
+counts_up (V.assign f (V.binary V.is_below (V.loc i) (V.const n)) ⸴ (V.cond (V.loc g) V.snil (V.exit (suc zero) ⸴ V.snil) ⸴ rest)) =
+    (eqb g f && not (eqb i f)) && (ltb n V.word_size && ticks i rest)
+counts_up _ = false
+
+-- The twin's own loops (`Mir.counted`) all count up.
+abbrev mutual
+  pub steady : V.Stmts → Bool
+  steady V.snil = true
+  steady (V.scons s rest) = steady_one s && steady rest
+
+  pub steady_one : V.Stmt → Bool
+  steady_one (V.cond _ a b) = steady a && steady b
+  steady_one (V.block b) = steady b
+  steady_one (V.loop b) = (not (V.counted b) || counts_up b) && steady b
+  steady_one _ = true
+
+abbrev pub all_steady : V.Program → Bool
+all_steady [] = true
+all_steady (g ∷ rest) = steady g.body && all_steady rest
+
+pub found_steady : (fns : V.Program) (name : String) (g : V.Fn) → all_steady fns ≡ true → V.find_fn fns name ≡ some g → steady g.body ≡ true
+found_steady [] name g _ never = absurd (none-ne-some _ never)
+found_steady (f ∷ rest) name g ok is =
+    let (here, there) = both_true _ _ ok in
+    by_test (V.same_name f.name name)
+      (λ yes. subst (λ (it : Option V.Fn). of_found it) (rw yes at is) here)
+      (λ no. found_steady rest name g there (rw no at is))
+  where
+    of_found : Option V.Fn → Type 0
+    of_found (some it) = steady it.body ≡ true
+    of_found none = Unit
+
+not_true : (test : Bool) → not test ≡ true → test ≡ false
+not_true false _ = refl
+not_true true never = absurd (cc only never)
+
+-- ## More fuel
+
+-- The run had fuel enough.
+abbrev pub Ended : Told → Type 0
+Ended t = t ≡ inl out_of_fuel → ⊥
+
+pub stuck_ended : Ended (inl stuck)
+stuck_ended never = absurd (cc only never)
+
+pub out_ended : (o : V.Out) → Ended (inr o)
+out_ended _ never = absurd (cc only never)
+
+grown_stuck : {A : Type 0} (found : Option A) (k k' : A → Told) → ((a : A) → Ended (k a) → k' a ≡ k a) → Ended (or_stuck found k) → or_stuck found k' ≡ or_stuck found k
+grown_stuck none _ _ _ _ = refl
+grown_stuck (some a) _ _ more ended = more a ended
+
+grown_test : (test : Bool) (t t' u : Told) → (Ended t → t' ≡ t) → Ended (pick test t u) → pick test t' u ≡ pick test t u
+grown_test true _ _ _ more ended = more ended
+grown_test false _ _ _ _ _ = refl
+
+grown_block : (t t' : Told) (k k' : V.Locals → V.Mem → Told) → (Ended t → t' ≡ t) → ((e : V.Locals) (m : V.Mem) → Ended (k e m) → k' e m ≡ k e m)
+    → Ended (told_block t k) → told_block t' k' ≡ told_block t k
+grown_block (inl out_of_fuel) _ _ _ _ _ ended = absurd (ended refl)
+grown_block (inl stuck) _ _ _ first _ _ = rw (first stuck_ended) refl
+grown_block (inr (V.done, e, m)) _ _ _ first more ended = rw (first (out_ended _)) (more e m ended)
+grown_block (inr (V.exits zero, e, m)) _ _ _ first more ended = rw (first (out_ended _)) (more e m ended)
+grown_block (inr (V.exits (suc _), e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_block (inr (V.returns _, e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_block (inr (V.aborts, e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+
+grown_cond : (t t' : Told) (k k' : V.Locals → V.Mem → Told) → (Ended t → t' ≡ t) → ((e : V.Locals) (m : V.Mem) → Ended (k e m) → k' e m ≡ k e m)
+    → Ended (told_cond t k) → told_cond t' k' ≡ told_cond t k
+grown_cond (inl out_of_fuel) _ _ _ _ _ ended = absurd (ended refl)
+grown_cond (inl stuck) _ _ _ first _ _ = rw (first stuck_ended) refl
+grown_cond (inr (V.done, e, m)) _ _ _ first more ended = rw (first (out_ended _)) (more e m ended)
+grown_cond (inr (V.exits _, e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_cond (inr (V.returns _, e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_cond (inr (V.aborts, e, m)) _ _ _ first _ _ = rw (first (out_ended _)) refl
+
+grown_call : (t t' : Told) (e : V.Locals) (k k' : ℕ → V.Mem → Told) → (Ended t → t' ≡ t) → ((v : ℕ) (m : V.Mem) → Ended (k v m) → k' v m ≡ k v m)
+    → Ended (told_call t e k) → told_call t' e k' ≡ told_call t e k
+grown_call (inl out_of_fuel) _ _ _ _ _ _ ended = absurd (ended refl)
+grown_call (inl stuck) _ _ _ _ first _ _ = rw (first stuck_ended) refl
+grown_call (inr (V.returns v, _, m)) _ _ _ _ first more ended = rw (first (out_ended _)) (more v m ended)
+grown_call (inr (V.done, _, _)) _ _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_call (inr (V.exits _, _, _)) _ _ _ _ first _ _ = rw (first (out_ended _)) refl
+grown_call (inr (V.aborts, _, _)) _ _ _ _ first _ _ = rw (first (out_ended _)) refl
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) where
+  abbrev Grows : (n n' : ℕ) → Type 0
+  Grows n n' = (G : ℕ → Bool) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem)
+      → Ended (exec_told kernels own prog G n top code e m) → exec_told kernels own prog G n' top code e m ≡ exec_told kernels own prog G n top code e m
+
+  told_step : (f f' : ℕ) → Grows f f' → Grows (suc f) (suc f')
+  told_step f f' ih G top V.snil e m _ = refl
+  told_step f f' ih G top (V.assign l rv ⸴ rest) e m ended = grown_stuck (guarded_value G e m top rv) _ _ (λ v. ih G top rest _ m) ended
+  told_step f f' ih G top (V.store w p v ⸴ rest) e m ended = grown_test (V.may_touch G w (V.val e p)) _ _ _ (ih G top rest e _) ended
+  told_step f f' ih G top (V.call l (V.fn name) args ⸴ rest) e m ended =
+      grown_stuck (V.find_fn prog name) _ _ (λ g. grown_call _ _ e _ _ (ih _ _ g.body _ m) (λ v m'. ih G top rest _ m')) ended
+  told_step f f' ih G top (V.call l (V.foreign g) args ⸴ rest) e m ended = grown_test (may_call kernels G g (map (V.val e) args) m) _ _ _ (ih G top rest _ _) ended
+  told_step f f' ih G top (V.cond t a b ⸴ rest) e m ended = grown_cond _ _ _ _ (ih G top _ e m) (λ e' m'. ih G top rest e' m') ended
+  told_step f f' ih G top (V.block b ⸴ rest) e m ended = grown_block _ _ _ _ (ih G top b e m) (λ e' m'. ih G top rest e' m') ended
+  told_step f f' ih G top (V.loop b ⸴ rest) e m ended = grown_block _ _ _ _ (ih G top b e m) (λ e' m'. ih G top (V.loop b ⸴ rest) e' m') ended
+  told_step f f' ih G top (V.exit _ ⸴ _) e m _ = refl
+  told_step f f' ih G top (V.ret _ ⸴ _) e m _ = refl
+  told_step f f' ih G top (V.abort ⸴ _) e m _ = refl
+
+  -- More fuel does not change a run that had enough.
+  pub told_le : (n n' : ℕ) → n ≤ n' → Grows n n'
+  told_le zero _ _ _ _ _ _ _ ended = absurd (ended refl)
+  told_le (suc _) zero le _ _ _ _ _ _ = absurd (omega le)
+  told_le (suc n) (suc n') le G top code e m ended = told_step n n' (told_le n n' (omega le)) G top code e m ended
+
+-- ## Enough fuel for two runs in a row
+
+-- The run had fuel enough, or the hunt ended with a panic.
+abbrev pub Over : Told → Option V.Out → Type 0
+Over t r = Ended t ⊎ Aborted r
+
+-- A run and its hunt, at every fuel.
+record Pair (T : ℕ → Told) (R : ℕ → Option V.Out) : Type 0 where
+  told_grows : (n n' : ℕ) → n ≤ n' → Ended (T n) → T n' ≡ T n
+  hunt_grows : (n n' : ℕ) → n ≤ n' → Aborted (R n) → Aborted (R n')
+  caught : (n : ℕ) → Caught (T n) (R n)
+
+abbrev pub Enough : (T : ℕ → Told) (R : ℕ → Option V.Out) → Type 0
+Enough T R = (n : ℕ) × Over (T n) (R n)
+
+-- How a statement goes on after the run `o` of its part: with what follows, at `a`, or not.
+abbrev GoesOn : {A : Type 0} → (Told → (A → Told) → Told) → (Option V.Out → (A → Option V.Out) → Option V.Out) → V.Out → Type 0
+GoesOn {A} J J' o =
+    ((a : A) × ((k : A → Told) → J (inr o) k ≡ k a) × ((k : A → Option V.Out) → J' (some o) k ≡ k a)
+      × ((r : Option V.Out) → Caught (inr o) r → (r ≡ some o) ⊎ Aborted r))
+    ⊎ ((k : A → Told) → Ended (J (inr o) k))
+
+mod _ {A : Type 0} (J : Told → (A → Told) → Told) (J' : Option V.Out → (A → Option V.Out) → Option V.Out)
+    (stops : (k : A → Told) → Ended (J (inl stuck) k)) (lost : (r : Option V.Out) (k : A → Option V.Out) → Aborted r → Aborted (J' r k))
+    (sort : (o : V.Out) → GoesOn J J' o) (T : ℕ → Told) (R : ℕ → Option V.Out) (K : A → ℕ → Told) (K' : A → ℕ → Option V.Out)
+    (pair : Pair T R) (pairs : (a : A) → Pair (K a) (K' a)) where
+  -- What follows may ask how the first part ended.
+  row_after : Enough T R → ((n : ℕ) (o : V.Out) → T n ≡ inr o → (a : A) → ((k : A → Told) → J (inr o) k ≡ k a) → Enough (K a) (K' a))
+      → (n : ℕ) × Over (J (T n) (λ a. K a n)) (J' (R n) (λ a. K' a n))
+  row_after (n, inr it) _ = (n, inr (lost _ _ it))
+  row_after (n, inl ended) more = by_run (T n) refl
+    where
+      goes : (o : V.Out) → T n ≡ inr o → GoesOn J J' o → (n' : ℕ) × Over (J (T n') (λ a. K a n')) (J' (R n') (λ a. K' a n'))
+      goes o is (inr ends) = (n, inl (rw is (ends _)))
+      goes o is (inl (a, told, hunted, alive)) =
+          let (n2, over) = more n o is a told in
+          let both : ℕ = n + n2 in
+          let there : T both ≡ inr o = pair.told_grows n both omega ended ∙ is in
+          (both, elim over [
+            | inl ended2 ↦ inl (rw (there, told, (pairs a).told_grows n2 both omega ended2) ended2)
+            | inr it ↦ elim (alive (R both) (subst (λ t. Caught t (R both)) there (pair.caught both))) [
+                | inl same ↦ inr (rw (same, hunted) ((pairs a).hunt_grows n2 both omega it))
+                | inr ab ↦ inr (lost _ _ ab)
+              ]
+          ])
+
+      by_run : (t : Told) → T n ≡ t → (n' : ℕ) × Over (J (T n') (λ a. K a n')) (J' (R n') (λ a. K' a n'))
+      by_run (inl out_of_fuel) is = absurd (ended is)
+      by_run (inl stuck) is = (n, inl (rw is (stops _)))
+      by_run (inr o) is = goes o is (sort o)
+
+  in_a_row : Enough T R → ((a : A) → Enough (K a) (K' a)) → (n : ℕ) × Over (J (T n) (λ a. K a n)) (J' (R n) (λ a. K' a n))
+  in_a_row first more = row_after first λ _ _ _ a _. more a
+
+abbrev Place : Type 0
+Place = V.Locals × V.Mem
+
+abbrev block_told : Told → (Place → Told) → Told
+block_told t k = told_block t λ e m. k (e, m)
+
+abbrev block_hunt : Option V.Out → (Place → Option V.Out) → Option V.Out
+block_hunt r k = V.after_block r λ e m. k (e, m)
+
+sort_block : (o : V.Out) → GoesOn block_told block_hunt o
+sort_block (V.done, e, m) = inl ((e, m), (λ _. refl), (λ _. refl), λ _ it. it)
+sort_block (V.exits zero, e, m) = inl ((e, m), (λ _. refl), (λ _. refl), λ _ it. it)
+sort_block (V.exits (suc _), _, _) = inr λ _. out_ended _
+sort_block (V.returns _, _, _) = inr λ _. out_ended _
+sort_block (V.aborts, _, _) = inr λ _. out_ended _
+
+abbrev cond_told : Told → (Place → Told) → Told
+cond_told t k = told_cond t λ e m. k (e, m)
+
+abbrev cond_hunt : Option V.Out → (Place → Option V.Out) → Option V.Out
+cond_hunt r k = V.after_cond r λ e m. k (e, m)
+
+sort_cond : (o : V.Out) → GoesOn cond_told cond_hunt o
+sort_cond (V.done, e, m) = inl ((e, m), (λ _. refl), (λ _. refl), λ _ it. it)
+sort_cond (V.exits _, _, _) = inr λ _. out_ended _
+sort_cond (V.returns _, _, _) = inr λ _. out_ended _
+sort_cond (V.aborts, _, _) = inr λ _. out_ended _
+
+abbrev Answer : Type 0
+Answer = ℕ × V.Mem
+
+abbrev call_told : V.Locals → Told → (Answer → Told) → Told
+call_told e t k = told_call t e λ v m. k (v, m)
+
+abbrev call_hunt : V.Mode → V.Locals → Option V.Out → (Answer → Option V.Out) → Option V.Out
+call_hunt chk e r k = V.after_call chk r e λ v m. k (v, m)
+
+sort_call : (chk : V.Mode) (e : V.Locals) (o : V.Out) → GoesOn (call_told e) (call_hunt chk e) o
+sort_call _ _ (V.returns v, _, m) = inl ((v, m), (λ _. refl), (λ _. refl), λ _ it. it)
+sort_call _ _ (V.done, _, _) = inr λ _. stuck_ended
+sort_call _ _ (V.exits _, _, _) = inr λ _. stuck_ended
+sort_call _ _ (V.aborts, _, _) = inr λ _. out_ended _
+
+-- ## A round of a loop that counts up
+
+-- Where a run ends that goes on: at its end, with `x + 1` in `i`. It never leaves by an exit.
+abbrev Ticked : (i x : ℕ) → Told → Type 0
+Ticked i x (inr (V.done, e', _)) = e' i ≡ (x + 1) % V.word_size
+Ticked i x (inr (V.exits _, _, _)) = ⊥
+Ticked _ _ _ = Unit
+
+-- A round went on: the counter was below the bound, and is one more.
+abbrev Went_on : (i n x : ℕ) → Told → Type 0
+Went_on i n x (inr (V.done, e', _)) = (x < n) × (e' i ≡ (x + 1) % V.word_size)
+Went_on i n x (inr (V.exits zero, _, _)) = ⊥
+Went_on _ _ _ _ = Unit
+
+-- The place at which a block goes on is where its body ended.
+went : (i n x : ℕ) (o : V.Out) (at : V.Locals × V.Mem) → ((k : V.Locals × V.Mem → Told) → told_block (inr o) (λ e m. k (e, m)) ≡ k at) → Went_on i n x (inr o)
+    → (x < n) × (at.0 i ≡ (x + 1) % V.word_size)
+went i n x (V.done, e', m') at goes (low, one) = (low, sym (ap here (goes λ a. inr (V.done, a.0, a.1))) ∙ one)
+  where
+    here : Told → ℕ
+    here (inr (_, e, _)) = e i
+    here (inl _) = 0
+went _ _ _ (V.exits zero, _, _) _ _ never = absurd never
+went _ _ _ (V.exits (suc _), _, _) _ goes _ = absurd (cc only (goes λ _. inl stuck))
+went _ _ _ (V.returns _, _, _) _ goes _ = absurd (cc only (goes λ _. inl stuck))
+went _ _ _ (V.aborts, _, _) _ goes _ = absurd (cc only (goes λ _. inl stuck))
+
+same_number : (a b : ℕ) → eqb a b ≡ true → a ≡ b
+same_number a b = (eqb-eq-true_iff a b).0
+
+self : (a : ℕ) → eqb a a ≡ true
+self a = (eqb-eq-true_iff a a).1 refl
+
+other_way : (a b : ℕ) → eqb a b ≡ false → eqb b a ≡ false
+other_way a b differ = by_test (eqb b a) (λ yes. absurd (false≢true (sym differ ∙ (eqb-eq-true_iff a b).1 (sym ((eqb-eq-true_iff b a).0 yes))))) (λ it. it)
+
+untouched : (e : V.Locals) (i l v : ℕ) → eqb l i ≡ false → V.set_l e l v i ≡ e i
+untouched e i l v other = rw (other_way l i other) refl
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) (G : ℕ → Bool) (top : ℕ) where
+  -- The last step.
+  at_end : (n i l : ℕ) (rv : V.Rvalue) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (v : ℕ) → is_next i rv && is_last rest ≡ true → l ≡ i → guarded_value G e m top rv ≡ some v
+      → Ticked i (e i) (exec_told kernels own prog G n top rest (V.set_l e l v) m)
+  at_end zero _ _ _ _ _ _ _ _ _ _ = tt
+  at_end (suc n) i l (V.binary V.add (V.loc j) (V.const (suc zero))) V.snil e m v ok here is =
+      let j_is : j ≡ i = same_number j i (both_true _ _ ok).0 in
+      let v_is : v ≡ (e i + 1) % V.word_size = subst (λ (x : ℕ). v ≡ (e x + 1) % V.word_size) j_is (some-injective _ _ (sym is)) in
+      rw (here, self i) v_is
+  at_end (suc n) i l (V.binary V.add (V.loc j) (V.const (suc zero))) (V.scons _ _) e m v ok _ _ = absurd (cc only (both_true (eqb j i) false ok).1)
+  at_end (suc n) i l rv rest e m v ok _ _ = absurd (cc only ok)
+
+  ticked : (n i : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → ticks i code ≡ true → Ticked i (e i) (exec_told kernels own prog G n top code e m)
+  ticked zero _ _ _ _ _ = tt
+  ticked (suc n) i (V.assign l rv ⸴ rest) e m ok = elim (none_or_some (guarded_value G e m top rv)) [
+    | inl is ↦ rw is tt
+    | inr (v, is) ↦ rw is (by_test (eqb l i)
+        (λ here. at_end n i l rv rest e m v (rw here at ok) (same_number l i here) is)
+        (λ other. subst (λ x. Ticked i x (exec_told kernels own prog G n top rest (V.set_l e l v) m)) (untouched e i l v other)
+          (ticked n i rest (V.set_l e l v) m (rw other at ok))))
+  ]
+  ticked (suc n) i (V.store w p v ⸴ rest) e m ok = by_test (V.may_touch G w (V.val e p))
+    (λ yes. rw yes (ticked n i rest e (V.store_effect m w (V.val e p) (V.val e v)) ok))
+    (λ no. rw no tt)
+  ticked (suc n) i _ e m never = absurd (cc only never)
+
+  -- A round, from its test on.
+  round_ends : (n f i bound g : ℕ) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) → g ≡ f → eqb i f ≡ false → ticks i rest ≡ true
+      → Went_on i bound (e i) (exec_told kernels own prog G n top
+          (V.assign f (V.binary V.is_below (V.loc i) (V.const bound)) ⸴ (V.cond (V.loc g) V.snil (V.exit (suc zero) ⸴ V.snil) ⸴ rest)) e m)
+  round_ends zero _ _ _ _ _ _ _ _ _ _ = tt
+  round_ends (suc zero) _ _ _ _ _ _ _ _ _ _ = tt
+  round_ends (suc (suc zero)) _ _ _ _ _ _ _ _ _ _ = tt
+  round_ends (suc (suc (suc n))) f i bound g rest e m g_is apart ok = by_test (ltb (e i) bound)
+    (λ below. rw (g_is, self f, below)
+      (goes ((ltb-eq-true_iff (e i) bound).0 below) (exec_told kernels own prog G (suc n) top rest (V.set_l e f 1) m)
+        (subst (λ x. Ticked i x (exec_told kernels own prog G (suc n) top rest (V.set_l e f 1) m)) (rw apart refl) (ticked (suc n) i rest (V.set_l e f 1) m ok))))
+    (λ over. rw (g_is, self f, over) tt)
+    where
+      goes : e i < bound → (t : Told) → Ticked i (e i) t → Went_on i bound (e i) t
+      goes low (inr (V.done, _, _)) it = (low, it)
+      goes _ (inr (V.exits _, _, _)) never = absurd never
+      goes _ (inr (V.returns _, _, _)) _ = tt
+      goes _ (inr (V.aborts, _, _)) _ = tt
+      goes _ (inl _) _ = tt
+
+-- What `counts_up` says of a body.
+abbrev Body : V.Stmts → Type 0
+Body b = (f : ℕ) × (i : ℕ) × (bound : ℕ) × (g : ℕ) × (rest : V.Stmts)
+    × (b ≡ (V.assign f (V.binary V.is_below (V.loc i) (V.const bound)) ⸴ (V.cond (V.loc g) V.snil (V.exit (suc zero) ⸴ V.snil) ⸴ rest)))
+    × (g ≡ f) × (eqb i f ≡ false) × (bound < V.word_size) × (ticks i rest ≡ true)
+
+body_of : (b : V.Stmts) → counts_up b ≡ true → Body b
+body_of (V.assign f (V.binary V.is_below (V.loc i) (V.const n)) ⸴ (V.cond (V.loc g) V.snil (V.exit (suc zero) ⸴ V.snil) ⸴ rest)) ok =
+    let (names, others) = both_true _ _ ok in
+    let (g_is, apart) = both_true _ _ names in
+    let (small, ticking) = both_true _ _ others in
+    (f, i, n, g, rest, refl, same_number g f g_is, not_true _ apart, (ltb-eq-true_iff n V.word_size).0 small, ticking)
+body_of _ never = absurd (cc only never)
+
+-- ## Every run
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) (all : clean_program prog ≡ true) (loops : all_steady prog ≡ true) where
+  abbrev told_at : (G : ℕ → Bool) (top : ℕ) → V.Stmts → V.Locals → V.Mem → ℕ → Told
+  told_at G top code e m n = exec_told kernels own prog G n top code e m
+
+  abbrev hunt_at : (G : ℕ → Bool) (left : Option ℕ) (top : ℕ) → V.Stmts → V.Locals → V.Mem → ℕ → Option V.Out
+  hunt_at G left top code e m n = V.exec_with (V.hunting own none G left false) prog n top code e m
+
+  pair_from : (G : ℕ → Bool) (left : Option ℕ) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) (known : Fact) → clean_from (has_fn prog) known code ≡ true → Holds known e
+      → Pair (told_at G top code e m) (hunt_at G left top code e m)
+  pair_from G left top code e m known ok holds = record {
+    told_grows = λ n n' le. told_le kernels own prog n n' le G top code e m;
+    hunt_grows = λ n n' le (e', m', is). (e', m', exec_le prog n n' le top code e m _ is);
+    caught = λ n. catches_from false kernels own prog all G left n top code e m known ok holds;
+  }
+
+  pair_at : (G : ℕ → Bool) (left : Option ℕ) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → clean (has_fn prog) code ≡ true
+      → Pair (told_at G top code e m) (hunt_at G left top code e m)
+  pair_at G left top code e m ok = pair_from G left top code e m nothing ok tt
+
+  -- `Translate.panic_if`: what follows runs only where the test is 0.
+  at_panic : (G : ℕ → Bool) (left : Option ℕ) (top : ℕ) (t : V.Operand) (rest : V.Stmts) (e : V.Locals) (m : V.Mem)
+      → (eqb (V.val e t) 0 ≡ true → Pair (told_at G top rest e m) (hunt_at G left top rest e m) × Enough (told_at G top rest e m) (hunt_at G left top rest e m))
+      → Enough (told_at G top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e m) (hunt_at G left top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e m)
+  at_panic G left top t rest e m more = by_test (eqb (V.val e t) 0)
+    (λ off.
+      let (pair, enough) = more off in
+      let (n, over) = enough in
+      (suc (suc n), rw off (elim over [
+        | inl ended ↦ inl (subst⁻¹ Ended (pair.told_grows n (suc n) omega ended) ended)
+        | inr it ↦ inr (pair.hunt_grows n (suc n) omega it)
+      ])))
+    (λ on. (suc (suc zero), inl (rw on (out_ended _))))
+
+  -- The hunt ends at once.
+  pair_lost : (T : ℕ → Told) (e : V.Locals) (m : V.Mem) → ((n n' : ℕ) → n ≤ n' → Ended (T n) → T n' ≡ T n) → Pair T (λ _. some (V.aborts, e, m))
+  pair_lost T e m grows = record {
+    told_grows = grows;
+    hunt_grows = λ _ _ _ it. it;
+    caught = λ n. aborted_caught (T n) (e, m, refl);
+  }
+
+  abbrev All : ℕ → Type 0
+  All g = (code : V.Stmts) (known : Fact) → clean_from (has_fn prog) known code ≡ true → steady code ≡ true → (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem) → Holds known e
+      → Enough (told_at G top code e m) (hunt_at G (some g) top code e m)
+
+  abbrev Lower : ℕ → Type 0
+  Lower zero = Unit
+  Lower (suc g) = All g
+
+  -- The next round of a loop.
+  abbrev Round : (g : ℕ) (G : ℕ → Bool) (top : ℕ) (b code : V.Stmts) → Place → Type 0
+  Round g G top b code (e, m) =
+      Pair (told_at G top code e m) (λ n. V.round_with (V.hunting own none G (some g) false) prog n top b code e m)
+      × Enough (told_at G top code e m) (λ n. V.round_with (V.hunting own none G (some g) false) prog n top b code e m)
+
+  next_round : (g : ℕ) → Lower g → (G : ℕ → Bool) (top : ℕ) (b code : V.Stmts) → V.counted b ≡ false → clean (has_fn prog) code ≡ true → steady code ≡ true
+      → (at : Place) → Round g G top b code at
+  next_round zero _ G top b code other ok flat (e, m) =
+      rw other (pair_lost _ e m (λ n n' le. told_le kernels own prog n n' le G top code e m), (0, inr (e, m, refl)))
+  next_round (suc g) low G top b code other ok flat (e, m) = rw other (pair_at G (some g) top code e m ok, low code nothing ok flat G top e m tt)
+
+  -- A callee.
+  abbrev Callee : (g : ℕ) (G : ℕ → Bool) (name : String) (its : ℕ) (body : V.Stmts) (e : V.Locals) (m : V.Mem) → Type 0
+  Callee g G name its body e m =
+      Pair (told_at (λ h. G h || own name its h) its body e m) (λ n. V.enter_with (V.hunting own none G (some g) false) prog n name its body e m)
+      × Enough (told_at (λ h. G h || own name its h) its body e m) (λ n. V.enter_with (V.hunting own none G (some g) false) prog n name its body e m)
+
+  its_callee : (g : ℕ) → Lower g → (G : ℕ → Bool) (name : String) (its : ℕ) (body : V.Stmts) (e : V.Locals) (m : V.Mem)
+      → clean (has_fn prog) body ≡ true → steady body ≡ true → Callee g G name its body e m
+  its_callee zero _ G name its body e m ok flat =
+      (pair_lost _ e m (λ n n' le. told_le kernels own prog n n' le (λ h. G h || own name its h) its body e m), (0, inr (e, m, refl)))
+  its_callee (suc g) low G name its body e m ok flat =
+      (pair_at (λ h. G h || own name its h) (some g) its body e m ok, low body nothing ok flat (λ h. G h || own name its h) its e m tt)
+
+  -- The next round of a loop of the twin's own, which costs nothing.
+  own_round : (g : ℕ) (G : ℕ → Bool) (top : ℕ) (b code : V.Stmts) → V.counted b ≡ true → (at : Place)
+      → (n : ℕ) → V.round_with (V.hunting own none G (some g) false) prog n top b code at.0 at.1 ≡ hunt_at G (some g) top code at.0 at.1 n
+  own_round zero G top b code is at n = rw is refl
+  own_round (suc g) G top b code is at n = rw is refl
+
+  abbrev Loop_ends : (g : ℕ) (b rest : V.Stmts) (G : ℕ → Bool) (top : ℕ) → Place → Type 0
+  Loop_ends g b rest G top at = Enough (told_at G top (V.loop b ⸴ rest) at.0 at.1) (hunt_at G (some g) top (V.loop b ⸴ rest) at.0 at.1)
+
+  -- One round of it, and what follows if the counter was below the bound.
+  own_step : (g : ℕ) (b rest : V.Stmts) → V.counted b ≡ true → clean (has_fn prog) (V.loop b ⸴ rest) ≡ true → (its : Body b)
+      → (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem) → Enough (told_at G top b e m) (hunt_at G (some g) top b e m)
+      → ((at : Place) → e its.1 < its.2 → at.0 its.1 ≡ (e its.1 + 1) % V.word_size → Loop_ends g b rest G top at)
+      → Loop_ends g b rest G top (e, m)
+  own_step g b rest is ok (f, i, bound, h, after, b_is, h_is, apart, small, ticking) G top e m once further =
+      let code : V.Stmts = V.loop b ⸴ rest in
+      let here = (both_true _ _ ok).0 in
+      let (n, over) =
+        row_after block_told block_hunt (λ _. stuck_ended) (λ _ _. aborted_block _) sort_block _ _
+          (λ (at : Place). told_at G top code at.0 at.1)
+          (λ (at : Place) n. V.round_with (V.hunting own none G (some g) false) prog n top b code at.0 at.1)
+          (pair_at G (some g) top b e m here)
+          (λ at. subst⁻¹ (λ (R : ℕ → Option V.Out). Pair (told_at G top code at.0 at.1) R) (fun_ext λ n. own_round g G top b code is at n) (pair_at G (some g) top code at.0 at.1 ok))
+          once
+          (λ n o ran at goes. subst⁻¹ (λ (R : ℕ → Option V.Out). Enough (told_at G top code at.0 at.1) R) (fun_ext λ n. own_round g G top b code is at n)
+            (let (low, one) = went i bound (e i) o at goes
+              (subst (λ t. Went_on i bound (e i) t) ran
+                (subst⁻¹ (λ b. Went_on i bound (e i) (exec_told kernels own prog G n top b e m)) b_is (round_ends kernels own prog G top n f i bound h after e m h_is apart ticking))) in
+             further at low one)) in
+      (suc n, over)
+
+  -- A loop of the twin's own ends: with each round the counter is closer to the bound.
+  own_loop : (g : ℕ) (b rest : V.Stmts) → V.counted b ≡ true → clean (has_fn prog) (V.loop b ⸴ rest) ≡ true → (its : Body b)
+      → (G : ℕ → Bool) (top : ℕ) → ((e : V.Locals) (m : V.Mem) → Enough (told_at G top b e m) (hunt_at G (some g) top b e m))
+      → (k : ℕ) (e : V.Locals) (m : V.Mem) → its.2 ≤ e its.1 + k → Loop_ends g b rest G top (e, m)
+  own_loop g b rest is ok its G top once zero e m left = own_step g b rest is ok its G top e m (once e m) λ at low _. absurd (omega (low, left))
+  own_loop g b rest is ok its G top once (suc k) e m left = own_step g b rest is ok its G top e m (once e m)
+      λ at low one. own_loop g b rest is ok its G top once k at.0 at.1 (omega (low, one, left, its.8))
+
+  step : (g : ℕ) → Lower g → All g
+  step g low V.snil _ _ _ G top e m _ = (1, inl (out_ended _))
+  step g low (V.assign l (V.load w p) ⸴ rest) known ok flat G top e m holds = by_test (V.may_touch G w (V.val e p))
+    (λ yes. let (n, over) = step g low rest _ ok flat G top (V.set_l e l (V.load_value m w (V.val e p))) m (forgotten known e l _ holds) in (suc n, rw yes over))
+    (λ no. (1, inl (rw no stuck_ended)))
+  step g low (V.assign l (V.addr_of _) ⸴ rest) known ok flat G top e m holds = let (n, over) = step g low rest _ ok flat G top _ m (forgotten known e l _ holds) in (suc n, over)
+  step g low (V.assign l (V.block_at _ _) ⸴ rest) known ok flat G top e m holds = let (n, over) = step g low rest _ ok flat G top _ m (forgotten known e l _ holds) in (suc n, over)
+  step g low (V.assign l (V.copy x) ⸴ rest) known ok flat G top e m holds = let (n, over) = step g low rest _ ok flat G top _ m (forgotten known e l _ holds) in (suc n, over)
+  step g low (V.assign l (V.unary op x) ⸴ rest) known ok flat G top e m holds = let (n, over) = step g low rest _ ok flat G top _ m (forgotten known e l _ holds) in (suc n, over)
+  step g low (V.assign l (V.binary op x y) ⸴ rest) known ok flat G top e m holds =
+      let (here, there) = both_true _ _ ok in
+      let (n, over) = step g low rest _ there flat G top (V.set_l e l (V.apply op (V.val e x) (V.val e y))) m (assigned_holds known e l op x y holds) in
+      (suc n, rw (always known op e y holds here) over)
+  step g low (V.store w p v ⸴ rest) known ok flat G top e m holds = by_test (V.may_touch G w (V.val e p))
+    (λ yes. let (n, over) = step g low rest known ok flat G top e (V.store_effect m w (V.val e p) (V.val e v)) holds in (suc n, rw yes over))
+    (λ no. (1, inl (rw no stuck_ended)))
+  step g low (V.call l (V.fn name) args ⸴ rest) known ok flat G top e m holds =
+      let (here, there) = both_true _ _ ok in
+      elim (none_or_some (V.find_fn prog name)) [
+        | inl none_is ↦ absurd (cc only (rw none_is at here))
+        | inr (f, is) ↦
+            let its : ℕ = V.callee_top top f.locals (length args - 6) in
+            let (pair, enough) = its_callee g low G name its f.body (V.entry_locals e args) m (found_clean prog prog name f all is) (found_steady prog name f loops is) in
+            let (n, over) =
+              in_a_row (call_told e) (call_hunt (V.hunting own none G (some g) false) e) (λ _. stuck_ended) (λ _ _. aborted_call (V.hunting own none G (some g) false) e _)
+                (sort_call (V.hunting own none G (some g) false) e) _ _
+                (λ (at : Answer). told_at G top rest (V.set_l e l at.0) at.1) (λ (at : Answer). hunt_at G (some g) top rest (V.set_l e l at.0) at.1)
+                pair (λ at. pair_at G (some g) top rest _ _ there) enough (λ at. step g low rest nothing there flat G top _ _ tt) in
+            (suc n, rw is over)
+      ]
+  -- This hunt knows no kernels, so it ends here.
+  step g low (V.call _ (V.foreign _) _ ⸴ _) _ _ _ G top e m _ = (1, inr (e, m, refl))
+  step g low (V.cond t a b ⸴ rest) known ok flat G top e m holds =
+      let (here, there) = both_true _ _ ok in
+      let (in_a, in_b) = both_true _ _ here in
+      let (flat_here, flat_there) = both_true _ _ flat in
+      let (flat_a, flat_b) = both_true _ _ flat_here in
+      by_test (is_panic a b)
+        (λ yes.
+          let (a_is, b_is) = the_panic a b yes in
+          subst⁻¹ (λ a. Enough (told_at G top (V.cond t a b ⸴ rest) e m) (hunt_at G (some g) top (V.cond t a b ⸴ rest) e m)) a_is
+            (subst⁻¹ (λ b. Enough (told_at G top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e m) (hunt_at G (some g) top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e m)) b_is
+              (at_panic G (some g) top t rest e m λ off.
+                let still = zero_holds known e t holds off in
+                (pair_from G (some g) top rest e m _ (rw yes at there) still, step g low rest _ (rw yes at there) flat_there G top e m still))))
+        (λ no.
+          let after_it : clean (has_fn prog) rest ≡ true = rw no at there in
+          let taken : V.Stmts = pick (eqb (V.val e t) 0) b a in
+          let its : Pair (told_at G top taken e m) (hunt_at G (some g) top taken e m) × Enough (told_at G top taken e m) (hunt_at G (some g) top taken e m) =
+            by_test (eqb (V.val e t) 0)
+              (λ off.
+                let still = zero_holds known e t holds off in
+                rw off (pair_from G (some g) top b e m _ in_b still, step g low b _ in_b flat_b G top e m still))
+              (λ on. rw on (pair_from G (some g) top a e m _ in_a holds, step g low a _ in_a flat_a G top e m holds)) in
+          let (n, over) =
+            in_a_row cond_told cond_hunt (λ _. stuck_ended) (λ _ _. aborted_cond _) sort_cond _ _
+              (λ (at : Place). told_at G top rest at.0 at.1) (λ (at : Place). hunt_at G (some g) top rest at.0 at.1)
+              its.0 (λ at. pair_at G (some g) top rest _ _ after_it) its.1 (λ at. step g low rest nothing after_it flat_there G top _ _ tt) in
+          (suc n, over))
+  step g low (V.block b ⸴ rest) known ok flat G top e m holds =
+      let (here, there) = both_true _ _ ok in
+      let (flat_here, flat_there) = both_true _ _ flat in
+      let (n, over) =
+        in_a_row block_told block_hunt (λ _. stuck_ended) (λ _ _. aborted_block _) sort_block _ _
+          (λ (at : Place). told_at G top rest at.0 at.1) (λ (at : Place). hunt_at G (some g) top rest at.0 at.1)
+          (pair_at G (some g) top b e m here) (λ at. pair_at G (some g) top rest _ _ there)
+          (step g low b nothing here flat_here G top e m tt) (λ at. step g low rest nothing there flat_there G top _ _ tt) in
+      (suc n, over)
+  step g low (V.loop b ⸴ rest) known ok flat G top e m holds =
+      let here = (both_true _ _ ok).0 in
+      let (sort, flat_b) = both_true _ _ (both_true _ _ flat).0 in
+      by_test (V.counted b) (λ is.
+        let its : Body b = body_of b (rw is at sort) in
+        own_loop g b rest is ok its G top (λ e m. step g low b nothing (both_true _ _ ok).0 flat_b G top e m tt) its.2 e m omega) λ other.
+      let round = next_round g low G top b (V.loop b ⸴ rest) other ok flat in
+      let (n, over) =
+        in_a_row block_told block_hunt (λ _. stuck_ended) (λ _ _. aborted_block _) sort_block _ _
+          (λ (at : Place). told_at G top (V.loop b ⸴ rest) at.0 at.1)
+          (λ (at : Place) n. V.round_with (V.hunting own none G (some g) false) prog n top b (V.loop b ⸴ rest) at.0 at.1)
+          (pair_at G (some g) top b e m here) (λ at. (round at).0) (step g low b nothing here flat_b G top e m tt) (λ at. (round at).1) in
+      (suc n, over)
+  step g low (V.exit _ ⸴ _) _ _ _ G top e m _ = (1, inl (out_ended _))
+  step g low (V.ret _ ⸴ _) _ _ _ G top e m _ = (1, inl (out_ended _))
+  step g low (V.abort ⸴ _) _ _ _ G top e m _ = (1, inl (out_ended _))
+
+  -- For each bound some fuel is enough: the run has ended, or the hunt has with a panic.
+  pub enough : (g : ℕ) → All g
+  enough zero = step zero tt
+  enough (suc g) = step (suc g) (enough g)

@@ -19,7 +19,7 @@ use crate::machine::world::World;
 use crate::outcome::{Fault, Outcome, require};
 use crate::program::Program;
 use crate::types::Types;
-use layout::{Concrete, Environment, Layout, View};
+use layout::{Concrete, Environment, Layout, View, Word};
 use mir::{AbortKind, Declaration, Generics, List, Local, Term, TermIndex, Ty};
 use std::mem;
 
@@ -42,6 +42,8 @@ pub(crate) struct Evaluator<'a> {
 pub(crate) struct Context {
     environment: Environment,
     locals: Vec<Variable>,
+    /// The width of the target's words.
+    word: Word,
     /// While this is set, each vector reads as just that lane.
     pub(crate) lane: Option<Lane>,
 }
@@ -91,6 +93,7 @@ impl Context {
         environment: Environment,
         local_types: &[Concrete],
         arguments: Vec<Value>,
+        word: Word,
     ) -> Self
         logic l
         ensures suits {
@@ -112,6 +115,7 @@ impl Context {
         Context {
             environment,
             locals,
+            word,
             lane: None,
         }
     }
@@ -177,7 +181,7 @@ impl Context {
         logic l
         ensures { (known : Known) → (Suits {l}) known self.now → IfOk result ((Owns {l}) known) }
     {
-        or_fault(self.environment.resolve(ty), Fault::InvalidGenericArgument)
+        or_fault(self.environment.resolve(ty, self.word), Fault::InvalidGenericArgument)
     }
 
     pub(crate) fn lookup<level l>(&self, index: TermIndex) -> Result<Concrete, Outcome>
@@ -239,6 +243,7 @@ impl Evaluator<'_> {
             or_fault(instance, Fault::InvalidGenericArgument)?,
             &[],
             Vec::new(),
+            self.program.word(),
         ))
     }
 
@@ -282,13 +287,13 @@ impl Evaluator<'_> {
         ensures { IsTrue result → (IsOfType {l}) value.now ty }
     {
         match value {
-            Value::Unit => ty == Concrete::scalar(Ty::Unit),
-            Value::Bool(_) => ty == Concrete::scalar(Ty::Bool),
-            Value::Int(own, _) => ty == Concrete::scalar(Ty::Int(*own)),
-            Value::Float(float) => ty == Concrete::scalar(float.ty().to_ty()),
+            Value::Unit => ty == Concrete::scalar(Ty::Unit, self.world.word),
+            Value::Bool(_) => ty == Concrete::scalar(Ty::Bool, self.world.word),
+            Value::Int(own, _) => ty == Concrete::scalar(Ty::Int(*own), self.world.word),
+            Value::Float(float) => ty == Concrete::scalar(float.ty().to_ty(), self.world.word),
             Value::Pointer(pointer) => {
-                ty == Concrete::scalar(Ty::RawPointer)
-                    || ty == Concrete::scalar(Ty::NonNull) && pointer.address != 0
+                ty == Concrete::scalar(Ty::RawPointer, self.world.word)
+                    || ty == Concrete::scalar(Ty::NonNull, self.world.word) && pointer.address != 0
             }
             Value::AnyBytes(own, _) | Value::Aggregate(own, ..) => ty == *own,
         }

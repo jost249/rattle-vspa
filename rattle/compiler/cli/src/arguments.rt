@@ -4,7 +4,9 @@
 //! The command line.
 
 use driver::Tests;
+use layout::Word;
 use limits::{CompilationConfig, EffortConfig};
+use resolve::BuildTarget;
 use runtime::RuntimeConfig;
 
 pub const USAGE: &str = "\
@@ -56,7 +58,7 @@ options:
   --codegen-output FILE     where the interface step also writes the codegen interface
   --export-output FILE      where the bodies step also writes what `export` would
   --image FILE              what the system's linker made of the imports, foreign code and libc
-  --axiom PATH              let a verdict with an --image take the contracts of the foreign
+  --axiom PATH              let a verdict with an --image or --mir take the contracts of the foreign
                             functions in a crate or MODULE::*, or of this one, as axioms
   --axiom MODULE.NAME       let proofs use Prim.Axiom.lem, Prim.Axiom.ac or an axiom of a --logic;
                             each step that reads those proofs needs it too, and a verdict lists it
@@ -105,6 +107,14 @@ the limit, which has to be the same in every step for one program:
 
 A theorem also holds for any larger --max-type-depth, so the steps contracts and theorem may take a
 smaller one.
+
+the target, which also has to be the same in every step for one program:
+  --target NAME  x86_64 (default) or vspa2. The sizes of `usize` and of pointers, the alignment of
+                 wide numbers and so the values of constants depend on it. For vspa2, build, object,
+                 imports, link and codegen-interface don't take it so far, and verdict takes it
+                 with --mir; the interface's --codegen-output still has x86-64's layouts. A
+                 crate has to list vspa2 in #![targets], and mir refuses a constant or an array
+                 length that doesn't fit its 32-bit usize
 
 how much work a step that reads source does before it refuses the crate, which should be the
 same in every step for one crate:
@@ -222,6 +232,8 @@ pub struct Arguments<'a> {
     pub fuel: Option<u32>,
     pub is_whole_program: bool,
     pub limits: CompilationConfig,
+    /// The width of the target's words.
+    pub word: Word,
     stack_size: u64,
     table_space: u64,
     pub uses_avx512: bool,
@@ -278,6 +290,7 @@ impl<'a> Arguments<'a> {
             fuel: None,
             is_whole_program: false,
             limits: CompilationConfig::default(),
+            word: Word::Bits64,
             stack_size: limits::DEFAULT_STACK_BYTES,
             table_space: limits::DEFAULT_TABLE_SPACE_BYTES,
             uses_avx512: false,
@@ -350,6 +363,7 @@ impl<'a> Arguments<'a> {
         }
         arguments.check_image()?;
         arguments.check_processor()?;
+        arguments.check_target()?;
         arguments.check_mir()?;
         if arguments.is_trial && !matches!(arguments.step, Step::Theorem) {
             return Err(String::from("error: only the `theorem` step takes `--trial`"));
@@ -448,6 +462,41 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
+    /// Code generation is for x86-64 so far.
+    fn check_target(&self) -> Result<(), String> {
+        let takes_any = matches!(
+            self.step,
+            Step::Interface
+                | Step::Mir
+                | Step::Bodies
+                | Step::Export
+                | Step::Interpret
+                | Step::Expand
+                | Step::Logic
+                | Step::Contracts
+                | Step::Theorem
+                | Step::Typing
+                | Step::Verdict
+                | Step::TestList
+                | Step::Shims
+        );
+        if !self.word.is(Word::Bits64) && !takes_any {
+            return Err(String::from(
+                "error: this step generates code, which only `--target x86_64` has so far",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The target that a verdict is for.
+    pub fn target(&self) -> BuildTarget {
+        if self.word.is(Word::Bits64) {
+            BuildTarget::X64Linux
+        } else {
+            BuildTarget::Vspa2
+        }
+    }
+
     fn check_mir(&self) -> Result<(), String> {
         if self.writes_mir && (self.image.is_some() || !matches!(self.step, Step::Verdict)) {
             return Err(String::from("error: only a verdict with no `--image` takes `--mir`"));
@@ -488,10 +537,10 @@ impl<'a> Arguments<'a> {
             return Err(String::from("error: only `link` and `verdict` take an `--image`"));
         }
         if !self.axioms.is_empty()
-            && (self.image.is_none() || !matches!(self.step, Step::Verdict))
+            && (!(self.image.is_some() || self.writes_mir) || !matches!(self.step, Step::Verdict))
         {
             return Err(String::from(
-                "error: only a verdict with an `--image` takes an `--axiom` for foreign code",
+                "error: only a verdict with an `--image` or `--mir` takes an `--axiom` for foreign code",
             ));
         }
         Ok(())
@@ -614,6 +663,7 @@ impl<'a> Arguments<'a> {
             "--stack-size" => self.stack_size = parse_stack_size(value)?,
             "--table-space" => self.table_space = parse_size(value)?,
             "--processor" => self.uses_avx512 = parse_processor(value)?,
+            "--target" => self.word = parse_target(value)?,
             "--foreign-stack" => self.foreign_stack = parse_size(value)?,
             "--threads" => self.threads = Some(parse_count(value)?),
             "--seed" => self.seed = Some(parse_amount(value)?),
@@ -824,6 +874,14 @@ fn parse_stack_size(word: &str) -> Result<u64, String> {
 }
 
 /// Whether it has AVX-512.
+fn parse_target(word: &str) -> Result<Word, String> {
+    match word {
+        "x86_64" => Ok(Word::Bits64),
+        "vspa2" => Ok(Word::Bits32),
+        _ => Err(format!("error: unknown target `{word}`")),
+    }
+}
+
 fn parse_processor(word: &str) -> Result<bool, String> {
     match word {
         "x86-64-v3" => Ok(false),

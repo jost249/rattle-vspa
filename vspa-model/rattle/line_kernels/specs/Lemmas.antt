@@ -1,0 +1,244 @@
+-- For the proofs of a program: the lines of a slice, and their words.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.line_kernels.specs use words_of
+from Rattle.line_kernels.types use Line
+from native.Nat use min-eq_left
+from native.List use drop, drop-append_of_le, drop-drop, drop-take, drop_of_length-le, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, take, take-append-drop, take-append_of_le, take-take, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub mod Keeping
+
+pub words_of-append : (a b : List Line) → words_of (a ++ b) ≡ words_of a ++ words_of b
+words_of-append [] _ = refl
+words_of-append (line ∷ a) b = ap (line.words ++◌) (words_of-append a b) ∙ sym (append_assoc line.words (words_of a) (words_of b))
+
+-- Each line has its 32 words. A program knows this of the lines that it gets from a `Room`.
+abbrev pub AreWhole : List Line → Type 0
+AreWhole [] = Unit {0}
+AreWhole (line ∷ rest) = (length line.words ≡ 32) × AreWhole rest
+
+pub whole_take : (n : ℕ) (lines : List Line) → AreWhole lines → AreWhole (take n lines)
+whole_take zero _ _ = tt
+whole_take (suc _) [] _ = tt
+whole_take (suc n) (_ ∷ rest) (one, more) = (one, whole_take n rest more)
+
+pub whole_drop : (n : ℕ) (lines : List Line) → AreWhole lines → AreWhole (drop n lines)
+whole_drop zero _ is = is
+whole_drop (suc _) [] _ = tt
+whole_drop (suc n) (_ ∷ rest) (_, more) = whole_drop n rest more
+
+pub whole_long : (lines : List Line) → AreWhole lines → length (words_of lines) ≡ 32 * length lines
+whole_long [] _ = refl
+whole_long (line ∷ rest) (one, more) = length-append line.words (words_of rest) ∙ omega only (one, whole_long rest more)
+
+pub words_take : (n : ℕ) (lines : List Line) → AreWhole lines → n ≤ length lines → words_of (take n lines) ≡ take (32 * n) (words_of lines)
+words_take n lines whole less =
+    let front = words_of (take n lines) in
+    let rest = words_of (drop n lines) in
+    let long = whole_long (take n lines) (whole_take n lines whole) in
+    let count = length-take_of_le n lines less in
+    sym (take_of_length-le front (omega only (long, count)))
+    ∙ sym (take-append_of_le (32 * n) front rest (omega only (long, count)))
+    ∙ ap (take (32 * n)) (sym (words_of-append (take n lines) (drop n lines)) ∙ ap words_of (take-append-drop n lines))
+
+pub words_drop : (n : ℕ) (lines : List Line) → AreWhole lines → n ≤ length lines → words_of (drop n lines) ≡ drop (32 * n) (words_of lines)
+words_drop n lines whole less =
+    let front = words_of (take n lines) in
+    let rest = words_of (drop n lines) in
+    let long = whole_long (take n lines) (whole_take n lines whole) in
+    let count = length-take_of_le n lines less in
+    ap (◌++ rest) (sym (drop_of_length-le front (omega only (long, count))))
+    ∙ sym (drop-append_of_le (32 * n) front rest (omega only (long, count)))
+    ∙ ap (drop (32 * n)) (sym (words_of-append (take n lines) (drop n lines)) ∙ ap words_of (take-append-drop n lines))
+
+-- As a goal knows it of an array or a slice of lines.
+pub whole : (lines : List Line) → ((index : ℕ) (line : Line) → get_elem? lines index ≡ some line → length line.words ≡ 32) → AreWhole lines
+whole [] _ = tt
+whole (line ∷ rest) each = (each 0 line refl, whole rest (λ i. each (suc i)))
+
+pub words_between : (a b : ℕ) (lines : List Line) → AreWhole lines → a ≤ b → b ≤ length lines
+    → words_of (drop a (take b lines)) ≡ take (32 * b - 32 * a) (drop (32 * a) (words_of lines))
+words_between a b lines is order inside =
+    words_drop a (take b lines) (whole_take b lines is) (omega only (order, length-take_of_le b lines inside))
+    ∙ ap (drop (32 * a)) (words_take b lines is inside)
+    ∙ drop-take (32 * a) (32 * b) (words_of lines)
+
+-- The first word of the first line is the message's first.
+pub first_word : (lines : List Line) (line : Line) (value : ℕ)
+    → get_elem? lines 0 ≡ some line → get_elem? line.words 0 ≡ some value
+    → value ≡ get_or (words_of lines) 0 0
+first_word [] _ _ e _ = absurd (cc only e)
+first_word (one ∷ rest) line value at is =
+    found one.words (ap (λ l. get_elem? l.words 0) (some_same at) ∙ is)
+  where
+  some_same : some one ≡ some line → one ≡ line
+  some_same e = cc only e
+  found : (words : List ℕ) → get_elem? words 0 ≡ some value → value ≡ get_or (words ++ words_of rest) 0 0
+  found [] e = absurd (cc only e)
+  found (word ∷ _) e = cc only e
+
+-- A part of a list, from its first `k` words.
+pub within : (a n k : ℕ) (words : List ℕ) → a + n ≤ k → take n (drop a (take k words)) ≡ take n (drop a words)
+within a n k words inside =
+    let least : min n (k - a) ≡ n = min-eq_left (omega only inside) in
+    ap (take n) (drop-take a k words) ∙ take-take n (k - a) (drop a words) ∙ ap (λ m. take m (drop a words)) least
+
+-- A message of one line, then `s` and `t` lines for a kernel's two inputs, and `r` for its result; `f` is the kernel's function. After the call the result is `f` of the inputs, and the
+-- lines before it are as they were. `rest`, behind the result, holds anything, for instance what an `fft128` uses for itself (rattle/spectrum_message).
+pub one_call_room : (f : List ℕ → List ℕ → List ℕ) (s t r : ℕ) (old x h y rest : List Line)
+    → AreWhole old → 1 + s + t + r ≤ length old → AreWhole y → length y ≡ r
+    → x ≡ drop 1 (take (1 + s) (take (1 + s + t) old))
+    → h ≡ drop (1 + s) (take (1 + s + t) old)
+    → words_of y ≡ f (words_of x) (words_of h)
+    → (take (32 * r) (drop (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ (y ++ rest))))
+        ≡ f (take (32 * (1 + s) - 32 * 1) (drop (32 * 1) (words_of old))) (take (32 * (1 + s + t) - 32 * (1 + s)) (drop (32 * (1 + s)) (words_of old))))
+      × (take (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ (y ++ rest))) ≡ take (32 * (1 + s + t)) (words_of old))
+one_call_room f s t r old x h y rest old_is old_long y_is y_long x_from h_from made =
+    let k = 1 + s + t in
+    let inputs = take k old in
+    let front = words_of inputs in
+    let inputs_is = whole_take k old old_is in
+    let inputs_long = length-take_of_le k old (omega only old_long) in
+    let front_whole = whole_long inputs inputs_is in
+    let front_long : length front ≡ 32 * k = omega only (front_whole, inputs_long) in
+    let y_whole = whole_long y y_is in
+    let result_long : length (words_of y) ≡ 32 * r = omega only (y_whole, y_long) in
+    let tail = words_of y ++ words_of rest in
+    let all_is : words_of (inputs ++ (y ++ rest)) ≡ front ++ tail = words_of-append inputs (y ++ rest) ∙ ap (front ++◌) (words_of-append y rest) in
+    let inputs_words = words_take k old old_is (omega only old_long) in
+    let x_is : words_of x ≡ take (32 * (1 + s) - 32 * 1) (drop (32 * 1) (words_of old)) =
+      ap words_of x_from ∙ words_between 1 (1 + s) inputs inputs_is omega (omega only inputs_long)
+      ∙ ap (λ w. take (32 * (1 + s) - 32 * 1) (drop (32 * 1) w)) inputs_words
+      ∙ within (32 * 1) (32 * (1 + s) - 32 * 1) (32 * k) (words_of old) omega in
+    let h_is : words_of h ≡ take (32 * k - 32 * (1 + s)) (drop (32 * (1 + s)) (words_of old)) =
+      ap words_of h_from ∙ words_between (1 + s) k old old_is omega (omega only old_long) in
+    (ap (λ w. take (32 * r) (drop (32 * k) w)) all_is
+      ∙ ap (take (32 * r)) (drop-append_of_le (32 * k) front tail (omega only front_long)
+          ∙ ap (◌++ tail) (drop_of_length-le front {i = 32 * k} (omega only front_long)))
+      ∙ take-append_of_le (32 * r) (words_of y) (words_of rest) (omega only result_long)
+      ∙ take_of_length-le (words_of y) {i = 32 * r} (omega only result_long)
+      ∙ made ∙ (λ i. f (x_is i) (h_is i)),
+      ap (take (32 * k)) all_is ∙ take-append_of_le (32 * k) front tail (omega only front_long)
+      ∙ take_of_length-le front {i = 32 * k} (omega only front_long) ∙ inputs_words)
+
+-- The same when the result is the end of the message. With numbers for `s`, `t` and `r` this is the whole proof about the parts of the message (rattle/corr_message).
+pub one_call : (f : List ℕ → List ℕ → List ℕ) (s t r : ℕ) (old x h y : List Line)
+    → AreWhole old → length old ≡ 1 + s + t + r → AreWhole y → length y ≡ r
+    → x ≡ drop 1 (take (1 + s) (take (1 + s + t) old))
+    → h ≡ drop (1 + s) (take (1 + s + t) old)
+    → words_of y ≡ f (words_of x) (words_of h)
+    → (take (32 * r) (drop (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ y)))
+        ≡ f (take (32 * (1 + s) - 32 * 1) (drop (32 * 1) (words_of old))) (take (32 * (1 + s + t) - 32 * (1 + s)) (drop (32 * (1 + s)) (words_of old))))
+      × (take (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ y)) ≡ take (32 * (1 + s + t)) (words_of old))
+one_call f s t r old x h y old_is old_long y_is y_long x_from h_from made =
+    subst (λ all. (take (32 * r) (drop (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ all)))
+          ≡ f (take (32 * (1 + s) - 32 * 1) (drop (32 * 1) (words_of old))) (take (32 * (1 + s + t) - 32 * (1 + s)) (drop (32 * (1 + s)) (words_of old))))
+        × (take (32 * (1 + s + t)) (words_of (take (1 + s + t) old ++ all)) ≡ take (32 * (1 + s + t)) (words_of old)))
+      (append-nil y) (one_call_room f s t r old x h y [] old_is (omega only old_long) y_is y_long x_from h_from made)
+
+-- `n` lines from line `a` on, of the first `k` of a message.
+pub slice_words : (a n k : ℕ) (old : List Line) → AreWhole old → a + n ≤ k → k ≤ length old
+    → words_of (drop a (take (a + n) (take k old))) ≡ take (32 * n) (drop (32 * a) (words_of old))
+slice_words a n k old is inside less =
+    let least : min (a + n) k ≡ a + n = min-eq_left inside in
+    let count : 32 * (a + n) - 32 * a ≡ 32 * n = omega in
+    ap (λ part. words_of (drop a part)) (take-take (a + n) k old ∙ ap (λ i. take i old) least)
+    ∙ words_between a (a + n) old is omega (omega only (inside, less))
+    ∙ ap (λ i. take i (drop (32 * a) (words_of old))) count
+
+-- The first `n` lines of `c` that a slice has.
+pub first_lines : (n c a : ℕ) (words : List ℕ) → n ≤ c → take (32 * n) (take (32 * c) (drop (32 * a) words)) ≡ take (32 * n) (drop (32 * a) words)
+first_lines n c a words less =
+    let least : min (32 * n) (32 * c) ≡ 32 * n = min-eq_left (omega only less) in
+    take-take (32 * n) (32 * c) (drop (32 * a) words) ∙ ap (λ i. take i (drop (32 * a) words)) least
+
+-- Two calls in a row in one message: `k` lines with the inputs, `m + e` lines for what is in between, and `r` for the result. The first call makes `mid`, `m` lines by `f`, from the `n1` lines
+-- from `a1` on and the `n2` from `a2` on. The second makes `y`, by `g`, from the `c` lines from `b` on and the `m + e` lines in between. The last `e` of these hold anything:
+-- the kernel loads them, and `first` says that it uses only the first `m`, and only `u` lines of its other input.
+-- `room` is what is in between before the calls. The other premises are what a goal knows of `split_at_mut` and `apply2` (rattle/symbol_message, rattle/ofdm_message).
+pub two_calls_in : (f g : List ℕ → List ℕ → List ℕ) (a1 n1 a2 n2 b c u k m e r : ℕ) (old x1 x2 h room mid y : List Line)
+    → a1 + n1 ≤ k → a2 + n2 ≤ k → b + c ≤ k → u ≤ c
+    → ((v w : List ℕ) → length v ≡ 32 * c → length w ≡ 32 * (m + e) → g v w ≡ g (take (32 * u) v) (take (32 * m) w))
+    → AreWhole old → length old ≡ k + (m + e) + r → AreWhole mid → AreWhole y
+    → room ≡ take (m + e) (drop k old) → length mid ≡ length (take m room) → length y ≡ length (drop (m + e) (drop k old))
+    → x1 ≡ drop a1 (take (a1 + n1) (take k old))
+    → x2 ≡ drop a2 (take (a2 + n2) (take k old))
+    → h ≡ drop b (take (b + c) (take k old))
+    → words_of mid ≡ f (words_of x1) (words_of x2)
+    → words_of y ≡ g (words_of h) (words_of (mid ++ drop m room))
+    → (take (32 * r) (drop (32 * (k + (m + e))) (words_of (take k old ++ ((mid ++ drop m room) ++ y))))
+        ≡ g (take (32 * u) (drop (32 * b) (words_of old))) (f (take (32 * n1) (drop (32 * a1) (words_of old))) (take (32 * n2) (drop (32 * a2) (words_of old)))))
+      × (take (32 * k) (words_of (take k old ++ ((mid ++ drop m room) ++ y))) ≡ take (32 * k) (words_of old))
+two_calls_in f g a1 n1 a2 n2 b c u k m e r old x1 x2 h room mid y in1 in2 in3 less first old_is old_long mid_is y_is room_is mid_like y_like x1_from x2_from h_from mid_made y_made =
+    let message = words_of old in
+    let inputs = take k old in
+    let rest = drop m room in
+    let past_long : length (drop k old) ≡ (m + e) + r = length-drop k old ∙ omega only old_long in
+    let room_long : length room ≡ m + e = ap length room_is ∙ length-take_of_le (m + e) (drop k old) (omega only past_long) in
+    let room_whole : AreWhole room = subst AreWhole (sym room_is) (whole_take (m + e) (drop k old) (whole_drop k old old_is)) in
+    let mid_long : length mid ≡ m = mid_like ∙ length-take_of_le m room (omega only room_long) in
+    let y_long : length y ≡ r = y_like ∙ length-drop (m + e) (drop k old) ∙ omega only past_long in
+    let rest_long : length rest ≡ e = length-drop m room ∙ omega only room_long in
+    let inputs_count : length inputs ≡ k = length-take_of_le k old (omega only old_long) in
+    let inputs_whole = whole_long inputs (whole_take k old old_is) in
+    let inputs_long : length (words_of inputs) ≡ 32 * k = omega only (inputs_whole, inputs_count) in
+    let mid_whole = whole_long mid mid_is in
+    let mid_words : length (words_of mid) ≡ 32 * m = omega only (mid_whole, mid_long) in
+    let rest_whole = whole_long rest (whole_drop m room room_whole) in
+    let y_whole = whole_long y y_is in
+    let y_words : length (words_of y) ≡ 32 * r = omega only (y_whole, y_long) in
+    let middle = words_of (mid ++ rest) in
+    let middle_is = words_of-append mid rest in
+    let middle_long : length middle ≡ 32 * (m + e) =
+      ap length middle_is ∙ length-append (words_of mid) (words_of rest) ∙ omega only (mid_words, rest_whole, rest_long) in
+    let tail = middle ++ words_of y in
+    let all_is : words_of (inputs ++ ((mid ++ rest) ++ y)) ≡ words_of inputs ++ tail =
+      words_of-append inputs ((mid ++ rest) ++ y) ∙ ap (words_of inputs ++◌) (words_of-append (mid ++ rest) y) in
+    let h_is = ap words_of h_from ∙ slice_words b c k old old_is in3 (omega only old_long) in
+    let part_long = length-take_of_le (b + c) inputs (omega only (in3, inputs_count)) in
+    let h_count : length h ≡ c = ap length h_from ∙ length-drop b (take (b + c) inputs) ∙ omega only part_long in
+    let h_whole = whole_long h (subst AreWhole (sym h_from) (whole_drop b (take (b + c) inputs) (whole_take (b + c) inputs (whole_take k old old_is)))) in
+    let h_words : length (words_of h) ≡ 32 * c = omega only (h_whole, h_count) in
+    let h_first : take (32 * u) (words_of h) ≡ take (32 * u) (drop (32 * b) message) =
+      ap (take (32 * u)) h_is ∙ first_lines u c b message less in
+    let x1_is = ap words_of x1_from ∙ slice_words a1 n1 k old old_is in1 (omega only old_long) in
+    let x2_is = ap words_of x2_from ∙ slice_words a2 n2 k old old_is in2 (omega only old_long) in
+    let mid_first : take (32 * m) middle ≡ words_of mid =
+      ap (take (32 * m)) middle_is ∙ take-append_of_le (32 * m) (words_of mid) (words_of rest) (omega only mid_words)
+      ∙ take_of_length-le (words_of mid) {i = 32 * m} (omega only mid_words) in
+    let there : 32 * (k + (m + e)) ≡ 32 * k + 32 * (m + e) = omega in
+    let past : drop (32 * (k + (m + e))) (words_of inputs ++ tail) ≡ words_of y =
+      ap (λ i. drop i (words_of inputs ++ tail)) there
+      ∙ sym (drop-drop (32 * (m + e)) (32 * k) (words_of inputs ++ tail))
+      ∙ ap (drop (32 * (m + e))) (drop-append_of_le (32 * k) (words_of inputs) tail (omega only inputs_long)
+          ∙ ap (◌++ tail) (drop_of_length-le (words_of inputs) {i = 32 * k} (omega only inputs_long)))
+      ∙ drop-append_of_le (32 * (m + e)) middle (words_of y) (omega only middle_long)
+      ∙ ap (◌++ words_of y) (drop_of_length-le middle {i = 32 * (m + e)} (omega only middle_long)) in
+    (ap (λ w. take (32 * r) (drop (32 * (k + (m + e))) w)) all_is ∙ ap (take (32 * r)) past
+      ∙ take_of_length-le (words_of y) {i = 32 * r} (omega only y_words)
+      ∙ y_made ∙ first (words_of h) middle h_words middle_long
+      ∙ (λ i. g (h_first i) ((mid_first ∙ mid_made ∙ (λ j. f (x1_is j) (x2_is j))) i)),
+      ap (take (32 * k)) all_is ∙ take-append_of_le (32 * k) (words_of inputs) tail (omega only inputs_long)
+      ∙ take_of_length-le (words_of inputs) {i = 32 * k} (omega only inputs_long) ∙ words_take k old old_is (omega only old_long))
+
+-- The same when the second kernel's own input is the last of the inputs, from line `b` on.
+pub two_calls : (f g : List ℕ → List ℕ → List ℕ) (a1 n1 a2 n2 b u k m e r : ℕ) (old x1 x2 h room mid y : List Line)
+    → a1 + n1 ≤ k → a2 + n2 ≤ k → b + u ≤ k
+    → ((v w : List ℕ) → length v ≡ 32 * (k - b) → length w ≡ 32 * (m + e) → g v w ≡ g (take (32 * u) v) (take (32 * m) w))
+    → AreWhole old → length old ≡ k + (m + e) + r → AreWhole mid → AreWhole y
+    → room ≡ take (m + e) (drop k old) → length mid ≡ length (take m room) → length y ≡ length (drop (m + e) (drop k old))
+    → x1 ≡ drop a1 (take (a1 + n1) (take k old))
+    → x2 ≡ drop a2 (take (a2 + n2) (take k old))
+    → h ≡ drop b (take k old)
+    → words_of mid ≡ f (words_of x1) (words_of x2)
+    → words_of y ≡ g (words_of h) (words_of (mid ++ drop m room))
+    → (take (32 * r) (drop (32 * (k + (m + e))) (words_of (take k old ++ ((mid ++ drop m room) ++ y))))
+        ≡ g (take (32 * u) (drop (32 * b) (words_of old))) (f (take (32 * n1) (drop (32 * a1) (words_of old))) (take (32 * n2) (drop (32 * a2) (words_of old)))))
+      × (take (32 * k) (words_of (take k old ++ ((mid ++ drop m room) ++ y))) ≡ take (32 * k) (words_of old))
+two_calls f g a1 n1 a2 n2 b u k m e r old x1 x2 h room mid y in1 in2 in3 first old_is old_long mid_is y_is room_is mid_like y_like x1_from x2_from h_from =
+    let all : b + (k - b) ≡ k = omega only in3 in
+    let least : min (b + (k - b)) k ≡ k = ap (λ i. min i k) all ∙ min-eq_left omega in
+    two_calls_in f g a1 n1 a2 n2 b (k - b) u k m e r old x1 x2 h room mid y in1 in2 (omega only all) (omega only in3) first old_is old_long mid_is y_is room_is mid_like y_like x1_from x2_from
+      (h_from ∙ ap (drop b) (sym (take-take (b + (k - b)) k old ∙ ap (λ i. take i old) least)))

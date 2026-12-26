@@ -347,7 +347,7 @@ mod _ {pass : Lowering} (ready : IsReady pass) {it : Run} {graph : Graph}
     described =
         let (own, is_own, stands) = fits.is_sound.shape ty has_size.0 has_size.1 in
         (own,
-          ap (λ target. concrete_type target it.context.environment (ty_of ty)) is_for_x86 ∙ is_own,
+          is_own,
           stands)
 
     same_size : held.size ≡ min (value_size it.context.declarations value) (2 ^ 31)

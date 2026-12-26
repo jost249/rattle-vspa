@@ -1,0 +1,364 @@
+-- The structs that are nothing but an array of numbers (`Translate.line_of`), such as `#[repr(C, align(128))] struct Line { words: [u32; 32] }`:
+-- in Rattle's layout the array lies at the struct's start and fills it.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Layout use Layout, extent_of, if_small, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use Extent, arrangement_of, case_of, has_no_values, round_up, takes_no_room
+from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, array_shape, decode_fields, elements, encode_fields, read_variant
+from RattleLanguage.Options use all, bind, only_if, pair_up, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function, IntTy, Repr, Term, Ty, TypeDefinition, named_term
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, Environment, add_terms, lookup, to_args, array_of, concrete_type, from_args, instance_of, instantiate, part_of, variants_of
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_values
+from RattleLists.Cases use by_test
+from RattleLanguage.Proofs.Layout use same_type_found
+from VspaTranslation.Words use word_type
+from VspaTranslation.Places use four_aligned, load_word_found
+from VspaTranslation.Resolve use resolve_sound, term_at0
+from VspaTranslation.StructLayout use TypesOK, instance_layout, made_field, named_found, concrete_word, at_depth, instance_room, word_at_depth, word_concrete
+from VspaTranslation.Translate use TypeDefs, Word, i32w, line_from, line_of, load_word, named_def, only_field, only_variant, resolve, u32w, usizew
+from native.Bool use eqb, eqb-eq-true_iff
+from VspaTranslation.Words use word_layout
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What the layout `L` of such a struct writes, whatever NaNs are chosen: the bytes of its one field, the array of `n` numbers.
+abbrev pub Writes : Declarations → Word → ℕ → Layout → Type 0
+Writes declarations k n L =
+    (z : ℕ) (v : Value) (B : Bytes) → L.encode z v ≡ some B
+    → (d : ℕ) × (LA : Layout) × (layout_within declarations d (array_of (word_concrete declarations.target k) n) ≡ some LA)
+      × (own : Concrete) × (vals : Values) × (v ≡ aggregate own 0 vals) × (encode_fields z (elements LA 0 1) vals ≡ some B)
+
+-- And what it reads: the array, in the struct.
+abbrev pub Reads : Declarations → Word → ℕ → Layout → Type 0
+Reads declarations k n L =
+    (B : Bytes) (v : Value) → L.decode B ≡ some v
+    → (d : ℕ) × (LA : Layout) × (layout_within declarations d (array_of (word_concrete declarations.target k) n) ≡ some LA)
+      × (own : Concrete) × (x : Value) × (v ≡ aggregate own 0 (next_value x no_values)) × (LA.decode B ≡ some x)
+
+-- What it writes and reads is a value of its own type.
+abbrev pub Owns : Concrete → Layout → Type 0
+Owns own L = ((v : Value) (B : Bytes) → L.encode 0 v ≡ some B → (vals : Values) × (v ≡ aggregate own 0 vals))
+    × ((B : Bytes) (v : Value) → L.decode B ≡ some v → (vals : Values) × (v ≡ aggregate own 0 vals))
+
+-- What a body's context knows of such a struct: its one field is the array, at offset 0, and its size is the array's.
+abbrev pub LinesOK : Context → (Ty → Option (ℕ × Word × ℕ)) → Type 0
+LinesOK context lines =
+    (ty : Ty) (n : ℕ) (k : Word) (al : ℕ) (own : Concrete) → lines ty ≡ some (n, k, al) → concrete context ty ≡ some own
+    → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew))
+      × ((vs : List (List Concrete)) → variants_of context.declarations own ≡ some vs
+          → vs ≡ [ [ array_of (word_concrete context.declarations.target k) n ] ])
+      × ((S : Shape) → shape_of context.declarations own ≡ some S → (fld : Field) × (S.variants ≡ [ [ fld ] ]) × (fld.offset ≡ 0))
+      × ((d : ℕ) (L : Layout) → layout_within context.declarations d own ≡ some L → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al) × Writes context.declarations k n L × Reads context.declarations k n L × Owns own L)
+
+pub both_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both_true true b h = (refl, h)
+both_true false b never = absurd (cc only never)
+
+one_variant : (variants : List (List Ty)) (field : Ty) → bind (only_variant variants) only_field ≡ some field → variants ≡ [ [ field ] ]
+one_variant ((ty ∷ []) ∷ []) field is = ap (λ it. [ [ it ] ]) (some-injective _ _ is)
+one_variant [] _ never = absurd (none-ne-some _ never)
+one_variant ([] ∷ []) _ never = absurd (none-ne-some _ never)
+one_variant ((_ ∷ (_ ∷ _)) ∷ []) _ never = absurd (none-ne-some _ never)
+one_variant (_ ∷ (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+
+no_order : (order : List ℕ) → VspaTranslation.Translate.is_no_order order ≡ true → order ≡ []
+no_order [] _ = refl
+no_order (_ ∷ _) never = absurd (cc only never)
+
+no_tag_type : (tag : Option IntTy) → VspaTranslation.Translate.is_none tag ≡ true → tag ≡ none
+no_tag_type none _ = refl
+no_tag_type (some _) never = absurd (cc only never)
+
+none_left : {A : Type 0} (xs : List A) → eqb (length xs) 0 ≡ true → xs ≡ []
+none_left [] _ = refl
+none_left (_ ∷ xs) is = absurd (omega ((eqb-eq-true_iff _ _).0 is))
+
+-- A whole number of alignments is where it is.
+rounded : (n a : ℕ) → 0 < a → n % a ≡ 0 → round_up n a ≡ n
+rounded n a pos even =
+    let at : n + (a - n % a) % a ≡ n + (a - 0) % a = ap (λ x. n + (a - x) % a) even in
+    let all_of : a - 0 ≡ a = omega in
+    let whole : (a - 0) % a ≡ 0 = ap (λ x. x % a) all_of ∙ native.Nat.mod_self a in
+    at ∙ omega whole
+
+filled : (u s A B m : ℕ) → u ≡ 0 → A ≡ m → B ≡ m → 0 < m → s % m ≡ 0 → round_up (max (round_up (max (u + s) 0) A) 0) B ≡ s
+filled u s A B m start a b pos even =
+    let same : max (u + s) 0 ≡ s = omega start in
+    let inner : round_up (max (u + s) 0) A ≡ s = ap₂ round_up same a ∙ rounded s m pos even in
+    let outer : max (round_up (max (u + s) 0) A) 0 ≡ s = omega inner in
+    ap₂ round_up outer b ∙ rounded s m pos even
+
+line_words : (terms : List Term) (repr : Repr) (r : Ty) (n : ℕ) (k : Word) (al : ℕ) → line_from terms repr r ≡ some (n, k, al)
+    → (el : Ty) × (r ≡ Ty.array el n) × (load_word (resolve terms 8 el) ≡ some k) × (al ≡ max 4 repr.align) × (al % 4 ≡ 0) × (4 * n % al ≡ 0)
+line_words terms repr (Ty.array el len) n k al is =
+    let (k', word, r1) = bind_found (load_word (resolve terms 8 el)) _ is in
+    let (tests, made) = only_if_found _ _ r1 in
+    let (tests', even) = both_true _ _ tests in
+    let (_, four) = both_true _ _ tests' in
+    let same_n : len ≡ n = ap (λ (l : ℕ × Word × ℕ). l.0) made in
+    let same_k : k' ≡ k = ap (λ (l : ℕ × Word × ℕ). l.1) made in
+    let same_al : max 4 repr.align ≡ al = ap (λ (l : ℕ × Word × ℕ). l.2) made in
+    (el, ap (Ty.array el) same_n, word ∙ ap some same_k, sym same_al, subst (λ a. a % 4 ≡ 0) same_al ((eqb-eq-true_iff _ _).0 four),
+     subst (λ a. 4 * n % a ≡ 0) same_al (subst (λ m. 4 * m % max 4 repr.align ≡ 0) same_n ((eqb-eq-true_iff _ _).0 even)))
+line_words _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- One field, no tag type and no order of fields: Rattle's plan puts it at the start, and gives the struct its size where that is a whole
+-- number of the struct's alignment.
+arranged : (target : Target) (repr : Repr) (e : Extent) → repr.tag ≡ none → get_or repr.orders 0 [] ≡ [] → e.align ≡ 4
+    → e.size % max 4 repr.align ≡ 0
+    → ((arrangement_of target repr [ [ e ] ]).offsets ≡ [ [ round_up 0 e.align ] ]) × ((arrangement_of target repr [ [ e ] ]).extent.size ≡ e.size)
+    × ((arrangement_of target repr [ [ e ] ]).extent.align ≡ max 4 repr.align)
+    × ((arrangement_of target repr [ [ e ] ]).tags ≡ [ none ])
+arranged target repr e untagged in_order four even =
+    by_test (has_no_values (case_of repr 0 [ e ]) && all takes_no_room [ e ])
+      (λ yes. (rw (untagged, yes, in_order) refl, rw (untagged, yes, in_order) (filled (round_up 0 e.align) e.size _ _ (max 4 repr.align) (rw four refl) (omega four) (omega four) omega even), rw (untagged, yes) (omega four), rw (untagged, yes) refl))
+      (λ no. (rw (untagged, no, in_order) refl, rw (untagged, no, in_order) (filled (round_up 0 e.align) e.size _ _ (max 4 repr.align) (rw four refl) (omega four) (omega four) omega even), rw (untagged, no) (omega four), rw (untagged, no) refl))
+
+pub zero_start : (a : ℕ) → round_up 0 a ≡ 0
+zero_start a =
+    let whole : a - 0 % a ≡ a = rw (native.Nat.zero-mod a) omega in
+    let none_over : (a - 0 % a) % a ≡ 0 = ap (λ x. x % a) whole ∙ native.Nat.mod_self a in
+    omega none_over
+
+mod _ (declarations : Declarations) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  pub number_room : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → ((word_layout target k).size ≡ 4) × ((word_layout target k).align ≡ 4)
+  number_room k (inl is) = subst⁻¹ (λ j. ((word_layout target j).size ≡ 4) × ((word_layout target j).align ≡ 4)) is (refl, four_aligned target aligned)
+  number_room k (inr (inl is)) = subst⁻¹ (λ j. ((word_layout target j).size ≡ 4) × ((word_layout target j).align ≡ 4)) is (refl, four_aligned target aligned)
+  number_room k (inr (inr is)) = subst⁻¹ (λ j. ((word_layout target j).size ≡ 4) × ((word_layout target j).align ≡ 4)) is
+      (rw narrow refl, rw narrow (four_aligned target aligned))
+
+  -- An array of numbers has their bytes, at a number's alignment.
+  pub numbers_room : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → (n d : ℕ) (L : Layout)
+      → layout_within declarations d (array_of (word_concrete target k) n) ≡ some L → (L.size ≡ 4 * n) × (L.align ≡ 4)
+  numbers_room k which n zero L never = absurd (none-ne-some _ never)
+  numbers_room k which n (suc d) L is =
+      let (S0, S_is, L_made) = bind_found (bind (shape_by declarations (at_depth declarations d) (array_of (word_concrete target k) n)) (if_small declarations)) _ is in
+      let (S, shape, small) = bind_found (shape_by declarations (at_depth declarations d) (array_of (word_concrete target k) n)) _ S_is in
+      let S_same : S ≡ S0 = (only_if_found _ _ small).1 in
+      let (l, l_is, S_made) = bind_found (at_depth declarations d (word_concrete target k)) _ shape in
+      let (size, align) = number_room k which in
+      let l_same : l ≡ word_layout target k = word_at_depth declarations d k l l_is in
+      let shape_is : array_shape l n ≡ S0 = some-injective _ _ S_made ∙ S_same in
+      let L_same = some-injective _ _ L_made in
+      (ap (λ (x : Layout). x.size) (sym L_same) ∙ ap (λ (s : Shape). s.size) (sym shape_is) ∙ ap (λ (x : Layout). n * x.size) l_same ∙ rw size omega,
+       ap (λ (x : Layout). x.align) (sym L_same) ∙ ap (λ (s : Shape). s.align) (sym shape_is) ∙ ap (λ (x : Layout). x.align) l_same ∙ align)
+
+  -- What a struct of one such array has: its type's one field, its shape, and what its layout writes and reads. These are functions of their
+  -- own, since the core of one that held them all would have millions of nodes.
+  abbrev Fields : (k : Word) (n id : ℕ) → Type 0
+  Fields k n id = (vs : List (List Concrete)) → variants_of declarations (instance_of id (to_args [])) ≡ some vs → vs ≡ [ [ array_of (word_concrete target k) n ] ]
+
+  abbrev Shaped : (k : Word) (n al id : ℕ) → Type 0
+  Shaped k n al id = (d : ℕ) (S : Shape) → shape_by declarations (at_depth declarations d) (instance_of id (to_args [])) ≡ some S
+      → (fld : Field) × (S.variants ≡ [ [ fld ] ]) × (fld.offset ≡ 0) × (S.size ≡ 4 * n) × (S.align % 4 ≡ 0) × (S.align ≡ al)
+      × (LA : Layout) × (at_depth declarations d (array_of (word_concrete target k) n) ≡ some LA) × (S.variants ≡ [ elements LA 0 1 ]) × (S.tags ≡ [ none ])
+
+  its_fields : (k : Word) (n id : ℕ) (d0 : TypeDefinition) (field el : Ty) → declarations.types id ≡ some d0
+      → bind (only_variant d0.variants) only_field ≡ some field → resolve d0.generics.terms 8 field ≡ Ty.array el n
+      → resolve d0.generics.terms 8 el ≡ word_type k → Fields k n id
+  its_fields k n id d0 field el there one field_is el_is vs vs_is =
+      let part = part_of declarations declarations.limits.max_type_depth in
+      let (d', d_is, s1) = bind_found (declarations.types id) _ vs_is in
+      let d_same : d' ≡ d0 = some-injective _ _ (sym d_is ∙ there) in
+      let (env', inst, s2) = bind_found (instantiate declarations d'.generics []) _ s1 in
+      let env_is : add_terms target part d0.generics.terms [] ≡ env' =
+        ap (λ (d : TypeDefinition). add_terms target part d.generics.terms []) (sym d_same) ∙ (only_if_found _ _ inst).1 in
+      let s3 : traverse (traverse (concrete_type target (add_terms target part d0.generics.terms []))) [ [ field ] ] ≡ some vs =
+        subst⁻¹ (λ (e : Environment). traverse (traverse (concrete_type target e)) [ [ field ] ] ≡ some vs) env_is
+          (subst (λ l. traverse (traverse (concrete_type target env')) l ≡ some vs)
+            (ap (λ (d : TypeDefinition). d.variants) d_same ∙ one_variant d0.variants field one) s2) in
+      let (row, row_is, s4) = bind_found (traverse (concrete_type target (add_terms target part d0.generics.terms [])) [ field ]) _ s3 in
+      let (F, F_is, s5) = bind_found (concrete_type target (add_terms target part d0.generics.terms []) field) _ row_is in
+      let F_array : concrete_type target (add_terms target part d0.generics.terms []) (Ty.array el n) ≡ some F =
+        subst (λ t. concrete_type target (add_terms target part d0.generics.terms []) t ≡ some F) field_is
+          (resolve_sound target part d0.generics.terms 8 field F F_is) in
+      let (E, E_is, s6) = bind_found (concrete_type target (add_terms target part d0.generics.terms []) el) _ F_array in
+      let E_same : word_concrete target k ≡ E = some-injective _ _
+        (sym (concrete_word target (add_terms target part d0.generics.terms []) k)
+          ∙ subst (λ t. concrete_type target (add_terms target part d0.generics.terms []) t ≡ some E) el_is
+              (resolve_sound target part d0.generics.terms 8 el E E_is)) in
+      sym (some-injective _ _ s4) ∙ ap (λ r. [ r ]) (sym (some-injective _ _ s5) ∙ ap (λ f. [ f ]) (sym (some-injective _ _ s6) ∙ ap (λ e. array_of e n) (sym E_same)))
+
+  its_shape : (k : Word) (n al id : ℕ) (d0 : TypeDefinition) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → declarations.types id ≡ some d0
+      → VspaTranslation.Translate.is_none d0.repr.tag ≡ true → VspaTranslation.Translate.is_no_order (get_or d0.repr.orders 0 []) ≡ true
+      → al ≡ max 4 d0.repr.align → al % 4 ≡ 0 → 4 * n % al ≡ 0 → Fields k n id → Shaped k n al id
+  its_shape k n al id d0 which there no_tag ordered al_is al_four even typed d S S_is =
+      let (d', d_is, s1) = bind_found (declarations.types id) _ S_is in
+      let d_same : d' ≡ d0 = some-injective _ _ (sym d_is ∙ there) in
+      let (vs, vs_is, s2) = bind_found (variants_of declarations (instance_of id (to_args []))) _ s1 in
+      let (Ls, Ls_is, s3) = bind_found (traverse (traverse (at_depth declarations d)) vs) _ s2 in
+      let (_, S_same) = only_if_found _ _ s3 in
+      let Ls_is' = subst (λ v. traverse (traverse (at_depth declarations d)) v ≡ some Ls) (typed vs vs_is) Ls_is in
+      let (row, row_is, s4) = bind_found (traverse (at_depth declarations d) [ array_of (word_concrete target k) n ]) _ Ls_is' in
+      let (LA, LA_is, s5) = bind_found (at_depth declarations d (array_of (word_concrete target k) n)) _ row_is in
+      let (LA_size, LA_align) = numbers_room k which n d LA LA_is in
+      let Ls_one : Ls ≡ [ [ LA ] ] = sym (some-injective _ _ s4) ∙ ap (λ r. [ r ]) (sym (some-injective _ _ s5)) in
+      let S_one : S ≡ shape_from (arrangement_of target d0.repr [ [ extent_of LA ] ]) [ [ LA ] ] =
+        sym S_same ∙ ap₂ (λ (d : TypeDefinition) l. shape_from (arrangement_of target d.repr (map (map extent_of) l)) l) d_same Ls_one in
+      let (offsets, size, align, tags) = arranged target d0.repr (extent_of LA) (no_tag_type d0.repr.tag no_tag) (no_order _ ordered) LA_align
+        (subst (λ a. LA.size % a ≡ 0) al_is (subst⁻¹ (λ s. s % al ≡ 0) LA_size even)) in
+      (record { offset = round_up 0 LA.align; layout = LA },
+       ap (λ (s : Shape). s.variants) S_one ∙ ap (λ o. pair_up (pair_up made_field) o [ [ LA ] ]) offsets,
+       zero_start LA.align,
+       ap (λ (s : Shape). s.size) S_one ∙ size ∙ LA_size,
+       subst⁻¹ (λ a. a % 4 ≡ 0) (ap (λ (s : Shape). s.align) S_one ∙ align ∙ sym al_is) al_four,
+       ap (λ (s : Shape). s.align) S_one ∙ align ∙ sym al_is,
+       LA, LA_is, ap (λ (s : Shape). s.variants) S_one ∙ ap (λ o. pair_up (pair_up made_field) o [ [ LA ] ]) (offsets ∙ ap (λ z. [ [ z ] ]) (zero_start LA.align)), ap (λ (s : Shape). s.tags) S_one ∙ tags)
+
+  its_room : (k : Word) (n al id : ℕ) (own : Concrete) → instance_of id (to_args []) ≡ own → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → Fields k n id → Shaped k n al id
+      → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew))
+      × ((vs : List (List Concrete)) → variants_of declarations own ≡ some vs → vs ≡ [ [ array_of (word_concrete target k) n ] ])
+      × ((S : Shape) → shape_of declarations own ≡ some S → (fld : Field) × (S.variants ≡ [ [ fld ] ]) × (fld.offset ≡ 0))
+      × ((d : ℕ) (L : Layout) → layout_within declarations d own ≡ some L → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al) × Writes declarations k n L × Reads declarations k n L × Owns own L)
+  its_room k n al id own own_is which typed shaped =
+      (which,
+       subst (λ o. (vs : List (List Concrete)) → variants_of declarations o ≡ some vs → vs ≡ [ [ array_of (word_concrete target k) n ] ]) own_is typed,
+       subst (λ o. (S : Shape) → shape_of declarations o ≡ some S → (fld : Field) × (S.variants ≡ [ [ fld ] ]) × (fld.offset ≡ 0)) own_is
+         (λ S S_is. let (fld, one_field, start, _, _, _, _, _, _, _) = shaped declarations.limits.max_type_depth S S_is in (fld, one_field, start)),
+       subst (λ o. (d : ℕ) (L : Layout) → layout_within declarations d o ≡ some L → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al) × Writes declarations k n L × Reads declarations k n L × Owns o L) own_is (λ d L L_is. by_depth id shaped d L L_is))
+    where
+      by_value : (own : Concrete) (S : Shape) (LA : Layout) → S.variants ≡ [ elements LA 0 1 ] → S.tags ≡ [ none ] → (z : ℕ) (v : Value) (B : Bytes)
+          → (aggregate_layout target own S).encode z v ≡ some B
+          → (own' : Concrete) × (vals : Values) × (v ≡ aggregate own' 0 vals) × (encode_fields z (elements LA 0 1) vals ≡ some B)
+      by_value own S LA one_array no_tags z (aggregate own' zero vals) B enc =
+          let (_, ev) = same_type_found target own' own _ B enc in
+          let (fields, fields_are, r1) = bind_found (get_elem? S.variants 0) _ ev in
+          let (bytes, b_is, tagged) = bind_found (encode_fields z fields vals) _ r1 in
+          let fields_is : elements LA 0 1 ≡ fields = some-injective _ _ (rw one_array at fields_are) in
+          (own', vals, refl, subst⁻¹ (λ fs. encode_fields z fs vals ≡ some bytes) fields_is b_is ∙ ap some (only_if_found _ _ (rw no_tags at tagged)).1)
+      by_value own S LA one_array no_tags z (aggregate own' (suc i) vals) B enc =
+          let (_, ev) = same_type_found target own' own _ B enc in
+          absurd (none-ne-some _ (rw one_array at ev))
+      by_value _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+      its_own : (own : Concrete) (S : Shape) (LA : Layout) → S.variants ≡ [ elements LA 0 1 ]
+          → (v : Value) (B : Bytes) → (aggregate_layout target own S).encode 0 v ≡ some B → (vals : Values) × (v ≡ aggregate own 0 vals)
+      its_own own S LA one_array (aggregate own' zero vals) B enc =
+          let (same, _) = same_type_found target own' own _ B enc in (vals, ap (λ o. aggregate o 0 vals) same)
+      its_own own S LA one_array (aggregate own' (suc i) vals) B enc =
+          let (_, ev) = same_type_found target own' own _ B enc in absurd (none-ne-some _ (rw one_array at ev))
+      its_own _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+      by_bytes : (own : Concrete) (S : Shape) (LA : Layout) → S.variants ≡ [ elements LA 0 1 ] → (B : Bytes) (v : Value)
+          → (aggregate_layout target own S).decode B ≡ some v
+          → (x : Value) × (v ≡ aggregate own 0 (next_value x no_values)) × (LA.decode B ≡ some x)
+      by_bytes own S LA one_array B v dec =
+          let (which, _, r1) = bind_found (read_variant S target (from_offset S.tag.start B)) _ dec in
+          let (fields, fields_are, r2) = bind_found (get_elem? S.variants which) _ r1 in
+          let (vals, vals_are, made) = bind_found (decode_fields fields B) (λ values. some (aggregate own which values)) r2 in
+          by_which which (rw one_array at fields_are) vals_are (some-injective _ _ made)
+        where
+          by_which : {fields : List Field} {vals : Values} (which : ℕ) → get_elem? [ elements LA 0 1 ] which ≡ some fields
+              → decode_fields fields B ≡ some vals → aggregate own which vals ≡ v
+              → (x : Value) × (v ≡ aggregate own 0 (next_value x no_values)) × (LA.decode B ≡ some x)
+          by_which {fields} {vals} zero fields_are vals_are made =
+              let fields_is : elements LA 0 1 ≡ fields = some-injective _ _ fields_are in
+              let (x, x_is, made_x) = bind_found (LA.decode (from_offset 0 B)) (λ x. some (next_value x no_values))
+                (subst⁻¹ (λ fs. decode_fields fs B ≡ some vals) fields_is vals_are) in
+              (x, sym made ∙ ap (aggregate own 0) (sym (some-injective _ _ made_x)),
+               subst (λ b. LA.decode b ≡ some x) (fun_ext λ i. ap B omega) x_is)
+          by_which (suc i) never _ _ = absurd (none-ne-some _ never)
+      by_depth : (id : ℕ) → ((d : ℕ) (S : Shape) → shape_by declarations (at_depth declarations d) (instance_of id (to_args [])) ≡ some S
+            → (fld : Field) × (S.variants ≡ [ [ fld ] ]) × (fld.offset ≡ 0) × (S.size ≡ 4 * n) × (S.align % 4 ≡ 0) × (S.align ≡ al)
+            × (LA : Layout) × (at_depth declarations d (array_of (word_concrete target k) n) ≡ some LA) × (S.variants ≡ [ elements LA 0 1 ]) × (S.tags ≡ [ none ]))
+          → (d : ℕ) (L : Layout) → layout_within declarations d (instance_of id (to_args [])) ≡ some L → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al) × Writes declarations k n L × Reads declarations k n L × Owns (instance_of id (to_args [])) L
+      by_depth id shaped zero L never = absurd (none-ne-some _ never)
+      by_depth id shaped (suc d) L L_is =
+          let (S, S_is, _, reads, writes) = instance_layout declarations d id (to_args []) L L_is in
+          let (_, _, _, size, align, align_is, LA, LA_is, one_array, no_tags) = shaped d S S_is in
+          let (same_size, same_align) = instance_room declarations d id (to_args []) L L_is S S_is in
+          (same_size ∙ size, subst⁻¹ (λ a. a % 4 ≡ 0) same_align align, same_align ∙ align_is,
+           λ z v B enc.
+             let (own', vals, v_is, field) = by_value (instance_of id (to_args [])) S LA one_array no_tags z v B (writes z v B enc) in
+             (d, LA, LA_is, own', vals, v_is, field),
+           λ B v dec.
+             let (x, v_is, dec_x) = by_bytes (instance_of id (to_args [])) S LA one_array B v (reads B v dec) in
+             (d, LA, LA_is, instance_of id (to_args []), x, v_is, dec_x),
+           ((λ v B enc. its_own (instance_of id (to_args [])) S LA one_array v B (writes 0 v B enc)),
+            λ B v dec.
+              let (x, v_is, _) = by_bytes (instance_of id (to_args [])) S LA one_array B v (reads B v dec) in
+              (next_value x no_values, v_is)))
+
+
+  mod _ (terms : List Term) where
+    abbrev env : Environment
+    env = add_terms target (part_of declarations declarations.limits.max_type_depth) terms []
+
+    pub line_struct : (types : TypeDefs) → TypesOK types declarations
+        → LinesOK (record { declarations = declarations; environment = env }) (line_of types terms)
+    line_struct types ok ty n k al own is found =
+        let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+        let (field, one, r2) = bind_found (bind (only_variant da.0.variants) only_field) _ r1 in
+        let (tests, line) = guard _ _ r2 in
+        let (rest1, ordered) = both_true _ _ tests in
+        let (rest2, _) = both_true _ (VspaTranslation.Translate.no_range da.0.repr.valid) rest1 in
+        let (rest3, no_tag) = both_true _ _ rest2 in
+        let (_, no_args) = both_true _ _ rest3 in
+        let (el, field_is, word, al_is, al_four, even) = line_words da.0.generics.terms da.0.repr (resolve da.0.generics.terms 8 field) n k al line in
+        let (el_is, which) = load_word_found (resolve da.0.generics.terms 8 el) k word in
+        let (j, id, resolved, term, defined) = named_found declarations terms types ty da.0 da.1 named in
+        let part = part_of declarations declarations.limits.max_type_depth in
+        let at_j : lookup env j ≡ some own =
+          subst (λ t. concrete_type target env t ≡ some own) resolved (resolve_sound target part terms 8 ty own found) in
+        let (front, back, whole, at) = term_at0 target part terms j (named_term id da.1) term in
+        let (Cs, args, made) = bind_found (traverse (lookup front) da.1) (λ arguments. some (instance_of id (to_args arguments))) (sym at ∙ at_j) in
+        let Cs_is : [] ≡ Cs = some-injective _ _ (subst (λ l. traverse (lookup front) l ≡ some Cs) (none_left da.1 no_args) args) in
+        let own_is : instance_of id (to_args []) ≡ own = ap (λ l. instance_of id (to_args l)) Cs_is ∙ some-injective _ _ made in
+        let typed = its_fields k n id da.0 field el (ok id da.0 defined) one field_is el_is in
+        its_room k n al id own own_is which typed (its_shape k n al id da.0 which (ok id da.0 defined) no_tag ordered al_is al_four even typed)
+      where
+        guard : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+        guard true x is = (refl, is)
+        guard false x never = absurd (none-ne-some _ never)
+-- The structs of a function's terms.
+pub context_lines : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → LinesOK ctx (line_of types fd.generics.terms)
+context_lines declarations types fd ctx ok narrow aligned found =
+    let (en, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = en }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). LinesOK it (line_of types fd.generics.terms)) same
+      (subst (λ e. LinesOK (record { declarations = declarations; environment = e }) (line_of types fd.generics.terms)) env_is
+        (line_struct declarations narrow aligned fd.generics.terms types ok))
+
+-- ## What the rule takes and refuses
+
+abbrev struct_of : (align n : ℕ) (more : List Ty) → TypeDefs
+struct_of align n more _ = some record {
+  generics = record { parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term n ∷ M.array_term 0 1 ∷ [] };
+  variants = [ M.generic 2 ∷ more ];
+  repr = record { orders = []; discriminants = []; tag = none; align = align; valid = none };
+  hides_niche = false
+}
+
+abbrev named : List Term
+named = [ named_term 4 [] ]
+
+takes_a_line : line_of (struct_of 128 32 []) named (M.generic 0) ≡ some (32, u32w, 128)
+takes_a_line = refl
+
+takes_a_page : line_of (struct_of 4096 1024 []) named (M.generic 0) ≡ some (1024, u32w, 4096)
+takes_a_page = refl
+
+-- Bytes behind the array, an alignment that is no power of two, and a second field.
+refuses_padding : line_of (struct_of 4096 32 []) named (M.generic 0) ≡ none
+refuses_padding = refl
+
+refuses_twelve : line_of (struct_of 12 3 []) named (M.generic 0) ≡ none
+refuses_twelve = refl
+
+refuses_two_fields : line_of (struct_of 128 32 [ M.int M.u32 ]) named (M.generic 0) ≡ none
+refuses_two_fields = refl

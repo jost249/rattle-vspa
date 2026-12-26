@@ -121,8 +121,6 @@ has_tag {pass} {it} {known = known} source id shape (ty, variant, fields) fits s
     let (other, is_other, stands) = fits.is_sound.shape written id has_id in
     let same : other ≡ ty = some-injective other ty (
       sym is_other
-      ∙ ap (λ target. concrete_type target it.context.environment (ty_of written))
-          (sym (is_for_x86 it))
       ∙ aggregate_type it.context (ty_of written) ty variant fields typed) in
     let described = subst (StandsFor pass.layouts.now program id) same stands in
     let (laid_out, has_shape, _) =

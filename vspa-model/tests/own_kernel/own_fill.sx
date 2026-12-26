@@ -1,0 +1,14 @@
+// own_fill(p): 5 in each of the 8 words at p, and 8 as the result (OwnFill.lean has the proof).
+    .section .text
+    .global _own_fill
+_own_fill:
+    clr.VRA;
+    mv g1, 5;
+    set.loop 8, 2;
+    fill.w [rV], g1;
+    mv g0, 8;
+    loop_begin; st.w [a0]+2;
+    loop_end; nop;
+    rts;
+    nop;
+    nop;

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// panic.sx -- `void rattle_panic(void) { g_panicked = 1u; }`, the routine that the harnesses link, as a text for the machine.
+// diff_backend.py runs it where the linked image runs what the C compiler made of that line.
+    .section .text
+    .global _rattle_panic
+_rattle_panic:
+    rts;
+    st _g_panicked, 1;
+    nop;

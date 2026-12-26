@@ -1,0 +1,334 @@
+-- The twin's frames and the blocks the twin keeps: a function at `top` has its locals' words below
+-- `top`, its callees' frames above it, and a stack array of its gets the words of a run of locals
+-- that no kept block shares (`Clear`). How much stack a call takes is bounded by a table `need`
+-- (`NeedAt`), which a program without recursion has.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from VspaTranslation.Touches use Opens, Spans, Touches
+from VspaTranslation.Relation use Map
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.Marks use array_word, erase, erase_one, erased, is_block, same_kind, takes_addr, takes_one, tidy, tidy_one
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌≡◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from native.Bool use leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from RattleLists.Cases use both_true, by_test
+
+-- What a function's code asks of its frame: a callee, or the words of an array of its (`Marks.antt`).
+pub data Mark : Type 0 where
+  a_call : String → Mark
+  a_block : (k w : ℕ) → Mark
+
+-- The code calls that function, or takes that array's address.
+abbrev mutual
+  pub Calls : Mark → V.Stmts → Type 0
+  Calls _ V.snil = ⊥
+  Calls n (V.scons s rest) = CallsS n s ⊎ Calls n rest
+
+  pub CallsS : Mark → V.Stmt → Type 0
+  CallsS n (V.call _ (V.fn name) _) = a_call name ≡ n
+  CallsS n (V.assign _ (V.block_at k w)) = a_block k w ≡ n
+  CallsS n (V.cond _ a b) = Calls n a ⊎ Calls n b
+  CallsS n (V.block b) = Calls n b
+  CallsS n (V.loop b) = Calls n b
+  CallsS _ _ = ⊥
+
+pub calls_left : (n : Mark) (a b : V.Stmts) → Calls n a → Calls n (V.sappend a b)
+calls_left n V.snil b never = absurd never
+calls_left n (V.scons s rest) b (inl here) = inl here
+calls_left n (V.scons s rest) b (inr there) = inr (calls_left n rest b there)
+
+pub calls_right : (n : Mark) (a b : V.Stmts) → Calls n b → Calls n (V.sappend a b)
+calls_right n V.snil b it = it
+calls_right n (V.scons s rest) b it = inr (calls_right n rest b it)
+
+no_call : {k w : ℕ} {n : String} → a_block k w ≡ a_call n → ⊥
+no_call never = absurd (cc only never)
+
+-- The code without its marks calls the same, and takes the address of the same words.
+mutual
+  pub calls_erased : (n : String) (b : V.Stmts) → Calls (a_call n) b → Calls (a_call n) (erase b)
+  calls_erased n V.snil never = absurd never
+  calls_erased n (V.scons s rest) (inl here) = inl (calls_erased_one n s here)
+  calls_erased n (V.scons s rest) (inr there) = inr (calls_erased n rest there)
+
+  pub calls_erased_one : (n : String) (s : V.Stmt) → CallsS (a_call n) s → CallsS (a_call n) (erase_one s)
+  calls_erased_one n (V.call _ (V.fn _) _) here = here
+  calls_erased_one n (V.call _ (V.foreign _) _) never = absurd never
+  calls_erased_one n (V.cond _ a b) (inl here) = inl (calls_erased n a here)
+  calls_erased_one n (V.cond _ a b) (inr here) = inr (calls_erased n b here)
+  calls_erased_one n (V.block b) here = calls_erased n b here
+  calls_erased_one n (V.loop b) here = calls_erased n b here
+  calls_erased_one n (V.assign _ (V.block_at _ _)) never = absurd (no_call never)
+  calls_erased_one n (V.assign _ (V.addr_of _)) never = absurd never
+  calls_erased_one n (V.assign _ (V.copy _)) never = absurd never
+  calls_erased_one n (V.assign _ (V.unary _ _)) never = absurd never
+  calls_erased_one n (V.assign _ (V.binary _ _ _)) never = absurd never
+  calls_erased_one n (V.assign _ (V.load _ _)) never = absurd never
+  calls_erased_one n (V.store _ _ _) never = absurd never
+  calls_erased_one n (V.exit _) never = absurd never
+  calls_erased_one n (V.ret _) never = absurd never
+  calls_erased_one n V.abort never = absurd never
+
+abbrev Neat : (params locals : ℕ) → V.Stmts → Mark → Type 0
+Neat params locals whole (a_block k w) = is_block params locals whole k w ≡ true
+Neat _ _ _ (a_call _) = Unit
+
+true_or : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+true_or true _ = refl
+true_or false is = is
+
+-- An array in the code: its words are none that the code names, and the code without marks takes an address.
+mod _ (params locals : ℕ) (whole : V.Stmts) (k w : ℕ) where
+  abbrev Found : V.Stmts → Type 0
+  Found code = (is_block params locals whole k w ≡ true) × (takes_addr (erase code) ≡ true)
+
+  mutual
+    pub block_found : (code : V.Stmts) → tidy params locals whole code ≡ true → Calls (a_block k w) code → Found code
+    block_found V.snil _ never = absurd never
+    block_found (V.scons s rest) neat (inl here) =
+        let (it, takes) = block_found_one s (both_true (tidy_one params locals whole s) _ neat).0 here in (it, rw takes refl)
+    block_found (V.scons s rest) neat (inr there) =
+        let (it, takes) = block_found rest (both_true (tidy_one params locals whole s) _ neat).1 there in (it, true_or (takes_one (erase_one s)) takes)
+
+    block_found_one : (s : V.Stmt) → tidy_one params locals whole s ≡ true → CallsS (a_block k w) s → (is_block params locals whole k w ≡ true) × (takes_one (erase_one s) ≡ true)
+    block_found_one (V.assign _ (V.block_at k' w')) neat same =
+        (subst (Neat params locals whole) same neat, refl)
+    block_found_one (V.assign _ (V.addr_of _)) _ never = absurd never
+    block_found_one (V.assign _ (V.copy _)) _ never = absurd never
+    block_found_one (V.assign _ (V.unary _ _)) _ never = absurd never
+    block_found_one (V.assign _ (V.binary _ _ _)) _ never = absurd never
+    block_found_one (V.assign _ (V.load _ _)) _ never = absurd never
+    block_found_one (V.call _ (V.fn _) _) _ never = absurd (no_call (sym never))
+    block_found_one (V.call _ (V.foreign _) _) _ never = absurd never
+    block_found_one (V.cond _ a b) neat (inl here) =
+        let (it, takes) = block_found a (both_true (tidy params locals whole a) _ neat).0 here in (it, rw takes refl)
+    block_found_one (V.cond _ a b) neat (inr here) =
+        let (it, takes) = block_found b (both_true (tidy params locals whole a) _ neat).1 here in (it, true_or (takes_addr (erase a)) takes)
+    block_found_one (V.block b) neat here = block_found b neat here
+    block_found_one (V.loop b) neat here = block_found b (both_true (same_kind (V.counted b) (V.counted (erase b))) _ neat).1 here
+    block_found_one (V.store _ _ _) _ never = absurd never
+    block_found_one (V.exit _) _ never = absurd never
+    block_found_one (V.ret _) _ never = absurd never
+    block_found_one V.abort _ never = absurd never
+
+-- The words of an array of the finished function `erased made`, whose frame's top is at `T`.
+pub block_open : {chk : V.Mode} (made : V.Fn) (T k w : ℕ) → tidy made.params made.locals made.body made.body ≡ true → Opens chk (erased made) T
+    → T % 4 ≡ 0 → T ≤ 4294967296 → 4 * (made.locals + 1) ≤ T → Calls (a_block k w) made.body → Spans chk (V.frame_addr T k) w
+block_open {chk} made T k w neat opens even small room it i lt off =
+    let (block, takes) = block_found made.params made.locals made.body k w made.body neat it in
+    let (inside, more) = both_true (ltb k made.locals) _ block in
+    let below : k < made.locals = (ltb-eq-true_iff k made.locals).0 inside in
+    let above : made.params + w ≤ suc k = (leb-eq-true_iff (made.params + w) (suc k)).0 (both_true (leb (made.params + w) (suc k)) _ more).0 in
+    let k_def : V.frame_addr T k ≡ (T - 4 * (k + 2)) % 4294967296 = refl in
+    opens takes even small (k - i) (omega (below, room)) (array_word made k w (k - i) block omega (omega (lt, above)))
+      (subst (λ a. V.is_off chk V.bits32 a ≡ true) (omega (k_def, below, room, small, lt, above)) off)
+
+-- The stack a function takes, and every callee of its body within the rest: `need name` covers the
+-- frame of `name` at `callee_top` and the stack of what it calls.
+-- What a call of `g` puts above its caller's `top`: `g`'s frame, and its arguments from the 7th on
+-- (`callee_top` with `g.params` arguments).
+abbrev pub frame_size : V.Fn → ℕ
+frame_size g = 4 * (g.locals + 3) + 4 * (g.params - 6)
+
+abbrev pub NeedAt : (String → ℕ) → String → V.Fn → Type 0
+NeedAt need name g =
+    (frame_size g ≤ need name)
+    × ((h : String) → Calls (a_call h) g.body → frame_size g + need h ≤ need name)
+
+-- The blocks the twin keeps lie apart from the twin's addresses `[lo, hi)`.
+abbrev pub Clear : Map → ℕ → ℕ → Type 0
+Clear bm lo hi = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (te ≤ lo) ⊎ (hi ≤ tb)
+
+pub clear_within : {bm : Map} {lo hi lo' hi' : ℕ} → lo ≤ lo' → hi' ≤ hi → Clear bm lo hi → Clear bm lo' hi'
+clear_within le1 le2 clear id rs tb te at = elim (clear id rs tb te at) [
+  | inl below ↦ inl (omega (below, le1))
+  | inr above ↦ inr (omega (above, le2))
+]
+
+-- What a frame with its top at `top` has for a mark of its code: the callee's stack below `hi`, or an array's words, which a hunt lets pass.
+abbrev pub Granted : V.Mode → (need : String → ℕ) → (top hi : ℕ) → Mark → Type 0
+Granted chk need top hi (a_call h) = top + need h ≤ hi
+Granted chk need top hi (a_block k w) = Spans chk (V.frame_addr top k) w
+
+-- What a statement of the function at `top`, with temporaries from `next` to `next'`, has of the
+-- twin's stack: no kept block among the words of the locals from `next` on (down to `lo`) nor from
+-- `top` up to the stack region's end `hi`, those words above `lo`, and room below `hi` for every
+-- function the code calls (`Granted`); `top` is a word's address. A hunt may touch the kept blocks, and the words of the code's arrays. Kept blocks may lie below `lo` or from `hi` on.
+pub record Room (chk : V.Mode) (bm : Map) (need : String → ℕ) (lo top next next' : ℕ) (code : V.Stmts) : Type 0 where
+  pub hi : ℕ
+  pub hi_le : hi ≤ 4294967296
+  pub below : Clear bm lo (top - 4 * (next + 1))
+  pub above : Clear bm top hi
+  pub fits : lo + 4 * (next' + 1) ≤ top
+  pub small : top ≤ 4294967296
+  pub even : top % 4 ≡ 0
+  pub touches : Touches chk bm
+  pub calls : (h : Mark) → Calls h code → Granted chk need top hi h
+
+mod _ {chk : V.Mode} {bm : Map} {need : String → ℕ} {lo top : ℕ} where
+  -- `a` then `b`: `a` with the temporaries up to the middle, `b` from there.
+  pub room_first : {next mid next' : ℕ} {a b : V.Stmts} → mid ≤ next'
+      → Room chk bm need lo top next next' (V.sappend a b) → Room chk bm need lo top next mid a
+  room_first {next} {mid} {next'} {a} {b} le room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = room.below;
+    above = room.above;
+    fits = omega (room.fits, le);
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = λ h it. room.calls h (calls_left h a b it);
+  }
+
+  pub room_rest : {next mid next' : ℕ} {a b : V.Stmts} → next ≤ mid
+      → Room chk bm need lo top next next' (V.sappend a b) → Room chk bm need lo top mid next' b
+  room_rest {next} {mid} {next'} {a} {b} le room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = clear_within (omega) (omega (le, room.fits)) room.below;
+    above = room.above;
+    fits = room.fits;
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = λ h it. room.calls h (calls_right h a b it);
+  }
+
+  -- The same code with fewer temporaries before it.
+  pub room_later : {next next' later : ℕ} {code : V.Stmts} → next ≤ later
+      → Room chk bm need lo top next next' code → Room chk bm need lo top later next' code
+  room_later {next} {next'} {later} le room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = clear_within (omega) (omega (le, room.fits)) room.below;
+    above = room.above;
+    fits = room.fits;
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = room.calls;
+  }
+
+  -- The body of a block or a loop.
+  pub room_inner : {next next' : ℕ} {b : V.Stmts} (s : V.Stmt) → ((h : Mark) → Calls h b → CallsS h s)
+      → Room chk bm need lo top next next' (s ⸴ V.snil) → Room chk bm need lo top next next' b
+  room_inner s within room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = room.below;
+    above = room.above;
+    fits = room.fits;
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = λ h it. room.calls h (inl (within h it));
+  }
+
+  -- The two arms of `cond`.
+  pub room_then : {next mid next' : ℕ} {x : V.Operand} {a b : V.Stmts} → mid ≤ next'
+      → Room chk bm need lo top next next' (V.cond x a b ⸴ V.snil) → Room chk bm need lo top next mid a
+  room_then {next} {mid} {next'} le room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = room.below;
+    above = room.above;
+    fits = omega (room.fits, le);
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = λ h it. room.calls h (inl (inl it));
+  }
+
+  pub room_else : {next mid next' : ℕ} {x : V.Operand} {a b : V.Stmts} → next ≤ mid
+      → Room chk bm need lo top next next' (V.cond x a b ⸴ V.snil) → Room chk bm need lo top mid next' b
+  room_else {next} {mid} {next'} le room = record {
+    hi = room.hi;
+    hi_le = room.hi_le;
+    below = clear_within (omega) (omega (le, room.fits)) room.below;
+    above = room.above;
+    fits = room.fits;
+    small = room.small;
+    even = room.even;
+    touches = room.touches;
+    calls = λ h it. room.calls h (inl (inr it));
+  }
+
+-- A check of `NeedAt` that computes: every function that `b` calls takes no more than `k`.
+abbrev mutual
+  pub fits_calls : (String → ℕ) → ℕ → V.Stmts → Bool
+  fits_calls _ _ V.snil = true
+  fits_calls need k (V.scons s rest) = pick (fits_call need k s) (fits_calls need k rest) false
+
+  pub fits_call : (String → ℕ) → ℕ → V.Stmt → Bool
+  fits_call need k (V.call _ (V.fn name) _) = ltb (need name) (k + 1)
+  fits_call need k (V.cond _ a b) = pick (fits_calls need k a) (fits_calls need k b) false
+  fits_call need k (V.block b) = fits_calls need k b
+  fits_call need k (V.loop b) = fits_calls need k b
+  fits_call _ _ _ = true
+
+abbrev pub need_check : (String → ℕ) → String → V.Fn → Bool
+need_check need name g =
+    pick (ltb (frame_size g) (need name + 1)) (fits_calls need (need name - frame_size g) g.body) false
+
+abbrev Fits : (String → ℕ) → ℕ → Mark → Type 0
+Fits need k (a_call n) = need n ≤ k
+Fits _ _ (a_block _ _) = Unit
+
+mutual
+  pub fits_calls_ok : (need : String → ℕ) (k : ℕ) (b : V.Stmts) → fits_calls need k b ≡ true
+      → (h : String) → Calls (a_call h) b → need h ≤ k
+  fits_calls_ok need k V.snil _ h never = absurd never
+  fits_calls_ok need k (V.scons s rest) ok h it =
+      by_test (fits_call need k s)
+        (λ yes.
+          let ok_rest : fits_calls need k rest ≡ true = rw yes at ok in
+          elim it [
+            | inl here ↦ fits_call_ok need k s yes h here
+            | inr there ↦ fits_calls_ok need k rest ok_rest h there
+          ])
+        (λ no. absurd (cc only (rw no at ok)))
+
+  pub fits_call_ok : (need : String → ℕ) (k : ℕ) (s : V.Stmt) → fits_call need k s ≡ true
+      → (h : String) → CallsS (a_call h) s → need h ≤ k
+  fits_call_ok need k (V.call _ (V.fn name) _) ok h same =
+      let le : need name < k + 1 = grind_qf only ok in
+      subst (Fits need k) same (omega le)
+  fits_call_ok need k (V.cond _ a b) ok h it =
+      by_test (fits_calls need k a)
+        (λ yes.
+          let ok_b : fits_calls need k b ≡ true = rw yes at ok in
+          elim it [
+            | inl in_a ↦ fits_calls_ok need k a yes h in_a
+            | inr in_b ↦ fits_calls_ok need k b ok_b h in_b
+          ])
+        (λ no. absurd (cc only (rw no at ok)))
+  fits_call_ok need k (V.block b) ok h it = fits_calls_ok need k b ok h it
+  fits_call_ok need k (V.loop b) ok h it = fits_calls_ok need k b ok h it
+  fits_call_ok need k (V.call _ (V.foreign _) _) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.addr_of _)) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.copy _)) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.unary _ _)) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.binary _ _ _)) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.load _ _)) _ h never = absurd never
+  fits_call_ok need k (V.assign _ (V.block_at _ _)) _ h never = absurd (no_call never)
+  fits_call_ok need k (V.store _ _ _) _ h never = absurd never
+  fits_call_ok need k (V.exit _) _ h never = absurd never
+  fits_call_ok need k (V.ret _) _ h never = absurd never
+  fits_call_ok need k V.abort _ h never = absurd never
+
+pub need_at_of : (need : String → ℕ) (name : String) (g : V.Fn) → need_check need name g ≡ true
+    → NeedAt need name g
+need_at_of need name g ok =
+    by_test (ltb (frame_size g) (need name + 1))
+      (λ yes.
+        let first : frame_size g < need name + 1 = grind_qf only yes in
+        let rest : fits_calls need (need name - frame_size g) g.body ≡ true = rw yes at ok in
+        (omega first,
+         λ h it. omega (first, fits_calls_ok need (need name - frame_size g) g.body rest h it)))
+      (λ no. absurd (cc only (rw no at ok)))

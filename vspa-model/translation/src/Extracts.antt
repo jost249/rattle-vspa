@@ -1,0 +1,164 @@
+-- Fields of struct and enum locals read as values (MIR's `extract`): `copy_lines` as the compiler writes it for this target
+-- (milestone crate, `app::kernels::copy_lines`, tests/agree/fixtures/extracts), with the two functions below it, and
+-- `parts`, written for the test, which reads both fields of a variant. Dumped by the backend: their MIR, and FromRattle's
+-- `Fn`s for them, as tests/agree/PrintFn.lean prints them. (`plain_…`: `CopyLines.antt` has the same source in its other MIR.)
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.Callees use Callee, Each, Has, Right, caller_aborts, caller_sound, names_of, types_of
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use TypeDefs, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- The definitions of the two slice references (a pointer and a length), and of the enum of `parts`.
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id 10) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false})
+    (pick (eqb id 11) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false})
+    (pick (eqb id 9002) (some record {generics = record {parameter_count = 0; terms = []}; variants = (M.bool ∷ []) ∷ (M.int M.u32 ∷ M.bool ∷ []) ∷ [] ∷ []; repr = record {orders = (0 ∷ []) ∷ (1 ∷ 0 ∷ []) ∷ [] ∷ []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none))
+
+abbrev pub plain_lines_mir : Function
+plain_lines_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 10 (0 ∷ []) ∷ M.named_term 11 (0 ∷ []) ∷ []}; parameters = M.generic 1 ∷ M.generic 2 ∷ M.usize ∷ []; result = M.unit; variables = M.usize ∷ M.usize ∷ M.bool ∷ M.int M.u32 ∷ M.usize ∷ M.usize ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.assign 3 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 2))) (M.seq (M.assign 4 (M.operand (M.constant M.usize 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 5 (M.binary M.lt M.usize (M.copy 4) (M.copy 3))) (M.seq (M.cond (M.copy 5) (M.seq (M.assign 7 (M.operand (M.copy 4))) (M.seq (M.assign 12 (M.extract (M.copy 1) 0 1)) (M.seq (M.assign 10 (M.extract (M.copy 1) 0 0)) (M.seq (M.assign 12 (M.binary (M.sub M.strict) M.usize (M.copy 12) (M.copy 7))) (M.seq (M.assign 12 (M.binary (M.sub M.strict) M.usize (M.copy 12) (M.constant M.usize 1))) (M.seq (M.assign 16 (M.address_of (M.further (M.deref (M.copy 10) (M.int M.u32)) (M.copy 7)))) (M.seq (M.assign 9 (M.load (M.deref (M.copy 16) (M.int M.u32)))) (M.seq (M.call 6 (M.function 15 []) (M.copy 9 ∷ [])) (M.seq (M.assign 8 (M.operand (M.copy 4))) (M.seq (M.assign 12 (M.extract (M.copy 0) 0 1)) (M.seq (M.assign 10 (M.extract (M.copy 0) 0 0)) (M.seq (M.assign 12 (M.binary (M.sub M.strict) M.usize (M.copy 12) (M.copy 8))) (M.seq (M.assign 12 (M.binary (M.sub M.strict) M.usize (M.copy 12) (M.constant M.usize 1))) (M.seq (M.assign 16 (M.address_of (M.further (M.deref (M.copy 10) (M.int M.u32)) (M.copy 8)))) (M.seq (M.store (M.deref (M.copy 16) (M.int M.u32)) (M.copy 6)) (M.seq (M.assign 4 (M.binary (M.add M.strict) M.usize (M.copy 4) (M.constant M.usize 1))) M.skip)))))))))))))))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.return (M.constant M.unit 0)) M.skip)))}
+
+abbrev pub plain_lines_fn : V.Fn
+plain_lines_fn = record { name = "copy_lines"; params = 5; locals = 51; body = (V.scons (V.assign 20 (V.copy (V.loc 0))) (V.scons (V.assign 21 (V.copy (V.loc 1))) (V.scons (V.assign 22 (V.copy (V.loc 2))) (V.scons (V.assign 23 (V.copy (V.loc 3))) (V.scons (V.assign 24 (V.copy (V.loc 4))) (V.scons (V.assign 0 (V.copy (V.loc 20))) (V.scons (V.assign 18 (V.copy (V.loc 21))) (V.scons (V.assign 1 (V.copy (V.loc 22))) (V.scons (V.assign 19 (V.copy (V.loc 23))) (V.scons (V.assign 2 (V.copy (V.loc 24))) (V.scons (V.assign 25 (V.binary V.multiply (V.const 32) (V.loc 2))) (V.scons (V.assign 26 (V.binary V.is_equal (V.const 32) (V.const 0))) (V.scons (V.cond (V.loc 26) V.snil (V.scons (V.assign 27 (V.binary V.divide (V.loc 25) (V.const 32))) (V.scons (V.assign 26 (V.binary V.is_equal (V.loc 27) (V.loc 2))) (V.scons (V.cond (V.loc 26) V.snil (V.scons (V.abort) V.snil)) V.snil)))) (V.scons (V.assign 3 (V.copy (V.loc 25))) (V.scons (V.assign 4 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 5 (V.binary V.is_below (V.loc 4) (V.loc 3))) (V.scons (V.cond (V.loc 5) (V.scons (V.assign 7 (V.copy (V.loc 4))) (V.scons (V.assign 12 (V.copy (V.loc 19))) (V.scons (V.assign 10 (V.copy (V.loc 1))) (V.scons (V.assign 30 (V.binary V.is_below (V.loc 12) (V.loc 7))) (V.scons (V.cond (V.loc 30) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 12 (V.binary V.subtract (V.loc 12) (V.loc 7))) (V.scons (V.assign 34 (V.binary V.is_below (V.loc 12) (V.const 1))) (V.scons (V.cond (V.loc 34) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 12 (V.binary V.subtract (V.loc 12) (V.const 1))) (V.scons (V.assign 37 (V.binary V.shift_left (V.loc 7) (V.const 2))) (V.scons (V.assign 37 (V.binary V.add (V.loc 10) (V.loc 37))) (V.scons (V.assign 16 (V.copy (V.loc 37))) (V.scons (V.assign 9 (V.load V.bits32 (V.loc 16))) (V.scons (V.call 6 (V.fn "copy_word") ((V.loc 9) ∷ [])) (V.scons (V.assign 8 (V.copy (V.loc 4))) (V.scons (V.assign 12 (V.copy (V.loc 18))) (V.scons (V.assign 10 (V.copy (V.loc 0))) (V.scons (V.assign 39 (V.binary V.is_below (V.loc 12) (V.loc 8))) (V.scons (V.cond (V.loc 39) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 12 (V.binary V.subtract (V.loc 12) (V.loc 8))) (V.scons (V.assign 43 (V.binary V.is_below (V.loc 12) (V.const 1))) (V.scons (V.cond (V.loc 43) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 12 (V.binary V.subtract (V.loc 12) (V.const 1))) (V.scons (V.assign 46 (V.binary V.shift_left (V.loc 8) (V.const 2))) (V.scons (V.assign 46 (V.binary V.add (V.loc 10) (V.loc 46))) (V.scons (V.assign 16 (V.copy (V.loc 46))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 6)) (V.scons (V.assign 47 (V.binary V.add (V.loc 4) (V.const 1))) (V.scons (V.assign 48 (V.binary V.is_below (V.loc 47) (V.loc 4))) (V.scons (V.cond (V.loc 48) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 4 (V.copy (V.loc 47))) V.snil))))))))))))))))))))))))))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))))))))))))))) }
+
+abbrev pub plain_word_mir : Function
+plain_word_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.assign 3 (M.binary M.bit_and (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 65535))) (M.seq (M.call 2 (M.function 16 []) (M.copy 3 ∷ [])) (M.seq (M.assign 6 (M.binary (M.shr M.strict) (M.int M.u32) (M.copy 0) (M.constant (M.int M.i32) 16))) (M.seq (M.call 5 (M.function 16 []) (M.copy 6 ∷ [])) (M.seq (M.assign 4 (M.binary (M.shl M.strict) (M.int M.u32) (M.copy 5) (M.constant (M.int M.i32) 16))) (M.seq (M.assign 1 (M.binary M.bit_or (M.int M.u32) (M.copy 2) (M.copy 4))) (M.seq (M.return (M.copy 1)) M.skip))))))}
+
+abbrev pub plain_word_fn : V.Fn
+plain_word_fn = record { name = "copy_word"; params = 1; locals = 23; body = (V.scons (V.assign 3 (V.binary V.land (V.loc 0) (V.const 65535))) (V.scons (V.call 2 (V.fn "copy_half") ((V.loc 3) ∷ [])) (V.scons (V.assign 16 (V.binary V.is_below (V.const 16) (V.const 32))) (V.scons (V.cond (V.loc 16) V.snil (V.scons (V.abort) V.snil)) (V.scons (V.assign 6 (V.binary V.shift_right (V.loc 0) (V.const 16))) (V.scons (V.call 5 (V.fn "copy_half") ((V.loc 6) ∷ [])) (V.scons (V.assign 20 (V.binary V.is_below (V.const 16) (V.const 32))) (V.scons (V.cond (V.loc 20) V.snil (V.scons (V.abort) V.snil)) (V.scons (V.assign 4 (V.binary V.shift_left (V.loc 5) (V.const 16))) (V.scons (V.assign 1 (V.binary V.lor (V.loc 2) (V.loc 4))) (V.scons (V.ret (V.loc 1)) V.snil))))))))))) }
+
+abbrev pub plain_half_mir : Function
+plain_half_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.bool ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.assign 2 (M.binary M.eq (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 32768))) (M.seq (M.cond (M.copy 2) (M.seq (M.assign 1 (M.operand (M.constant (M.int M.u32) 0))) M.skip) (M.seq (M.assign 1 (M.operand (M.copy 0))) M.skip)) (M.seq (M.return (M.copy 1)) M.skip))}
+
+abbrev pub plain_half_fn : V.Fn
+plain_half_fn = record { name = "copy_half"; params = 1; locals = 11; body = (V.scons (V.assign 2 (V.binary V.is_equal (V.loc 0) (V.const 32768))) (V.scons (V.cond (V.loc 2) (V.scons (V.assign 1 (V.copy (V.const 0))) V.snil) (V.scons (V.assign 1 (V.copy (V.loc 0))) V.snil)) (V.scons (V.ret (V.loc 1)) V.snil))) }
+
+abbrev pub parts_mir : Function
+parts_mir = record {generics = record {parameter_count = 0; terms = M.named_term 9002 [] ∷ []}; parameters = M.int M.u32 ∷ M.bool ∷ []; result = M.int M.u32; variables = M.generic 0 ∷ M.int M.u32 ∷ M.bool ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 2 (M.construct (M.generic 0) 1 (M.copy 0 ∷ M.copy 1 ∷ []))) (M.seq (M.assign 3 (M.extract (M.copy 2) 1 0)) (M.seq (M.assign 4 (M.extract (M.copy 2) 1 1)) (M.seq (M.cond (M.copy 4) (M.seq (M.assign 5 (M.operand (M.copy 3))) M.skip) (M.seq (M.assign 5 (M.operand (M.constant (M.int M.u32) 0))) M.skip)) (M.seq (M.return (M.copy 5)) M.skip))))}
+
+abbrev pub parts_fn : V.Fn
+parts_fn = record { name = "parts"; params = 2; locals = 8; body = (V.scons (V.assign 2 (V.copy (V.const 1))) (V.scons (V.assign 6 (V.copy (V.loc 0))) (V.scons (V.assign 7 (V.copy (V.loc 1))) (V.scons (V.assign 3 (V.copy (V.loc 6))) (V.scons (V.assign 4 (V.copy (V.loc 7))) (V.scons (V.cond (V.loc 4) (V.scons (V.assign 5 (V.copy (V.loc 3))) V.snil) (V.scons (V.assign 5 (V.copy (V.const 0))) V.snil)) (V.scons (V.ret (V.loc 5)) V.snil))))))) }
+
+abbrev pub plain_word_callee : Callee
+plain_word_callee = record { id = 15; name = "copy_word"; made = none; mir = plain_word_mir; fn = plain_word_fn }
+
+abbrev pub plain_half_callee : Callee
+plain_half_callee = record { id = 16; name = "copy_half"; made = none; mir = plain_half_mir; fn = plain_half_fn }
+
+-- The stack each takes above its caller's frame.
+abbrev pub stack_need : String → ℕ
+stack_need nm = pick (V.same_name nm "copy_lines") (4 * (plain_lines_fn.locals + 3) + 4 * (plain_word_fn.locals + 3) + 4 * (plain_half_fn.locals + 3))
+    (pick (V.same_name nm "copy_word") (4 * (plain_word_fn.locals + 3) + 4 * (plain_half_fn.locals + 3))
+    (pick (V.same_name nm "copy_half") (4 * (plain_half_fn.locals + 3))
+    ((4 * (parts_fn.locals + 3)))))
+
+-- `copy_lines` on two slices, whose pointers and lengths it reads as fields of its parameters.
+abbrev pub plain_lines_calls : List Callee
+plain_lines_calls = plain_word_callee ∷ plain_half_callee ∷ []
+
+pub plain_lines_translates : translate_with (types_of defs plain_lines_calls) no_foreigns (names_of plain_lines_calls) "copy_lines" plain_lines_mir ≡ some plain_lines_fn
+plain_lines_translates = refl
+
+abbrev pub plain_lines_prog : V.Program
+plain_lines_prog = plain_lines_fn ∷ map (λ (c : Callee). c.fn) plain_lines_calls
+
+plain_lines_right : Each (Right defs plain_lines_calls plain_lines_prog stack_need) plain_lines_calls
+plain_lines_right = ((refl, refl, need_at_of stack_need "copy_word" plain_word_fn refl), ((refl, refl, need_at_of stack_need "copy_half" plain_half_fn refl), tt))
+
+pub plain_lines_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) plain_lines_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec plain_lines_prog n (V.callee_top top plain_lines_fn.locals (length xs - 6)) plain_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations plain_lines_mir [] values result)
+        memory (Returned bm v m' memory)
+plain_lines_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs plain_lines_calls plain_lines_prog stack_need
+      defs_ok has plain_lines_right "copy_lines" plain_lines_mir plain_lines_fn plain_lines_translates (need_at_of stack_need "copy_lines" plain_lines_fn refl)
+
+pub plain_lines_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) plain_lines_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec plain_lines_prog n (V.callee_top top plain_lines_fn.locals (length xs - 6)) plain_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations plain_lines_mir [] values result)
+        memory (λ _ _. ⊥)
+plain_lines_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs plain_lines_calls plain_lines_prog stack_need
+      defs_ok has plain_lines_right "copy_lines" plain_lines_mir plain_lines_fn plain_lines_translates (need_at_of stack_need "copy_lines" plain_lines_fn refl)
+
+-- `parts`: the fields of an enum it has just built.
+abbrev pub parts_calls : List Callee
+parts_calls = []
+
+pub parts_translates : translate_with (types_of defs parts_calls) no_foreigns (names_of parts_calls) "parts" parts_mir ≡ some parts_fn
+parts_translates = refl
+
+abbrev pub parts_prog : V.Program
+parts_prog = parts_fn ∷ map (λ (c : Callee). c.fn) parts_calls
+
+parts_right : Each (Right defs parts_calls parts_prog stack_need) parts_calls
+parts_right = tt
+
+pub parts_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) parts_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "parts" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec parts_prog n (V.callee_top top parts_fn.locals (length xs - 6)) parts_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations parts_mir [] values result)
+        memory (Returned bm v m' memory)
+parts_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs parts_calls parts_prog stack_need
+      defs_ok has parts_right "parts" parts_mir parts_fn parts_translates (need_at_of stack_need "parts" parts_fn refl)
+
+pub parts_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) parts_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "parts" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec parts_prog n (V.callee_top top parts_fn.locals (length xs - 6)) parts_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations parts_mir [] values result)
+        memory (λ _ _. ⊥)
+parts_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs parts_calls parts_prog stack_need
+      defs_ok has parts_right "parts" parts_mir parts_fn parts_translates (need_at_of stack_need "parts" parts_fn refl)

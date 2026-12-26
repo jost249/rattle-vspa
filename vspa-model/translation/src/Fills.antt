@@ -1,0 +1,120 @@
+-- Rattle's store of a whole array of words, as the twin's loops make it: one store of `4 n` bytes
+-- is `n` stores of 4, one after the other, so `mirror_stored` keeps `Mirror` round by round.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, digits, is_inside, overwrite, range
+from RattleLanguage.Value use Pointer, Provenance, ptr
+from RattleLists.Cases use by_test
+from RattleLists.Elements use at_set, is_below
+from RattleMemory.Memory use Block, Memory, block_id
+from RattleLanguage.Value use BlockId
+from RattleDenotation.Expressions use offset_by
+from VspaTranslation.Places use sub_inside
+from VspaTranslation.Relation use Low, Map, Mirror, Reach, dead_kept_set, reach_kept
+from VspaTranslation.Stores use mirror_stored, overwrite_in, overwrite_out
+from VspaTranslation.Loops use fill_mem
+use VspaTranslation.Mir as V
+from native.Bool use ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from native.List use get_elem?, set, set-set
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective, none-ne-some
+from std.Bool use true
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Setting an element to what it is leaves the list.
+pub set_found : {A : Type 0} (l : List A) (i : ℕ) (a : A) → get_elem? l i ≡ some a → set l i a ≡ l
+set_found [] _ a never = absurd (none-ne-some a never)
+set_found (x ∷ xs) zero a at = ap (λ y. y ∷ xs) (some-injective _ _ (sym at))
+set_found (x ∷ xs) (suc i) a at = ap (λ ys. x ∷ ys) (set_found xs i a at)
+
+-- An empty range writes nothing.
+pub overwrite_none : (s : ℕ) (B C : Bytes) → overwrite (range s 0) B C ≡ C
+overwrite_none s B C = fun_ext λ i. overwrite_out s 0 i B C
+    (by_test (ltb i s) (λ lt. inl ((ltb-eq-true_iff i s).0 lt)) (λ ge. inr (omega ((ltb-eq-false_iff i s).0 ge))))
+
+-- Four more bytes of the array: the word's digits, where the array's bytes have them.
+pub contents_step : (s k x : ℕ) (prov : Provenance) (B C : Bytes)
+    → ((j : ℕ) → j < 4 → B (4 * k + j) ≡ digits x prov j)
+    → overwrite (range (s + 4 * k) 4) (digits x prov) (overwrite (range s (4 * k)) B C)
+      ≡ overwrite (range s (4 * suc k)) B C
+contents_step s k x prov B C digit = fun_ext λ i.
+    by_test (ltb i s)
+      (λ lt.
+        let lt' : i < s = (ltb-eq-true_iff i s).0 lt in
+        overwrite_out (s + 4 * k) 4 i (digits x prov) (overwrite (range s (4 * k)) B C) (inl (omega lt'))
+          ∙ overwrite_out s (4 * k) i B C (inl lt') ∙ sym (overwrite_out s (4 * suc k) i B C (inl lt')))
+      (λ ge.
+        let ge' : s ≤ i = (ltb-eq-false_iff i s).0 ge in
+        by_test (ltb i (s + 4 * k))
+          (λ lo.
+            let lo' : i < s + 4 * k = (ltb-eq-true_iff i (s + 4 * k)).0 lo in
+            overwrite_out (s + 4 * k) 4 i (digits x prov) (overwrite (range s (4 * k)) B C) (inl lo')
+              ∙ overwrite_in s (4 * k) i B C ge' lo' ∙ sym (overwrite_in s (4 * suc k) i B C ge' (omega lo')))
+          (λ mid.
+            let mid' : s + 4 * k ≤ i = (ltb-eq-false_iff i (s + 4 * k)).0 mid in
+            by_test (ltb i (s + 4 * k + 4))
+              (λ hi.
+                let hi' : i < s + 4 * k + 4 = (ltb-eq-true_iff i (s + 4 * k + 4)).0 hi in
+                let j : ℕ = i - (s + 4 * k) in
+                overwrite_in (s + 4 * k) 4 i (digits x prov) (overwrite (range s (4 * k)) B C) mid' omega
+                  ∙ sym (digit j (omega hi'))
+                  ∙ ap B (omega (mid', hi'))
+                  ∙ sym (overwrite_in s (4 * suc k) i B C ge' (omega hi')))
+              (λ above.
+                let above' : s + 4 * k + 4 ≤ i = (ltb-eq-false_iff i (s + 4 * k + 4)).0 above in
+                overwrite_out (s + 4 * k) 4 i (digits x prov) (overwrite (range s (4 * k)) B C) (inr above')
+                  ∙ overwrite_out s (4 * k) i B C (inr (omega above'))
+                  ∙ sym (overwrite_out s (4 * suc k) i B C (inr (omega above'))))))
+
+-- A pointer into a block the twin keeps, moved on by `n` bytes, and its word moved on by `n`.
+pub low_moved_kept : (bm : Map) (P : Pointer) (n w : ℕ) (id rs tb te : ℕ) → block_id P ≡ some id
+    → bm id ≡ some (rs, tb, te) → Low bm (ptr P) w → w + n < 4294967296
+    → Low bm (ptr (offset_by P n)) (w + n)
+low_moved_kept bm P n w id rs tb te has at low small = elim low [
+  | inl (none_id, _) ↦ absurd (none-ne-some _ (sym none_id ∙ has))
+  | inr (inl (id', rs', tb', te', has', at', modeq)) ↦ inr (inl (id', rs', tb', te', has', at', omega modeq))
+  | inr (inr (id', has', free)) ↦
+      let same : id' ≡ id = some-injective _ _ (sym has' ∙ has) in
+      absurd (none-ne-some _ (sym free ∙ subst (λ i. bm i ≡ some (rs, tb, te)) (sym same) at))
+]
+
+-- `n` words of `x` from `P` on, `k` of them stored: the twin's `fill_mem` mirrors the block.
+pub mirror_filled : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w x : ℕ) (prov : Provenance)
+    (B : Bytes) (id : BlockId) (old : Block) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 4 * n ≤ 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+    → P.address % 4 ≡ 0 → is_inside (range P.address (4 * n)) old.addresses ≡ true
+    → (rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → x < 4294967296
+    → ((i j : ℕ) → i < n → j < 4 → B (4 * i + j) ≡ digits x prov j)
+    → (k : ℕ) → k ≤ n
+    → Mirror bm (fill_mem m w x k)
+        (set memory id (record old { contents = overwrite (range P.address (4 * k)) B old.contents }))
+mirror_filled bm m memory P w x prov B id old n mirror low reach room has_id has live even inside rs tb te at_bm small digit zero _ =
+    let same : set memory id (record old { contents = overwrite (range P.address 0) B old.contents }) ≡ memory =
+      ap (λ (C : Bytes). set memory id (record old { contents = C })) (overwrite_none P.address B old.contents)
+        ∙ set_found memory id old has in
+    subst⁻¹ (Mirror bm m) same mirror
+mirror_filled bm m memory P w x prov B id old n mirror low reach room has_id has live even inside rs tb te at_bm small digit (suc k) le =
+    let s : ℕ = P.address in
+    let C : Bytes = overwrite (range s (4 * k)) B old.contents in
+    let new : Block = record old { contents = C } in
+    let mem_k : Memory = set memory id new in
+    let mirror_k = mirror_filled bm m memory P w x prov B id old n mirror low reach room has_id has live even inside rs tb te at_bm
+      small digit k (omega le) in
+    let P_k : Pointer = offset_by P (4 * k) in
+    let low_k : Low bm (ptr P_k) (w + 4 * k) = low_moved_kept bm P (4 * k) w id rs tb te has_id at_bm low (omega (le, room)) in
+    let reach_k : Reach bm mem_k (ptr P_k) =
+      reach_kept (ptr P_k) (dead_kept_set memory id old new has live) reach in
+    let at_k : get_elem? mem_k id ≡ some new = at_set memory id new (is_below memory id has) in
+    let inside_k : is_inside (range (s + 4 * k) 4) new.addresses ≡ true =
+      sub_inside s (s + 4 * k) (4 * n) 4 old.addresses inside omega (omega le) in
+    let step = mirror_stored bm (fill_mem m w x k) mem_k P_k (w + 4 * k) x prov (digits x prov) id new
+      mirror_k low_k reach_k (omega (le, room)) has_id at_k live (omega even) inside_k small (λ i. refl) in
+    let contents : overwrite (range (s + 4 * k) 4) (digits x prov) C ≡ overwrite (range s (4 * suc k)) B old.contents =
+      contents_step s k x prov B old.contents (λ j lt. digit k j (omega le) lt) in
+    let mems : set mem_k id (record new { contents = overwrite (range (s + 4 * k) 4) (digits x prov) C })
+        ≡ set memory id (record old { contents = overwrite (range s (4 * suc k)) B old.contents }) =
+      set-set memory id new _
+        ∙ ap (λ (D : Bytes). set memory id (record old { contents = D })) contents in
+    subst (Mirror bm (fill_mem m w x (suc k))) mems step

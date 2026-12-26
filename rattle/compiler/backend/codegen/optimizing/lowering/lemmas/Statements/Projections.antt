@@ -263,11 +263,9 @@ mod _ (layouts : Layouts) (regs : Regs) where
     out = λ context _ found trusts has_words locates.
         let is_word = has_words (word_for source) _ (is_word_for source) locates.0 in
         let (own, is_own, stands) = trusts.1.shape ty root has_root in
-        let on_x86 =
-          ap (λ target. concrete_type target context.environment (ty_of ty)) (sym trusts.0) in
         (omega only (is_at, is_word),
           subst (StandsFor layouts context.declarations root)
-            (some_same (sym is_own ∙ on_x86 ∙ locates.1)) stands);
+            (some_same (sym is_own ∙ locates.1)) stands);
   }
 
   pub projected :

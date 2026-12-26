@@ -174,9 +174,10 @@ impl u64 {
     }
 }
 
-/// Every target that has a backend has words of 64 bits. A contract can't rest on that.
+/// The conversions take the bytes of a word of 64 bits, whatever the target's has.
 impl usize {
-    pub const BITS: u32 = 64;
+    /// It is computed at the build's target. A contract can't rest on its value.
+    pub const BITS: u32 = usize::MAX.count_ones();
 
     #[inline]
     pub const fn from_le_bytes(bytes: [u8; 8]) -> usize

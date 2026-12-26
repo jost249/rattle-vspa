@@ -1,0 +1,41 @@
+//! The kernels as safe functions. The types of their arrays give them the alignment that a kernel needs.
+
+use crate::{bitrev_kernel, copy_kernel, sum_lo2_kernel};
+
+/// The 32 words that the vector unit loads and stores at once.
+#[repr(C, align(128))]
+#[derive(Clone, Copy)]
+pub struct Line {
+    pub words: [u32; 32],
+}
+
+/// 32 lines, where `bitrev` can write them.
+#[repr(C, align(4096))]
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub words: [u32; 1024],
+}
+
+/// Copies the first 32 lines of `x`, through the arithmetic unit. The kernel loads the other five too.
+#[total]
+pub fn copy(y: &mut [Line; 32], x: &[Line; 37])
+    ensures { specs.words_of y.new ≡ specs.copied 32 (specs.words_of x.now) }
+{
+    unsafe { copy_kernel(&raw mut *y as *mut u32, &raw const *x as *const u32, 32) }
+}
+
+/// Word `rev10 g` of `dst` becomes word `g` of `src`.
+#[total]
+pub fn bitrev(dst: &mut Page, src: &[Line; 32])
+    ensures { dst.new.words ≡ specs.reversed (specs.words_of src.now) }
+{
+    unsafe { bitrev_kernel(&raw mut *dst as *mut u32, &raw const *src as *const u32) }
+}
+
+/// Twice the sum of the low 15 bits of the 32 words.
+#[total]
+pub fn sum_lo2(line: &Line) -> u32
+    ensures { result ≡ specs.sum_lo2 line.now.words }
+{
+    unsafe { sum_lo2_kernel(&raw const *line as *const u32) }
+}

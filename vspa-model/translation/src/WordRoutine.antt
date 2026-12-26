@@ -1,0 +1,107 @@
+-- Lean's side of the seam (docs/MESSAGE_CLOSED.md, "The reading") says of `rattle_complete`'s routine only what it does with words and with a memory of
+-- half words, since Lean's types have nothing else. `ImageHas` asks where it writes for all numbers and every memory. That is enough all the same: `cut`
+-- makes a routine out of one that is known on words only, it meets `ImageHas`, and the run's end speaks of the routine itself (`words_twin`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Platform use SystemCall
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use Starts, State
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.MainRuns use Message
+from VspaTranslation.MainTwin use nth
+from VspaTranslation.Message use message_run_need
+from VspaTranslation.MessageAnswers use Fits, its_program, message_main
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use all_in, written
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Settles use Small, small_load
+from VspaTranslation.Told use Kernels, exec_told
+from VspaTranslation.TwinMain use Answers, ImageHas, entering, image, main_twin
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub to_word : ℕ → ℕ
+to_word n = n % 4294967296
+
+abbrev pub to_halves : V.Mem → V.Mem
+to_halves m h = m h % 65536
+
+-- The routine that looks only at the word in each number, and at the half word in each number of the memory. It may always be called: Lean's premise is about
+-- each memory, and `c.pre` here can't see one.
+abbrev pub cut : V.Foreign → V.Foreign
+cut c = record { sym = c.sym; kinds = c.kinds; sem = λ list m. c.sem (map to_word list) (to_halves m); result = c.result; pre = λ _. true }
+
+-- `ImageHas` as Lean has it: `writes` is asked for words and half words. `known` is about the table, which has a row for the routine that runs.
+pub record WordImageHas (message : List ℕ) (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) : Type 0 where
+  pub lo : ℕ
+  pub hi : ℕ
+  pub whole : at % 4 ≡ 0
+  pub ends : at + 8320 ≤ 4294967296
+  pub reply_word : reply < 4294967296
+  pub holds : (i : ℕ) → i < 4160 → m (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+  pub allowed : (i : ℕ) → i < 4160 → G (at / 2 + i) ≡ true
+  pub clear : (at + 8320 ≤ lo) ⊎ (hi ≤ at)
+  pub above : lo ≤ top + 64
+  pub fits : top + 56 + message_run_need "run" ≤ hi
+  pub below : hi ≤ 4294967296
+  pub even : top % 4 ≡ 0
+  pub small : (h : ℕ) → m h < 65536
+  pub known : (reads : List ℕ → List ℕ) × (kernels (cut c) ≡ some reads) × ((request status : ℕ) → reads (reply ∷ request ∷ status ∷ 0 ∷ []) ≡ [])
+  pub writes : (request status : ℕ) → request < 4294967296 → status < 4294967296 → (m : V.Mem) → ((h : ℕ) → m h < 65536)
+    → all_in G (written (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) m).1) ≡ true
+
+-- On words and half words nothing is cut.
+pub cut_same : (c : V.Foreign) (reply request status : ℕ) (m : V.Mem) → reply < 4294967296 → request < 4294967296 → status < 4294967296 → ((h : ℕ) → m h < 65536)
+    → (cut c).sem (reply ∷ request ∷ status ∷ 0 ∷ []) m ≡ c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) m
+cut_same c reply request status m a b d halves =
+    let same_memory : to_halves m ≡ m = λ i h. (it (m h) (halves h)) i in
+    λ i. c.sem (word reply a i ∷ word request b i ∷ word status d i ∷ 0 ∷ []) (same_memory i)
+  where
+    word : (n : ℕ) → n < 4294967296 → to_word n ≡ n
+    word n lt = omega lt
+
+    it : (n : ℕ) → n < 65536 → n % 65536 ≡ n
+    it n lt = omega lt
+
+pub cut_image : (message : List ℕ) (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+    → WordImageHas message at reply c kernels G top m → ImageHas message at reply (cut c) kernels G top m
+cut_image message at reply c kernels G top m its = record {
+  lo = its.lo; hi = its.hi; whole = its.whole; ends = its.ends; holds = its.holds; allowed = its.allowed; clear = its.clear; above = its.above;
+  fits = its.fits; below = its.below; even = its.even; small = its.small; known = its.known; may = λ _ _. refl;
+  writes = λ request status m. ap (λ r. all_in G (written (c.sem (r ∷ to_word request ∷ to_word status ∷ 0 ∷ []) (to_halves m)).1)) (omega (its.reply_word))
+    ∙ its.writes (to_word request) (to_word status) omega omega (to_halves m) (λ _. omega)
+}
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value)
+    (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign)
+    (its_receive : system_calls "vspa_receive" ≡ some receive) (its_complete : system_calls "vspa_complete" ≡ some complete)
+    (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first
+      → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first)
+    (first : State) (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first)
+    (message : List ℕ) (its_message : Message message)
+    (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+    (its : WordImageHas message at reply c kernels G top m) (e : V.Locals) where
+  abbrev pub twin : Answers more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message
+      its_message at reply (cut c) kernels own G top m (cut_image message at reply c kernels G top m its) e
+  twin = main_twin more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message
+      its_message at reply (cut c) kernels own G top m (cut_image message at reply c kernels G top m its) e
+
+  -- The memory at the end is what `c` itself leaves, called with the request, the status and the memory of `run`.
+  pub words_twin : exec_told kernels own (image at reply (cut c)) G twin.fuel top (entering at reply (cut c)) e m
+      ≡ inr (V.done, V.set_l e 0 0, V.apply_writes twin.after_run (c.sem (reply ∷ V.load_value m V.bits32 at ∷ twin.status ∷ 0 ∷ []) twin.after_run).1)
+  words_twin = twin.ends ∙ ap (λ r. inr (V.done, V.set_l e 0 0, V.apply_writes twin.after_run r.1))
+      (cut_same c reply (V.load_value m V.bits32 at) twin.status twin.after_run its.reply_word (small_load V.bits32 at none_yet) twin.word twin.halves)
+    where
+      none_yet : Small (λ _. 0) m
+      none_yet = record { locals = λ _. omega; halves = its.small }

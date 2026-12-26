@@ -1,0 +1,280 @@
+-- A kernel over lines (`VspaCode.Kernels.LineKernel`) does what the twin's does: a run of its code from a memory that mirrors the twin's changes only
+-- the lines that it writes, and leaves there what `Kernels.line_k` writes. One proof for all of them. `Proper` is what each has to show: that `made`
+-- gives as many words as it says, and words of 32 bits.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Value, int, ptr, unit
+from RattleLists.Cases use both_true, by_test, none_or_some
+from RattleMemory.Memory use Memory
+from RattleTrees.Tree use pure
+from VspaCode.Kernels use
+    LineKernel, LineKernelWith, addresses, arguments_with, asked, code_with, inputs_ask, inputs_in, inputs_with, line_arguments, line_asks, line_code, line_run, loading_all, number_asks,
+    run_with, with_number
+from VspaTranslation.Ending use Watch
+from VspaTranslation.Footprint use Called, ValidAt, args_at, value_at
+from VspaTranslation.KernelCode use Small, reading, size_of, words_from, write_to, writing
+from VspaTranslation.KernelRuns use asking, called, count_at, one_block, words_written
+from VspaTranslation.KernelWords use map_long, read_block, size_long, words_of, write_block
+from VspaTranslation.Kernels use after_first, arg, blocks, count_after, line_at_number, line_count, line_k, line_made, number_after, with_k, word_writes, writes_over
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Relation use Low, Map, Mirror, Reach
+from VspaTranslation.Steps use Args
+from VspaTranslation.Trees use Claim, Gives, Run, at_once, faulting, weaker
+from VspaTranslation.Written use Written
+use VspaTranslation.Mir as V
+from vspa.Vspa.Kernels use upto
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb, ltb-eq-true_iff
+from native.List use get_or, length
+from std.Bool use Bool, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What each kernel shows
+
+-- As many lines as it loads.
+abbrev pub Shaped : (n : ℕ) → List (ℕ → ℕ) → List (List ℕ) → Type 0
+Shaped n [] [] = Unit
+Shaped n (f ∷ fs) (words ∷ rest) = (length words ≡ 32 * f n) × Shaped n fs rest
+Shaped _ _ _ = ⊥
+
+abbrev pub AllSmall : List (List ℕ) → Type 0
+AllSmall [] = Unit
+AllSmall (words ∷ rest) = Small words × AllSmall rest
+
+pub record Proper (kernel : LineKernel) : Type 0 where
+  pub long : (n : ℕ) (from : List (List ℕ)) → Shaped n kernel.inputs from → length (kernel.made n from) ≡ 32 * kernel.lines n
+  pub words : (n : ℕ) (from : List (List ℕ)) → Shaped n kernel.inputs from → AllSmall from → Small (kernel.made n from)
+
+-- ## The arguments
+
+-- Each input's pointer is the twin's.
+abbrev pub Pointed : Map → Memory → List (ℕ → ℕ) → List Pointer → List ℕ → Type 0
+Pointed bm memory [] _ _ = Unit
+Pointed bm memory (_ ∷ fs) (p ∷ ps) (w ∷ ws) = (Low bm (ptr p) w × Reach bm memory (ptr p) × (w < 4294967296)) × Pointed bm memory fs ps ws
+Pointed _ _ _ _ _ = ⊥
+
+-- What the code has read lies in live blocks, and the twin's words there were written.
+abbrev pub Loaded : V.Mem → Memory → (n : ℕ) → List (ℕ → ℕ) → List Pointer → List ℕ → Type 0
+Loaded m memory n [] _ _ = Unit
+Loaded m memory n (f ∷ fs) (p ∷ ps) (w ∷ ws) = (ValidAt memory (ptr p) (128 * f n) × Written m w (32 * f n)) × Loaded m memory n fs ps ws
+Loaded _ _ _ _ _ _ = ⊥
+
+-- The twin's arguments `ws` are the pointers and the count that the code finds in `values`.
+abbrev pub Named : Map → Memory → List (ℕ → ℕ) → List Value → List ℕ → Pointer → List Pointer → ℕ → Type 0
+Named bm memory fs values ws y ps n =
+    (value_at values 0 ≡ ptr y) × (Low bm (ptr y) (arg ws 0) × Reach bm memory (ptr y) × (arg ws 0 < 4294967296))
+    × Pointed bm memory fs ps (after_first ws) × (n ≡ count_after fs (after_first ws))
+
+-- What else a run that ends has shown.
+abbrev pub RunMet : LineKernel → V.Mem → List ℕ → Memory → Pointer → List Pointer → ℕ → Type 0
+RunMet kernel m ws memory y ps n = (line_asks kernel y.address (addresses ps) n ≡ true) × Loaded m memory n kernel.inputs ps (after_first ws)
+
+abbrev pub LineMet : LineKernel → V.Mem → List ℕ → Memory → List Value → Type 0
+LineMet kernel m ws memory values = (y : Pointer) × (ps : List Pointer) × (n : ℕ) × (line_arguments kernel.inputs values ≡ some (y, ps, n)) × RunMet kernel m ws memory y ps n
+
+-- The same for a kernel with one more number.
+abbrev pub WithMet : LineKernelWith → V.Mem → List ℕ → Memory → List Value → Type 0
+WithMet kernel m ws memory values = (y : Pointer) × (ps : List Pointer) × (n : ℕ) × (t : ℕ) × (arguments_with kernel.inputs values ≡ some (y, ps, n, t))
+    × (number_asks kernel t ≡ true) × RunMet (with_number kernel t) m ws memory y ps n
+
+mod _ {bm : Map} {memory : Memory} {e : V.Locals} where
+  inputs_at : (fs : List (ℕ → ℕ)) (values : List Value) (xs : List V.Operand) → Args bm memory e values xs → (ps : List Pointer) (n : ℕ)
+      → inputs_in fs values ≡ some (ps, n) → Pointed bm memory fs ps (map (V.val e) xs) × (n ≡ count_after fs (map (V.val e) xs))
+  inputs_at [] [ int t (pos k) ] (x ∷ xs) args ps n is =
+      (tt, sym (ap (λ (it : List Pointer × ℕ). it.1) (some-injective _ _ is)) ∙ count_at {bm = bm} {memory = memory} [ int t (pos k) ] (x ∷ xs) args 0 k refl)
+  inputs_at (f ∷ fs) (ptr p ∷ values) (x ∷ xs) args ps n is = elim (none_or_some (inputs_in fs values)) [
+      | inl gone ↦ absurd (none-ne-some _ (rw gone at is))
+      | inr (it, known) ↦
+          let both : ◌≡◌ {A = List Pointer × ℕ} (p ∷ it.0, it.1) (ps, n) = some-injective _ _ (rw known at is) in
+          let (more, count) = inputs_at fs values xs args.1 it.0 it.1 known in
+          (subst (λ qs. Pointed bm memory (f ∷ fs) qs (map (V.val e) (x ∷ xs))) (ap (λ (it : List Pointer × ℕ). it.0) both)
+             (args_at (ptr p ∷ values) (x ∷ xs) args 0 p refl, more),
+           sym (ap (λ (it : List Pointer × ℕ). it.1) both) ∙ count)
+    ]
+  inputs_at [] [ int _ (pos _) ] [] never _ _ _ = absurd never
+  inputs_at (_ ∷ _) (ptr _ ∷ _) [] never _ _ _ = absurd never
+  inputs_at _ _ _ _ _ _ never = absurd (cc only never)
+
+  pub arguments_at : (fs : List (ℕ → ℕ)) (values : List Value) (xs : List V.Operand) → Args bm memory e values xs → (y : Pointer) (ps : List Pointer) (n : ℕ)
+      → line_arguments fs values ≡ some (y, ps, n)
+      → Named bm memory fs values (map (V.val e) xs) y ps n
+  arguments_at fs (ptr q ∷ values) (x ∷ xs) args y ps n is = elim (none_or_some (inputs_in fs values)) [
+      | inl gone ↦ absurd (none-ne-some _ (rw gone at is))
+      | inr (it, known) ↦
+          let all : ◌≡◌ {A = Pointer × List Pointer × ℕ} (q, it.0, it.1) (y, ps, n) = some-injective _ _ (rw known at is) in
+          let q_is : q ≡ y = ap (λ (it : Pointer × List Pointer × ℕ). it.0) all in
+          let (pointed, count) = inputs_at fs values xs args.1 it.0 it.1 known in
+          (ap ptr q_is, args_at (ptr q ∷ values) (x ∷ xs) args 0 y (ap ptr q_is),
+           subst (λ qs. Pointed bm memory fs qs (map (V.val e) xs)) (ap (λ (it : Pointer × List Pointer × ℕ). it.1) all) pointed,
+           sym (ap (λ (it : Pointer × List Pointer × ℕ). it.2) all) ∙ count)
+    ]
+  arguments_at _ (ptr _ ∷ _) [] never _ _ _ _ = absurd never
+  arguments_at _ _ _ _ _ _ _ never = absurd (cc only never)
+
+  with_at : (fs : List (ℕ → ℕ)) (values : List Value) (xs : List V.Operand) → Args bm memory e values xs → (ps : List Pointer) (n t : ℕ)
+      → inputs_with fs values ≡ some (ps, n, t)
+      → Pointed bm memory fs ps (map (V.val e) xs) × (n ≡ count_after fs (map (V.val e) xs)) × (t ≡ number_after fs (map (V.val e) xs))
+  with_at [] [ int u (pos k), int v (pos l) ] (x ∷ x' ∷ xs) args ps n t is =
+      (tt, sym (ap (λ (it : List Pointer × ℕ × ℕ). it.1) (some-injective _ _ is)) ∙ count_at {bm = bm} {memory = memory} [ int u (pos k), int v (pos l) ] (x ∷ x' ∷ xs) args 0 k refl,
+       sym (ap (λ (it : List Pointer × ℕ × ℕ). it.2) (some-injective _ _ is)) ∙ count_at {bm = bm} {memory = memory} [ int u (pos k), int v (pos l) ] (x ∷ x' ∷ xs) args 1 l refl)
+  with_at (f ∷ fs) (ptr p ∷ values) (x ∷ xs) args ps n t is = elim (none_or_some (inputs_with fs values)) [
+      | inl gone ↦ absurd (none-ne-some _ (rw gone at is))
+      | inr (it, known) ↦
+          let all : ◌≡◌ {A = List Pointer × ℕ × ℕ} (p ∷ it.0, it.1, it.2) (ps, n, t) = some-injective _ _ (rw known at is) in
+          let (more, count, number) = with_at fs values xs args.1 it.0 it.1 it.2 known in
+          (subst (λ qs. Pointed bm memory (f ∷ fs) qs (map (V.val e) (x ∷ xs))) (ap (λ (it : List Pointer × ℕ × ℕ). it.0) all)
+             (args_at (ptr p ∷ values) (x ∷ xs) args 0 p refl, more),
+           sym (ap (λ (it : List Pointer × ℕ × ℕ). it.1) all) ∙ count, sym (ap (λ (it : List Pointer × ℕ × ℕ). it.2) all) ∙ number)
+    ]
+  with_at [] [ int _ (pos _), int _ (pos _) ] [] never _ _ _ _ = absurd never
+  with_at [] [ int _ (pos _), int _ (pos _) ] (_ ∷ []) (_, never) _ _ _ _ = absurd never
+  with_at (_ ∷ _) (ptr _ ∷ _) [] never _ _ _ _ = absurd never
+  with_at _ _ _ _ _ _ _ never = absurd (cc only never)
+
+  pub arguments_with_at : (fs : List (ℕ → ℕ)) (values : List Value) (xs : List V.Operand) → Args bm memory e values xs → (y : Pointer) (ps : List Pointer) (n t : ℕ)
+      → arguments_with fs values ≡ some (y, ps, n, t)
+      → Named bm memory fs values (map (V.val e) xs) y ps n × (t ≡ number_after fs (after_first (map (V.val e) xs)))
+  arguments_with_at fs (ptr q ∷ values) (x ∷ xs) args y ps n t is = elim (none_or_some (inputs_with fs values)) [
+      | inl gone ↦ absurd (none-ne-some _ (rw gone at is))
+      | inr (it, known) ↦
+          let all : ◌≡◌ {A = Pointer × List Pointer × ℕ × ℕ} (q, it.0, it.1, it.2) (y, ps, n, t) = some-injective _ _ (rw known at is) in
+          let q_is : q ≡ y = ap (λ (it : Pointer × List Pointer × ℕ × ℕ). it.0) all in
+          let (pointed, count, number) = with_at fs values xs args.1 it.0 it.1 it.2 known in
+          ((ap ptr q_is, args_at (ptr q ∷ values) (x ∷ xs) args 0 y (ap ptr q_is),
+            subst (λ qs. Pointed bm memory fs qs (map (V.val e) xs)) (ap (λ (it : Pointer × List Pointer × ℕ × ℕ). it.1) all) pointed,
+            sym (ap (λ (it : Pointer × List Pointer × ℕ × ℕ). it.2) all) ∙ count),
+           sym (ap (λ (it : Pointer × List Pointer × ℕ × ℕ). it.3) all) ∙ number)
+    ]
+  arguments_with_at _ (ptr _ ∷ _) [] never _ _ _ _ _ = absurd never
+  arguments_with_at _ _ _ _ _ _ _ _ never = absurd (cc only never)
+
+zero_of : (n : ℕ) → eqb n 0 ≡ true → n ≡ 0
+zero_of n = (eqb-eq-true_iff n 0).0
+
+-- What the code's test says of its first input.
+pub first_input : (y out n : ℕ) (f : ℕ → ℕ) (fs : List (ℕ → ℕ)) (x : ℕ) (xs : List ℕ) → inputs_ask y out n (f ∷ fs) (x ∷ xs) ≡ true
+    → (x % 128 ≡ 0) × (0 < f n) × ((leb (x + 128 * f n) y || leb (y + 128 * out) x) ≡ true) × (inputs_ask y out n fs xs ≡ true)
+first_input y out n f fs x xs asks =
+    let (this, rest) = both_true _ (inputs_ask y out n fs xs) asks in
+    let (sizes, away) = both_true _ (leb (x + 128 * f n) y || leb (y + 128 * out) x) this in
+    let (line, some_lines) = both_true (eqb (x % 128) 0) (ltb 0 (f n)) sizes in
+    (zero_of _ line, (ltb-eq-true_iff 0 (f n)).0 some_lines, away, rest)
+
+pub line_facts : (kernel : LineKernel) (y : ℕ) (xs : List ℕ) (n : ℕ) → line_asks kernel y xs n ≡ true
+    → (0 < n) × (n ≤ 65536) × (y % 128 ≡ 0) × (0 < kernel.lines n) × (inputs_ask y (kernel.lines n) n kernel.inputs xs ≡ true)
+line_facts kernel y xs n asks =
+    let (this, rest) = both_true _ (inputs_ask y (kernel.lines n) n kernel.inputs xs) asks in
+    let (count, out) = both_true (ltb 0 n && leb n 65536) (eqb (y % 128) 0 && ltb 0 (kernel.lines n)) this in
+    let (some_n, most_n) = both_true (ltb 0 n) (leb n 65536) count in
+    let (line, some_lines) = both_true (eqb (y % 128) 0) (ltb 0 (kernel.lines n)) out in
+    ((ltb-eq-true_iff 0 n).0 some_n, (native.Bool.leb-eq-true_iff n 65536).0 most_n, zero_of _ line, (ltb-eq-true_iff 0 (kernel.lines n)).0 some_lines, rest)
+
+-- ## The run
+
+mod _ (program : Program) (Returns : Outcomes) (bm : Map) where
+  abbrev W : Watch
+  W = watch_of program Returns
+
+  loads : (m : V.Mem) (memory : Memory) {Post : Claim Value} → NoOwn memory → Mirror bm m memory → (y out n : ℕ)
+      → (fs : List (ℕ → ℕ)) (ps : List Pointer) (ws : List ℕ) (rest : List (List ℕ) → Run Value)
+      → inputs_ask y out n fs (addresses ps) ≡ true → Pointed bm memory fs ps ws
+      → ((from : List (List ℕ)) → from ≡ blocks m n fs ws → Shaped n fs from → AllSmall from → Loaded m memory n fs ps ws → Gives W (rest from) memory Post)
+      → Gives W (loading_all n fs ps rest) memory Post
+  unfolding loading_all
+  loads m memory kept mirror y out n [] ps ws rest _ _ then = then [] refl tt tt tt
+  loads m memory kept mirror y out n (f ∷ fs) (p ∷ ps) (w ∷ ws) rest asks (at, pointed) then =
+      let (line, some_lines, _, more) = first_input y out n f fs p.address (addresses ps) asks in
+      reading program Returns bm m memory kept mirror (32 * f n) p.provenance p.address w _ (omega line) (inl at)
+        λ words words_are small w4 valid.
+          let there : words ≡ map (λ g. V.read_word m (w / 2 + 2 * g)) (upto 0 (32 * f n)) = words_are ∙ read_block m w (w4 (omega some_lines)) (32 * f n) in
+          loads m memory kept mirror y out n fs ps ws (λ from. rest (words ∷ from)) more pointed
+            λ from from_are shaped all_small loaded.
+              then (words ∷ from) (ap (λ a. a ∷ from) there ∙ ap (λ from. map (λ g. V.read_word m (w / 2 + 2 * g)) (upto 0 (32 * f n)) ∷ from) from_are)
+                (ap length there ∙ map_long _ 0 (32 * f n), shaped) (small, all_small)
+                ((subst (ValidAt memory (ptr p)) (omega refl) (valid (omega some_lines)),
+                  words_written m w (32 * f n) words (w4 (omega some_lines)) words_are small), loaded)
+  loads _ _ _ _ _ _ _ (_ ∷ _) [] _ _ _ never _ = absurd never
+  loads _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) [] _ _ never _ = absurd never
+
+  -- What a run gives that has found the pointers and the count.
+  abbrev Its : String → LineKernel → V.Mem → List ℕ → Memory → List Value → (v : ℕ) → Pointer → List Pointer → ℕ → Claim Value
+  Its name kernel m ws memory values v y ps n value later =
+      Called bm v values ((0, 128 * kernel.lines (line_count kernel ws)) ∷ []) (V.apply_writes m ((line_k name kernel).sem ws m).1) memory value later
+      × RunMet kernel m ws memory y ps n
+
+  run_gives : (name : String) (kernel : LineKernel) → Proper kernel → (values : List Value) (ws : List ℕ) (m : V.Mem) (memory : Memory) (v : ℕ)
+      → NoOwn memory → Mirror bm m memory → (y : Pointer) (ps : List Pointer) (n : ℕ) → Named bm memory kernel.inputs values ws y ps n
+      → Gives W (line_run kernel (some (y, ps, n))) memory (Its name kernel m ws memory values v y ps n)
+  run_gives name kernel proper values ws m memory v kept mirror y ps n (y_is, y_at, pointed, n_is) =
+      let count : ℕ = line_count kernel ws in
+      let made : List ℕ = line_made kernel m ws in
+      asking W (line_asks kernel y.address (addresses ps) n) _ λ asks.
+      let (_, _, y_line, some_out, inputs) = line_facts kernel y.address (addresses ps) n asks in
+      let some_lines : 0 < kernel.lines count = subst (λ k. 0 < kernel.lines k) n_is some_out in
+      loads m memory kept mirror y.address (kernel.lines n) n kernel.inputs ps (after_first ws) _ inputs pointed
+        λ from from_are shaped small loaded.
+          let made_is : kernel.made n from ≡ made =
+            ap (kernel.made n) from_are ∙ ap (λ k. kernel.made k (blocks m k kernel.inputs (after_first ws))) n_is in
+          let long : length made ≡ 32 * kernel.lines count =
+            sym (ap length made_is) ∙ proper.long n from shaped ∙ ap (λ k. 32 * kernel.lines k) n_is in
+          let by_place : made ≡ map (λ g. get_or made g 0) (upto 0 (length made)) =
+            words_of made 0 ∙ ap (λ (f : ℕ → ℕ). map f (upto 0 (length made))) (fun_ext λ g. ap (λ k. get_or made k 0) omega) in
+          let size : size_of (kernel.made n from) ≡ 128 * kernel.lines count = ap size_of made_is ∙ size_long made ∙ omega long in
+          writing program Returns bm (kernel.made n from) m memory y.provenance y.address (arg ws 0) (pure unit) kept mirror (omega y_line)
+            (inl y_at) (proper.words n from shaped small)
+            λ later kept' mirror' wrote y_word.
+              let after : write_to m (arg ws 0) (kernel.made n from) ≡ V.apply_writes m ((line_k name kernel).sem ws m).1 =
+                ap (write_to m (arg ws 0)) (made_is ∙ by_place)
+                ∙ write_block (λ g. get_or made g 0) (arg ws 0) (y_word (omega (size, some_lines))) (length made) m
+                ∙ ap (λ k. V.apply_writes m (writes_over (upto 0 k) λ g. word_writes (arg ws 0 / 2 + 2 * g) (get_or made g 0))) long in
+              let (valid, changed) = one_block values 0 (128 * kernel.lines count) y _ memory later y_is size (omega some_lines) wrote in
+              at_once W unit (called bm v values ((0, 128 * kernel.lines count) ∷ []) _ memory later valid changed (subst (λ t. Mirror bm t later) after mirror'),
+                (asks, loaded))
+
+  abbrev Whole : String → LineKernel → V.Mem → List ℕ → Memory → List Value → (v : ℕ) → Claim Value
+  Whole name kernel m ws memory values v value later =
+      Called bm v values ((0, 128 * kernel.lines (line_count kernel ws)) ∷ []) (V.apply_writes m ((line_k name kernel).sem ws m).1) memory value later × LineMet kernel m ws memory values
+
+  abbrev WholeWith : String → LineKernelWith → V.Mem → List ℕ → Memory → List Value → (v : ℕ) → Claim Value
+  WholeWith name kernel m ws memory values v value later =
+      Called bm v values ((0, 128 * kernel.lines (line_count (line_at_number kernel ws) ws)) ∷ []) (V.apply_writes m ((with_k name kernel).sem ws m).1) memory value later
+      × WithMet kernel m ws memory values
+
+  -- **The code of a kernel over lines does what the twin's kernel does.** `v` is any word: the routine has no result.
+  pub line_gives : (sym : _) (kernel : LineKernel) → Proper kernel → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand)
+      (m : V.Mem) (memory : Memory) (v : ℕ)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → Gives W (line_code kernel values result) memory
+          (Whole sym kernel m (map (V.val e) xs) memory values v)
+  unfolding line_code
+  line_gives name kernel proper values result e xs m memory v args kept mirror = elim (none_or_some (line_arguments kernel.inputs values)) [
+      | inl gone ↦ subst⁻¹ (λ found. Gives W (line_run kernel found) memory (Whole name kernel m (map (V.val e) xs) memory values v)) gone (faulting W)
+      | inr ((y, ps, n), known) ↦ subst⁻¹ (λ found. Gives W (line_run kernel found) memory (Whole name kernel m (map (V.val e) xs) memory values v)) known
+          (weaker W (run_gives name kernel proper values (map (V.val e) xs) m memory v kept mirror y ps n (arguments_at kernel.inputs values xs args y ps n known))
+            λ _ _ (its, met). (its, (y, ps, n, known, met)))
+    ]
+
+  -- And one with one more number.
+  pub with_gives : (sym : _) (kernel : LineKernelWith) → ((t : ℕ) → Proper (with_number kernel t)) → (values : List Value) (result : Concrete) (e : V.Locals)
+      (xs : List V.Operand) (m : V.Mem) (memory : Memory) (v : ℕ)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → Gives W (code_with kernel values result) memory
+          (WholeWith sym kernel m (map (V.val e) xs) memory values v)
+  unfolding code_with
+  with_gives name kernel proper values result e xs m memory v args kept mirror = elim (none_or_some (arguments_with kernel.inputs values)) [
+      | inl gone ↦ subst⁻¹ (λ found. Gives W (run_with kernel found) memory (WholeWith name kernel m (map (V.val e) xs) memory values v)) gone (faulting W)
+      | inr ((y, ps, n, t), known) ↦ subst⁻¹ (λ found. Gives W (run_with kernel found) memory (WholeWith name kernel m (map (V.val e) xs) memory values v)) known
+          (let ws : List ℕ = map (V.val e) xs in
+           let (named, t_is) = arguments_with_at kernel.inputs values xs args y ps n t known in
+           asking W (number_asks kernel t) _ λ asks.
+             weaker W (run_gives name (with_number kernel t) (proper t) values ws m memory v kept mirror y ps n named)
+               λ value later (its, met).
+                 (subst (λ t. Called bm v values ((0, 128 * kernel.lines (line_count (with_number kernel t) ws)) ∷ [])
+                          (V.apply_writes m ((line_k name (with_number kernel t)).sem ws m).1) memory value later) t_is its,
+                  (y, ps, n, t, known, asks, met)))
+    ]

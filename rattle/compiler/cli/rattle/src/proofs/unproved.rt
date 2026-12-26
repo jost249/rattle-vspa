@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The modules that a theorem's step was told to leave unproved. Each theorem's file lists its own, so
+//! that a verdict can name them all. A program that uses such a module gets no verdict.
+
+use base::{IdVec, Name};
+use cli::arguments::Arguments;
+use cli::disk;
+use resolve::BuildTarget;
+
+pub type Unproved = IdVec<(), Name>;
+
+/// `--unproved-module` has `num-nonzero` for the crate's `num::nonzero`.
+#[never_panics]
+pub fn modules(arguments: &Arguments<'_>) -> Unproved {
+    let mut paths = Vec::new();
+    for module in &arguments.unproved_modules {
+        let path = module.replace("-", "::");
+        paths.push(Name::from_string(format!("{}::{path}", arguments.crate_name)));
+    }
+    IdVec::from_vec(paths)
+}
+
+/// Few of the library's proofs have been checked for another target than x86-64, so there each verdict
+/// says what is open.
+#[never_panics]
+#[unconfined]
+pub fn note(target: BuildTarget, modules: &[Name]) -> Result<(), String> {
+    if matches!(target, BuildTarget::X64Linux) || modules.is_empty() {
+        return Ok(());
+    }
+    let listed: Vec<&str> = modules.iter().map(|it| it.as_str()).collect();
+    disk::note(&format!(
+        "the library isn't fully proved for this target; the program uses nothing of these modules that has no proof: {}",
+        listed.join(", ")
+    ))
+}

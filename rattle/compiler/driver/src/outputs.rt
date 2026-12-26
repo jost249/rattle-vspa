@@ -288,6 +288,17 @@ fn check(
 fn check_library(session: &mut Session) -> Result<(), Errors>
     ensures { AreInputs session.new.engine.inputs (IsInput session.old.engine.inputs) }
 {
+    // A crate says which targets its proofs hold for, and the crates below it say so too.
+    if !session.passes.word.is(layout::Word::Bits64)
+        && !session.passes.scope.definitions.targets().contains(&BuildTarget::Vspa2)
+    {
+        let root = ItemId::root(session.name.as_str());
+        return Err(vec![Diagnostic::new(
+            root,
+            Span::new(0, 0),
+            Error::UnsupportedTarget(BuildTarget::Vspa2)
+        )]);
+    }
     if !session.are_built_ins_free {
         check_built_ins(session.items()).map_err(|failure| errors_of(session, failure))?;
         session.are_built_ins_free = true;

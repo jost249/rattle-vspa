@@ -1,0 +1,122 @@
+#![targets("x86_64-linux", "vspa2")]
+
+ghost { from native.List use get_elem? as item_at };
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod copy_vectors;
+
+//! VSPA kernels in Rattle, against the contracts of the hand-written kernels that the Lean model
+//! proves (VspaModel/Proofs/Kernel.lean, `KernelSpec.post`). The specs are the AnTT mirror
+//! `vspa.Vspa.Kernels`; a `u32` is a ℕ there and a `[u32; N]` a `List ℕ`.
+
+/// `uint32_t pf_sum_lo2_sx(const uint32_t *line)` (timedomain.sx, `sumLo2Kernel`): twice the sum
+/// of the low 15 bits of the 32 words of a line. Memory is unchanged (the argument is shared).
+#[total]
+pub fn sum_lo2(line: &[u32; 32]) -> u32
+    ensures { result ≡ specs.sum_lo2 line.now }
+{
+    let mut acc: u32 = 0;
+    for &w in line {
+        acc += w & 0x7FFF;
+    }
+    acc + acc
+}
+
+/// `sum_lo2` as an index loop, with the same contract: the body that the VSPA route compiles
+/// (no iterator, no trait call; docs/BACKEND.md).
+#[total]
+pub fn sum_lo2_indexed(line: &[u32; 32]) -> u32
+    ensures { result ≡ specs.sum_lo2 line.now }
+{
+    let mut acc: u32 = 0;
+    let mut i: usize = 0;
+    while i < 32 {
+        acc += line[i] & 0x7FFF;
+        i += 1;
+    }
+    acc + acc
+}
+
+/// Bit-reverse the low 10 bits of an index (Lean `rev10`), by masks and shifts.
+#[total]
+fn rev10(i: u32) -> u32
+    requires { i < 1024 }
+    ensures { result ≡ specs.rev10 i }
+    ensures fits { result < 1024 }
+{
+    // The two halves of five bits change places. Bits 10 to 14 are left over, and the masks drop them.
+    let y = (i << 5) | (i >> 5);
+    // In each half, bits 0 and 1 change places with bits 3 and 4. Then neighbours do.
+    let p = ((y & 0x63) << 3) | ((y >> 3) & 0x63);
+    let q = ((p & 0x129) << 1) | ((p >> 1) & 0x129);
+    // The middle bit of each half stays.
+    q | (y & 0x84)
+}
+
+/// `void pf_bitrev_sx(uint32_t *dst, const uint32_t *src)` (bitrev.sx, `bitrevKernel`):
+/// `dst[rev10 g] = src[g]` for the 1024 words of a line. Memory outside `dst` is unchanged (the
+/// only `&mut`), and `dst` and `src` do not overlap (the borrows).
+#[total]
+pub fn bitrev(dst: &mut [u32; 1024], src: &[u32; 1024])
+    ensures { (g : ℕ) → g < 1024 → item_at dst.new (specs.rev10 g) ≡ item_at src.now g }
+{
+    let mut i: u32 = 0;
+    while i < 1024 {
+        dst[rev10(i) as usize] = src[i as usize];
+        i += 1;
+    }
+}
+
+/// One half_fixed half-word through the AU, `hfx(h · 1 + 0)` (Lean `cpHalf`): unchanged, except
+/// that −0 becomes +0 (vspa.Vspa.Kernels.cp_half-flush).
+#[total]
+fn copy_half(h: u32) -> u32
+    requires { h < 2 ^ 16 }
+    ensures { result ≡ specs.cp_half h }
+{
+    if h == 0x8000 { 0 } else { h }
+}
+
+/// One word, half-word by half-word (Lean `copyWord`).
+#[total]
+fn copy_word(w: u32) -> u32
+    ensures { result ≡ specs.copy_word w }
+{
+    copy_half(w & 0xFFFF) | (copy_half(w >> 16) << 16)
+}
+
+/// `void pf_copy_sx(uint32_t *Y, const uint32_t *X, unsigned n)` (timedomain.sx, `copyKernel`):
+/// `Y[g] = copyWord X[g]` for every word of X; memory outside Y is unchanged (the only `&mut`).
+/// The kernel's n lines of 32 words are `x.len() = 32 n` here, and its `disjoint` is the borrows.
+#[total]
+pub fn copy(y: &mut [u32], x: &[u32])
+    requires { length y.old ≡ length x.now }
+    ensures { (g w : ℕ) → item_at x.now g ≡ Some w → item_at y.new g ≡ Some (specs.copy_word w) }
+    ensures length { length y.new ≡ length x.now }
+{
+    let mut i: usize = 0;
+    while i < x.len() {
+        y[i] = copy_word(x[i]);
+        i += 1;
+    }
+}
+
+/// `copy` as the kernel is called, `(Y, X, n)` with n lines of 32 words, and without `len()`:
+/// the body that the VSPA route compiles. Same `ensures` as `copy`.
+#[total]
+pub fn copy_lines(y: &mut [u32], x: &[u32], n: usize)
+    requires { length x.now ≡ 32 * n }
+    requires { length y.old ≡ 32 * n }
+    ensures { (g w : ℕ) → item_at x.now g ≡ Some w → item_at y.new g ≡ Some (specs.copy_word w) }
+    ensures length { length y.new ≡ length x.now }
+{
+    let words = 32 * n;
+    let mut i: usize = 0;
+    while i < words {
+        y[i] = copy_word(x[i]);
+        i += 1;
+    }
+}

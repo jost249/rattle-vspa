@@ -1,0 +1,72 @@
+-- Calls with a struct result, and structs in `with_storage` memory (`Decls.outs`, `Translate.struct_slot`,
+-- tests/agree/fixtures/structs). `pair_use`, dumped, calls `make_pair` and `swap2` of src/Pairs.antt, stores
+-- their results, loads them whole and by field, and calls `wrapping_sub`. `tagged_use`, written for the
+-- test, does so with `tagged`'s type, whose fields lie in another order than their numbers. Their MIR, and
+-- FromRattle's `Fn`s for them, as tests/agree/PrintFn.lean prints them.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Pairs use defs, make_pair_fn, make_pair_mir, swap2_fn, swap2_mir, tagged_defs, tagged_mir
+from VspaTranslation.Translate use Decls, Made, Word, made_struct, no_foreigns, out_of, translate_out, translate_with, u32w
+from native.Bool use eqb
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- `pair_use`'s callee with a word result, by name.
+abbrev pub names : M.FunctionId → Option String
+names id = pick (eqb id 14188) (some "wrapping_sub") none
+
+-- Its callees with a struct result: their names and the words of their results.
+abbrev pub outs : M.FunctionId → Option (String × Made)
+outs id = pick (eqb id 18070) (some ("make_pair", made_struct (u32w ∷ u32w ∷ [])))
+    (pick (eqb id 18072) (some ("swap2", made_struct (u32w ∷ u32w ∷ []))) none)
+
+abbrev pub types : Decls
+types = record { defs = defs; outs = outs; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+-- `outs` is what their MIR says.
+pub make_pair_out : out_of defs "make_pair" make_pair_mir ≡ outs 18070
+make_pair_out = refl
+
+pub swap2_out : out_of defs "swap2" swap2_mir ≡ outs 18072
+swap2_out = refl
+
+abbrev pub wrapping_sub_mir : Function
+wrapping_sub_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.assign 11 (M.binary (M.sub M.wrapping) (M.int M.u32) (M.copy 9) (M.copy 10))) M.skip)))))))) M.skip)) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 11))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub wrapping_sub_fn : V.Fn
+wrapping_sub_fn = record { name = "wrapping_sub"; params = 2; locals = 24; body = (V.scons (V.block (V.scons (V.assign 21 (V.copy (V.loc 0))) (V.scons (V.assign 20 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 21))) (V.scons (V.assign 23 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 20))) (V.scons (V.assign 22 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 23))) (V.scons (V.assign 10 (V.copy (V.loc 22))) (V.scons (V.assign 11 (V.binary V.subtract (V.loc 9) (V.loc 10))) (V.scons (V.assign 2 (V.copy (V.loc 11))) V.snil))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+abbrev pub pair_use_mir : Function
+pair_use_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 18069 [] ∷ M.named_term 18446744090889420802 (0 ∷ 0 ∷ []) ∷ []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.generic 1 ∷ M.non_null ∷ M.non_null ∷ M.generic 1 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.generic 2 ∷ M.non_null ∷ M.non_null ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 (M.int M.u32) (M.seq (M.with_storage 3 (M.int M.u32) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) (M.int M.u32)) (M.copy 1)) (M.seq (M.with_storage 13 (M.generic 1) (M.seq (M.with_storage 12 (M.generic 1) (M.seq (M.with_storage 8 (M.int M.u32) (M.seq (M.with_storage 6 (M.int M.u32) (M.seq (M.assign 5 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 6) (M.int M.u32)) (M.copy 5)) (M.seq (M.assign 7 (M.load (M.deref (M.copy 4) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 8) (M.int M.u32)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 6) (M.int M.u32)))) (M.seq (M.assign 10 (M.load (M.deref (M.copy 8) (M.int M.u32)))) (M.seq (M.call 11 (M.function 18070 []) (M.copy 9 ∷ M.copy 10 ∷ [])) M.skip)))))))) M.skip)) (M.seq (M.store (M.deref (M.copy 12) (M.generic 1)) (M.copy 11)) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 14 (M.load (M.deref (M.copy 12) (M.generic 1)))) (M.seq (M.store (M.deref (M.copy 13) (M.generic 1)) (M.copy 14)) (M.seq (M.exit 1) M.skip)))) (M.seq M.unreachable M.skip))) M.skip)))) (M.seq (M.with_storage 24 (M.int M.u32) (M.seq (M.with_storage 23 (M.int M.u32) (M.seq (M.with_storage 22 (M.generic 2) (M.seq (M.with_storage 18 (M.int M.u32) (M.seq (M.with_storage 16 (M.int M.u32) (M.seq (M.assign 15 (M.load (M.field_of (M.deref (M.copy 13) (M.generic 1)) 0 0))) (M.seq (M.store (M.deref (M.copy 16) (M.int M.u32)) (M.copy 15)) (M.seq (M.assign 17 (M.load (M.field_of (M.deref (M.copy 13) (M.generic 1)) 0 1))) (M.seq (M.store (M.deref (M.copy 18) (M.int M.u32)) (M.copy 17)) (M.seq (M.assign 19 (M.load (M.deref (M.copy 16) (M.int M.u32)))) (M.seq (M.assign 20 (M.load (M.deref (M.copy 18) (M.int M.u32)))) (M.seq (M.call 21 (M.function 18072 []) (M.copy 19 ∷ M.copy 20 ∷ [])) M.skip)))))))) M.skip)) (M.seq (M.store (M.deref (M.copy 22) (M.generic 2)) (M.copy 21)) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 25 (M.load (M.field_of (M.deref (M.copy 22) (M.generic 2)) 0 0))) (M.seq (M.store (M.deref (M.copy 23) (M.int M.u32)) (M.copy 25)) (M.seq (M.assign 26 (M.load (M.field_of (M.deref (M.copy 22) (M.generic 2)) 0 1))) (M.seq (M.store (M.deref (M.copy 24) (M.int M.u32)) (M.copy 26)) (M.seq (M.exit 1) M.skip)))))) (M.seq M.unreachable M.skip))) M.skip)))) (M.seq (M.with_storage 30 (M.int M.u32) (M.seq (M.with_storage 28 (M.int M.u32) (M.seq (M.assign 27 (M.load (M.deref (M.copy 23) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 28) (M.int M.u32)) (M.copy 27)) (M.seq (M.assign 29 (M.load (M.deref (M.copy 24) (M.int M.u32)))) (M.seq (M.store (M.deref (M.copy 30) (M.int M.u32)) (M.copy 29)) (M.seq (M.assign 31 (M.load (M.deref (M.copy 28) (M.int M.u32)))) (M.seq (M.assign 32 (M.load (M.deref (M.copy 30) (M.int M.u32)))) (M.seq (M.call 33 (M.function 14188 []) (M.copy 31 ∷ M.copy 32 ∷ [])) M.skip)))))))) M.skip)) M.skip))) M.skip)) M.skip))) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 33))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub pair_use_fn : V.Fn
+pair_use_fn = record { name = "pair_use"; params = 2; locals = 71; body = (V.scons (V.block (V.scons (V.assign 46 (V.copy (V.loc 0))) (V.scons (V.assign 45 (V.copy (V.loc 1))) (V.scons (V.assign 5 (V.copy (V.loc 46))) (V.scons (V.assign 52 (V.copy (V.loc 5))) (V.scons (V.assign 7 (V.copy (V.loc 45))) (V.scons (V.assign 51 (V.copy (V.loc 7))) (V.scons (V.assign 9 (V.copy (V.loc 52))) (V.scons (V.assign 10 (V.copy (V.loc 51))) (V.scons (V.assign 55 (V.addr_of 54)) (V.scons (V.call 56 (V.fn "make_pair") ((V.loc 9) ∷ (V.loc 10) ∷ (V.loc 55) ∷ [])) (V.scons (V.assign 57 (V.binary V.add (V.loc 55) (V.const 0))) (V.scons (V.assign 11 (V.load V.bits32 (V.loc 57))) (V.scons (V.assign 57 (V.binary V.add (V.loc 55) (V.const 4))) (V.scons (V.assign 42 (V.load V.bits32 (V.loc 57))) (V.scons (V.assign 49 (V.copy (V.loc 11))) (V.scons (V.assign 50 (V.copy (V.loc 42))) (V.scons (V.block (V.scons (V.block (V.scons (V.assign 14 (V.copy (V.loc 49))) (V.scons (V.assign 43 (V.copy (V.loc 50))) (V.scons (V.assign 47 (V.copy (V.loc 14))) (V.scons (V.assign 48 (V.copy (V.loc 43))) (V.scons (V.exit 1) V.snil)))))) V.snil)) (V.scons (V.assign 15 (V.copy (V.loc 47))) (V.scons (V.assign 63 (V.copy (V.loc 15))) (V.scons (V.assign 17 (V.copy (V.loc 48))) (V.scons (V.assign 62 (V.copy (V.loc 17))) (V.scons (V.assign 19 (V.copy (V.loc 63))) (V.scons (V.assign 20 (V.copy (V.loc 62))) (V.scons (V.assign 66 (V.addr_of 65)) (V.scons (V.call 67 (V.fn "swap2") ((V.loc 19) ∷ (V.loc 20) ∷ (V.loc 66) ∷ [])) (V.scons (V.assign 68 (V.binary V.add (V.loc 66) (V.const 0))) (V.scons (V.assign 21 (V.load V.bits32 (V.loc 68))) (V.scons (V.assign 68 (V.binary V.add (V.loc 66) (V.const 4))) (V.scons (V.assign 44 (V.load V.bits32 (V.loc 68))) (V.scons (V.assign 60 (V.copy (V.loc 21))) (V.scons (V.assign 61 (V.copy (V.loc 44))) (V.scons (V.block (V.scons (V.block (V.scons (V.assign 25 (V.copy (V.loc 60))) (V.scons (V.assign 59 (V.copy (V.loc 25))) (V.scons (V.assign 26 (V.copy (V.loc 61))) (V.scons (V.assign 58 (V.copy (V.loc 26))) (V.scons (V.exit 1) V.snil)))))) V.snil)) (V.scons (V.assign 27 (V.copy (V.loc 59))) (V.scons (V.assign 70 (V.copy (V.loc 27))) (V.scons (V.assign 29 (V.copy (V.loc 58))) (V.scons (V.assign 69 (V.copy (V.loc 29))) (V.scons (V.assign 31 (V.copy (V.loc 70))) (V.scons (V.assign 32 (V.copy (V.loc 69))) (V.scons (V.call 33 (V.fn "wrapping_sub") ((V.loc 31) ∷ (V.loc 32) ∷ [])) (V.scons (V.assign 2 (V.copy (V.loc 33))) V.snil))))))))))))))))))))))))))))))))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+-- The translations are FromRattle's (checked against its literals).
+pub wrapping_sub_translates : translate_with types no_foreigns names "wrapping_sub" wrapping_sub_mir ≡ some wrapping_sub_fn
+wrapping_sub_translates = refl
+
+pub make_pair_translates : translate_out types no_foreigns names "make_pair" (2, made_struct (u32w ∷ u32w ∷ [])) make_pair_mir ≡ some make_pair_fn
+make_pair_translates = refl
+
+pub swap2_translates : translate_out types no_foreigns names "swap2" (2, made_struct (u32w ∷ u32w ∷ [])) swap2_mir ≡ some swap2_fn
+swap2_translates = refl
+
+pub pair_use_translates : translate_with types no_foreigns names "pair_use" pair_use_mir ≡ some pair_use_fn
+pair_use_translates = refl
+
+abbrev pub tagged_use_mir : Function
+tagged_use_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.int M.u32 ∷ M.raw_pointer ∷ []; result = M.int M.u32; variables = M.generic 1 ∷ M.non_null ∷ M.generic 1 ∷ M.int M.u32 ∷ M.bool ∷ []; body = M.seq (M.call 2 (M.function 1 []) (M.copy 0 ∷ M.copy 1 ∷ [])) (M.seq (M.with_storage 3 (M.generic 1) (M.seq (M.store (M.deref (M.copy 3) (M.generic 1)) (M.copy 2)) (M.seq (M.assign 4 (M.load (M.deref (M.copy 3) (M.generic 1)))) (M.seq (M.store (M.deref (M.copy 3) (M.generic 1)) (M.copy 4)) (M.seq (M.assign 5 (M.load (M.field_of (M.deref (M.copy 3) (M.generic 1)) 0 0))) (M.seq (M.assign 6 (M.load (M.field_of (M.deref (M.copy 3) (M.generic 1)) 0 1))) (M.seq (M.cond (M.copy 6) (M.seq (M.return (M.copy 5)) M.skip) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)) M.skip))))))) M.skip)}
+
+abbrev pub tagged_use_fn : V.Fn
+tagged_use_fn = record { name = "tagged_use"; params = 2; locals = 20; body = (V.scons (V.assign 14 (V.addr_of 13)) (V.scons (V.call 15 (V.fn "tagged") ((V.loc 0) ∷ (V.loc 1) ∷ (V.loc 14) ∷ [])) (V.scons (V.assign 16 (V.binary V.add (V.loc 14) (V.const 0))) (V.scons (V.assign 2 (V.load V.bits32 (V.loc 16))) (V.scons (V.assign 16 (V.binary V.add (V.loc 14) (V.const 4))) (V.scons (V.assign 7 (V.load V.bits32 (V.loc 16))) (V.scons (V.assign 16 (V.binary V.add (V.loc 14) (V.const 8))) (V.scons (V.assign 8 (V.load V.bits32 (V.loc 16))) (V.scons (V.assign 17 (V.copy (V.loc 2))) (V.scons (V.assign 18 (V.copy (V.loc 7))) (V.scons (V.assign 19 (V.copy (V.loc 8))) (V.scons (V.assign 4 (V.copy (V.loc 17))) (V.scons (V.assign 9 (V.copy (V.loc 18))) (V.scons (V.assign 10 (V.copy (V.loc 19))) (V.scons (V.assign 17 (V.copy (V.loc 4))) (V.scons (V.assign 18 (V.copy (V.loc 9))) (V.scons (V.assign 19 (V.copy (V.loc 10))) (V.scons (V.assign 5 (V.copy (V.loc 17))) (V.scons (V.assign 6 (V.copy (V.loc 18))) (V.scons (V.cond (V.loc 6) (V.scons (V.ret (V.loc 5)) V.snil) (V.scons (V.ret (V.const 0)) V.snil)) V.snil)))))))))))))))))))) }
+
+pub tagged_use_translates : translate_with (record { defs = tagged_defs; outs = λ id. pick (eqb id 1) (out_of tagged_defs "tagged" tagged_mir) none; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none })
+    no_foreigns (λ _. none) "tagged_use" tagged_use_mir ≡ some tagged_use_fn
+tagged_use_translates = refl

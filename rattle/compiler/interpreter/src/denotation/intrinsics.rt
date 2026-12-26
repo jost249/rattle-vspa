@@ -10,12 +10,12 @@ ghost { from RattleLemmas.Results use IfOk, OnOk };
 use crate::denotation::context::{Context, Evaluator, or_fault};
 use crate::denotation::encoding::decode_scalar;
 use crate::language::operators::wrapped;
-use crate::language::value::{Pointer, Value, count_held};
+use crate::language::value::{Pointer, Value, count_held, isize_ty, usize_ty};
 use crate::language::{bytes, wide};
 use crate::machine::atomics::AtomicOp;
 use crate::machine::world::{Spawned, World};
 use crate::outcome::{Fault, Outcome, require};
-use layout::{Concrete, View};
+use layout::{Concrete, View, Word};
 use mir::{BinaryOp, IntTy, Intrinsic, List, Mode, Operand, Ordering, Ty, WideOp};
 
 const MAX_ATOMIC_SIZE: u64 = 8;
@@ -30,7 +30,7 @@ fn hint<level l>(name: &Intrinsic<'_>, operands: &[Value]) -> Result<Value, Faul
     }
 }
 
-fn distance<level l>(to: Pointer, from: Pointer) -> Result<Value, Fault>
+fn distance<level l>(to: Pointer, from: Pointer, word: Word) -> Result<Value, Fault>
     logic l
     ensures { IfOk result (IsPlain {l}) }
 {
@@ -39,7 +39,7 @@ fn distance<level l>(to: Pointer, from: Pointer) -> Result<Value, Fault>
         in_one_block || to.address == from.address,
         Fault::DifferentBlocks,
     )?;
-    Ok(wrapped(IntTy::I64, to.address.wrapping_sub(from.address) as u128))
+    Ok(wrapped(isize_ty(word), to.address.wrapping_sub(from.address) as u128))
 }
 
 /// The operators that an atomic can apply, none of which can fault.
@@ -67,22 +67,24 @@ impl World {
         ensures { IfOk result (IsPlain {l}) }
     {
         match (name, operands) {
-            (Intrinsic::Offset, [Value::Pointer(pointer), Value::Int(IntTy::I64, bytes)]) => {
-                Ok(Value::Pointer(pointer.moved_by(*bytes)))
+            (Intrinsic::Offset, [Value::Pointer(pointer), Value::Int(ty, bytes)])
+                if *ty == isize_ty(self.word) =>
+            {
+                Ok(Value::Pointer(pointer.moved_by(*bytes, self.word)))
             }
             (Intrinsic::Distance, [Value::Pointer(to), Value::Pointer(from)]) => distance(
-                *to, *from,
+                *to, *from, self.word,
             ),
-            (Intrinsic::Addr, [Value::Pointer(pointer)]) => Ok(Value::usize(pointer.address)),
+            (Intrinsic::Addr, [Value::Pointer(pointer)]) => Ok(Value::usize(self.word, pointer.address)),
             (Intrinsic::WithAddr, [Value::Pointer(pointer), address]) => {
-                Ok(Value::Pointer(pointer.with_address(address.as_usize()?)))
+                Ok(Value::Pointer(pointer.with_address(address.as_usize(self.word)?)))
             }
             (Intrinsic::ExposeProvenance, [Value::Pointer(pointer)]) => {
                 self.expose(*pointer)?;
-                Ok(Value::usize(pointer.address))
+                Ok(Value::usize(self.word, pointer.address))
             }
             (Intrinsic::WithExposedProvenance, [address]) => {
-                Ok(Value::Pointer(self.memory.find_exposed(address.as_usize()?)))
+                Ok(Value::Pointer(self.memory.find_exposed(address.as_usize(self.word)?)))
             }
             _ => Err(Fault::InvalidOperands),
         }
@@ -98,15 +100,15 @@ impl World {
     {
         match (name, operands) {
             (Intrinsic::MapPages, [size]) => {
-                let mapped = self.map_pages(size.as_usize()?);
+                let mapped = self.map_pages(size.as_usize(self.word)?);
                 Ok(Value::Pointer(mapped.unwrap_or(Pointer::without_provenance(0))))
             }
             (Intrinsic::UnmapPages, [Value::Pointer(pointer), size]) => {
-                self.unmap_pages(*pointer, size.as_usize()?)?;
+                self.unmap_pages(*pointer, size.as_usize(self.word)?)?;
                 Ok(Value::Unit)
             }
             (Intrinsic::RemapPages, [Value::Pointer(pointer), size, new_size]) => {
-                let moved = self.remap_pages(*pointer, size.as_usize()?, new_size.as_usize()?)?;
+                let moved = self.remap_pages(*pointer, size.as_usize(self.word)?, new_size.as_usize(self.word)?)?;
                 Ok(Value::Pointer(moved.unwrap_or(Pointer::without_provenance(0))))
             }
             _ => Err(Fault::InvalidOperands),
@@ -198,8 +200,9 @@ impl Evaluator<'_> {
             Intrinsic::Fence | Intrinsic::Wait | Intrinsic::Wake => {
                 Ok(self.world.on_threads(name, &operands)?)
             }
+            // The interpreter gives a program the system calls of Linux, at any target.
             Intrinsic::SystemCall(call) => Ok(Value::Int(
-                IntTy::I64,
+                isize_ty(self.world.word),
                 self.world.system_call(call.name(), &operands)?,
             )),
         }
@@ -213,11 +216,14 @@ impl Evaluator<'_> {
         let [
             Value::Pointer(entry),
             Value::Pointer(argument),
-            Value::Int(IntTy::U64, ..),
+            Value::Int(stack_size, ..),
         ] = operands
         else {
             return Err(Fault::InvalidOperands);
         };
+        if *stack_size != usize_ty(self.world.word) {
+            return Err(Fault::InvalidOperands);
+        }
         let callee = self.types.as_callee(*entry)?;
         let Some(view) = self.world.add_thread() else {
             return Ok(Value::Bool(false));

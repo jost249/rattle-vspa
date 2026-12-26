@@ -4,6 +4,8 @@
 -- What `fold.rt` gives.
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.mir.specs.Meaning use binary_op_of, ty_of, unary_op_of
 from Rattle.mir.types use
     operator-BinaryOp as BinaryOp, operator-UnaryOp as UnaryOp, rvalue-Operand as Operand,
@@ -15,7 +17,6 @@ from Rattle.specializer.types use
     builder-fold-Integer as Integer
 from Rattle.specializer_rules.specs.Folding use
     binary_bits, flipped, keeps_left, masked, sign_extended, unary_bits
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use concrete_type
 from RattleMirOptimizer.Folding use IsScalar, Scalar, compared
 from native.List use get_elem?
@@ -32,9 +33,22 @@ scalar_in it = record {
   sign = cond it.is_signed (2 ^ it.width / 2) 0;
 }
 
+-- The bits of a word of the target.
+abbrev pub word_width : Word → ℕ
+word_width Word.Bits32 = 32
+word_width Word.Bits64 = 64
+
+-- What it is at a target whose words have this width.
+abbrev pub IsScalarAt : Word → Integer → Type 0
+IsScalarAt word it = IsScalar (concrete_type (target_of word) [] (ty_of it.ty)) (scalar_in it)
+
+-- The widths of `bool` and of the integers that fold.
+abbrev pub IsWidth : ℕ → Type 0
+IsWidth width = (width ≡ 1) ⊎ ((width ≡ 8) ⊎ ((width ≡ 16) ⊎ ((width ≡ 32) ⊎ (width ≡ 64))))
+
 pub record IsInteger (it : Integer) : Type 0 where
-  pub is_scalar : IsScalar (concrete_type x86_64 [] (ty_of it.ty)) (scalar_in it)
   pub is_small : (0 < it.width) × (it.width ≤ 64)
+  pub is_width : IsWidth it.width
   pub is_named : (index : ℕ) → ¬ (it.ty ≡ Ty.Term index)
 
 abbrev pub IsConstant : Operand → (ℕ → Type 0) → Type 0
@@ -64,8 +78,9 @@ abbrev pub IsCast : (from to : Integer) (operand result : Operand) → Type 0
 IsCast from to operand result =
     IsConstant operand λ a. result ≡ wrapped to (sign_extended (scalar_in from) a)
 
-abbrev pub IsIntegerOf : (term : ℕ) → Integer → Type 0
-IsIntegerOf term it = IsInteger it × (get_elem? scalars term ≡ some (ty_of it.ty))
+abbrev pub IsIntegerOf : Word → (term : ℕ) → Integer → Type 0
+IsIntegerOf word term it =
+    IsInteger it × (get_elem? scalars term ≡ some (ty_of it.ty)) × IsScalarAt word it
 
 abbrev pub IsOperandOf : Builder → (value : ℕ) → Operand → Type 0
 IsOperandOf b value operand =
@@ -78,14 +93,14 @@ IsOperandOf b value operand =
 -- What `fold` has computed of the row.
 abbrev pub IsFoldOf : Builder → Instruction → (folded : Operand) → Type 0
 IsFoldOf b row folded =
-    (integer : Integer) × (a : Operand) × IsIntegerOf row.c integer
+    (integer : Integer) × (a : Operand) × IsIntegerOf b.terms.noted.library.word row.c integer
     × IsOperandOf b row.a a
     × (((op : BinaryOp) × (right : Operand) × (row.op ≡ Op.Binary op)
           × IsOperandOf b row.b right
           × IsBinary integer op a right folded)
         ⊎ (((op : UnaryOp) × (row.op ≡ Op.Unary op) × IsUnary integer op a folded)
             ⊎ ((to : Integer) × ((row.op ≡ Op.Cast) ⊎ (row.op ≡ Op.TruncatingCast))
-                × IsIntegerOf row.ty to
+                × IsIntegerOf b.terms.noted.library.word row.ty to
                 × IsCast integer to a folded)))
 
 abbrev pub IsFoldable : Op → Type 0

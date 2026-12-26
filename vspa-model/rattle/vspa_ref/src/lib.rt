@@ -1,0 +1,202 @@
+//! The VSPA2 AU single-precision lane arithmetic as the ISS computes it (`Cfg.manual`: no
+//! subnormals in or out, exponent field 255 is a number, overflow to ±0x7f800000, one truncation
+//! per step), on raw bit patterns. Each function's contract is the AnTT mirror of the Lean model
+//! (library `vspa`, vspa-model/antt); a `u32` is a ℕ there, so `result ≡ specs.smad a b c` needs
+//! no bridge. Every contract is proved (answers in proofs/Lib.antt).
+//!
+//! The exact sum of the model aligns both significands at the smaller exponent, which can take
+//! 280 bits; here it fits a u64 by a sticky alignment: beyond a gap of STICKY exponents the
+//! smaller operand is below 2^-15 ulp of the larger, and any value strictly between 0 and one
+//! unit at ex - STICKY truncates the same way (proved in AnTT: vspa.Vspa.Sticky.add_sticky, and
+//! add_exact_far / _near / _zero_left / _zero_right / _zero_zero for the branches of `sadd`).
+
+// Fixed vectors from the Lean model, run against the compiled functions (gen_tests.py).
+#[cfg(test)]
+mod tests;
+
+const BIAS: u32 = 1024;
+const STICKY: u32 = 39;
+
+/// Assemble a pattern from its fields (Lean `F32.mk`).
+#[total]
+fn f32_mk(neg: bool, e: u32, f: u32) -> u32
+    requires { e < 256 }
+    requires { f < 2 ^ 23 }
+    ensures { result ≡ specs.f32_mk neg e f }
+{
+    let s: u32 = if neg { 1 << 31 } else { 0 };
+    s | (e << 23) | f
+}
+
+/// Decode a pattern into (sign, significand, biased exponent): exponent field 0 is a zero of the
+/// same sign (DAZ), every other field a normal number (Lean `decodeM`).
+#[total]
+fn decode(x: u32) -> (bool, u64, u32)
+    ensures { result.0 ≡ (specs.decode x).neg }
+    ensures { result.1 ≡ (specs.decode x).mag }
+    ensures { result.2 ≡ (specs.decode x).eb }
+    ensures range { (result.1 < 2 ^ 24) × (874 ≤ result.2) × (result.2 ≤ 1129) }
+{
+    let neg = (x >> 31) == 1;
+    let e = (x >> 23) & 0xFF;
+    if e == 0 {
+        (neg, 0, BIAS)
+    } else {
+        (neg, ((x & 0x7FFFFF) | 0x800000) as u64, BIAS + e - 150)
+    }
+}
+
+/// Round an exact value toward zero and encode it (Lean `roundEnc Cfg.manual`).
+#[total]
+fn round_enc(neg: bool, mag: u64, eb: u32) -> u32
+    requires { eb ≤ 4096 }
+    ensures { result ≡ specs.round_enc (specs.exact neg mag eb) }
+{
+    let l = match mag.highest_one() {
+        None => return f32_mk(neg, 0, 0),
+        Some(l) => l,
+    };
+    let be = eb + l;
+    if be > BIAS + 127 {
+        return f32_mk(neg, 255, 0);
+    }
+    if be + 126 < BIAS {
+        return f32_mk(neg, 0, 0);
+    }
+    let sig = if l <= 23 { mag << (23 - l) } else { mag >> (l - 23) };
+    f32_mk(neg, be + 127 - BIAS, (sig - (1 << 23)) as u32)
+}
+
+/// `a · b`, truncated (Lean `smul`).
+#[total]
+pub fn smul(a: u32, b: u32) -> u32
+    ensures { result ≡ specs.smul a b }
+{
+    let (sa, ma, ea) = decode(a);
+    let (sb, mb, eb) = decode(b);
+    round_enc(sa != sb, ma * mb, ea + eb - BIAS)
+}
+
+/// `±a ± b` at one exponent, then rounded; an exact zero is +0 unless both signs are negative
+/// (Lean `add_aligned` followed by `roundEnc`).
+#[total]
+fn signed_sum(sx: bool, sy: bool, a: u64, b: u64, e: u32) -> u32
+    requires { a < 2 ^ 63 }
+    requires { b < 2 ^ 63 }
+    requires { e ≤ 4096 }
+    ensures { result ≡ specs.round_enc (specs.add_aligned sx sy a b e) }
+{
+    let (m, s) = if sx == sy {
+        (a + b, sx)
+    } else if b < a {
+        (a - b, sx)
+    } else {
+        (b - a, sy)
+    };
+    if m == 0 {
+        f32_mk(sx && sy, 0, 0)
+    } else {
+        round_enc(s, m, e)
+    }
+}
+
+/// `a + b`, the exact sum truncated once (Lean `sadd Cfg.manual`, the step inside `rmad`).
+#[total]
+pub fn sadd(a: u32, b: u32) -> u32
+    ensures { result ≡ specs.sadd a b }
+{
+    let (mut sx, mut mx, mut ex) = decode(a);
+    let (mut sy, mut my, mut ey) = decode(b);
+    if mx == 0 && my == 0 {
+        return f32_mk(sx && sy, 0, 0);
+    }
+    if mx == 0 {
+        return round_enc(sy, my, ey);
+    }
+    if my == 0 {
+        return round_enc(sx, mx, ex);
+    }
+    if ex < ey {
+        // sadd is commutative (vspa.Vspa.Theorems.sadd_comm): larger exponent first.
+        (sx, mx, ex, sy, my, ey) = (sy, my, ey, sx, mx, ex);
+    }
+    let d = ex - ey;
+    if d <= STICKY {
+        signed_sum(sx, sy, mx << d, my, ey)
+    } else {
+        signed_sum(sx, sy, mx << STICKY, 1, ex - STICKY)
+    }
+}
+
+/// One `rmad` lane `c + a · b`: the product truncated, then the sum (Lean `smad`).
+#[total]
+pub fn smad(a: u32, b: u32, c: u32) -> u32
+    ensures { result ≡ specs.smad a b c }
+{
+    sadd(c, smul(a, b))
+}
+
+/// The AU's add `a · 1.0 + b` (Lean `saddAu`, the oracle op `sadd`).
+#[total]
+pub fn sadd_au(a: u32, b: u32) -> u32
+    ensures { result ≡ specs.sadd_au a b }
+{
+    smad(a, 0x3f800000, b)
+}
+
+/// Flip the sign bit (Lean `fneg`; bridge: vspa.Vspa.Impl.fneg-impl).
+#[total]
+pub fn fneg(x: u32) -> u32
+    ensures { result ≡ specs.fneg x }
+{
+    x ^ 0x8000_0000
+}
+
+/// One complex `cmad` lane `c + a · b` as the AU computes it: the four products truncated, each
+/// partial sum truncated (Lean `cmad`).
+#[total]
+pub fn cmad(ar: u32, ai: u32, br: u32, bi: u32, cr: u32, ci: u32) -> (u32, u32)
+    ensures { result.0 ≡ (specs.cmad (ar, ai) (br, bi) (cr, ci)).0 }
+    ensures { result.1 ≡ (specs.cmad (ar, ai) (br, bi) (cr, ci)).1 }
+{
+    (
+        sadd(cr, sadd(smul(ar, br), smul(fneg(ai), bi))),
+        sadd(ci, sadd(smul(ar, bi), smul(ai, br))),
+    )
+}
+
+/// Store as half_fixed: sign-magnitude Q15, saturating to ±0x7FFF at |x| ≥ 1, truncating
+/// (Lean `st_hfx`). Exponent fields below 112 give 0 (the shift would be ≥ 24 anyway); the
+/// guard keeps the shift below 32 (bridge: vspa.Vspa.Impl.st_hfx_mag-impl, sign_or).
+#[total]
+pub fn st_hfx(x: u32) -> u16
+    ensures { result ≡ specs.st_hfx_bits x }
+{
+    let e = (x >> 23) & 0xFF;
+    let mag: u32 = if e > 126 {
+        0x7FFF
+    } else if e == 0 {
+        0
+    } else if e < 112 {
+        0
+    } else {
+        ((x & 0x7FFFFF) | 0x800000) >> (135 - e)
+    };
+    let sign: u16 = if (x >> 31) == 1 { 0x8000 } else { 0 };
+    sign | (mag as u16)
+}
+
+/// Load a half_fixed sign-magnitude Q15 value as f32, exactly (Lean `ld_hfx`; bridge:
+/// vspa.Vspa.Impl.ld_hfx-impl, all 65536 patterns, and highest_one-log2).
+#[total]
+pub fn ld_hfx(h: u16) -> u32
+    ensures { result ≡ specs.ld_hfx_bits h }
+{
+    let s: u32 = ((h >> 15) as u32) << 31;
+    let m: u32 = (h & 0x7FFF) as u32;
+    let p = match m.highest_one() {
+        None => return s,
+        Some(p) => p,
+    };
+    s | ((p + 112) << 23) | ((m << (23 - p)) & 0x7FFFFF)
+}

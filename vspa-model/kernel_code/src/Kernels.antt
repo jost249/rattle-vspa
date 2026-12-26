@@ -1,0 +1,234 @@
+-- What the kernels do, as code of the logic's machine: each loads its blocks, computes, and stores the results.
+-- The functions that they compute are parameters, so this knows nothing of the arithmetic unit.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Operations use Call, Op, on_world, plain
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Byte, Pointer, Provenance, Value, byte, int, no_provenance, ptr, unit
+from RattleTrees.Node use fault, op, ◌⊕◌
+from RattleTrees.Tree use Tree, node, pure
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub Code : Type 0
+Code = Tree (Op ⊕ Call) Value
+
+-- The words are little-endian.
+abbrev pub word_of : (a b c d : ℕ) → ℕ
+word_of a b c d = a + 256 * (b + 256 * (c + 256 * d))
+
+abbrev pub bytes_of_word : (word : ℕ) → List ℕ
+bytes_of_word word =
+    [ word % 256, word / 256 % 256, word / 65536 % 256, word / 16777216 % 256 ]
+
+abbrev pub numbers_of : (w : ℕ) → Bytes
+numbers_of w i = byte (get_or (bytes_of_word w) i 0 % 256) no_provenance
+
+abbrev pub number_in : Byte → Option ℕ
+number_in (byte n _) = some n
+number_in _ = none
+
+-- The word in four bytes that were loaded, if all four are numbers.
+abbrev pub word_seen : (ℕ → Option ℕ) → Option ℕ
+word_seen b = elim (b 0) [
+  | none ↦ none
+  | some b0 ↦ elim (b 1) [
+    | none ↦ none
+    | some b1 ↦ elim (b 2) [
+      | none ↦ none
+      | some b2 ↦ elim (b 3) [ | none ↦ none | some b3 ↦ some (word_of b0 b1 b2 b3) ]
+    ]
+  ]
+]
+
+-- A byte that holds no number faults. The clauses have the blocks initialised, and of other memory a kernel's code can't say what the
+-- routine reads.
+abbrev pub known : Option ℕ → (ℕ → Code) → Code
+known (some w) next = next w
+known none _ = node fault
+
+-- The kernels move whole words, so they fault at another address.
+abbrev pub at_word : (address : ℕ) → Code → Code
+at_word address next = cond (eqb (address % 4) 0) next (node fault)
+
+-- ## What the kernels ask for
+--
+-- The premises of the clauses, which are the preconditions that Lean's theorems about the machine code have, as a test. The code faults where
+-- the test fails. That is a device of this description: the routine tests nothing, and what it does there isn't known. So a program none of
+-- whose runs faults has met the precondition at each call of a kernel, and only there does the routine have to do what the code says.
+
+abbrev pub asked : (met : Bool) → Code → Code
+asked met next = cond met next (node fault)
+
+abbrev pub copy_asks : (y x n : ℕ) → Bool
+copy_asks y x n =
+    ltb 0 n && leb n 65536 && eqb (x % 128) 0 && eqb (y % 128) 0 && (leb (x + 128 * (n + 5)) y || leb (y + 128 * n) x)
+
+abbrev pub bitrev_asks : (dst src : ℕ) → Bool
+bitrev_asks dst src = eqb (dst % 4096) 0 && eqb (src % 128) 0 && (leb (src + 4096) dst || leb (dst + 4096) src)
+
+abbrev pub sum_lo2_asks : (line : ℕ) → Bool
+sum_lo2_asks line = eqb (line % 4) 0
+
+pub is_zero : {n : ℕ} → n ≡ 0 → eqb n 0 ≡ true
+is_zero {n} = (eqb-eq-true_iff n 0).1
+
+pub one_of : {a b c d : ℕ} → (a ≤ b) ⊎ (c ≤ d) → (leb a b || leb c d) ≡ true
+one_of {a} {b} {c} {d} (inl le) = rw ((leb-eq-true_iff a b).1 le) refl
+one_of {a} {b} {c} {d} (inr le) = or_so (leb a b) ((leb-eq-true_iff c d).1 le)
+  where
+    or_so : (p : Bool) {q : Bool} → q ≡ true → (p || q) ≡ true
+    or_so true _ = refl
+    or_so false is = is
+
+-- Where the premises hold, the test is passed.
+pub copy_met : (y x n : ℕ) → 0 < n → n ≤ 65536 → x % 128 ≡ 0 → y % 128 ≡ 0 → (x + 128 * (n + 5) ≤ y) ⊎ (y + 128 * n ≤ x)
+    → copy_asks y x n ≡ true
+copy_met y x n some_lines bound x_line y_line apart =
+    rw ((ltb-eq-true_iff 0 n).1 some_lines, (leb-eq-true_iff n 65536).1 bound, is_zero x_line, is_zero y_line) (one_of apart)
+
+pub bitrev_met : (dst src : ℕ) → dst % 4096 ≡ 0 → src % 128 ≡ 0 → (src + 4096 ≤ dst) ⊎ (dst + 4096 ≤ src) → bitrev_asks dst src ≡ true
+bitrev_met dst src dst_block src_line apart = rw (is_zero dst_block, is_zero src_line) (one_of apart)
+
+-- And then the test changes nothing.
+pub when_met : {met : Bool} (code : Code) → met ≡ true → code ≡ asked met code
+when_met code is = rw is refl
+
+abbrev pub pointer_at : Provenance → (address : ℕ) → Pointer
+pointer_at provenance address = record { address = address; provenance = provenance }
+
+-- It loads that many words, and goes on with them.
+unfoldable pub loading : (from : Provenance) (x count : ℕ) (next : List ℕ → Code) → Code
+loading from x zero next = next []
+loading from x (suc count) next = node (
+    op (inl (on_world (plain (load (pointer_at from x) 4 1))))
+      λ found.
+        known (word_seen λ i. number_in (found i)) λ w.
+          loading from (x + 4) count λ rest. next (w ∷ rest))
+
+unfoldable pub storing : (to : Provenance) (y : ℕ) (words : List ℕ) (next : Code) → Code
+storing to y [] next = next
+storing to y (w ∷ words) next = node (
+    op (inl (on_world (plain (store (pointer_at to y) 4 1 (numbers_of w)))))
+      λ _. storing to (y + 4) words next)
+
+-- `pf_copy_sx(y, x, n)`. Like the kernel, it also reads the five lines after the last one that it copies.
+unfoldable pub copy_code : (copied : ℕ → List ℕ → List ℕ) → List Value → Concrete → Code
+copy_code copied [ ptr y, ptr x, int _ (pos n) ] _ =
+    asked (copy_asks y.address x.address n) (at_word y.address (at_word x.address (
+      loading x.provenance x.address (32 * (n + 5)) λ from.
+        storing y.provenance y.address (copied n from) (pure unit))))
+copy_code _ _ _ = node fault
+
+-- `pf_bitrev_sx(dst, src)`
+unfoldable pub bitrev_code : (reversed : List ℕ → List ℕ) → List Value → Concrete → Code
+bitrev_code reversed [ ptr dst, ptr src ] _ =
+    asked (bitrev_asks dst.address src.address) (at_word dst.address (at_word src.address (
+      loading src.provenance src.address 1024 λ from.
+        storing dst.provenance dst.address (reversed from) (pure unit))))
+bitrev_code _ _ _ = node fault
+
+-- `pf_sum_lo2_sx(line)`. It writes nothing, and returns a word.
+unfoldable pub sum_lo2_code : (summed : List ℕ → ℕ) → List Value → Concrete → Code
+sum_lo2_code summed [ ptr line ] _ =
+    asked (sum_lo2_asks line.address) (loading line.provenance line.address 32 λ words. pure (int u32 (pos (summed words))))
+sum_lo2_code _ _ _ = node fault
+
+-- ## Kernels over lines
+--
+-- `void f(y, x0, x1, …, n)`: from lines of 32 words that lie at the pointers `x0`, `x1`, … it makes the lines at `y`. How many lines it loads of each
+-- input and how many it writes depends on `n` alone. Lean has the same numbers in a `LineKernel`'s shape (`Buf.lines`, `Shape.lines`), and `made`
+-- as its formula for one element. A sum over all lines is a kernel that writes one line; a small table is an input whose number doesn't depend on `n`.
+
+pub record LineKernel : Type 0 where
+  -- How many lines it writes for the count `n`.
+  pub lines : ℕ → ℕ
+  -- For each input, how many it loads. Lines that it loads and doesn't use count.
+  pub inputs : List (ℕ → ℕ)
+  -- The words that it writes, from the count and the words of each input.
+  pub made : ℕ → List (List ℕ) → List ℕ
+
+-- Each input starts at a line, has one at least, and lies apart from the `out` lines at `y`. Two inputs may be the same.
+abbrev pub inputs_ask : (y out n : ℕ) → List (ℕ → ℕ) → List ℕ → Bool
+inputs_ask y out n (f ∷ fs) (x ∷ xs) =
+    ((eqb (x % 128) 0 && ltb 0 (f n)) && (leb (x + 128 * f n) y || leb (y + 128 * out) x)) && inputs_ask y out n fs xs
+inputs_ask _ _ _ [] _ = true
+inputs_ask _ _ _ _ _ = false
+
+abbrev pub line_asks : LineKernel → (y : ℕ) (xs : List ℕ) (n : ℕ) → Bool
+line_asks kernel y xs n =
+    ((ltb 0 n && leb n 65536) && (eqb (y % 128) 0 && ltb 0 (kernel.lines n))) && inputs_ask y (kernel.lines n) n kernel.inputs xs
+
+-- The arguments after the output: a pointer for each input, and the count.
+abbrev pub inputs_in : List (ℕ → ℕ) → List Value → Option (List Pointer × ℕ)
+inputs_in [] [ int _ (pos n) ] = some ([], n)
+inputs_in (_ ∷ fs) (ptr x ∷ values) = elim (inputs_in fs values) [ | some (xs, n) ↦ some (x ∷ xs, n) | none ↦ none ]
+inputs_in _ _ = none
+
+abbrev pub line_arguments : List (ℕ → ℕ) → List Value → Option (Pointer × List Pointer × ℕ)
+line_arguments fs (ptr y ∷ values) = elim (inputs_in fs values) [ | some (xs, n) ↦ some (y, xs, n) | none ↦ none ]
+line_arguments _ _ = none
+
+abbrev pub addresses : List Pointer → List ℕ
+addresses [] = []
+addresses (x ∷ xs) = x.address ∷ addresses xs
+
+-- It loads the lines of each input, and goes on with their words.
+unfoldable pub loading_all : (n : ℕ) → List (ℕ → ℕ) → List Pointer → (List (List ℕ) → Code) → Code
+loading_all n (f ∷ fs) (x ∷ xs) next =
+    loading x.provenance x.address (32 * f n) λ words. loading_all n fs xs λ rest. next (words ∷ rest)
+loading_all _ _ _ next = next []
+
+abbrev pub line_run : LineKernel → Option (Pointer × List Pointer × ℕ) → Code
+line_run _ none = node fault
+line_run kernel (some (y, xs, n)) =
+    asked (line_asks kernel y.address (addresses xs) n) (
+      loading_all n kernel.inputs xs λ from.
+        storing y.provenance y.address (kernel.made n from) (pure unit))
+
+unfoldable pub line_code : LineKernel → List Value → Concrete → Code
+line_code kernel values _ = line_run kernel (line_arguments kernel.inputs values)
+
+-- ## Kernels over lines with one more number
+--
+-- `void f(y, x0, x1, …, n, t)`: `t` changes the words that are written, such as the number of taps of a filter, but not how many lines are loaded or written.
+
+pub record LineKernelWith : Type 0 where
+  pub lines : ℕ → ℕ
+  pub inputs : List (ℕ → ℕ)
+  -- The smallest and the largest `t`.
+  pub least : ℕ
+  pub most : ℕ
+  -- From the count, `t` and the words of each input.
+  pub made : (n t : ℕ) → List (List ℕ) → List ℕ
+
+-- For one `t` it is a kernel without that argument.
+abbrev pub with_number : LineKernelWith → (t : ℕ) → LineKernel
+with_number kernel t = record { lines = kernel.lines; inputs = kernel.inputs; made = λ n. kernel.made n t }
+
+abbrev pub inputs_with : List (ℕ → ℕ) → List Value → Option (List Pointer × ℕ × ℕ)
+inputs_with [] [ int _ (pos n), int _ (pos t) ] = some ([], n, t)
+inputs_with (_ ∷ fs) (ptr x ∷ values) = elim (inputs_with fs values) [ | some (xs, n, t) ↦ some (x ∷ xs, n, t) | none ↦ none ]
+inputs_with _ _ = none
+
+abbrev pub arguments_with : List (ℕ → ℕ) → List Value → Option (Pointer × List Pointer × ℕ × ℕ)
+arguments_with fs (ptr y ∷ values) = elim (inputs_with fs values) [ | some (xs, n, t) ↦ some (y, xs, n, t) | none ↦ none ]
+arguments_with _ _ = none
+
+abbrev pub number_asks : LineKernelWith → (t : ℕ) → Bool
+number_asks kernel t = leb kernel.least t && leb t kernel.most
+
+abbrev pub run_with : LineKernelWith → Option (Pointer × List Pointer × ℕ × ℕ) → Code
+run_with _ none = node fault
+run_with kernel (some (y, xs, n, t)) = asked (number_asks kernel t) (line_run (with_number kernel t) (some (y, xs, n)))
+
+unfoldable pub code_with : LineKernelWith → List Value → Concrete → Code
+code_with kernel values _ = run_with kernel (arguments_with kernel.inputs values)

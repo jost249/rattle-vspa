@@ -1,0 +1,56 @@
+-- A bounded 32-bit word over the arithmetic of `Ops`, for AnTT statements that should not carry
+-- `x < 2 ^ 32` by hand. Rattle itself shows a `u32` to a contract as a plain ℕ (rattle skill,
+-- "How clauses see values"), so a contract writes `result ≡ vspa.Vspa.Ops.smad a b c` on ℕ and
+-- needs no bridge; this record is the layer for proofs outside Rattle, and `to_nat-*` connect
+-- the two by `refl`.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from native.Bits use two-pow-pos
+from native.Bridge use le_prop
+from native.Nat use mod-lt
+from std.HLevel use is_prop→PathP
+from std.Path use ◌≡◌
+from vspa.Vspa.Bounds use sadd_lt, smad_lt, smul_lt
+from vspa.Vspa.Ops use sadd, smad, smul
+
+pub record Word32 : Type 0 where
+  pub val : ℕ
+  pub lt : val < 2 ^ 32
+
+unfoldable pub to_nat : Word32 → ℕ
+to_nat w = w.val
+
+-- A number taken modulo 2^32 (Rattle's wrapping `as u32`).
+unfoldable pub of_nat : ℕ → Word32
+of_nat n = record { val = n % 2 ^ 32; lt = mod-lt n (two-pow-pos 32) }
+
+-- Two words with the same number are equal.
+pub ext : (a b : Word32) → to_nat a ≡ to_nat b → a ≡ b
+unfolding to_nat
+ext a b p =
+    λ i. record { val = p i; lt = is_prop→PathP (λ j. p j < 2 ^ 32) (λ j. le_prop) a.lt b.lt i }
+
+pub to_nat-of_nat : (n : ℕ) → n < 2 ^ 32 → to_nat (of_nat n) ≡ n
+unfolding to_nat of_nat
+to_nat-of_nat n h = grind
+
+-- The lane operations on words.
+unfoldable pub smul_w : Word32 → Word32 → Word32
+smul_w a b = record { val = smul a.val b.val; lt = smul_lt a.val b.val }
+
+unfoldable pub sadd_w : Word32 → Word32 → Word32
+sadd_w a b = record { val = sadd a.val b.val; lt = sadd_lt a.val b.val }
+
+unfoldable pub smad_w : Word32 → Word32 → Word32 → Word32
+smad_w a b c = record { val = smad a.val b.val c.val; lt = smad_lt a.val b.val c.val }
+
+pub to_nat-smul_w : (a b : Word32) → to_nat (smul_w a b) ≡ smul (to_nat a) (to_nat b)
+unfolding to_nat smul_w
+to_nat-smul_w a b = λ _. smul a.val b.val
+
+pub to_nat-sadd_w : (a b : Word32) → to_nat (sadd_w a b) ≡ sadd (to_nat a) (to_nat b)
+unfolding to_nat sadd_w
+to_nat-sadd_w a b = λ _. sadd a.val b.val
+
+pub to_nat-smad_w : (a b c : Word32) → to_nat (smad_w a b c) ≡ smad (to_nat a) (to_nat b) (to_nat c)
+unfolding to_nat smad_w
+to_nat-smad_w a b c = λ _. smad a.val b.val c.val

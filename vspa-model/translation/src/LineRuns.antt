@@ -1,0 +1,187 @@
+-- `a := [x; n]`, then structs and arrays that repeat it, and the store of the last (`Translate.run_code`), such as
+-- `a := [0; 32]; b := Line { words: a }; c := [b; 32]; *q := c`: in Rattle each step is a value that repeats `x` (`LineFills.Fill`), and the store
+-- writes its words.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, overwrite, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.Options use bind, only_if, repeat
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Term, Ty
+from RattleLanguage.Value use Value, to_values
+from RattleLists.Cases use below_or_beyond, both_true
+from VspaTranslation.Touches use Lies
+from VspaTranslation.Stores use overwrite_in, overwrite_out
+from VspaTranslation.Translate use elem_words, nested_words, resolve
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use mul-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_body, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use digits, end_of, is_inside
+from RattleLanguage.Layout use layout_of, layout_within
+from RattleLanguage.MemoryOp use store
+from RattleLanguage.Options use traverse
+from RattleLanguage.Syntax use Body, Local, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleTrees.Node use ret
+from RattleLanguage.Value use Pointer, aggregate, no_provenance, ptr, unit
+from RattleMemory.Memory use Block, Memory, block_id, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.ArrayValues use
+    array_encode, count_of, elem_words_found, fields_bytes, first_field, num_word_layout, repeat_no_nan
+from VspaTranslation.Arrays use at_fourth
+from VspaTranslation.Blocks use after_store, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Fills use mirror_filled
+from VspaTranslation.FillStep use rel_other, repeat_found
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Held use Held, Keeps, WritesKept, held_update, keeps_set, writes_fill
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use encoded_has_type, local_found, no_nan, operand_reads
+from VspaTranslation.Places use pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use Base, Frame, base_of, NoBlock
+from VspaTranslation.Relation use
+    DeadKept, Good, KeepsBetween, Low, Map, Mirror, Reach, Rel, between_trans, called, dead_kept_set, retype, word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Sane
+from VspaTranslation.Stores use set_between, stored_bytes
+from VspaTranslation.Translate use Cx, Word, kind_of, local_of, num_word, operand_of
+from VspaTranslation.Trees use
+    Acts, Before, Claim, Does, Gives, Run, Runs, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length, set
+from native.Nat use mul-pos, mul_comm, mul_left_comm
+from std.List use [], ◌∷◌
+from VspaTranslation.ChainStep use does_repeat, fill_store
+from VspaTranslation.LineFills use Fill, fill_no_nan, run_bytes
+from VspaTranslation.LineStructs use LinesOK
+from VspaTranslation.FrameWords use run_layout
+from VspaTranslation.Translate use line_run
+from VspaTranslation.Wholes use WholesOK
+from RattleLanguage.Value use has_nan
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- After a step that sets `b` to a value that repeats `X`.
+  abbrev pub Later : (c : Cx) (rest : Body) (locals : Locals) (memory : Memory) (e : V.Locals) (m : V.Mem) (Post : Claim Flow) (X : Value) (b : Local) → Type 0
+  Later c rest locals memory e m Post X b =
+      (depth : ℕ) (V : Value) → Fill depth X V → update locals b V b ≡ some V
+      → Rel context bm base c (update locals b V) memory e → Held c ftop bm (update locals b V) m
+      → Runs W context c.tys rest (update locals b V) memory Post
+
+  set_there : (locals : Locals) (b : Local) (V : Value) → update locals b V b ≡ some V
+  set_there locals b V = rw ((eqb-eq-true_iff b b).1 refl) refl
+
+  -- `b := S { a }`.
+  pub built_run : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} (a b : Local) (ty : Ty) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      (depth : ℕ) (X V : Value)
+      → Good c next → Rel context bm base c locals memory e → Held c ftop bm locals m
+      → c.storage b ≡ none → kind_of c b ≡ none → NoBlock c b
+      → locals a ≡ some V → Fill depth X V → Later c rest locals memory e m Post X b
+      → Runs W context c.tys (R.assign b (R.construct ty 0 (R.copy a ∷ [])) ⨾ rest) locals memory Post
+  built_run {c} {next} {locals} {memory} {e} a b ty m rest Post depth X V good rel held free plain nb at_a fill later =
+      runs_seq W context c.tys _ _ (in_turn W (by_action W
+        (acts_on W (concrete context ty) _ λ own _.
+          acts_on W (traverse (read context locals) (R.copy a ∷ [])) _ λ Xs fXs.
+            let (Y, rY, r1) = bind_found (read context locals (R.copy a)) _ fXs in
+            let Xs_is : Y ∷ [] ≡ Xs = some-injective _ _ r1 in
+            let Y_is : V ≡ Y = some-injective _ _ (sym at_a ∙ rY) in
+            let V' : Value = aggregate own 0 (to_values Xs) in
+            let V'_is : V' ≡ aggregate own 0 (to_values (repeat 1 V)) = ap (λ vs. aggregate own 0 (to_values vs)) (sym Xs_is ∙ ap (λ v. v ∷ []) (sym Y_is)) in
+            acting W (some (ret V'))
+              (finishes W context c.tys locals b V' λ _.
+                later (suc depth) V' (own, 1, V, V'_is, fill) (set_there locals b V')
+                  (rel_other program Returns context frame bm ftop b V' free plain nb.1 good rel)
+                  (held_update c ftop bm locals m b V' held nb.0)))))
+
+  -- The first, `b := [x; n]` of a number.
+  pub first_run : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} (b : Local) (ty : Ty) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      (x : R.Operand) (xv : V.Operand)
+      → Good c next → Rel context bm base c locals memory e → Held c ftop bm locals m
+      → c.storage b ≡ none → kind_of c b ≡ none → NoBlock c b
+      → operand_of c x ≡ some xv → ((kz : Word) (X : Value) → IsWord kz X (V.val e xv) → Later c rest locals memory e m Post X b)
+      → Runs W context c.tys (R.assign b (R.intrinsic (R.repeat ty) (x ∷ [])) ⨾ rest) locals memory Post
+  first_run {c} {next} {locals} {memory} {e} b ty m rest Post x xv good rel held free plain nb x_is later =
+      let Post1 : Claim Value = λ v later'. Gives W (finish_with context c.tys locals b v) later' (Before W context c.tys rest Post) in
+      runs_seq W context c.tys _ _ (in_turn W (by_action W
+        (acts_on W (traverse (read context locals) (x ∷ [])) (intrinsic_action context (R.repeat ty)) λ Xs fXs.
+          let (Y, rY, r1) = bind_found (read context locals x) _ fXs in
+          let Xs_is : Y ∷ [] ≡ Xs = some-injective _ _ r1 in
+          let (kz, is_x, _, _) = operand_reads context target x xv x_is rel Y rY in
+          let post : (El : Concrete) (n : ℕ) → Post1 (aggregate (array_of El n) 0 (to_values (repeat n Y))) memory = λ El n.
+            let V' : Value = aggregate (array_of El n) 0 (to_values (repeat n Y)) in
+            finishes W context c.tys locals b V' λ _.
+              later kz Y is_x 1 V' (array_of El n, n, Y, refl, refl) (set_there locals b V')
+                (rel_other program Returns context frame bm ftop b V' free plain nb.1 good rel)
+                (held_update c ftop bm locals m b V' held nb.0) in
+          subst (λ ys. Acts W (intrinsic_action context (R.repeat ty) ys) memory Post1) Xs_is
+            (acting W _ (does_repeat program Returns context frame bm ftop memory ty Y Post1 post (intrinsic_action context (R.repeat ty) (Y ∷ [])) refl)))))
+
+  -- `b := [a; n]`.
+  pub repeated_run : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} (a b : Local) (ty : Ty) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      (x : R.Operand) (depth : ℕ) (X V : Value)
+      → Good c next → Rel context bm base c locals memory e → Held c ftop bm locals m
+      → c.storage b ≡ none → kind_of c b ≡ none → NoBlock c b
+      → ((Y : Value) → read context locals x ≡ some Y → V ≡ Y) → Fill depth X V → Later c rest locals memory e m Post X b
+      → Runs W context c.tys (R.assign b (R.intrinsic (R.repeat ty) (x ∷ [])) ⨾ rest) locals memory Post
+  repeated_run {c} {next} {locals} {memory} {e} a b ty m rest Post x depth X V good rel held free plain nb at_x fill later =
+      let Post1 : Claim Value = λ v later'. Gives W (finish_with context c.tys locals b v) later' (Before W context c.tys rest Post) in
+      runs_seq W context c.tys _ _ (in_turn W (by_action W
+        (acts_on W (traverse (read context locals) (x ∷ [])) (intrinsic_action context (R.repeat ty)) λ Xs fXs.
+          let (Y, rY, r1) = bind_found (read context locals x) _ fXs in
+          let Xs_is : Y ∷ [] ≡ Xs = some-injective _ _ r1 in
+          let Y_is : V ≡ Y = at_x Y rY in
+          let post : (El : Concrete) (n : ℕ) → Post1 (aggregate (array_of El n) 0 (to_values (repeat n Y))) memory = λ El n.
+            let V' : Value = aggregate (array_of El n) 0 (to_values (repeat n Y)) in
+            finishes W context c.tys locals b V' λ _.
+              later (suc depth) V' (array_of El n, n, V, ap (λ v. aggregate (array_of El n) 0 (to_values (repeat n v))) (sym Y_is), fill) (set_there locals b V')
+                (rel_other program Returns context frame bm ftop b V' free plain nb.1 good rel)
+                (held_update c ftop bm locals m b V' held nb.0) in
+          subst (λ ys. Acts W (intrinsic_action context (R.repeat ty) ys) memory Post1) Xs_is
+            (acting W _ (does_repeat program Returns context frame bm ftop memory ty Y Post1 post (intrinsic_action context (R.repeat ty) (Y ∷ [])) refl)))))
+
+  -- `*q := a`: the twin's fill of `n` words.
+  pub stored_run : {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals} (a q : Local) (ty : Ty) (w lq n al : ℕ) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      (kz : Word) (depth : ℕ) (X V : Value)
+      → Rel context bm base c locals memory e → Sane' m memory → Resolves context c.terms → WholesOK context c.wholes → LinesOK context c.lines
+      → IsWord kz X w → locals a ≡ some V → Fill depth X V
+      → local_of c q ≡ some lq → line_run c 4 ty ≡ some (n, al) → 0 < n
+      → (Lies bm (e lq) n → (later : Memory) → Rel context bm base c locals later e
+          → Sane' (fill_mem m (e lq) w n) later → WritesKept bm m (fill_mem m (e lq) w n)
+          → Runs W context c.tys rest locals later Post)
+      → Runs W context c.tys (R.store (R.deref (R.copy q) ty) (R.copy a) ⨾ rest) locals memory Post
+  stored_run {c} {locals} {memory} {e} a q ty w lq n al m rest Post kz depth X V rel kept resolves whole lines is_x at_a fill local_q run pos more =
+      runs_seq W context c.tys _ _
+        (fill_store program Returns context frame bm ftop a q ty V w lq n m rest Post rel kept at_a (fill_no_nan depth X V fill (no_nan kz X w is_x)) local_q pos
+          (λ own L bytes own_is L_is enc.
+            let (size4, align4, _) = run_layout context rel.narrow rel.aligned c resolves whole lines 4 ty n al run own own_is
+              (suc context.declarations.limits.max_type_depth) L L_is in
+            let (small, digits') = run_bytes program Returns context frame bm ftop rel.narrow rel.little rel.aligned c resolves whole lines kz X w is_x
+              4 ty n al run pos own own_is (suc context.declarations.limits.max_type_depth) L L_is depth V fill bytes enc in
+            (size4, align4, small, digits'))
+          more)

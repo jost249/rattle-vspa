@@ -1,0 +1,332 @@
+-- The shape of a kernel's code (`VspaCode.Kernels`: load blocks, compute, store blocks) against the twin's memory, for `ForeignOK`.
+-- `reading`: the words loaded are the twin's. `writing`: the memory after the stores mirrors the twin's after the same writes, and only
+-- the bytes of the block changed. Every kernel's `ForeignOK` is these two and the arithmetic of its `sem` (`KernelRuns.antt`).
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Operations use Call, Op, on_world, plain
+from RattleLanguage.Bytes use Bytes, digits, from_list, end_of, is_inside, overwrite, range, read_number
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, load, store
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use BlockId, Byte, Pointer, Provenance, Value, byte, no_provenance, ptr
+from RattleLists.Cases use below_or_beyond, by_test
+from RattleLists.Elements use at_other, at_set, is_below
+from RattleMachine.Thread use at_node
+from RattleMemory.Memory use Block, Memory, MemoryChoice, block_id, load_bytes, perform_memory, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Node use Node, graft, op, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-bind, root-node
+from RattleTrees.Tree use node, root, ◌>>=◌
+from VspaCode.Kernels use at_word, known, loading, number_in, numbers_of, pointer_at, storing, word_seen
+from VspaTranslation.Blocks use after_store, load_facts, stored_at
+from VspaTranslation.Ending use IsSilent, Settles, any_ask, Watch, by_step, done_first, same_done
+from VspaTranslation.Footprint use OutsideAt, ValidAt
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Places use loaded_word, twin_at
+from VspaTranslation.Relation use Fits, Low, Map, Mirror, Reach
+from VspaTranslation.Stores use mirror_stored, overwrite_out, stored_writable
+from VspaTranslation.Trees use Claim, Gives, Run, faulting
+from RattleDenotation.Program use Program
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, get_or, length, length-set, set
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## One operation on memory
+
+pub performing : (W : Watch) {A : Type 0} {memory : Memory} {Post : Claim A} (o : MemoryOp) (next : MemoryAnswer o → Run A)
+    → IsSilent o
+    → ((choice : MemoryChoice o) (answer : MemoryAnswer o) (later : Memory)
+        → perform_memory W.program.declarations.target o choice memory ≡ done (answer, later)
+        → W.Kept later × Gives W (next answer) later Post)
+    → Gives W (node (op (inl (on_world (plain o))) next)) memory Post
+performing W {A} {memory} {Post} o next silent each = record {
+  then = λ after callers rest.
+      let n : Node (Op ⊕ Call) A (Run A) = op (inl (on_world (plain o))) next in
+      let at = graft (λ a. root (after a)) λ u. u >>= after in
+      subst⁻¹ (λ it. Settles W (at_node it callers) memory)
+        (root-bind (node n) after ∙ ap at (root-node n))
+        (by_step W _ memory (silent, any_ask W.seeks o, λ choice answer later _ is.
+          let (kept, it) = each choice answer later is in
+          (kept, it.then after callers rest)));
+}
+
+-- ## A pointer into a block that the twin keeps, as it moves on
+
+-- `w` is the twin's address of `P`, with no wrap, and as far from a word's start.
+abbrev pub Cursor : Map → Pointer → ℕ → Type 0
+Cursor bm P w =
+    (id rs tb te : ℕ) × (block_id P ≡ some id) × (bm id ≡ some (rs, tb, te)) × (w + rs ≡ P.address + tb) × (tb % 4 ≡ rs % 4)
+
+-- An argument of the call, or a pointer that has been used and moved on.
+abbrev pub Start : Map → Memory → Pointer → ℕ → Type 0
+Start bm memory P w = (Low bm (ptr P) w × Reach bm memory (ptr P) × (w < 4294967296)) ⊎ Cursor bm P w
+
+-- Where an access succeeds, both are the same.
+met : (bm : Map) (memory : Memory) (P : Pointer) (w id : ℕ) (b : Block) → Fits bm memory → Start bm memory P w
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.live ≡ true → is_inside (range P.address 4) b.addresses ≡ true
+    → Cursor bm P w × Low bm (ptr P) w × Reach bm memory (ptr P) × (w < 4294967296)
+met bm memory P w id b fits (inl (low, reach, small)) has_id has live inside =
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 4 id b fits low reach small has_id has live inside omega in
+    ((id, rs, tb, te, has_id, at_bm, twin, al), low, reach, small)
+met bm memory P w id b fits (inr (id', rs, tb, te, has', at_bm, twin, al)) has_id has live inside =
+    let (b', found, start, _, end, te_le, _) = fits id' rs tb te at_bm in
+    let same : id' ≡ id = some-injective _ _ (sym has' ∙ has_id) in
+    let b_is : b' ≡ b = some-injective _ _ (sym found ∙ subst⁻¹ (λ i. get_elem? memory i ≡ some b) same has) in
+    let end' : end_of b.addresses + tb ≤ te + rs = subst (λ (x : Block). end_of x.addresses + tb ≤ te + rs) b_is end in
+    let hi : P.address + 4 ≤ end_of b.addresses = grind_qf only inside in
+    ((id', rs, tb, te, has', at_bm, twin, al),
+     inr (inl (id', rs, tb, te, has', at_bm, ap (λ n. n % 4294967296) twin)),
+     (λ i at free. absurd (none-ne-some _ (sym free ∙ subst (λ j. bm j ≡ some (rs, tb, te)) (some-injective _ _ (sym has' ∙ at)) at_bm))),
+     omega (twin, end', hi, te_le))
+
+moved : (bm : Map) (p : Provenance) (a w : ℕ) → Cursor bm (pointer_at p a) w → Cursor bm (pointer_at p (a + 4)) (w + 4)
+moved bm p a w (id, rs, tb, te, has, at, twin, al) = (id, rs, tb, te, has, at, omega twin, al)
+
+on_word : (bm : Map) (P : Pointer) (w : ℕ) → P.address % 4 ≡ 0 → Cursor bm P w → w % 4 ≡ 0
+on_word bm P w aligned (_, _, _, _, _, _, twin, al) = omega (aligned, twin, al)
+
+-- ## The words that are read
+
+abbrev pub Small : List ℕ → Type 0
+Small ws = (i : ℕ) → get_or ws i 0 < 4294967296
+
+pub small_cons : (w : ℕ) (ws : List ℕ) → w < 4294967296 → Small ws → Small (w ∷ ws)
+small_cons w ws one rest zero = one
+small_cons w ws one rest (suc i) = rest i
+
+-- The twin's `count` words from byte address `w` on.
+unfoldable pub words_from : V.Mem → (w count : ℕ) → List ℕ
+words_from m w zero = []
+words_from m w (suc count) = V.load_value m V.bits32 w ∷ words_from m (w + 4) count
+
+abbrev four : Byte → Byte → Byte → Byte → ℕ → Option ℕ
+four b0 b1 b2 b3 zero = number_in b0
+four b0 b1 b2 b3 (suc zero) = number_in b1
+four b0 b1 b2 b3 (suc (suc zero)) = number_in b2
+four b0 b1 b2 b3 (suc (suc (suc _))) = number_in b3
+
+abbrev digits_of : Byte → Byte → Byte → Byte → Option ℕ
+digits_of b0 b1 b2 b3 = read_number little_endian 4 (from_list (b0 ∷ b1 ∷ b2 ∷ b3 ∷ []))
+
+-- What the code sees in four bytes is the word that Rattle's semantics reads.
+seen_read : (bytes : Bytes) (w : ℕ) → word_seen (λ i. number_in (bytes i)) ≡ some w → read_number little_endian 4 bytes ≡ some w
+seen_read bytes w seen =
+    elim (bytes 0) as (λ b0. word_seen (four b0 (bytes 1) (bytes 2) (bytes 3)) ≡ some w
+        → digits_of b0 (bytes 1) (bytes 2) (bytes 3) ≡ some w) [
+      | byte n0 _ ↦ elim (bytes 1) as (λ b1. word_seen (four (byte n0 no_provenance) b1 (bytes 2) (bytes 3)) ≡ some w
+          → digits_of (byte n0 no_provenance) b1 (bytes 2) (bytes 3) ≡ some w) [
+        | byte n1 _ ↦ elim (bytes 2) as (λ b2. word_seen (four (byte n0 no_provenance) (byte n1 no_provenance) b2 (bytes 3)) ≡ some w
+            → digits_of (byte n0 no_provenance) (byte n1 no_provenance) b2 (bytes 3) ≡ some w) [
+          | byte n2 _ ↦ elim (bytes 3) as (λ b3.
+                word_seen (four (byte n0 no_provenance) (byte n1 no_provenance) (byte n2 no_provenance) b3) ≡ some w
+              → digits_of (byte n0 no_provenance) (byte n1 no_provenance) (byte n2 no_provenance) b3 ≡ some w) [
+            | byte n3 _ ↦ λ is. ap some omega ∙ is
+            | _ ↦ λ never. absurd (none-ne-some _ never)
+          ]
+          | _ ↦ λ never. absurd (none-ne-some _ never)
+        ]
+        | _ ↦ λ never. absurd (none-ne-some _ never)
+      ]
+      | _ ↦ λ never. absurd (none-ne-some _ never)
+    ] seen
+
+-- The code asks for no alignment at its accesses, as it has tested the address.
+as_aligned : (memory : Memory) (P : Pointer) (bytes : Bytes) → P.address % 4 ≡ 0
+    → load_bytes memory P 4 1 ≡ done bytes → load_bytes memory P 4 4 ≡ done bytes
+as_aligned memory P bytes aligned is =
+    let full : eqb (P.address % 1) 0 ≡ true = (eqb-eq-true_iff (P.address % 1) 0).1 omega in
+    let word : eqb (P.address % 4) 0 ≡ true = (eqb-eq-true_iff (P.address % 4) 0).1 aligned in
+    rw word (rw full at is)
+
+-- One word and then the rest, in one block.
+both_valid : (memory : Memory) (P : Pointer) (n : ℕ) → ValidAt memory (ptr P) 4
+    → (0 < n → ValidAt memory (ptr (pointer_at P.provenance (P.address + 4))) (4 * n)) → ValidAt memory (ptr P) (4 * suc n)
+both_valid memory P n (id, b, has_id, has_b, live, inside) rest = elim (below_or_beyond 0 n) [
+  | inr empty ↦ (id, b, has_id, has_b, live, subst (λ k. is_inside (range P.address k) b.addresses ≡ true) (omega empty) inside)
+  | inl some_more ↦
+      let (id1, b1, has_id1, has_b1, _, inside1) = rest some_more in
+      let same : id1 ≡ id = some-injective _ _ (sym has_id1 ∙ has_id) in
+      let b1_is : b1 ≡ b = some-injective _ _ (sym has_b1 ∙ subst⁻¹ (λ j. get_elem? memory j ≡ some b) same has_b) in
+      let inside1' : is_inside (range (P.address + 4) (4 * n)) b.addresses ≡ true =
+        subst (λ (t : Block). is_inside (range (P.address + 4) (4 * n)) t.addresses ≡ true) b1_is inside1 in
+      let whole : 4 * suc n ≡ 4 + 4 * n = omega refl in
+      (id, b, has_id, has_b, live, subst⁻¹ (λ k. is_inside (range P.address k) b.addresses ≡ true) whole (grind_qf only (inside, inside1')))
+]
+
+mod _ (program : Program) (Returns : Outcomes) (bm : Map) where
+  abbrev W : Watch
+  W = watch_of program Returns
+
+  pub reading : (m : V.Mem) (memory : Memory) {Post : Claim Value} → NoOwn memory → Mirror bm m memory
+      → (count : ℕ) (p : Provenance) (x w : ℕ) (rest : List ℕ → Run Value) → x % 4 ≡ 0 → Start bm memory (pointer_at p x) w
+      → ((words : List ℕ) → words ≡ words_from m w count → Small words → (0 < count → w % 4 ≡ 0)
+          → (0 < count → ValidAt memory (ptr (pointer_at p x)) (4 * count)) → Gives W (rest words) memory Post)
+      → Gives W (loading p x count rest) memory Post
+  unfolding loading words_from
+  reading m memory kept mirror zero p x w rest aligned start then = then [] refl (λ i. omega) (λ never. absurd omega) λ never. absurd omega
+  reading m memory {Post} kept mirror (suc count) p x w rest aligned start then =
+      let P : Pointer = pointer_at p x in
+      performing W (load P 4 1) _ tt λ choice found later performed.
+        let (bytes, loaded1, back) = done_first (load_bytes memory P 4 1) (λ bytes. done (bytes, memory)) performed in
+        let loaded = as_aligned memory P bytes aligned loaded1 in
+        let both : ◌≡◌ {A = Bytes × Memory} (bytes, memory) (found, later) = same_done back in
+        let found_is : bytes ≡ found = ap (λ (it : Bytes × Memory). it.0) both in
+        let later_is : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) both in
+        let (_, id, b, (has_id, has_b), at, live, inside) = load_facts memory P 4 4 bytes omega loaded in
+        let (cursor, low, reach, small) = met bm memory P w id b mirror.0 start has_id has_b live inside in
+        let next : Option ℕ → Run Value = λ n. known n λ word. loading p (x + 4) count λ words. rest (word ∷ words) in
+        let seen : Bytes → Option ℕ = λ bs. word_seen λ i. number_in (bs i) in
+        let go : (n : Option ℕ) → seen bytes ≡ n → Gives W (next n) memory Post =
+          λ n. elim n as (λ n. seen bytes ≡ n → Gives W (next n) memory Post) [
+            | none ↦ λ _. faulting W
+            | some word ↦ λ is.
+                let (word_small, word_is) = loaded_word bm m memory P w bytes word mirror low reach small loaded (seen_read bytes word is) in
+                reading m memory kept mirror count p (x + 4) (w + 4) (λ words. rest (word ∷ words)) (omega aligned)
+                  (inr (moved bm p x w cursor))
+                  λ words words_are all_small _ valid.
+                    then (word ∷ words) (ap (λ a. a ∷ words) (sym word_is) ∙ ap (λ ws. V.load_value m V.bits32 w ∷ ws) words_are)
+                      (small_cons word words word_small all_small) (λ _. on_word bm P w aligned cursor)
+                      λ _. both_valid memory P count (id, b, has_id, has_b, live, inside) valid
+          ] in
+        (subst NoOwn later_is kept,
+         subst (λ mem. Gives W (next (seen found)) mem Post) later_is
+           (subst (λ bs. Gives W (next (seen bs)) memory Post) found_is (go (seen bytes) refl)))
+
+-- ## The words that are written
+
+-- The twin's memory after `ws` are written from byte address `w` on.
+unfoldable pub write_to : V.Mem → (w : ℕ) → List ℕ → V.Mem
+write_to m w [] = m
+write_to m w (v ∷ vs) = write_to (V.write_word m (w / 2) v) (w + 4) vs
+
+-- Every block is as it was, but for the `s` bytes at `P`, and those only if the block can be written.
+abbrev pub Changed : Pointer → ℕ → Memory → Memory → Type 0
+Changed P s memory later = (length later ≡ length memory)
+    × ((id : BlockId) (b : Block) → get_elem? memory id ≡ some b
+       → (c : Bytes) × (get_elem? later id ≡ some (record b { contents = c }))
+         × ((x : ℕ) → OutsideAt (ptr P) s id x → c x ≡ b.contents x)
+         × (b.writable ≡ false → c ≡ b.contents))
+
+-- … and those lie in a live block.
+abbrev pub Wrote : Pointer → ℕ → Memory → Memory → Type 0
+Wrote P s memory later = Changed P s memory later × (0 < s → ValidAt memory (ptr P) s)
+
+abbrev pub size_of : List ℕ → ℕ
+size_of [] = 0
+size_of (_ ∷ ws) = 4 + size_of ws
+
+outside_first : (P : Pointer) (s id x : ℕ) → OutsideAt (ptr P) (4 + s) id x → OutsideAt (ptr P) 4 id x
+outside_first P s id x (inl other) = inl other
+outside_first P s id x (inr (inl lt)) = inr (inl lt)
+outside_first P s id x (inr (inr past)) = inr (inr (omega past))
+
+outside_rest : (P : Pointer) (s id x : ℕ) → OutsideAt (ptr P) (4 + s) id x → OutsideAt (ptr (pointer_at P.provenance (P.address + 4))) s id x
+outside_rest P s id x (inl other) = inl other
+outside_rest P s id x (inr (inl lt)) = inr (inl (omega lt))
+outside_rest P s id x (inr (inr past)) = inr (inr (omega past))
+
+-- A store of one word.
+one_store : (memory : Memory) (P : Pointer) (id : BlockId) (b : Block) (bytes : Bytes)
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.writable ≡ true
+    → Changed P 4 memory (set memory id (record b { contents = overwrite (range P.address 4) bytes b.contents }))
+one_store memory P id b bytes has_id has_b can =
+    let new : Block = record b { contents = overwrite (range P.address 4) bytes b.contents } in
+    (length-set memory id new,
+     λ i b' has'. by_test (eqb i id)
+       (λ yes.
+         let same : i ≡ id = (eqb-eq-true_iff i id).0 yes in
+         let b_is : b ≡ b' = some-injective _ _ (sym has_b ∙ subst (λ j. get_elem? memory j ≡ some b') same has') in
+         (new.contents,
+          subst⁻¹ (λ j. get_elem? (set memory id new) j ≡ some (record b' { contents = new.contents })) same
+            (at_set memory id new (is_below memory id has_b) ∙ ap (λ (t : Block). some (record t { contents = new.contents })) b_is),
+          λ x out. elim out [
+            | inl other ↦ absurd (other (has_id ∙ ap some (sym same)))
+            | inr away ↦ overwrite_out P.address 4 x bytes b.contents away ∙ ap (λ (t : Block). t.contents x) b_is
+          ],
+          λ no. absurd (cc only (sym no ∙ ap (λ (t : Block). t.writable) (sym b_is) ∙ can))))
+       (λ no. (b'.contents, at_other memory id i new ((eqb-eq-false_iff i id).0 no) ∙ has', (λ x _. refl), λ _. refl)))
+
+-- One word and then the rest.
+both_stores : (memory between later : Memory) (P : Pointer) (s : ℕ) → Changed P 4 memory between → ValidAt memory (ptr P) 4
+    → Wrote (pointer_at P.provenance (P.address + 4)) s between later → Wrote P (4 + s) memory later
+both_stores memory between later P s (len0, each0) (id, b, has_id, has_b, live, inside) ((len1, each1), valid1) =
+    ((len1 ∙ len0,
+      λ i b' has'.
+        let (c0, has0, same0, fixed0) = each0 i b' has' in
+        let (c1, has1, same1, fixed1) = each1 i (record b' { contents = c0 }) has0 in
+        (c1, has1, (λ x out. same1 x (outside_rest P s i x out) ∙ same0 x (outside_first P s i x out)), λ no. fixed1 no ∙ fixed0 no)),
+     λ _. elim (below_or_beyond 0 s) [
+       | inr empty ↦
+           (id, b, has_id, has_b, live, subst (λ n. is_inside (range P.address n) b.addresses ≡ true) (omega empty) inside)
+       | inl some_more ↦
+           let (id1, b1, has_id1, has_b1, _, inside1) = valid1 some_more in
+           let same : id1 ≡ id = some-injective _ _ (sym has_id1 ∙ has_id) in
+           let (c0, has0, _, _) = each0 id b has_b in
+           let b1_is : b1 ≡ record b { contents = c0 } =
+             some-injective _ _ (sym has_b1 ∙ subst⁻¹ (λ j. get_elem? between j ≡ some (record b { contents = c0 })) same has0) in
+           let inside1' : is_inside (range (P.address + 4) s) b.addresses ≡ true =
+             subst (λ (t : Block). is_inside (range (P.address + 4) s) t.addresses ≡ true) b1_is inside1 in
+           (id, b, has_id, has_b, live, grind_qf only (inside, inside1'))
+     ])
+
+-- The bytes that the code writes for a word are its digits.
+no_digits : (i : ℕ) → digits 0 no_provenance i ≡ byte 0 no_provenance
+no_digits zero = refl
+no_digits (suc i) = no_digits i
+
+digits_are : (w : ℕ) → w < 4294967296 → (i : ℕ) → numbers_of w i ≡ digits w no_provenance i
+digits_are w small zero = ap (λ n. byte n no_provenance) omega
+digits_are w small (suc zero) = ap (λ n. byte n no_provenance) omega
+digits_are w small (suc (suc zero)) = ap (λ n. byte n no_provenance) omega
+digits_are w small (suc (suc (suc zero))) = ap (λ n. byte n no_provenance) omega
+digits_are w small (suc (suc (suc (suc i)))) =
+    let past : 0 ≡ w / 256 / 256 / 256 / 256 = omega small in
+    sym (no_digits i) ∙ ap (λ n. digits n no_provenance i) past
+
+mod _ (program : Program) (Returns : Outcomes) (bm : Map) where
+  abbrev W' : Watch
+  W' = watch_of program Returns
+
+  pub writing : {Post : Claim Value} (words : List ℕ) (m : V.Mem) (memory : Memory) (p : Provenance) (y w : ℕ) (rest : Run Value)
+      → NoOwn memory → Mirror bm m memory → y % 4 ≡ 0 → Start bm memory (pointer_at p y) w → Small words
+      → ((later : Memory) → NoOwn later → Mirror bm (write_to m w words) later → Wrote (pointer_at p y) (size_of words) memory later
+          → (0 < size_of words → w % 4 ≡ 0) → Gives W' rest later Post)
+      → Gives W' (storing p y words rest) memory Post
+  unfolding storing write_to
+  writing [] m memory p y w rest kept mirror aligned start small then =
+      then memory kept mirror ((refl, λ id b has. (b.contents, has, (λ x _. refl), λ _. refl)), λ never. absurd omega) λ never. absurd omega
+  writing {Post} (v ∷ vs) m memory p y w rest kept mirror aligned start small then =
+      let P : Pointer = pointer_at p y in
+      let bytes : Bytes = numbers_of v in
+      performing W' (store P 4 1 bytes) _ tt λ choice answer later performed.
+        let (changed, stored, back) = done_first (store_bytes memory P 4 1 bytes) (λ changed. done (tt, changed)) performed in
+        let at_later : changed ≡ later = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+        let (_, id, b, (has_id, has_b), live, inside, set_is) = stored_at memory P 4 1 bytes changed omega stored in
+        let set_later = set_is ∙ at_later in
+        let (cursor, low, reach, w_small) = met bm memory P w id b mirror.0 start has_id has_b live inside in
+        let mirror1 : Mirror bm (V.write_word m (w / 2) v) later =
+          subst (Mirror bm (V.write_word m (w / 2) v)) set_later
+            (mirror_stored bm m memory P w v no_provenance bytes id b mirror low reach w_small has_id has_b live aligned inside (small 0)
+              (digits_are v (small 0))) in
+        let first : Changed P 4 memory later = subst (Changed P 4 memory) set_later (one_store memory P id b bytes has_id has_b
+            (stored_writable memory P 4 1 bytes changed id b omega stored has_id has_b)) in
+        let kept1 : NoOwn later = elim (after_store memory P 4 1 bytes changed stored) [
+          | inl (never, _) ↦ absurd (omega never)
+          | inr it ↦ subst NoOwn at_later (kept_changed it kept)
+        ] in
+        (kept1,
+         writing vs (V.write_word m (w / 2) v) later p (y + 4) (w + 4) rest kept1 mirror1 (omega aligned) (inr (moved bm p y w cursor))
+           (λ i. small (suc i))
+           λ last kept2 mirror2 wrote _.
+             then last kept2 mirror2 (both_stores memory later last P (size_of vs) first (id, b, has_id, has_b, live, inside) wrote)
+               λ _. on_word bm P w aligned cursor)
+
+-- A kernel's code tests its addresses first.
+pub tested : (W : Watch) {memory : Memory} {Post : Claim Value} (a : ℕ) (next : Run Value)
+    → (a % 4 ≡ 0 → Gives W next memory Post) → Gives W (at_word a next) memory Post
+tested W a next each = by_test (eqb (a % 4) 0)
+    (λ yes. rw yes (each ((eqb-eq-true_iff (a % 4) 0).0 yes)))
+    (λ no. rw no (faulting W))

@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads a folder's text again and compares it with the MIR in memory. It shares no code with
+//! `terms.rt`, which wrote the text.
+
+use antt::{Fields, Term};
+use std::collections::HashMap;
+
+/// The id of each item of the program, with its number if the text names it.
+pub type Ids = HashMap<u64, Option<u32>>;
+
+/// A term as the text has it. The numbers are places in `Text::nodes`.
+#[derive(Drop)]
+enum Node {
+    Word(String),
+    Number(u128),
+    Apply(Vec<usize>),
+    Cons(usize, usize),
+    Pair(usize, usize),
+    Record(Vec<(String, usize)>),
+}
+
+#[derive(Drop)]
+struct Text {
+    nodes: Vec<Node>,
+}
+
+/// What stands between two brackets, as far as it was read. `∷` binds tighter than `,`, and an
+/// application tighter than both.
+#[derive(Drop)]
+struct Open {
+    is_record: bool,
+    applied: Vec<usize>,
+    elements: Vec<usize>,
+    parts: Vec<usize>,
+    field: Option<String>,
+    fields: Vec<(String, usize)>,
+}
+
+impl Open {
+    fn new(is_record: bool) -> Self {
+        Open {
+            is_record,
+            applied: Vec::new(),
+            elements: Vec::new(),
+            parts: Vec::new(),
+            field: None,
+            fields: Vec::new(),
+        }
+    }
+}
+
+impl Text {
+    fn add(&mut self, node: Node) -> usize {
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    fn close_application(&mut self, open: &mut Open) -> Result<usize, String> {
+        let applied = std::mem::take(&mut open.applied);
+        match applied.len() {
+            0 => Err(String::from("a term is missing")),
+            1 => Ok(applied[0]),
+            _ => Ok(self.add(Node::Apply(applied))),
+        }
+    }
+
+    fn close_list(&mut self, open: &mut Open) -> Result<usize, String> {
+        let mut last = self.close_application(open)?;
+        while let Some(element) = open.elements.pop() {
+            last = self.add(Node::Cons(element, last));
+        }
+        Ok(last)
+    }
+
+    fn close_whole(&mut self, open: &mut Open) -> Result<usize, String> {
+        let mut last = self.close_list(open)?;
+        while let Some(part) = open.parts.pop() {
+            last = self.add(Node::Pair(part, last));
+        }
+        Ok(last)
+    }
+
+    fn close_field(&mut self, open: &mut Open) -> Result<(), String> {
+        let value = self.close_whole(open)?;
+        let Some(name) = open.field.take() else {
+            return Err(String::from("a field has no name"));
+        };
+        open.fields.push((name, value));
+        Ok(())
+    }
+
+    /// The word before a `=`.
+    fn name_field(&mut self, open: &mut Open) -> Result<(), String> {
+        let at = self.close_whole(open)?;
+        match &self.nodes[at] {
+            Node::Word(name) if open.is_record && open.field.is_none() => {
+                open.field = Some(name.clone());
+                Ok(())
+            }
+            _ => Err(String::from("`=` stands after no field's name")),
+        }
+    }
+
+    fn word(&mut self, word: &str) -> Result<usize, String> {
+        let first = word.as_bytes()[0];
+        if first < b'0' || first > b'9' {
+            return Ok(self.add(Node::Word(String::from(word))));
+        }
+        let mut value: u128 = 0;
+        for digit in word.as_bytes() {
+            if *digit < b'0' || *digit > b'9' {
+                return Err(format!("`{word}` is no number"));
+            }
+            value = match value.checked_mul(10) {
+                Some(it) => match it.checked_add((*digit - b'0') as u128) {
+                    Some(sum) => sum,
+                    None => return Err(format!("`{word}` is too large")),
+                },
+                None => return Err(format!("`{word}` is too large")),
+            };
+        }
+        Ok(self.add(Node::Number(value)))
+    }
+}
+
+/// The tokens: brackets, `;`, `,`, and what lies between those and the blanks.
+fn tokens(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let (mut all, mut start) = (Vec::new(), 0usize);
+    for at in 0..bytes.len() {
+        let byte = bytes[at];
+        let is_mark = matches!(byte, b'(' | b')' | b'{' | b'}' | b';' | b',');
+        if is_mark || byte == b' ' || byte == b'\n' {
+            if start < at {
+                all.push(&text[start..at]);
+            }
+            if is_mark {
+                all.push(&text[at..at + 1]);
+            }
+            start = at + 1;
+        }
+    }
+    if start < bytes.len() {
+        all.push(&text[start..]);
+    }
+    all
+}
+
+/// Reads one term. It is a loop, since a body nests as deeply as it is long.
+fn parse(text: &str) -> Result<(Text, usize), String> {
+    let mut out = Text { nodes: Vec::new() };
+    let (mut open, mut outer) = (Open::new(false), Vec::new());
+    let mut is_record_next = false;
+    for token in tokens(text) {
+        if is_record_next && token != "{" {
+            return Err(String::from("`record` stands before no `{`"));
+        }
+        match token {
+            "record" => is_record_next = true,
+            "(" => outer.push(std::mem::replace(&mut open, Open::new(false))),
+            "{" => {
+                if !is_record_next {
+                    return Err(String::from("`{` stands after no `record`"));
+                }
+                is_record_next = false;
+                outer.push(std::mem::replace(&mut open, Open::new(true)));
+            }
+            ")" | "}" => {
+                if open.is_record != (token == "}") {
+                    return Err(String::from("the brackets don't match"));
+                }
+                let value = if open.is_record {
+                    // Only `record {}` has no field before its `}`.
+                    if open.field.is_some() {
+                        out.close_field(&mut open)?;
+                    } else if !open.fields.is_empty() || !open.applied.is_empty() {
+                        return Err(String::from("a field has no value"));
+                    }
+                    let fields = std::mem::take(&mut open.fields);
+                    out.add(Node::Record(fields))
+                } else {
+                    out.close_whole(&mut open)?
+                };
+                let Some(before) = outer.pop() else {
+                    return Err(String::from("a bracket closes nothing"));
+                };
+                open = before;
+                open.applied.push(value);
+            }
+            ";" => {
+                if !open.is_record {
+                    return Err(String::from("`;` stands outside a record"));
+                }
+                out.close_field(&mut open)?;
+            }
+            "," => {
+                let part = out.close_list(&mut open)?;
+                open.parts.push(part);
+            }
+            "∷" => {
+                let element = out.close_application(&mut open)?;
+                open.elements.push(element);
+            }
+            "=" => out.name_field(&mut open)?,
+            _ => {
+                let word = out.word(token)?;
+                open.applied.push(word);
+            }
+        }
+    }
+    if !outer.is_empty() || is_record_next {
+        return Err(String::from("a bracket is never closed"));
+    }
+    let whole = out.close_whole(&mut open)?;
+    Ok((out, whole))
+}
+
+/// Whether `text` is `some` of the term, with each id's number in place of the id.
+pub fn check(text: &str, term: &Term, ids: &Ids) -> Result<(), String> {
+    let (read, whole) = parse(text)?;
+    let Node::Apply(parts) = &read.nodes[whole] else {
+        return Err(String::from("it isn't `some` of a term"));
+    };
+    let [head, inner] = parts.as_slice() else {
+        return Err(String::from("it isn't `some` of one term"));
+    };
+    if !is_word(&read, *head, "some") {
+        return Err(String::from("it doesn't start with `some`"));
+    }
+
+    let mut waiting = vec![(*inner, term)];
+    while let Some((at, term)) = waiting.pop() {
+        compare(&read, at, term, ids, &mut waiting)?;
+    }
+    Ok(())
+}
+
+/// Whether each line starts with the next of these numbers.
+pub fn lists(text: &str, wanted: &[u32]) -> bool {
+    let mut left = wanted.iter();
+    let mut is_start = true;
+    let (mut value, mut digits) = (0u64, 0u32);
+    for byte in text.as_bytes() {
+        match *byte {
+            b' ' | b'\n' if is_start => {
+                let Some(next) = left.next() else {
+                    return false;
+                };
+                if digits == 0 || value != *next as u64 {
+                    return false;
+                }
+                (value, digits) = (0, 0);
+                is_start = *byte == b'\n';
+            }
+            b'\n' => is_start = true,
+            digit if is_start => {
+                if digit < b'0' || digit > b'9' || digits == 10 {
+                    return false;
+                }
+                value = value * 10 + (digit - b'0') as u64;
+                digits += 1;
+            }
+            _ => {}
+        }
+    }
+    is_start && digits == 0 && left.next().is_none()
+}
+
+fn is_word(read: &Text, at: usize, wanted: &str) -> bool {
+    match &read.nodes[at] {
+        Node::Word(word) => word.as_str() == wanted,
+        _ => false,
+    }
+}
+
+fn compare<'a>(
+    read: &Text,
+    at: usize,
+    term: &'a Term,
+    ids: &Ids,
+    waiting: &mut Vec<(usize, &'a Term)>,
+) -> Result<(), String> {
+    match (&read.nodes[at], term) {
+        // A number that is some item's id has to be written as that item's number.
+        (Node::Number(found), Term::Number(bits)) => {
+            let wanted = match ids.get(bits) {
+                Some(Some(number)) => *number as u128,
+                Some(None) => return Err(format!("the id {bits} has no number")),
+                None => *bits as u128,
+            };
+            same_number(*found, wanted)
+        }
+        (Node::Number(found), Term::WideNumber(wanted)) => same_number(*found, *wanted),
+        (Node::Pair(first, second), Term::Pair(left, right)) => {
+            waiting.push((*first, &**left));
+            waiting.push((*second, &**right));
+            Ok(())
+        }
+        (Node::Record(found), Term::Record(fields)) => {
+            let mut rest: &Fields = &**fields;
+            for (name, value) in found {
+                let Fields::Field(wanted, own, after) = rest else {
+                    return Err(format!("the field `{name}` isn't in the MIR"));
+                };
+                if wanted.as_str() != name.as_str() {
+                    return Err(format!("the field `{name}` should be `{}`", wanted.as_str()));
+                }
+                waiting.push((*value, &**own));
+                rest = &**after;
+            }
+            match rest {
+                Fields::Empty => Ok(()),
+                _ => Err(String::from("a record lacks a field")),
+            }
+        }
+        (Node::Cons(first, rest), Term::Apply(front, last)) => {
+            let Term::Apply(head, element) = &**front else {
+                return Err(String::from("a list isn't one in the MIR"));
+            };
+            if !is_global(&**head, "cons") {
+                return Err(String::from("a list isn't one in the MIR"));
+            }
+            waiting.push((*first, &**element));
+            waiting.push((*rest, &**last));
+            Ok(())
+        }
+        (Node::Apply(parts), Term::Apply(..)) => {
+            let mut head = term;
+            for part in parts[1..].iter().rev() {
+                let Term::Apply(front, argument) = head else {
+                    return Err(String::from("an application has too many arguments"));
+                };
+                waiting.push((*part, &**argument));
+                head = &**front;
+            }
+            match head {
+                Term::Global(..) => {
+                    waiting.push((parts[0], head));
+                    Ok(())
+                }
+                _ => Err(String::from("an application has too few arguments")),
+            }
+        }
+        (Node::Word(word), Term::Global(path, name)) => {
+            let of_mir = path.names().iter().any(|it| it.as_str() == "Syntax");
+            let is_same = match (word.as_str(), name.as_str()) {
+                ("[]", "nil") => true,
+                (_, "nil") | (_, "cons") => false,
+                (found, wanted) => match found.strip_prefix("M.") {
+                    Some(rest) => of_mir && rest == wanted,
+                    None => !of_mir && found == wanted,
+                },
+            };
+            if is_same {
+                Ok(())
+            } else {
+                Err(format!("`{word}` should be `{}`", name.as_str()))
+            }
+        }
+        _ => Err(String::from("the text has another form than the MIR")),
+    }
+}
+
+fn same_number(found: u128, wanted: u128) -> Result<(), String> {
+    if found == wanted {
+        Ok(())
+    } else {
+        Err(format!("{found} should be {wanted}"))
+    }
+}
+
+fn is_global(term: &Term, wanted: &str) -> bool {
+    match term {
+        Term::Global(_, name) => name.as_str() == wanted,
+        _ => false,
+    }
+}

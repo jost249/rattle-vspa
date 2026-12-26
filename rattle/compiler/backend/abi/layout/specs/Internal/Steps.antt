@@ -9,12 +9,13 @@ from Rattle.layout.specs.Handles use Agrees, Meaning, value_of
 from Rattle.layout.specs.Internal.Nodes use Explains, Keeps, first_node
 from Rattle.layout.specs.Soundness use HasAllValues
 from Rattle.layout.specs.Sources use Source
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, concrete-Node as Node, error-Error as Error
 from Rattle.mir.specs.Meaning use term_of
 from Rattle.mir.specs.Types.TyTerm use Term
 from RattleGenerated.Prelude use Err, Ok, Result
-from RattleLanguage.Target use x86_64
 use RattleLanguage.Types
 from RattleLanguage.Types use
     GenericArgs, a_const, add_terms, array_of, concrete_term, instance_of, maybe_uninit_of, part_of,
@@ -34,13 +35,13 @@ pub record Step {S : Type 0} (source : Source S) (before after : S) (old new : L
   pub keeps : Keeps old new
   pub at : (m : Meaning) → source.is_in after m.program → Explains m new → Explains m old × P m
 
--- Each program that includes these items lets a type nest this deeply.
-abbrev pub Allows : {S : Type 0} → Source S → (items : S) (depth : ℕ) → Type 0
-Allows source items depth =
+-- Each program that includes these items lets a type nest this deeply, and has this word.
+abbrev pub Allows : {S : Type 0} → Source S → (items : S) → Word → (depth : ℕ) → Type 0
+Allows source items word depth =
     (depth ≤ 2 ^ 32)
     × ((program : Types.Declarations)
         → source.is_in items program
-        → depth ≤ suc program.limits.max_type_depth)
+        → (depth ≤ suc program.limits.max_type_depth) × (program.target ≡ target_of word))
 
 abbrev pub last_part_of : Node → ℕ
 last_part_of (Node.Unknown _) = 0
@@ -73,10 +74,10 @@ node_value m (Node.Argument _ _) = none
 abbrev pub term_value :
     Meaning → (depth : ℕ) → Types.Environment → Term → maybe.Option Types.Concrete
 term_value m depth earlier term =
-    concrete_term x86_64 (part_of m.program depth) earlier (term_of term)
+    concrete_term m.program.target (part_of m.program depth) earlier (term_of term)
 
 abbrev pub with_terms : Meaning → (depth : ℕ) → List Term → Types.Environment → Types.Environment
-with_terms m depth terms = add_terms x86_64 (part_of m.program depth) (map term_of terms)
+with_terms m depth terms = add_terms m.program.target (part_of m.program depth) (map term_of terms)
 
 abbrev pub as_witness : Types.Concrete → maybe.Option (ℕ × GenericArgs)
 as_witness (witness_of id arguments) = some (id, arguments)

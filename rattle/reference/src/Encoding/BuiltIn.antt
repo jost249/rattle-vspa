@@ -12,9 +12,21 @@ from RattleReference.Encoding.Numbering use
 from RattleReference.Names.Items use Id
 from RattleReference.Names.Queries use call_traits
 from RattleReference.Prelude use
-    Bool, List, String, [], count_from, false, flat_map, get_or, length, map, nested, numbered,
+    Bool, List, String, Text, [], count_from, false, flat_map, get_or, length, map, nested, numbered,
     spells, text, ℕ, if◌then◌else◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌∷◌
 from RattleReference.Types use inner_count
+
+-- What C sees of a parameter or a result.
+pub data CType : Type 0 where
+  c_value : Mir.Ty → CType  -- `bool` or a number, with `usize` as the target has it
+  c_pointer : (is_mutable : Bool) → CType  -- a reference or a raw pointer to a scalar or an array
+  c_unit : CType  -- only as a result
+
+-- A function of an `extern "C"` block. It has no MIR, so a call of it is foreign code.
+pub record Foreign : Type 0 where
+  pub symbol : Text
+  pub parameters : List CType
+  pub result : CType
 
 pub data Definition : Type 0 where
   of_type : Id → Mir.TypeDefinition → Definition
@@ -22,6 +34,7 @@ pub data Definition : Type 0 where
   of_code : Id → Mir.Function → Definition
   of_static : Mir.Static → Definition
   of_thread_local : Id → Mir.ThreadLocal → Definition
+  of_foreign : Id → Foreign → Definition
 
 abbrev generics : (parameter_count : ℕ) → List Mir.Term → Mir.Generics
 generics count terms = record { parameter_count = count; terms = terms }

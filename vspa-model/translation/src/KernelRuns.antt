@@ -1,0 +1,237 @@
+-- `ForeignOK` for the three kernels, with the code of `VspaCode.Kernels` as the routines' code: a run of it from a
+-- memory that mirrors the twin's changes only the kernel's footprint, and leaves there what the twin's kernel writes. docs/TRANSLATION.md,
+-- "What the theorem leaves out".
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from RattleDenotation.Operations use call, for_frame
+from RattleDenotation.Program use Program, enter, tree_for
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use is_inside, range
+from RattleLanguage.Syntax use FunctionId, i32, u32
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Value, from_bits, int, ptr, unit
+from RattleLists.Elements use at_below, is_below
+from RattleMemory.Memory use Block, Memory
+from RattleTrees.Tree use pure
+from VspaCode.Kernels use Code, asked, bitrev_asks, bitrev_code, copy_asks, copy_code, sum_lo2_asks, sum_lo2_code
+from VspaTranslation.Ending use Watch
+from VspaTranslation.Footprint use Called, Modifies, OutsideAt, Valid, ValidAt, args_at, value_at
+from VspaTranslation.KernelCode use Changed, Small, Start, Wrote, reading, size_of, tested, write_to, writing
+from VspaTranslation.KernelWords use
+    copied_small, copied_words, map_long, read_block, reversed_small, reversed_words, reversed_writes, size_long,
+    write_block
+from VspaTranslation.Kernels use arg, bitrev_k, copy_k, sum_lo2_k, word_writes, writes_over
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Steps use Args
+from VspaTranslation.KernelCode use words_from
+from VspaTranslation.KernelWrites use get_or_upto
+from VspaTranslation.Written use Written
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Trees use Claim, Gives, at_once, faulting, with_room
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from vspa.Vspa.Kernels use copied, copy_word, rev10, reversed, sum_lo2, upto
+from RattleLists.Cases use by_test
+from native.Bool use ltb, ltb-eq-true_iff
+from native.List use get_or
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The arguments of a kernel
+
+abbrev pub count_in : Value → Option ℕ
+count_in (int _ (pos n)) = some n
+count_in _ = none
+
+-- A count that the code reads from an argument is the twin's word of it.
+count_word : (k : Word) (v : Value) (w n : ℕ) → IsWord k v w → count_in v ≡ some n → n ≡ w
+count_word u32w v w n (is, _) found = sym (some-injective _ _ (sym (ap count_in is) ∙ found))
+count_word usizew v w n (is, _) found = sym (some-injective _ _ (sym (ap count_in is) ∙ found))
+count_word i32w v w n (is, small) found = i32_count w n small (sym (ap count_in is) ∙ found)
+  where
+    i32_count : (w n : ℕ) → w < 4294967296 → count_in (int i32 (from_bits i32 w)) ≡ some n → n ≡ w
+    i32_count w n small found = grind
+count_word boolw v w n (_, is, _) found = absurd (none-ne-some _ (sym (ap count_in is) ∙ found))
+count_word unitw v w n (is, _) found = absurd (none-ne-some _ (sym (ap count_in is) ∙ found))
+count_word nnw v w n (_, is, _) found = absurd (none-ne-some _ (sym (ap count_in is) ∙ found))
+count_word raww v w n (_, is, _) found = absurd (none-ne-some _ (sym (ap count_in is) ∙ found))
+count_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v w n (is, _) found = sym (some-injective _ _ (sym (ap count_in is) ∙ found))
+count_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v w n (is, _) found = sym (some-injective _ _ (sym (ap count_in is) ∙ found))
+count_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v w n (is, small) found = i32_count w n small.below (sym (ap count_in is) ∙ found)
+  where
+    i32_count : (w n : ℕ) → w < 4294967296 → count_in (int i32 (from_bits i32 w)) ≡ some n → n ≡ w
+    i32_count w n small found = grind
+count_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v w n (is, small) found = i32_count w n small.below (sym (ap count_in is) ∙ found)
+  where
+    i32_count : (w n : ℕ) → w < 4294967296 → count_in (int i32 (from_bits i32 w)) ≡ some n → n ≡ w
+    i32_count w n small found = grind
+
+pub count_at : {bm : Map} {memory : Memory} {e : V.Locals} (values : List Value) (xs : List V.Operand)
+    → Args bm memory e values xs → (i n : ℕ) → count_in (value_at values i) ≡ some n → n ≡ arg (map (V.val e) xs) i
+count_at [] [] _ i n never = absurd (none-ne-some _ never)
+count_at {e = e} (v ∷ _) (x ∷ _) ((k, is_w, _, _), _) zero n found = count_word k v (V.val e x) n is_w found
+count_at (_ ∷ vs) (_ ∷ xs) (_, rest) (suc i) n found = count_at vs xs rest i n found
+count_at [] (_ ∷ _) never _ _ _ = absurd never
+count_at (_ ∷ _) [] never _ _ _ = absurd never
+
+-- ## From the memory to the claim
+
+-- A kernel's result is `()`.
+pub called : (bm : Map) (v : ℕ) (values : List Value) (F : List (ℕ × ℕ)) (m' : V.Mem) (memory later : Memory)
+    → Valid values F memory → Modifies values F memory later → Mirror bm m' later → Called bm v values F m' memory unit later
+called bm v values F m' memory later valid changed mirror =
+    (unitw, (refl, tt), tt, tt, valid, changed,
+     λ id rs tb te at_bm b has live h k x x0 p0 two at inside b0 _.
+       mirror.2 id rs tb te at_bm b has live h k x x0 p0 two at inside b0)
+
+-- One block is written.
+pub one_block : (values : List Value) (i N : ℕ) (P : Pointer) (s : ℕ) (memory later : Memory) → value_at values i ≡ ptr P → s ≡ N → 0 < N
+    → Wrote P s memory later
+    → Valid values ((i, N) ∷ []) memory × Modifies values ((i, N) ∷ []) memory later
+one_block values i N P s memory later at size some_bytes ((same_length, each), valid) =
+    ((subst (ValidAt memory (value_at values i)) size (subst⁻¹ (λ (t : Value). ValidAt memory t s) at (valid (omega (size, some_bytes)))), tt),
+     (same_length, λ id b has.
+       let (c, has', same, fixed) = each id b has in
+       (c, has', (λ x out. same x (subst⁻¹ (λ n. OutsideAt (ptr P) n id x) size (subst (λ (t : Value). OutsideAt t N id x) at out.0))), fixed)))
+
+summed_small : (words : List ℕ) → sum_lo2 words < 4294967296
+unfolding sum_lo2
+summed_small words = omega
+
+-- ## What else a run that ends has shown
+
+-- The kernel's test of its arguments, that what it read lies in one live block, and that the twin's words there were written. (What it wrote does by `Called`.)
+abbrev pub CopyMet : V.Mem → List ℕ → Memory → List Value → Type 0
+CopyMet m ws memory [ ptr y, ptr x, int _ (pos n) ] =
+    (copy_asks y.address x.address n ≡ true) × ValidAt memory (ptr x) (128 * (n + 5)) × Written m (arg ws 1) (32 * (n + 5))
+CopyMet _ _ _ _ = ⊥
+
+abbrev pub BitrevMet : V.Mem → List ℕ → Memory → List Value → Type 0
+BitrevMet m ws memory [ ptr y, ptr x ] =
+    (bitrev_asks y.address x.address ≡ true) × ValidAt memory (ptr x) 4096 × Written m (arg ws 1) 1024
+BitrevMet _ _ _ _ = ⊥
+
+abbrev pub SumMet : V.Mem → List ℕ → Memory → List Value → Type 0
+SumMet m ws memory [ ptr x ] = (x.address % 4 ≡ 0) × ValidAt memory (ptr x) 128 × Written m (arg ws 0) 32
+SumMet _ _ _ _ = ⊥
+
+pub words_written : (m : V.Mem) (a n : ℕ) (words : List ℕ) → a % 4 ≡ 0 → words ≡ words_from m a n → Small words → Written m a n
+words_written m a n words even are small i lt =
+    subst (λ j. V.read_word m (a / 2 + 2 * j) < 4294967296) (omega refl)
+      (subst (λ x. x < 4294967296) (ap (λ xs. get_or xs i 0) (are ∙ read_block m a even n) ∙ get_or_upto (λ g. V.read_word m (a / 2 + 2 * g)) 0 n 0 i lt) (small i))
+
+copy_some : (y x n : ℕ) → copy_asks y x n ≡ true → 0 < n
+copy_some y x n asks = by_test (ltb 0 n) (λ yes. (ltb-eq-true_iff 0 n).0 yes) (λ no. absurd (cc only (rw no at asks)))
+
+-- ## The runs
+
+-- A kernel's code first tests what the kernel asks for. In what follows only a multiple of 4 is used of it.
+pub asking : (W : Watch) {memory : Memory} {Post : Claim Value} (met : Bool) (next : Code)
+    → (met ≡ true → Gives W next memory Post) → Gives W (asked met next) memory Post
+asking W true next each = each refl
+asking W false next _ = faulting W
+
+mod _ (program : Program) (Returns : Outcomes) where
+  abbrev W : Watch
+  W = watch_of program Returns
+
+  -- **`copy_code` does what the twin's `copy_k` does.** `v` is any word: the routine has no result.
+  pub copy_gives : (bm : Map) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand)
+      (m : V.Mem) (memory : Memory) (v : ℕ)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → Gives W (copy_code copied values result) memory
+          (λ value later. Called bm v values ((0, 128 * arg (map (V.val e) xs) 2) ∷ []) (V.apply_writes m (copy_k.sem (map (V.val e) xs) m).1) memory value later × CopyMet m (map (V.val e) xs) memory values)
+  unfolding copy_code
+  copy_gives bm [ ptr y, ptr x, int t (pos n) ] result e xs m memory v args kept mirror =
+      let values : List Value = [ ptr y, ptr x, int t (pos n) ] in
+      let ws : List ℕ = map (V.val e) xs in
+      let r : ℕ → ℕ = λ g. V.read_word m (arg ws 1 / 2 + 2 * g) in
+      let n_is : n ≡ arg ws 2 = count_at values xs args 2 n refl in
+      asking W (copy_asks y.address x.address n) _ λ asks.
+      let some_lines : 0 < arg ws 2 = subst (λ k. 0 < k) n_is (copy_some y.address x.address n asks) in
+      tested W y.address _ λ y4. tested W x.address _ λ x4.
+      reading program Returns bm m memory kept mirror (32 * (n + 5)) x.provenance x.address (arg ws 1) _ x4
+        (inl (args_at values xs args 1 x refl))
+        λ words words_are small w4 x_valid.
+          let shown : copied n words ≡ map (λ g. copy_word (r g)) (upto 0 (32 * n)) =
+            ap (copied n) (words_are ∙ read_block m (arg ws 1) (w4 omega) (32 * (n + 5))) ∙ copied_words r n in
+          let size : size_of (copied n words) ≡ 128 * arg ws 2 =
+            ap size_of shown ∙ size_long _ ∙ ap (λ k. 4 * k) (map_long (λ g. copy_word (r g)) 0 (32 * n)) ∙ omega n_is in
+          writing program Returns bm (copied n words) m memory y.provenance y.address (arg ws 0) (pure unit) kept mirror y4
+            (inl (args_at values xs args 0 y refl)) (subst⁻¹ Small shown (copied_small r (32 * n)))
+            λ later kept' mirror' wrote y_word.
+              let after : write_to m (arg ws 0) (copied n words) ≡ V.apply_writes m (copy_k.sem ws m).1 =
+                ap (write_to m (arg ws 0)) shown
+                ∙ write_block (λ g. copy_word (r g)) (arg ws 0) (y_word (omega (size, some_lines))) (32 * n) m
+                ∙ ap (λ k. V.apply_writes m (writes_over (upto 0 (32 * k)) λ g. word_writes (arg ws 0 / 2 + 2 * g) (copy_word (r g)))) n_is in
+              let (valid, changed) = one_block values 0 (128 * arg ws 2) y _ memory later refl size (omega some_lines) wrote in
+              at_once W unit (called bm v values ((0, 128 * arg ws 2) ∷ []) _ memory later valid changed (subst (λ t. Mirror bm t later) after mirror'),
+                (asks, subst (ValidAt memory (ptr x)) (omega refl) (x_valid (omega some_lines)),
+                 words_written m (arg ws 1) (32 * (n + 5)) words (w4 omega) words_are small))
+  copy_gives _ _ _ _ _ _ _ _ _ _ _ = faulting W
+
+  -- **`bitrev_code` does what the twin's `bitrev_k` does.**
+  pub bitrev_gives : (bm : Map) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand)
+      (m : V.Mem) (memory : Memory) (v : ℕ)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → Gives W (bitrev_code reversed values result) memory
+          (λ value later. Called bm v values ((0, 4096) ∷ []) (V.apply_writes m (bitrev_k.sem (map (V.val e) xs) m).1) memory value later × BitrevMet m (map (V.val e) xs) memory values)
+  unfolding bitrev_code
+  bitrev_gives bm [ ptr y, ptr x ] result e xs m memory v args kept mirror =
+      let values : List Value = [ ptr y, ptr x ] in
+      let ws : List ℕ = map (V.val e) xs in
+      let r : ℕ → ℕ = λ g. V.read_word m (arg ws 1 / 2 + 2 * g) in
+      asking W (bitrev_asks y.address x.address) _ λ asks. tested W y.address _ λ y4. tested W x.address _ λ x4.
+      reading program Returns bm m memory kept mirror 1024 x.provenance x.address (arg ws 1) _ x4 (inl (args_at values xs args 1 x refl))
+        λ words words_are small w4 x_valid.
+          let read : words ≡ map r (upto 0 1024) = words_are ∙ read_block m (arg ws 1) (w4 omega) 1024 in
+          let shown : reversed words ≡ map (λ g. r (rev10 g)) (upto 0 1024) = ap reversed read ∙ reversed_words r in
+          let size : size_of (reversed words) ≡ 4096 =
+            ap size_of shown ∙ size_long _ ∙ ap (λ k. 4 * k) (map_long (λ g. r (rev10 g)) 0 1024) in
+          writing program Returns bm (reversed words) m memory y.provenance y.address (arg ws 0) (pure unit) kept mirror y4
+            (inl (args_at values xs args 0 y refl)) (subst⁻¹ Small shown (reversed_small r (subst Small read small)))
+            λ later kept' mirror' wrote y_word.
+              let dst4 : arg ws 0 % 4 ≡ 0 = y_word (omega size) in
+              let after : write_to m (arg ws 0) (reversed words) ≡ V.apply_writes m (bitrev_k.sem ws m).1 =
+                ap (write_to m (arg ws 0)) shown
+                ∙ write_block (λ g. r (rev10 g)) (arg ws 0) dst4 1024 m
+                ∙ reversed_writes m (arg ws 0 / 2) (omega dst4) r in
+              let (valid, changed) = one_block values 0 4096 y _ memory later refl size omega wrote in
+              at_once W unit (called bm v values ((0, 4096) ∷ []) _ memory later valid changed (subst (λ t. Mirror bm t later) after mirror'), (asks, x_valid omega, words_written m (arg ws 1) 1024 words (w4 omega) words_are small))
+  bitrev_gives _ _ _ _ _ _ _ _ _ _ _ = faulting W
+
+  -- **`sum_lo2_code` does what the twin's `sum_lo2_k` does**, and `v` is its result.
+  pub sum_lo2_gives : (bm : Map) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand)
+      (m : V.Mem) (memory : Memory) (v : ℕ)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → v ≡ (sum_lo2_k.sem (map (V.val e) xs) m).0
+      → Gives W (sum_lo2_code sum_lo2 values result) memory
+          (λ value later. Called bm v values [] (V.apply_writes m (sum_lo2_k.sem (map (V.val e) xs) m).1) memory value later × SumMet m (map (V.val e) xs) memory values)
+  unfolding sum_lo2_code
+  sum_lo2_gives bm [ ptr x ] result e xs m memory v args kept mirror v_is =
+      let values : List Value = [ ptr x ] in
+      let ws : List ℕ = map (V.val e) xs in
+      tested W x.address _ λ x4.
+      reading program Returns bm m memory kept mirror 32 x.provenance x.address (arg ws 0) _ x4 (inl (args_at values xs args 0 x refl))
+        λ words words_are small w4 x_valid.
+          let same : sum_lo2 words ≡ v = ap sum_lo2 (words_are ∙ read_block m (arg ws 0) (w4 omega) 32) ∙ sym v_is in
+          at_once W (int u32 (pos (sum_lo2 words)))
+            ((u32w, (ap (λ (n : ℕ). int u32 (pos n)) same, subst (λ n. n < 4294967296) same (summed_small words)), tt, tt, tt,
+             (refl, λ id b has. (b.contents, has, (λ _ _. refl), λ _. refl)),
+             λ id rs tb te at_bm b has live h k x x0 p0 two at inside b0 _.
+               mirror.2 id rs tb te at_bm b has live h k x x0 p0 two at inside b0), (x4, x_valid omega, words_written m (arg ws 0) 32 words (w4 omega) words_are small))
+  sum_lo2_gives _ _ _ _ _ _ _ _ _ _ _ _ = faulting W
+
+  -- A call of a kernel, in a program that has no MIR for it.
+  pub entered : {memory : Memory} {Post : Claim Value} (code : List Value → Concrete → Code) (id : FunctionId)
+      (values : List Value) (result : Concrete)
+      → program.functions id ≡ none → program.foreign id ≡ code
+      → Gives W (code values result) memory Post
+      → Gives W (enter program (call (record { id = id; generic_args = [] }) values result)) memory Post
+  entered {memory} {Post} code id values result no_mir its_code run =
+      subst⁻¹ (λ f. Gives W (tree_for program f (call (record { id = id; generic_args = [] }) values result)) memory Post) no_mir
+        (with_room W true for_frame
+          (subst⁻¹ (λ (c : List Value → Concrete → Code). Gives W (c values result) memory Post) its_code run))

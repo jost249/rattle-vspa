@@ -1,0 +1,744 @@
+-- `Split.split_arrays` keeps a function's meaning: its tree is the same (`split_denotes`).
+--
+-- The new function's locals say what the old one's are: `seen b` reads the old local `a` where `a` lives now, in `b`, and shows no new local.
+-- Statement by statement the new tree is the old one with its locals seen through that. Where control leaves for outside the list, `a` is
+-- back in its own local.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_bits, as_bool, as_usize, concrete, gives, has_type, have_types, performs, type_layout, with_layout
+from RattleDenotation.Denotation use
+    Flow, aborting, after_block, after_iteration, and_then, can_start, check_result, context_of, denotation, exiting, finish_with, goes_on, normally, or_fault, prologue, reserving, returned_value, returning, run_action,
+    run_arms, run_body, run_function, run_rvalue, run_statement, write
+from RattleDenotation.Expressions use
+    Locals, callee_too_deep, end_storage, evaluate, needed_align, read, read_callee, read_known, store_action, update, with_place
+use RattleDenotation.Operations
+from RattleDenotation.Tables use late_method
+from RattleLanguage.Options use all, bind, find, is_some, only_if, repeat, traverse
+from RattleLanguage.Syntax use
+    AbortKind, Arms, Body, FunctionRef, GenericArg, Local, Operand, Place, Rvalue, Statement, Ty, function, known, method, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Pointer, Value
+from RattleLists.Cases use both_true, by_test, none_or_some, not_none, same_some
+from RattleTrees.Node use Node, Signature, choose, fault, fin, graft, map_children, op, ret
+from RattleTrees.Proofs.Tree use
+    again, bind_assoc, fault-bind, generate_unique, iterate_unfold, node-bind, pure-bind, root-bind, root-node
+from RattleTrees.Tree use Tree, iterate, node, pure, root, trigger, ◌>>=◌
+from VspaTranslation.Assigned use same_assigned, same_stored
+from VspaTranslation.Panics use beyond, panics, past, place_panics, returns
+from VspaTranslation.Split use
+    apart, arms_leave, assigned, assigns, assigns_again, at_name, body_leaves, inside, name_arms, name_body, name_operand, name_operands, name_place, name_rvalue, name_statement,
+    Parts, with_parts, split_arrays, split_as, split_from, split_local, plain_arms, plain_body, plain_callee, plain_operand, plain_operands, plain_place, plain_rvalue, plain_statement, leaves_early, split_arms, split_body, split_statement, statement_leaves
+from VspaTranslation.Trees use Run
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-none, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Trees whose results are mapped
+
+abbrev both_ways : {A A' B C : Type 0} (g : A → A') (f : B → C) → A ⊎ B → A' ⊎ C
+both_ways g _ (inl a) = inl (g a)
+both_ways _ f (inr b) = inr (f b)
+
+mod _ {E : Signature} where
+  abbrev pub mapped : {A B : Type 0} → (A → B) → Tree E A → Tree E B
+  mapped f t = t >>= λ a. pure (f a)
+
+  -- The same steps first, or first steps whose result is mapped too.
+  after : {A B C : Type 0} (f : B → C) (new old : Tree E A) (next : A → Tree E C) (next' : A → Tree E B)
+      → new ≡ old → ((a : A) → next a ≡ mapped f (next' a)) → (new >>= next) ≡ mapped f (old >>= next')
+  after f new old next next' first rest =
+      ap (λ t. t >>= next) first ∙ (λ i. old >>= λ a. rest a i) ∙ sym (bind_assoc old next' λ b. pure (f b))
+
+  after_mapped : {A A' B C : Type 0} (f : B → C) (g : A → A') (new : Tree E A') (old : Tree E A) (next : A' → Tree E C) (next' : A → Tree E B)
+      → new ≡ mapped g old → ((a : A) → next (g a) ≡ mapped f (next' a)) → (new >>= next) ≡ mapped f (old >>= next')
+  after_mapped f g new old next next' first rest =
+      ap (λ t. t >>= next) first ∙ bind_assoc old (λ a. pure (g a)) next ∙ (λ i. old >>= λ a. (pure-bind (g a) next ∙ rest a) i)
+      ∙ sym (bind_assoc old next' λ b. pure (f b))
+
+  -- Two loops whose states and results correspond.
+  mod _ {A A' B C : Type 0} (g : A → A') (f : B → C) (body : A → Tree E (A ⊎ B)) (body' : A' → Tree E (A' ⊎ C)) where
+    mod _ (same : (a : A) → body' (g a) ≡ mapped (both_ways g f) (body a)) where
+      abbrev grow : Tree E (A ⊎ B) → Node E C (Tree E (A ⊎ B))
+      grow t = graft (elim [ inl a ↦ choose (fin 0) λ _. body a | inr b ↦ ret (f b) ]) (λ u. u) (root t)
+
+      abbrev early : Tree E (A ⊎ B) → Tree E C
+      early t = t >>= λ it. again body' (both_ways g f it)
+
+      abbrev late : Tree E (A ⊎ B) → Tree E C
+      late t = mapped f (t >>= again body)
+
+      goes_round : (a : A) → iterate body' (g a) ≡ early (body a)
+      goes_round a =
+          iterate_unfold body' (g a) ∙ ap (λ t. t >>= again body') (same a)
+          ∙ bind_assoc (body a) (λ it. pure (both_ways g f it)) (again body')
+          ∙ λ i. body a >>= λ it. pure-bind (both_ways g f it) (again body') i
+
+      early_grows : (t : Tree E (A ⊎ B)) → root (early t) ≡ map_children early (grow t)
+      early_grows t = root-bind t (λ it. again body' (both_ways g f it)) ∙ by_root (root t)
+        where
+          by_root : (n : Node E (A ⊎ B) (Tree E (A ⊎ B)))
+              → graft (λ it. root (again body' (both_ways g f it))) (λ u. u >>= λ it. again body' (both_ways g f it)) n
+                ≡ map_children early (graft (elim [ inl a ↦ choose (fin 0) λ _. body a | inr b ↦ ret (f b) ]) (λ u. u) n)
+          by_root (ret (inl a)) = root-node _ ∙ λ i. choose (fin 0) λ _. goes_round a i
+          by_root (ret (inr _)) = root-node _
+          by_root fault = refl
+          by_root (choose _ _) = refl
+          by_root (op _ _) = refl
+
+      late_grows : (t : Tree E (A ⊎ B)) → root (late t) ≡ map_children late (grow t)
+      late_grows t =
+          ap root (bind_assoc t (again body) λ b. pure (f b)) ∙ root-bind t (λ it. mapped f (again body it)) ∙ by_root (root t)
+        where
+          by_root : (n : Node E (A ⊎ B) (Tree E (A ⊎ B)))
+              → graft (λ it. root (mapped f (again body it))) (λ u. u >>= λ it. mapped f (again body it)) n
+                ≡ map_children late (graft (elim [ inl a ↦ choose (fin 0) λ _. body a | inr b ↦ ret (f b) ]) (λ u. u) n)
+          by_root (ret (inl a)) = ap root (node-bind _ _) ∙ root-node _ ∙ λ i. choose (fin 0) λ _. mapped f (iterate_unfold body a i)
+          by_root (ret (inr b)) = ap root (pure-bind b λ it. pure (f it)) ∙ root-node _
+          by_root fault = refl
+          by_root (choose arity next) = λ i. choose arity λ c. sym (bind_assoc (next c) (again body) λ b. pure (f b)) i
+          by_root (op o next) = λ i. op o λ x. sym (bind_assoc (next x) (again body) λ b. pure (f b)) i
+
+      iterate_mapped : (a : A) → iterate body' (g a) ≡ mapped f (iterate body a)
+      iterate_mapped a =
+          goes_round a ∙ generate_unique grow early early_grows (body a) ∙ sym (generate_unique grow late late_grows (body a))
+          ∙ ap (mapped f) (sym (iterate_unfold body a))
+
+-- ## What the new locals say of the old
+
+mod _ (n a : ℕ) where
+  -- The old locals, where `a` lives in `b`.
+  abbrev pub seen : (b : Local) → Locals → Locals
+  seen b e l = cond (eqb l a) (e b) (cond (ltb l n) (e l) none)
+
+  mod _ (context : Context) (b : Local) (e : Locals) where
+    read_seen : (o : Operand) → plain_operand n o ≡ true → read context (seen b e) o ≡ read context e (name_operand a b o)
+    read_seen (R.copy l) here = by_test (eqb l a) (λ yes. rw yes refl) (λ no. rw (no, here) refl)
+    read_seen (R.constant _ _) _ = refl
+
+    reads_seen : (os : List Operand) → plain_operands n os ≡ true
+        → traverse (read context (seen b e)) os ≡ traverse (read context e) (name_operands a b os)
+    reads_seen [] _ = refl
+    reads_seen (o ∷ os) plain =
+        let (here, there) = both_true _ _ plain in
+        rw (read_seen o here, reads_seen os there) refl
+
+    place_seen : (p : Place) → plain_place n p ≡ true → (next : Pointer → Concrete → Option Action)
+        → with_place context (seen b e) p next ≡ with_place context e (name_place a b p) next
+    place_seen (R.deref o _) plain next = rw (read_seen o plain) refl
+    place_seen (R.field_of p v f) plain next = place_seen p plain _
+    place_seen (R.element_of p o) plain next =
+        let (place, index) = both_true _ _ plain in
+        rw (read_seen o index) (ap (bind _) (fun_ext λ i. place_seen p place _))
+    place_seen (R.further p o) plain next =
+        let (place, count) = both_true _ _ plain in
+        rw (read_seen o count) (ap (bind _) (fun_ext λ i. place_seen p place _))
+    place_seen (R.unaligned _) never _ = absurd (cc only never)
+
+    align_same : (p : Place) (k : ℕ) → needed_align (name_place a b p) k ≡ needed_align p k
+    align_same (R.deref _ _) _ = refl
+    align_same (R.field_of p _ _) k = align_same p k
+    align_same (R.element_of p _) k = align_same p k
+    align_same (R.further p _) k = align_same p k
+    align_same (R.unaligned _) _ = refl
+
+    align_named : (p : Place) → needed_align (name_place a b p) ≡ needed_align p
+    align_named p = fun_ext λ k. align_same p k
+
+    store_seen : (p : Place) (o : Operand) (nans : ℕ) → plain_place n p ≡ true → plain_operand n o ≡ true
+        → store_action context (seen b e) p o nans ≡ store_action context e (name_place a b p) (name_operand a b o) nans
+    store_seen p o nans place operand = rw (align_named p, read_seen o operand) (place_seen p place _)
+
+    rvalue_seen : (target : Target) (rv : Rvalue) → plain_rvalue n rv ≡ true
+        → run_rvalue target rv (evaluate context (seen b e) rv)
+          ≡ run_rvalue target (name_rvalue a b rv) (evaluate context e (name_rvalue a b rv))
+    rvalue_seen _ (R.operand o) plain = rw (read_seen o plain) refl
+    rvalue_seen _ (R.unary _ _ o) plain = rw (read_seen o plain) refl
+    rvalue_seen _ (R.binary _ _ x y) plain =
+        let (left, right) = both_true _ _ plain in rw (read_seen x left, read_seen y right) refl
+    rvalue_seen _ (R.cast _ _ o) plain = rw (read_seen o plain) refl
+    rvalue_seen _ (R.construct _ _ os) plain = rw (reads_seen os plain) refl
+    rvalue_seen _ (R.extract o _ _) plain = rw (read_seen o plain) refl
+    rvalue_seen _ (R.load p) plain = rw (align_named p) (ap run_action (place_seen p plain _))
+    rvalue_seen _ (R.address_of p) plain = rw (place_seen p plain _) refl
+    rvalue_seen _ (R.variant_at p) plain = rw (align_named p) (ap run_action (place_seen p plain _))
+    rvalue_seen _ (R.intrinsic (R.repeat _) os) plain = rw (reads_seen os plain) refl
+    rvalue_seen _ (R.const_value _) _ = refl
+    rvalue_seen _ _ never = absurd (cc only never)
+
+    beyond_seen : (p : Place) (i : Operand) → plain_place n p ≡ true → plain_operand n i ≡ true
+        → beyond context (seen b e) p i ≡ beyond context e (name_place a b p) (name_operand a b i)
+    beyond_seen p i place index = rw (read_seen i index)
+        (ap returns (ap (bind (bind (read context e (name_operand a b i)) (as_usize context))) (fun_ext λ i. place_seen p place (past context i))))
+
+    place_panics_seen : (p : Place) → plain_place n p ≡ true → place_panics context (seen b e) p ≡ place_panics context e (name_place a b p)
+    place_panics_seen (R.deref _ _) _ = refl
+    place_panics_seen (R.field_of p _ _) plain = place_panics_seen p plain
+    place_panics_seen (R.element_of p i) plain =
+        let (place, index) = both_true _ _ plain in
+        rw (place_panics_seen p place, beyond_seen p i place index) refl
+    place_panics_seen (R.further p _) plain = let (place, _) = both_true _ _ plain in place_panics_seen p place
+    place_panics_seen (R.unaligned _) never = absurd (cc only never)
+
+    panics_seen : (rv : Rvalue) → plain_rvalue n rv ≡ true → panics context (seen b e) rv ≡ panics context e (name_rvalue a b rv)
+    panics_seen (R.binary _ _ x y) plain =
+        let (left, right) = both_true _ _ plain in rw (read_seen x left, read_seen y right) refl
+    panics_seen (R.unary R.neg _ o) plain = rw (read_seen o plain) refl
+    panics_seen (R.cast _ _ o) plain = rw (read_seen o plain) refl
+    panics_seen (R.load p) plain = place_panics_seen p plain
+    panics_seen (R.address_of p) plain = place_panics_seen p plain
+    panics_seen (R.variant_at p) plain = place_panics_seen p plain
+    panics_seen _ _ = refl
+
+  mod _ (context : Context) (e e' : Locals) where
+    known_same : (args : List GenericArg) → traverse (read_known context e) args ≡ traverse (read_known context e') args
+    known_same [] = refl
+    known_same (known _ ∷ args) = rw (known_same args) refl
+    known_same (_ ∷ args) = refl
+
+    callee_same : (f : FunctionRef) → plain_callee f ≡ true → read_callee context e f ≡ read_callee context e' f
+    callee_same (function _ args) _ = rw (known_same args) refl
+    callee_same (method (known _) _ _ args) _ = rw (known_same args) refl
+    callee_same _ never = absurd (cc only never)
+
+    depth_same : (f : FunctionRef) → plain_callee f ≡ true → callee_too_deep context e f ≡ callee_too_deep context e' f
+    depth_same (function _ _) _ = refl
+    depth_same (method (known _) _ _ _) _ = refl
+    depth_same _ never = absurd (cc only never)
+
+  -- The old flow: where control leaves for outside `k` blocks and loops, `a` is in its own local.
+  abbrev pub seen_flow : (b k : ℕ) → Flow → Flow
+  seen_flow b k (normally e) = normally (seen b e)
+  seen_flow b k (exiting d e) = exiting d (seen (cond (inside d k) b a) e)
+  seen_flow b k (returning v) = returning v
+
+  self : (l : ℕ) → eqb l l ≡ true
+  self l = (eqb-eq-true_iff l l).1 refl
+
+  swapped : (k l : ℕ) → eqb k l ≡ false → eqb l k ≡ false
+  swapped k l differ = (eqb-eq-false_iff l k).1 λ is. (eqb-eq-false_iff k l).0 differ (sym is)
+
+  -- `a`'s new local is `a` itself or none of the old ones.
+  abbrev pub Far : (b : ℕ) → Type 0
+  Far b = (l : ℕ) → ltb l n ≡ true → eqb l a ≡ false → eqb l b ≡ false
+
+  update_home : (b b' : ℕ) → Far b' → (e : Locals) (v : Value) → update (seen b e) a v ≡ seen b' (update e b' v)
+  update_home b b' far e v = fun_ext λ x. by_test (eqb x a)
+    (λ yes. rw (yes, self b') refl)
+    (λ no. by_test (ltb x n) (λ old. rw (no, old, far x old no) refl) (λ new. rw (no, new) refl))
+
+  update_other : (b l : ℕ) → Far b → ltb l n ≡ true → eqb l a ≡ false → (e : Locals) (v : Value)
+      → update (seen b e) l v ≡ seen b (update e l v)
+  update_other b l far old differs e v = fun_ext λ x. by_test (eqb x l)
+    (λ yes.
+      let x_is : x ≡ l = (eqb-eq-true_iff x l).0 yes in
+      let old' : ltb x n ≡ true = subst⁻¹ (λ x. ltb x n ≡ true) x_is old in
+      let differs' : eqb x a ≡ false = subst⁻¹ (λ x. eqb x a ≡ false) x_is differs in
+      rw (yes, differs', old') refl)
+    (λ no. rw (no, swapped l b (far l old differs)) refl)
+
+  mod _ (context : Context) (types types' : List Ty)
+      (kept : (l : ℕ) → ltb l n ≡ true → get_elem? types' l ≡ get_elem? types l) where
+    -- A local that may stand for `a`.
+    abbrev pub Home : ℕ → Type 0
+    Home b = Far b × (get_elem? types' b ≡ get_elem? types a)
+
+    -- An assignment of the old local `l` is one of `l'`.
+    abbrev Into : (b b' l l' : ℕ) → Type 0
+    Into b b' l l' = (get_elem? types' l' ≡ get_elem? types l)
+        × ((e : Locals) (v : Value) → update (seen b e) l v ≡ seen b' (update e l' v))
+
+    into_same : (b l : ℕ) → Home b → ltb l n ≡ true → Into b b l (at_name a b l)
+    into_same b l (far, ty) old = by_test (eqb l a)
+      (λ yes.
+        let l_is : l ≡ a = (eqb-eq-true_iff l a).0 yes in
+        rw yes (subst⁻¹ (λ l. Into b b l b) l_is (ty, update_home b b far)))
+      (λ no. rw no (kept l old, update_other b l far old no))
+
+    write_seen : (b b' l l' : ℕ) → Into b b' l l' → (e : Locals) (v : Value)
+        → or_fault (write context types (seen b e) l v) ≡ mapped (seen b') (or_fault (write context types' e l' v))
+    write_seen b b' l l' (ty_is, now) e v = elim (none_or_some (get_elem? types l)) [
+      | inl none_is ↦ rw (ty_is, none_is) (sym (fault-bind _))
+      | inr (ty, some_is) ↦ by_test (has_type context v ty)
+          (λ yes. rw (ty_is, some_is, yes) (ap pure (now e v) ∙ sym (pure-bind _ _)))
+          (λ no. rw (ty_is, some_is, no) (sym (fault-bind _)))
+    ]
+
+    finish_seen : (b b' k l l' : ℕ) → Into b b' l l' → (e : Locals) (v : Value)
+        → finish_with context types (seen b e) l v ≡ mapped (seen_flow b' k) (finish_with context types' e l' v)
+    finish_seen b b' k l l' (ty_is, now) e v = elim (none_or_some (get_elem? types l)) [
+      | inl none_is ↦ rw (ty_is, none_is) (sym (fault-bind _))
+      | inr (ty, some_is) ↦ by_test (has_type context v ty)
+          (λ yes. rw (ty_is, some_is, yes) (ap (λ e. pure (normally e)) (now e v) ∙ sym (pure-bind _ _)))
+          (λ no. rw (ty_is, some_is, no) (sym (fault-bind _)))
+    ]
+
+    not_late_rvalue : (b : ℕ) {l l' : ℕ} (rv : Rvalue) → plain_rvalue n rv ≡ true
+        → (is_some (late_method (R.assign l rv)) ≡ false) × (is_some (late_method (R.assign l' (name_rvalue a b rv))) ≡ false)
+    not_late_rvalue _ (R.function_pointer _) never = absurd (cc only never)
+    not_late_rvalue _ _ _ = (refl, refl)
+
+    not_late : (b : ℕ) (s : Statement) → plain_statement n s ≡ true → (is_some (late_method s) ≡ false) × (is_some (late_method (name_statement a b s)) ≡ false)
+    not_late b (R.assign l rv) plain = not_late_rvalue b {l = l} {l' = at_name a b l} rv (both_true _ _ plain).1
+    not_late b (R.call l f os) plain = by_callee {l = l} {l' = at_name a b l} {os = os} {os' = name_operands a b os} f (both_true _ _ (both_true _ _ plain).1).0
+      where
+        by_callee : {l l' : ℕ} {os os' : List Operand} (f : FunctionRef) → plain_callee f ≡ true
+            → (is_some (late_method (R.call l f os)) ≡ false) × (is_some (late_method (R.call l' f os')) ≡ false)
+        by_callee (function _ _) _ = (refl, refl)
+        by_callee (method (known _) _ _ _) _ = (refl, refl)
+        by_callee _ never = absurd (cc only never)
+    not_late _ _ _ = (refl, refl)
+
+    cond_mapped : {A B : Type 0} {f : A → B} (holds : Bool) {x y : Run B} {x' y' : Run A} → x ≡ mapped f x' → y ≡ mapped f y'
+        → cond holds x y ≡ mapped f (cond holds x' y')
+    cond_mapped true first _ = first
+    cond_mapped false _ second = second
+
+    either_leaves : {p q : Bool} {G : Type 0} → (p || q ≡ true → G) → (p ≡ true → G) × (q ≡ true → G)
+    either_leaves {p} {q} all = ((λ first. all (rw first refl)), λ second. all (by_test p (λ yes. rw yes refl) (λ no. rw (no, second) refl)))
+
+    block_flow : (b k : ℕ) (flow : Flow) → after_block (seen_flow b (suc k) flow) ≡ seen_flow b k (after_block flow)
+    block_flow b k (normally _) = refl
+    block_flow b k (exiting zero _) = refl
+    block_flow b k (exiting (suc _) _) = refl
+    block_flow b k (returning _) = refl
+
+    turn_flow : (b k : ℕ) (flow : Flow)
+        → after_iteration (seen_flow b (suc k) flow) ≡ both_ways (seen b) (seen_flow b k) (after_iteration flow)
+    turn_flow b k (normally _) = refl
+    turn_flow b k (exiting zero _) = refl
+    turn_flow b k (exiting (suc _) _) = refl
+    turn_flow b k (returning _) = refl
+
+    aborts_mapped : {A B : Type 0} (f : A → B) (kind : AbortKind) → aborting kind ≡ mapped f (aborting kind)
+    aborts_mapped f kind = sym (node-bind _ _ ∙ λ i. node (op (inl (RattleDenotation.Operations.abort kind)) (fun_ext {f = λ x. absurd x >>= λ a. pure (f a)} {g = absurd} (λ x. absurd x) i)))
+
+    mutual
+      named_statement : (s : Statement) (b k : ℕ) (e : Locals) → plain_statement n s ≡ true → Home b → (statement_leaves k s ≡ true → b ≡ a)
+          → run_statement context types s (seen b e) ≡ mapped (seen_flow b k) (run_statement context types' (name_statement a b s) e)
+      named_statement (R.assign l rv) b k e plain home _ =
+          let (old, value) = both_true _ _ plain in
+          same_assigned (seen_flow b k) context types types' l (at_name a b l) rv (name_rvalue a b rv) (seen b e) e (panics_seen context b e rv value)
+            (after (seen_flow b k) _ _ _ _ (rvalue_seen context b e context.declarations.target rv value)
+              λ v. finish_seen b b k l _ (into_same b l home old) e v)
+      named_statement (R.store p o) b k e plain home _ =
+          let (place, value) = both_true _ _ plain in
+          same_stored (seen_flow b k) context types types' p (name_place a b p) o (name_operand a b o) (seen b e) e (place_panics_seen context b e p place)
+            (after (seen_flow b k) _ _ _ _ (rw (read_seen context b e o value) refl)
+              λ nans. after (seen_flow b k) _ _ _ _ (ap run_action (store_seen context b e p o nans place value)) λ _. sym (pure-bind _ _))
+      named_statement (R.call l f os) b k e plain home _ =
+          let (old, rest) = both_true _ _ plain in
+          let (callee, arguments) = both_true _ _ rest in
+          after (seen_flow b k) _ _ _ _ (rw (depth_same context (seen b e) e f callee, callee_same context (seen b e) e f callee) refl)
+            λ _. after (seen_flow b k) _ _ _ _ (rw (reads_seen context b e os arguments) refl)
+              λ _. after (seen_flow b k) _ _ _ _ (rw (into_same b l home old).0 refl)
+                λ _. after (seen_flow b k) _ _ _ _ refl λ v. finish_seen b b k l _ (into_same b l home old) e v
+      named_statement (R.with_storage p ty body) b k e plain home stays =
+          let (old, inner) = both_true _ _ plain in
+          after (seen_flow b k) _ _ _ _ refl
+            λ pointer. after_mapped (seen_flow b k) (seen b) _ _ _ _ (write_seen b b p _ (into_same b p home old) e pointer)
+              λ e'. after_mapped (seen_flow b k) (seen_flow b k) _ _ _ _ (named_body body b k e' inner home stays)
+                λ _. after (seen_flow b k) _ _ _ _ refl λ _. sym (pure-bind _ _)
+      named_statement (R.cond o x y) b k e plain home stays =
+          let (test, bodies) = both_true _ _ plain in
+          let (first, second) = both_true _ _ bodies in
+          after (seen_flow b k) _ _ _ _ (rw (read_seen context b e o test) refl)
+            λ holds. cond_mapped holds (named_body x b k e first home (either_leaves stays).0) (named_body y b k e second home (either_leaves stays).1)
+      named_statement (R.switch o arms) b k e plain home stays =
+          let (source, bodies) = both_true _ _ plain in
+          after (seen_flow b k) _ _ _ _ (rw (read_seen context b e o source) refl) λ bits. named_arms arms b k bits e bodies home stays
+      named_statement (R.block body) b k e plain home stays =
+          after_mapped (seen_flow b k) (seen_flow b (suc k)) _ _ _ _ (named_body body b (suc k) e plain home stays)
+            λ flow. ap pure (block_flow b k flow) ∙ sym (pure-bind _ _)
+      named_statement (R.loop body) b k e plain home stays =
+          iterate_mapped (seen b) (seen_flow b k)
+            (λ e'. run_body context types' (name_body a b body) e' >>= λ flow. pure (after_iteration flow))
+            (λ e'. run_body context types body e' >>= λ flow. pure (after_iteration flow))
+            (λ e'. after_mapped _ (seen_flow b (suc k)) _ _ _ _ (named_body body b (suc k) e' plain home stays)
+              λ flow. ap pure (turn_flow b k flow) ∙ sym (pure-bind _ _)) e
+      named_statement (R.exit d) b k e _ _ stays = by_test (inside d k)
+          (λ yes. sym (pure-bind _ _ ∙ rw yes refl))
+          (λ no. sym (pure-bind _ _ ∙ rw no (ap (λ b. pure (exiting d (seen b e))) (sym (stays (rw no refl))))))
+      named_statement (R.return o) b k e plain _ _ = elim (none_or_some (read context e (name_operand a b o))) [
+        | inl none_is ↦ rw (read_seen context b e o plain, none_is) (sym (fault-bind _))
+        | inr (_, some_is) ↦ rw (read_seen context b e o plain, some_is) (sym (pure-bind _ _))
+      ]
+      named_statement (R.label _) b k e _ _ _ = sym (pure-bind _ _)
+      named_statement (R.abort kind) b k e _ _ _ = aborts_mapped (seen_flow b k) kind
+      named_statement R.unreachable b k e _ _ _ = sym (fault-bind _)
+      named_statement (R.vector _ _) _ _ _ never _ _ = absurd (cc only never)
+      named_statement (R.bulk _ _ _) _ _ _ never _ _ = absurd (cc only never)
+      named_statement (R.read_constant _ _ _ _) _ _ _ never _ _ = absurd (cc only never)
+      named_statement (R.with_witness _ _ _ _ _) _ _ _ never _ _ = absurd (cc only never)
+
+      named_body : (body : Body) (b k : ℕ) (e : Locals) → plain_body n body ≡ true → Home b → (body_leaves k body ≡ true → b ≡ a)
+          → run_body context types body (seen b e) ≡ mapped (seen_flow b k) (run_body context types' (name_body a b body) e)
+      named_body skip b k e _ _ _ = sym (pure-bind _ _)
+      named_body (s ⨾ rest) b k e plain home stays =
+          let (first, others) = both_true _ _ plain in
+          let (late, late') = not_late b s first in
+          rw (late, late')
+            (after_mapped (seen_flow b k) (seen_flow b k) _ _ _ _ (named_statement s b k e first home (either_leaves stays).0)
+              (elim [
+                | normally e' ↦ named_body rest b k e' others home (either_leaves stays).1
+                | exiting _ _ ↦ sym (pure-bind _ _)
+                | returning _ ↦ sym (pure-bind _ _)
+              ]))
+
+      named_arms : (arms : Arms) (b k bits : ℕ) (e : Locals) → plain_arms n arms ≡ true → Home b → (arms_leave k arms ≡ true → b ≡ a)
+          → run_arms context types arms bits (seen b e) ≡ mapped (seen_flow b k) (run_arms context types' (name_arms a b arms) bits e)
+      named_arms (R.arm keys body rest) b k bits e plain home stays =
+          let (first, others) = both_true _ _ plain in
+          cond_mapped (is_some (find (eqb bits) keys)) (named_body body b k e first home (either_leaves stays).0)
+            (named_arms rest b k bits e others home (either_leaves stays).1)
+      named_arms (R.otherwise body) b k bits e plain home stays = named_body body b k e plain home stays
+
+    -- ## The split
+
+    mod _ (top : ℕ) (fresh : (j : ℕ) → n ≤ j → j < top → get_elem? types' j ≡ get_elem? types a) (a_old : ltb a n ≡ true) where
+      own_home : Home a
+      own_home = (λ _ _ differs. differs, kept a a_old)
+
+      new_home : (j : ℕ) → n ≤ j → j < top → Home j
+      new_home j low high = (λ l old _. (eqb-eq-false_iff l j).1 λ is. omega (is, (ltb-eq-true_iff l n).0 old, low), fresh j low high)
+
+      one_name : (test : Bool) → a ≡ cond test a a
+      one_name true = refl
+      one_name false = refl
+
+      -- What follows a statement, where control goes on from it.
+      go_on : (b k : ℕ) (rest rest' : Body)
+          → ((e : Locals) → run_body context types rest (seen b e) ≡ mapped (seen_flow a k) (run_body context types' rest' e))
+          → (flow : Flow) → and_then (run_body context types rest) (seen_flow b 0 flow) ≡ mapped (seen_flow a k) (and_then (run_body context types' rest') flow)
+      go_on b k rest rest' later (normally e) = later e
+      go_on b k rest rest' later (exiting d e) = sym (pure-bind _ _ ∙ ap (λ b. pure (exiting d (seen b e))) (sym (one_name (inside d k))))
+      go_on b k rest rest' later (returning _) = sym (pure-bind _ _)
+
+      assigned_is : (s : Statement) (rv : Rvalue) → assigned a s ≡ some rv → s ≡ R.assign a rv
+      assigned_is (R.assign l own) rv is = by_test (eqb l a)
+        (λ yes. ap (λ l. R.assign l own) ((eqb-eq-true_iff l a).0 yes) ∙ ap (R.assign a) (same_some (rw yes at is)))
+        (λ no. absurd (not_none (rw no at is)))
+      assigned_is (R.store _ _) _ never = absurd (not_none never)
+      assigned_is (R.vector _ _) _ never = absurd (not_none never)
+      assigned_is (R.bulk _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.call _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.read_constant _ _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.with_storage _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.with_witness _ _ _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.cond _ _ _) _ never = absurd (not_none never)
+      assigned_is (R.switch _ _) _ never = absurd (not_none never)
+      assigned_is (R.block _) _ never = absurd (not_none never)
+      assigned_is (R.loop _) _ never = absurd (not_none never)
+      assigned_is (R.exit _) _ never = absurd (not_none never)
+      assigned_is (R.return _) _ never = absurd (not_none never)
+      assigned_is (R.label _) _ never = absurd (not_none never)
+      assigned_is (R.abort _) _ never = absurd (not_none never)
+      assigned_is R.unreachable _ never = absurd (not_none never)
+
+      -- An assignment of `a` that gives it a new home.
+      moves : (b b' k : ℕ) (rv : Rvalue) (rest rest' : Body) (e : Locals) → plain_rvalue n rv ≡ true → Home b'
+          → ((e : Locals) → run_body context types rest (seen b' e) ≡ mapped (seen_flow a k) (run_body context types' rest' e))
+          → run_body context types (R.assign a rv ⨾ rest) (seen b e)
+            ≡ mapped (seen_flow a k) (run_body context types' (R.assign b' (name_rvalue a b rv) ⨾ rest') e)
+      moves b b' k rv rest rest' e plain (far, ty) later =
+          let (late, late') = not_late_rvalue b {l = a} {l' = b'} rv plain in
+          rw (late, late') (after_mapped (seen_flow a k) (seen_flow b' 0) _ _ _ _
+            (same_assigned (seen_flow b' 0) context types types' a b' rv (name_rvalue a b rv) (seen b e) e (panics_seen context b e rv plain)
+              (after (seen_flow b' 0) _ _ _ _ (rvalue_seen context b e context.declarations.target rv plain)
+                λ v. finish_seen b b' 0 a b' (ty, update_home b b' far) e v))
+            (go_on b' k rest rest' later))
+
+      apart_grows : (body : Body) (b next : ℕ) → next ≤ (apart a b next body).0
+      apart_grows skip _ next = omega
+      apart_grows (s ⨾ rest) b next = elim (none_or_some (assigned a s)) [
+        | inl none_is ↦ rw none_is (apart_grows rest b next)
+        | inr (rv, some_is) ↦ by_test (assigns a rest)
+            (λ yes. rw (some_is, yes) (omega (apart_grows rest next (suc next))))
+            (λ no. rw (some_is, no) (apart_grows rest a next))
+      ]
+
+      apart_runs : (body : Body) (b next k : ℕ) (e : Locals) → plain_body n body ≡ true → Home b → n ≤ next
+          → (apart a b next body).0 ≤ top → leaves_early a body ≡ false → (assigns a body ≡ false → b ≡ a)
+          → run_body context types body (seen b e) ≡ mapped (seen_flow a k) (run_body context types' (apart a b next body).1 e)
+      apart_runs skip b next k e _ _ _ _ _ back = sym (pure-bind _ _) ∙ ap (λ b. mapped (seen_flow b k) (pure (normally e))) (back refl)
+      apart_runs (s ⨾ rest) b next k e plain home low high early back =
+          let (first, others) = both_true _ _ plain in
+          elim (none_or_some (assigned a s)) [
+            | inr (rv, some_is) ↦
+              let s_is : s ≡ R.assign a rv = assigned_is s rv some_is in
+              let value : plain_rvalue n rv ≡ true = (both_true _ _ (subst (λ s. plain_statement n s ≡ true) s_is first)).1 in
+              by_test (assigns a rest)
+                (λ yes.
+                  let high' : (apart a next (suc next) rest).0 ≤ top = rw (some_is, yes) at high in
+                  let early' = rw yes at early in
+                  rw (some_is, yes) (subst⁻¹ (λ s. run_body context types (s ⨾ rest) (seen b e) ≡ mapped (seen_flow a k) (run_body context types' (R.assign next (name_rvalue a b rv) ⨾ (apart a next (suc next) rest).1) e)) s_is
+                    (moves b next k rv rest _ e value (new_home next low (omega (high', apart_grows rest next (suc next))))
+                      λ e'. apart_runs rest next (suc next) k e' others (new_home next low (omega (high', apart_grows rest next (suc next)))) (omega low) high'
+                        (neither {p = statement_leaves 0 s} {q = leaves_early a rest} early').1 (λ no. absurd (cc only (yes, no))))))
+                (λ no.
+                  let high' : (apart a a next rest).0 ≤ top = rw (some_is, no) at high in
+                  rw (some_is, no) (subst⁻¹ (λ s. run_body context types (s ⨾ rest) (seen b e) ≡ mapped (seen_flow a k) (run_body context types' (R.assign a (name_rvalue a b rv) ⨾ (apart a a next rest).1) e)) s_is
+                    (moves b a k rv rest _ e value own_home
+                      λ e'. apart_runs rest a next k e' others own_home low high' (quiet rest no) (λ _. refl))))
+            | inl none_is ↦
+              let high' : (apart a b next rest).0 ≤ top = rw none_is at high in
+              let (late, late') = not_late b s first in
+              rw (none_is, late, late') (after_mapped (seen_flow a k) (seen_flow b 0) _ _ _ _
+                (named_statement s b 0 e first home (λ leaves. by_test (assigns a rest)
+                  (λ yes. absurd (cc only (leaves, (neither {p = statement_leaves 0 s} {q = leaves_early a rest} (rw yes at early)).0)))
+                  (λ no. back (rw (none_is, no) refl))))
+                (go_on b k rest _ λ e'. apart_runs rest b next k e' others home low high' (later_early s rest early) (λ no. back (rw (none_is, no) refl))))
+          ]
+        where
+          neither : {p q : Bool} → p || q ≡ false → (p ≡ false) × (q ≡ false)
+          neither {p} {q} is = by_test p (λ yes. absurd (cc only (rw yes at is))) (λ no. (no, rw no at is))
+          quiet : (body : Body) → assigns a body ≡ false → leaves_early a body ≡ false
+          quiet skip _ = refl
+          quiet (s ⨾ rest) none_there = let (_, none_later) = neither {p = is_some (assigned a s)} {q = assigns a rest} none_there in rw none_later refl
+          later_early : (s : Statement) (rest : Body) → leaves_early a (s ⨾ rest) ≡ false → leaves_early a rest ≡ false
+          later_early s rest early = by_test (assigns a rest) (λ yes. (neither {p = statement_leaves 0 s} {q = leaves_early a rest} (rw yes at early)).1) (λ no. quiet rest no)
+
+      mutual
+        statement_grows : (s : Statement) (next : ℕ) → next ≤ (split_statement a next s).0
+        statement_grows (R.with_storage _ _ body) next = body_grows body next
+        statement_grows (R.cond _ x y) next = omega (body_grows x next, body_grows y (split_body a next x).0)
+        statement_grows (R.switch _ arms) next = arms_grow arms next
+        statement_grows (R.block body) next = body_grows body next
+        statement_grows (R.loop body) next = body_grows body next
+        statement_grows _ next = omega
+
+        body_grows : (body : Body) (next : ℕ) → next ≤ (split_body a next body).0
+        body_grows skip next = omega
+        body_grows (s ⨾ rest) next = by_test (assigns_again a (s ⨾ rest))
+          (λ again'. by_test (leaves_early a (s ⨾ rest))
+            (λ early. rw (again', early) omega)
+            (λ late. rw (again', late) (apart_grows (s ⨾ rest) a next)))
+          (λ once. rw once (omega (statement_grows s next, body_grows rest (split_statement a next s).0)))
+
+        arms_grow : (arms : Arms) (next : ℕ) → next ≤ (split_arms a next arms).0
+        arms_grow (R.arm _ body rest) next = omega (body_grows body next, arms_grow rest (split_body a next body).0)
+        arms_grow (R.otherwise body) next = body_grows body next
+
+      split_not_late : (s : Statement) (next : ℕ) → plain_statement n s ≡ true
+          → (is_some (late_method s) ≡ false) × (is_some (late_method (split_statement a next s).1) ≡ false)
+      split_not_late (R.assign l rv) _ plain = not_late a (R.assign l rv) plain
+      split_not_late (R.call l f os) _ plain = not_late a (R.call l f os) plain
+      split_not_late _ _ _ = (refl, refl)
+
+      mutual
+        split_statement_runs : (s : Statement) (next k : ℕ) (e : Locals) → plain_statement n s ≡ true → n ≤ next → (split_statement a next s).0 ≤ top
+            → run_statement context types s (seen a e) ≡ mapped (seen_flow a k) (run_statement context types' (split_statement a next s).1 e)
+        split_statement_runs (R.with_storage p ty body) next k e plain low high =
+            let (old, inner) = both_true _ _ plain in
+            after (seen_flow a k) _ _ _ _ refl
+              λ pointer. after_mapped (seen_flow a k) (seen a) _ _ _ _ (write_seen a a p _ (into_same a p own_home old) e pointer)
+                λ e'. after_mapped (seen_flow a k) (seen_flow a k) _ _ _ _ (split_body_runs body next k e' inner low high)
+                  λ _. after (seen_flow a k) _ _ _ _ refl λ _. sym (pure-bind _ _)
+        split_statement_runs (R.cond o x y) next k e plain low high =
+            let (test, bodies) = both_true _ _ plain in
+            let (first, second) = both_true _ _ bodies in
+            let next' = (split_body a next x).0 in
+            after (seen_flow a k) _ _ _ _ (rw (read_seen context a e o test) refl)
+              λ holds. cond_mapped holds (split_body_runs x next k e first low (omega (high, body_grows y next')))
+                (split_body_runs y next' k e second (omega (low, body_grows x next)) high)
+        split_statement_runs (R.switch o arms) next k e plain low high =
+            let (source, bodies) = both_true _ _ plain in
+            after (seen_flow a k) _ _ _ _ (rw (read_seen context a e o source) refl) λ bits. split_arms_run arms next k bits e bodies low high
+        split_statement_runs (R.block body) next k e plain low high =
+            after_mapped (seen_flow a k) (seen_flow a (suc k)) _ _ _ _ (split_body_runs body next (suc k) e plain low high)
+              λ flow. ap pure (block_flow a k flow) ∙ sym (pure-bind _ _)
+        split_statement_runs (R.loop body) next k e plain low high =
+            iterate_mapped (seen a) (seen_flow a k)
+              (λ e'. run_body context types' (split_body a next body).1 e' >>= λ flow. pure (after_iteration flow))
+              (λ e'. run_body context types body e' >>= λ flow. pure (after_iteration flow))
+              (λ e'. after_mapped _ (seen_flow a (suc k)) _ _ _ _ (split_body_runs body next (suc k) e' plain low high)
+                λ flow. ap pure (turn_flow a k flow) ∙ sym (pure-bind _ _)) e
+        split_statement_runs (R.assign l rv) next k e plain _ _ = named_statement (R.assign l rv) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.store p o) next k e plain _ _ = named_statement (R.store p o) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.call l f os) next k e plain _ _ = named_statement (R.call l f os) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.exit d) next k e plain _ _ = named_statement (R.exit d) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.return o) next k e plain _ _ = named_statement (R.return o) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.label i) next k e plain _ _ = named_statement (R.label i) a k e plain own_home (λ _. refl)
+        split_statement_runs (R.abort kind) next k e plain _ _ = named_statement (R.abort kind) a k e plain own_home (λ _. refl)
+        split_statement_runs R.unreachable next k e plain _ _ = named_statement R.unreachable a k e plain own_home (λ _. refl)
+        split_statement_runs (R.vector _ _) _ _ _ never _ _ = absurd (cc only never)
+        split_statement_runs (R.bulk _ _ _) _ _ _ never _ _ = absurd (cc only never)
+        split_statement_runs (R.read_constant _ _ _ _) _ _ _ never _ _ = absurd (cc only never)
+        split_statement_runs (R.with_witness _ _ _ _ _) _ _ _ never _ _ = absurd (cc only never)
+
+        split_body_runs : (body : Body) (next k : ℕ) (e : Locals) → plain_body n body ≡ true → n ≤ next → (split_body a next body).0 ≤ top
+            → run_body context types body (seen a e) ≡ mapped (seen_flow a k) (run_body context types' (split_body a next body).1 e)
+        split_body_runs skip next k e _ _ _ = sym (pure-bind _ _)
+        split_body_runs (s ⨾ rest) next k e plain low high = by_test (assigns_again a (s ⨾ rest))
+          (λ again'. by_test (leaves_early a (s ⨾ rest))
+            (λ early. rw (again', early) (named_body (s ⨾ rest) a k e plain own_home (λ _. refl)))
+            (λ late. rw (again', late) (apart_runs (s ⨾ rest) a next k e plain own_home low
+              (rw (again', late) at high) late (λ _. refl))))
+          (λ once.
+            let (first, others) = both_true _ _ plain in
+            let next' = (split_statement a next s).0 in
+            let high' : (split_body a next' rest).0 ≤ top = rw once at high in
+            let (late, late') = split_not_late s next first in
+            rw (once, late, late') (after_mapped (seen_flow a k) (seen_flow a k) _ _ _ _
+              (split_statement_runs s next k e first low (omega (high', body_grows rest next')))
+              (elim [
+                | normally e' ↦ split_body_runs rest next' k e' others (omega (low, statement_grows s next)) high'
+                | exiting _ _ ↦ sym (pure-bind _ _)
+                | returning _ ↦ sym (pure-bind _ _)
+              ])))
+
+        split_arms_run : (arms : Arms) (next k bits : ℕ) (e : Locals) → plain_arms n arms ≡ true → n ≤ next → (split_arms a next arms).0 ≤ top
+            → run_arms context types arms bits (seen a e) ≡ mapped (seen_flow a k) (run_arms context types' (split_arms a next arms).1 bits e)
+        split_arms_run (R.arm keys body rest) next k bits e plain low high =
+            let (first, others) = both_true _ _ plain in
+            let next' = (split_body a next body).0 in
+            cond_mapped (is_some (find (eqb bits) keys)) (split_body_runs body next k e first low (omega (high, arms_grow rest next')))
+              (split_arms_run rest next' k bits e others (omega (low, body_grows body next)) high)
+        split_arms_run (R.otherwise body) next k bits e plain low high = split_body_runs body next k e plain low high
+
+-- ## A function
+
+-- A list of locals' types with more of one type after it.
+before_more : {A : Type 0} (xs ys more : List A) (l : ℕ) → l < length (xs ++ ys) → get_elem? (xs ++ (ys ++ more)) l ≡ get_elem? (xs ++ ys) l
+before_more [] [] more l never = absurd (omega never)
+before_more [] (_ ∷ ys) more zero _ = refl
+before_more [] (_ ∷ ys) more (suc l) low = before_more [] ys more l (omega low)
+before_more (_ ∷ xs) ys more zero _ = refl
+before_more (_ ∷ xs) ys more (suc l) low = before_more xs ys more l (omega low)
+
+repeated : {A : Type 0} (m : ℕ) (x : A) (l : ℕ) → l < m → get_elem? (repeat m x) l ≡ some x
+repeated zero x l never = absurd (omega never)
+repeated (suc m) x zero _ = refl
+repeated (suc m) x (suc l) low = repeated m x l (omega low)
+
+in_more : {A : Type 0} (xs ys : List A) (m : ℕ) (x : A) (l : ℕ) → length (xs ++ ys) ≤ l → l < length (xs ++ ys) + m
+    → get_elem? (xs ++ (ys ++ repeat m x)) l ≡ some x
+in_more [] [] m x l _ high = repeated m x l (omega high)
+in_more [] (_ ∷ ys) m x zero never _ = absurd (omega never)
+in_more [] (_ ∷ ys) m x (suc l) low high = in_more [] ys m x l (omega low) (omega high)
+in_more (_ ∷ xs) ys m x zero never _ = absurd (omega never)
+in_more (_ ∷ xs) ys m x (suc l) low high = in_more xs ys m x l (omega low) (omega high)
+
+all_found : {A : Type 0} (test : A → Bool) (xs : List A) (l : ℕ) (x : A) → get_elem? xs l ≡ some x → all test xs ≡ true → test x ≡ true
+all_found test [] _ x never _ = absurd (not_none never)
+all_found test (y ∷ xs) zero x is every = subst (λ x. test x ≡ true) (same_some is) (both_true _ _ every).0
+all_found test (y ∷ xs) (suc l) x is every = all_found test xs l x is (both_true _ _ every).1
+
+all_repeated : {A : Type 0} (test : A → Bool) (m : ℕ) (x : A) → test x ≡ true → all test (repeat m x) ≡ true
+all_repeated test zero x _ = refl
+all_repeated test (suc m) x yes' = rw (yes', all_repeated test m x yes') refl
+
+all_apart : {A : Type 0} (test : A → Bool) (xs ys more : List A) → all test more ≡ true → all test (xs ++ (ys ++ more)) ≡ all test (xs ++ ys)
+all_apart test [] [] more fine = fine
+all_apart test [] (y ∷ ys) more fine = rw (all_apart test [] ys more fine) refl
+all_apart test (x ∷ xs) ys more fine = rw (all_apart test xs ys more fine) refl
+
+none_apart : {A : Type 0} (test : A → Bool) (xs ys more : List A) → all test (xs ++ ys) ≡ false → all test (xs ++ (ys ++ more)) ≡ false
+none_apart test [] [] more never = absurd (cc only never)
+none_apart test [] (y ∷ ys) more no_all = by_test (test y) (λ yes. rw yes (none_apart test [] ys more (rw yes at no_all))) (λ no. rw no refl)
+none_apart test (x ∷ xs) ys more no_all = by_test (test x) (λ yes. rw yes (none_apart test xs ys more (rw yes at no_all))) (λ no. rw no refl)
+
+-- More locals of a type that a local has already make no difference to whether all types have layouts.
+all_more : {A : Type 0} (test : A → Bool) (xs ys : List A) (m l : ℕ) (x : A) → get_elem? (xs ++ ys) l ≡ some x
+    → all test (xs ++ (ys ++ repeat m x)) ≡ all test (xs ++ ys)
+all_more test xs ys m l x is = by_test (all test (xs ++ ys))
+  (λ every. all_apart test xs ys (repeat m x) (all_repeated test m x (all_found test (xs ++ ys) l x is every)))
+  (λ some_not. none_apart test xs ys (repeat m x) some_not ∙ sym some_not)
+
+arguments_fit : (context : Context) (values : List Value) (tys more : List Ty) → have_types context values tys ≡ true → length values ≤ length (tys ++ more)
+arguments_fit _ [] _ _ _ = omega
+arguments_fit context (v ∷ values) (ty ∷ tys) more fit = omega (arguments_fit context values tys more (both_true _ _ fit).1)
+arguments_fit _ (_ ∷ _) [] _ never = absurd (cc only never)
+
+mod _ (declarations : Declarations) (a : Local) (ty : Ty) (f : R.Function)
+    (a_is : get_elem? (R.local_types f) a ≡ some ty) (plain : plain_body (length (R.local_types f)) f.body ≡ true) where
+  abbrev n : ℕ
+  n = length (R.local_types f)
+
+  abbrev top : ℕ
+  top = (split_body a n f.body).0
+
+  abbrev more : List Ty
+  more = repeat (top - n) ty
+
+  a_old : ltb a n ≡ true
+  a_old = by_test (ltb a n) (λ yes. yes)
+    (λ no. absurd (not_none (sym (get_elem?-eq-none (R.local_types f) ((ltb-eq-false_iff a n).0 no)) ∙ a_is)))
+
+  mod _ (context : Context) where
+    abbrev types' : List Ty
+    types' = f.parameters ++ (f.variables ++ more)
+
+    kept_types : (l : ℕ) → ltb l n ≡ true → get_elem? types' l ≡ get_elem? (R.local_types f) l
+    kept_types l old = before_more f.parameters f.variables more l ((ltb-eq-true_iff l n).0 old)
+
+    new_types : (j : ℕ) → n ≤ j → j < top → get_elem? types' j ≡ get_elem? (R.local_types f) a
+    new_types j low high = in_more f.parameters f.variables (top - n) ty j low (omega (low, high)) ∙ sym a_is
+
+    starts_same : can_start context (with_parts f (split_as a ty f)) ≡ can_start context f
+    starts_same = rw (all_more (λ ty. is_some (type_layout context ty)) f.parameters f.variables (top - n) a ty a_is) refl
+
+    -- The arguments are the old function's locals as they are.
+    first_seen : (values : List Value) → have_types context values f.parameters ≡ true → seen n a a (get_elem? values) ≡ get_elem? values
+    first_seen values fit = fun_ext λ l. by_test (eqb l a)
+      (λ yes. rw yes (ap (get_elem? values) (sym ((eqb-eq-true_iff l a).0 yes))))
+      (λ no. by_test (ltb l n) (λ old. rw (no, old) refl)
+        (λ new. rw (no, new) (sym (get_elem?-eq-none values
+          (omega ((ltb-eq-false_iff l n).0 new, arguments_fit context values f.parameters f.variables fit))))))
+
+    returned_seen : (flow : Flow) → returned_value context f.result (seen_flow n a a 0 flow) ≡ returned_value context f.result flow
+    returned_seen (normally _) = refl
+    returned_seen (exiting _ _) = refl
+    returned_seen (returning _) = refl
+
+    runs_same : (values : List Value) → run_function context (with_parts f (split_as a ty f)) values ≡ run_function context f values
+    runs_same values = by_test (have_types context values f.parameters)
+      (λ fit.
+        let old = split_body_runs n a context (R.local_types f) types' kept_types top new_types a_old f.body n 0 (get_elem? values) plain omega omega in
+        rw fit (pure-bind _ _ ∙ sym (pure-bind _ _
+          ∙ ap (λ e. run_body context (R.local_types f) f.body e >>= λ flow. or_fault (returned_value context f.result flow)) (sym (first_seen values fit))
+          ∙ ap (λ t. t >>= λ flow. or_fault (returned_value context f.result flow)) old
+          ∙ bind_assoc _ _ _
+          ∙ λ i. run_body context types' (split_body a n f.body).1 (get_elem? values)
+              >>= λ flow. (pure-bind (seen_flow n a a 0 flow) (λ flow. or_fault (returned_value context f.result flow)) ∙ ap or_fault (returned_seen flow)) i)))
+      (λ not_fit. rw not_fit (fault-bind _ ∙ sym (fault-bind _)))
+
+    goes_same : (values : List Value) (result : Concrete) → goes_on context (with_parts f (split_as a ty f)) values result ≡ goes_on context f values result
+    goes_same values result = rw starts_same refl
+
+  as_denotes : (generic_args : List Concrete) (values : List Value) (result : Concrete)
+      → denotation declarations (with_parts f (split_as a ty f)) generic_args values result ≡ denotation declarations f generic_args values result
+  as_denotes generic_args values result =
+      ap (prologue f) (ap (λ next. or_fault (context_of declarations f generic_args) >>= next) (fun_ext λ context.
+        rw (goes_same context values result)
+          (ap (λ t. cond (goes_on context f values result) (or_fault (check_result context f result) >>= λ _. t) (aborting R.type_overflow))
+            (runs_same context values))))
+
+mod _ (declarations : Declarations) (generic_args : List Concrete) (values : List Value) (result : Concrete) where
+  abbrev Same : (f g : R.Function) → Type 0
+  Same f g = denotation declarations f generic_args values result ≡ denotation declarations g generic_args values result
+
+  local_denotes : (a : Local) (f : R.Function) → Same (with_parts f (split_local a f)) f
+  local_denotes a f = elim (none_or_some (get_elem? (R.local_types f) a)) [
+    | inl none_is ↦ rw none_is refl
+    | inr (ty, a_is) ↦ by_test (plain_body (length (R.local_types f)) f.body)
+        (λ yes. rw (a_is, yes) (as_denotes declarations a ty f a_is yes generic_args values result))
+        (λ no. rw (a_is, no) refl)
+  ]
+
+  from_denotes : (is_array : Local → Bool) (count a : ℕ) (f : R.Function) (it : Parts)
+      → Same (with_parts f (split_from is_array count a f it)) (with_parts f it)
+  from_denotes _ zero a f it = refl
+  from_denotes is_array (suc count) a f it = by_test (is_array a)
+    (λ yes. rw yes (from_denotes is_array count (suc a) f (split_local a (with_parts f it)) ∙ local_denotes a (with_parts f it)))
+    (λ no. rw no (from_denotes is_array count (suc a) f it))
+
+  -- A function and the one with its array locals split have the same tree.
+  pub split_denotes : (is_array : Local → Bool) (f : R.Function)
+      → denotation declarations (split_arrays is_array f) generic_args values result ≡ denotation declarations f generic_args values result
+  split_denotes is_array f = from_denotes is_array (length f.variables) (length f.parameters) f (f.variables, f.body)

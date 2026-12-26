@@ -1,0 +1,104 @@
+-- The hand-written kernels of a `LineProgram` (LinesProgram.antt): a list of any length, each with the id that the program calls it by. What the theorems ask of one kernel, they ask of `Each`.
+-- A lookup by id takes the first entry with that id.
+
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLists.Cases use by_test
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from VspaCode.Kernels use Code
+from VspaTranslation.Calm use is_kernel
+from VspaTranslation.Footprint use WritesFit
+from VspaTranslation.KernelsOk use HasCode, IsKernel
+from VspaTranslation.LineRoutines use Routine, Works
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+abbrev pub Kernel : Type 0
+Kernel = FunctionId × Routine
+
+abbrev pub Each : (Kernel → Type 0) → List Kernel → Type 0
+Each _ [] = Unit
+Each Holds (k ∷ rest) = Holds k × Each Holds rest
+
+abbrev pub ids : List Kernel → List FunctionId
+ids [] = []
+ids (k ∷ rest) = k.0 ∷ ids rest
+
+-- The code of each kernel, and what the rest of the program has for the other ids.
+abbrev pub code_of : List Kernel → FunctionId → (List Value → Concrete → Code) → List Value → Concrete → Code
+code_of [] _ other = other
+code_of (k ∷ rest) id other = pick (eqb id k.0) k.1.code (code_of rest id other)
+
+-- What the twin calls, and what that may write.
+abbrev pub twin_of : List Kernel → FunctionId → Option V.Foreign
+twin_of [] _ = none
+twin_of (k ∷ rest) id = pick (eqb id k.0) (some k.1.twin) (twin_of rest id)
+
+abbrev pub writes_of : List Kernel → FunctionId → List ℕ → List (ℕ × ℕ)
+writes_of [] _ = λ _. []
+writes_of (k ∷ rest) id = pick (eqb id k.0) k.1.writes (writes_of rest id)
+
+-- What the kernel with this symbol reads.
+abbrev pub reads_of : List Kernel → String → Option (List ℕ → List ℕ)
+reads_of [] _ = none
+reads_of (k ∷ rest) sym = pick (V.same_name sym k.1.twin.sym) (some k.1.reads) (reads_of rest sym)
+
+abbrev pub AllWork : List Kernel → Type 0
+AllWork = Each λ k. Works k.1
+
+-- `table` says of each kernel what it reads.
+abbrev pub InTable : V.Kernels → List Kernel → Type 0
+InTable table = Each λ k. table k.1.twin ≡ some k.1.reads
+
+-- The program has each kernel's code, and no MIR for it.
+abbrev pub AreThere : Program → List Kernel → Type 0
+AreThere program = Each λ k. IsKernel program k.1.code k.0
+
+pub no_mir_there : (program : Program) (ks : List Kernel) → AreThere program ks → (id : FunctionId) → is_kernel (ids ks) id ≡ true → program.functions id ≡ none
+no_mir_there program [] _ id is = absurd (cc only is)
+no_mir_there program (k ∷ rest) (here, there) id is = by_test (eqb k.0 id)
+    (λ yes. subst (λ id. program.functions id ≡ none) ((eqb-eq-true_iff k.0 id).0 yes) here.1)
+    (λ other. no_mir_there program rest there id (rw other at is))
+
+pub code_there : (program : Program) (ks : List Kernel) → AreThere program ks → (id : FunctionId) → program.foreign id ≡ code_of ks id (program.foreign id)
+code_there program [] _ id = refl
+code_there program (k ∷ rest) (here, there) id = by_test (eqb id k.0)
+    (λ yes. rw yes (subst⁻¹ (λ id. program.foreign id ≡ k.1.code) ((eqb-eq-true_iff id k.0).0 yes) here.0))
+    (λ other. rw other (code_there program rest there id))
+
+pub has_code : (program : Program) {table : V.Kernels} (ks : List Kernel) → AllWork ks → InTable table ks → AreThere program ks
+    → (id : FunctionId) (g : V.Foreign) → twin_of ks id ≡ some g → HasCode table g (program.foreign id) (writes_of ks id) × (program.functions id ≡ none)
+has_code program [] _ _ _ id g has = absurd (none-ne-some _ has)
+has_code program {table} (k ∷ rest) (works, others) (known, told) ((code, no_mir), there) id g has = by_test (eqb id k.0)
+    (λ yes. let id_is : id ≡ k.0 = (eqb-eq-true_iff id k.0).0 yes in
+      rw yes (subst (λ g. HasCode table g (program.foreign id) k.1.writes) (some-injective _ _ (rw yes at has))
+          (subst⁻¹ (λ id. HasCode table k.1.twin (program.foreign id) k.1.writes) id_is
+            (subst⁻¹ (λ code. HasCode table k.1.twin code k.1.writes) code (works.same known))),
+        subst⁻¹ (λ id. program.functions id ≡ none) id_is no_mir))
+    (λ other. rw other (has_code program {table = table} rest others told there id g (rw other at has)))
+
+pub writes_fit : (ks : List Kernel) → AllWork ks → (id : FunctionId) (g : V.Foreign) → twin_of ks id ≡ some g → (args : List ℕ) (m : V.Mem) → g.pre args ≡ true
+    → WritesFit args (writes_of ks id args) m (g.sem args m).1
+writes_fit [] _ id g has = absurd (none-ne-some _ has)
+writes_fit (k ∷ rest) (works, others) id g has = by_test (eqb id k.0)
+    (λ yes. rw yes (subst (λ (g : V.Foreign). (args : List ℕ) (m : V.Mem) → g.pre args ≡ true → WritesFit args (k.1.writes args) m (g.sem args m).1)
+      (some-injective _ _ (rw yes at has)) works.fits))
+    (λ other. rw other (writes_fit rest others id g (rw other at has)))
+
+-- What is proved of each kernel's own id holds of every id that `is_kernel` takes.
+pub each_kernel : (Holds : FunctionId → Type 0) (ks : List Kernel) → Each (λ k. Holds k.0) ks → (id : FunctionId) → is_kernel (ids ks) id ≡ true → Holds id
+each_kernel Holds [] _ id is = absurd (cc only is)
+each_kernel Holds (k ∷ rest) (here, there) id is = by_test (eqb k.0 id)
+    (λ yes. subst Holds ((eqb-eq-true_iff k.0 id).0 yes) here)
+    (λ other. each_kernel Holds rest there id (rw other at is))
+
+pub both_each : {A B D : Kernel → Type 0} → ((k : Kernel) → A k → B k → D k) → (ks : List Kernel) → Each A ks → Each B ks → Each D ks
+both_each _ [] _ _ = tt
+both_each {A} {B} {D} make (k ∷ rest) (a, more_a) (b, more_b) = (make k a b, both_each {A = A} {B = B} {D = D} make rest more_a more_b)

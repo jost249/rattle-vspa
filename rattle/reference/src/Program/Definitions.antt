@@ -10,14 +10,15 @@ from Rattle.body.specs.Lowering use lower_function
 use Rattle.body.specs.Syntax as Code
 from Rattle.syntax.specs.Literals use Value, literal_value
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Target use x86_64
+from RattleLanguage.Target use Target
 from RattleLanguage.Value use from_bits, width
 from RattleReference.Checks.Constants use check_constant
 from RattleReference.Checks.Impls use check_item
 from RattleReference.Elaboration.Bodies use Bodies, Elaborated, asynchronous, elaborate, plain
+from Rattle.body.specs.Types use shared, unique
 from RattleReference.Encoding.BuiltIn use
-    Definition, data_type, impl_by, of_code, of_impl, of_static, of_thread_local, of_type,
-    uninitialized
+    CType, Definition, c_pointer, c_unit, c_value, data_type, impl_by, of_code, of_foreign, of_impl,
+    of_static, of_thread_local, of_type, uninitialized
 from RattleReference.Encoding.Constants use is_constant, promoted_locals, promoted_static, static_of
 from RattleReference.Encoding.Lang use lang_items
 from RattleReference.Encoding.Numbering use has_table, methods, table_parts
@@ -26,16 +27,18 @@ from RattleReference.Names.Bindings use primitive_types
 from RattleReference.Names.Crates use add_body
 from RattleReference.Names.Externs use defined_by
 from RattleReference.Names.Items use
-    Id, Item, Items, Variant, a_constant, a_data_type, a_function, a_static, an_impl, attribute,
-    derived, is_lang, lang, missing, written
+    Function, Id, Item, Items, Parameter, Variant, a_constant, a_data_type, a_function, a_static,
+    an_impl, attribute, derived, is_lang, lang, missing, written
 from RattleReference.Names.Queries use has_written_body, member, trait_of
 from RattleReference.Prelude use
     Bool, List, Option, Result, String, Text, [], any, count_from, false, filter, filter_map, find,
-    flat_map, internal_error, is_empty, length, map, max, none, pure, skip, some, spells,
-    starting_from, take, true, try_flat_map, try_map, unwrap, unwrap_or, when, ℕ, if◌then◌else◌,
-    ◌%◌, ◌&&◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
-from RattleReference.Traits use Closure, ParamEnv, param_env
-from RattleReference.Types use Bound, Ty, fuel, has_head, leaf, of_closure, of_scalar, parts
+    flat_map, internal_error, is_empty, is_some, length, map, max, none, not, only_if, pure, require, skip,
+    some, spells, starting_from, suc, take, true, try_flat_map, try_map, undecided, unwrap,
+    unwrap_or, when, zero, ℕ, if◌then◌else◌, ◌%◌, ◌&&◌, ◌++◌, ◌<◌, ◌>>=◌, ◌>>◌, ◌^◌, ◌∷◌
+from RattleReference.Traits use Closure, ParamEnv, normalize_fully, param_env
+from RattleReference.Types use
+    Bound, Ty, array_ty, fuel, has_head, leaf, of_closure, of_scalar, of_tuple, parts, pointer_ty,
+    reference_ty
 from RattleReference.Typing.Bodies use type_body
 from RattleReference.Typing.Tree use TypedFunction
 from RattleTypeCheck.Scalars use on_target
@@ -144,7 +147,7 @@ mod _ (env : ParamEnv) (owner : Item) where
       let is_asked = λ (name : String).
         any (λ (it : Text × Text). spells "repr" it.0 && spells name it.1) owner.attributes in
       let tag : Mir.Ty = elim (find (λ it. is_asked it.0) primitive_types) [
-        | some (_, leaf (of_scalar it)) ↦ on_target x86_64 it
+        | some (_, leaf (of_scalar it)) ↦ on_target env.target it
         | _ ↦ Mir.unit
       ] in
       let is_never_zero = any (λ (it : Text × Text). spells "never_zero" it.0) owner.attributes in
@@ -174,6 +177,55 @@ mod _ (env : ParamEnv) (owner : Item) where
           hides_niche = false;
         }) ]
 
+  -- `bool`, and the numbers up to 64 bits, with `usize` and `isize` as the target has them.
+  abbrev c_scalar : Mir.Ty → Option Mir.Ty
+  c_scalar (Mir.int Mir.u128) = none
+  c_scalar (Mir.int Mir.i128) = none
+  c_scalar Mir.bool = some Mir.bool
+  c_scalar (Mir.int it) = some (Mir.int it)
+  c_scalar (Mir.float it) = some (Mir.float it)
+  c_scalar Mir.usize = some (on_target env.target Mir.usize)
+  c_scalar Mir.isize = some (on_target env.target Mir.isize)
+  c_scalar _ = none
+
+  -- What a foreign function's pointer may point to: a scalar, or an array of what it may point to.
+  abbrev is_c_pointee : (depth : ℕ) → Ty → Bool
+  is_c_pointee zero _ = false
+  is_c_pointee (suc _) (leaf (of_scalar it)) = is_some (c_scalar it)
+  is_c_pointee (suc depth) (array_ty element _) = is_c_pointee depth element
+  is_c_pointee _ _ = false
+
+  -- The subset of C's types that a foreign function can have. A result may also be `()`.
+  abbrev c_type : (is_result : Bool) → Ty → Option CType
+  c_type _ (leaf (of_scalar it)) = elim (c_scalar it) [ some τ ↦ some (c_value τ) | none ↦ none ]
+  c_type true (leaf of_tuple) = some c_unit
+  c_type _ (reference_ty shared pointee) = only_if (is_c_pointee fuel pointee) (c_pointer false)
+  c_type _ (reference_ty unique pointee) = only_if (is_c_pointee fuel pointee) (c_pointer true)
+  c_type _ (pointer_ty is_mutable pointee) =
+      only_if (is_c_pointee fuel pointee) (c_pointer is_mutable)
+  c_type _ _ = none
+
+  abbrev foreign_type : (is_result : Bool) → Ty → Result CType
+  foreign_type is_result τ = do
+    normal ← normalize_fully env τ
+    elim (c_type is_result normal) [
+      | some it ↦ pure it
+      | none ↦ undecided "a foreign function's type"
+    ]
+
+  -- A function of an `extern "C"` block has no MIR, only its symbol and what C sees of its types.
+  abbrev define_foreign : Function → Result (List Definition)
+  define_foreign f = do
+    require (not f.has_self) "a foreign function has no self"
+    parameters ← try_map f.parameters λ (it : Parameter). foreign_type false it.type
+    result ← foreign_type true f.result
+    pure
+        [ of_foreign owner.id (record {
+          symbol = unwrap_or (attribute owner "link_name") owner.name;
+          parameters = parameters;
+          result = result;
+        }) ]
+
   abbrev define_in : Result (List Definition)
   define_in = elim owner.kind [
     | a_data_type _ variants ↦
@@ -188,7 +240,8 @@ mod _ (env : ParamEnv) (owner : Item) where
     | a_function f ↦ elim f.body [
       | missing ↦
           let name = unwrap_or (attribute owner "intrinsic") [] in
-          if spells "uninit" name then pure [ of_code owner.id uninitialized ] else pure []
+          if owner.is_foreign then define_foreign f
+          else if spells "uninit" name then pure [ of_code owner.id uninitialized ] else pure []
       | derived ↦ elaborate env owner none >>= lower_all
       | written _ ↦ define_function
     ]
@@ -203,20 +256,21 @@ mod _ (env : ParamEnv) (owner : Item) where
   ]
 
 abbrev with_body :
-    (looks_for_rivals is_known_valid : Bool) → Items → Item → Result (List Definition)
-with_body looks_for_rivals is_known_valid outer owner = do
+    Target → (looks_for_rivals is_known_valid : Bool) → Items → Item → Result (List Definition)
+with_body target looks_for_rivals is_known_valid outer owner = do
   (items, inner) ← add_body outer owner
   try_flat_map (owner ∷ inner) λ it. do
-    env ← param_env items it.generics
-    define_in (record env { looks_for_rivals = looks_for_rivals; is_known_valid = is_known_valid })
+    env ← param_env target items it.generics
+    define_in
+        (record env { looks_for_rivals = looks_for_rivals; is_known_valid = is_known_valid })
         it
 
-abbrev pub translate : Items → Item → Result (List Definition)
-translate = with_body false true
+abbrev pub translate : Target → Items → Item → Result (List Definition)
+translate target = with_body target false true
 
 -- This is `translate` with the checks that only refuse. Core relies on its assumptions winning.
-abbrev pub define : Items → Item → Result (List Definition)
-define items owner = do
-  check_item items owner
-  when (is_constant owner && has_written_body owner) (check_constant items fuel [] owner)
-  with_body (0 < owner.crate) false items owner
+abbrev pub define : Target → Items → Item → Result (List Definition)
+define target items owner = do
+  check_item target items owner
+  when (is_constant owner && has_written_body owner) (check_constant target items fuel [] owner)
+  with_body target (0 < owner.crate) false items owner

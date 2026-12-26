@@ -1,0 +1,112 @@
+-- What holds of a program's start holds of every state that it reaches: that no run ends badly (`never_faults_on`), and that every
+-- fair run halts (`halts_later`). So a verdict on `main` speaks of each function that `main` calls, from the call on (`Calls`, `entry`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌≤◌
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Program use Program, tree_for
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use Function, FunctionId
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Fairness use Run, access_count, missed_writes
+from RattleMachine.History use Message
+from RattleMachine.Machine use Starts, State, Step, Steps, faulted, first_step, halted, moves, no_steps, pauses, running
+from RattleMachine.Thread use Caller, Computation, Thread, at_node, calls
+from RattleMachine.World use World
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use bind-pure
+from RattleTrees.Tree use pure, root, ◌>>=◌
+from VspaTranslation.Endless use Halts
+from VspaTranslation.Walk use NeverFaults, never_later, turn
+from native.Bool use leb
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {program : Program} where
+  -- ## Runs that begin earlier
+
+  still_running : (before after : State) → Step program before after
+      → (threads : List Thread) × (world : World) × (after ≡ running threads world)
+      → (threads : List Thread) × (world : World) × (before ≡ running threads world)
+  still_running (running threads world) _ _ _ = (threads, world, refl)
+  still_running (halted _ _) _ (pauses _) more = more
+
+  mod _ (before : State) (run : Run program) (first : Step program before (run.state 0)) where
+    abbrev longer_states : ℕ → State
+    longer_states zero = before
+    longer_states (suc time) = run.state time
+
+    abbrev longer : Run program
+    longer = record {
+      state = longer_states;
+      step = elim [ zero ↦ first | suc time ↦ run.step time ];
+    }
+
+  halts_after : {before after : State} → Step program before after → Halts program before → Halts program after
+  halts_after {before} {after} step halts run starts fair (since, passes) endless =
+      let first = subst (Step program before) (sym starts) step in
+      let whole = longer before run first in
+      let quiet : (time : ℕ) → suc since ≤ time → missed_writes (whole.step time) ≡ [] = elim [
+            | zero ↦ λ never. absurd (omega only never)
+            | suc time ↦ λ late. passes time (omega only late)
+          ] in
+      halts whole refl
+        (record {
+          to_threads = λ id. elim [
+            | zero ↦ let it = fair.to_threads id 0 in (suc it.0, omega, it.2)
+            | suc now ↦ let it = fair.to_threads id now in (suc it.0, omega only it.1, it.2)
+          ];
+          to_writes = λ now. (suc since, λ time late.
+            ap (all λ (write : Message). leb (access_count (whole.state now)) write.access) (quiet time late));
+        })
+        (suc since, quiet)
+        (elim [ zero ↦ still_running before (run.state 0) first (endless 0) | suc time ↦ endless time ])
+
+  pub halts_later : {first later : State} → Steps program first later → Halts program first → Halts program later
+  halts_later (no_steps _) halts = halts
+  halts_later (first_step step more) halts = halts_later more (halts_after step halts)
+
+  -- ## Faults
+
+  pub steps_on : {first middle last : State} → Steps program first middle → Steps program middle last → Steps program first last
+  steps_on (no_steps _) rest = rest
+  steps_on (first_step step more) rest = first_step step (steps_on more rest)
+
+  -- No run from here faults.
+  abbrev pub Safe : State → Type 0
+  Safe from = (trace : _) → Steps program from (halted faulted trace) → ⊥
+
+  pub never_faults_on : {first later : State} → Steps program first later → NeverFaults program first → NeverFaults program later
+  never_faults_on (no_steps _) fine = fine
+  never_faults_on (first_step step more) fine = never_faults_on more (never_later program step fine)
+
+-- ## At a call
+
+-- The program's one thread is about to call a function that has MIR and takes no generic arguments.
+pub record Calls (program : Program) (main : Invocation) (id : FunctionId) (f : Function) (values : List Value) (result : Concrete) (world : World)
+    : Type 0 where
+  pub first : State
+  pub starts : Starts program main first
+  pub next : Value → Computation
+  pub callers : List Caller
+  pub steps : Steps program first (running [ at_node (op (inr (call (record { id = id; generic_args = [] }) values result)) next) callers ] world)
+  pub awake : world.sleepers ≡ []
+  pub is_there : program.functions id ≡ some f
+
+mod _ {program : Program} {main : Invocation} {id : FunctionId} {f : Function} {values : List Value} {result : Concrete} {world : World}
+    (it : Calls program main id f values result world) where
+  -- The function's entry, as `Total.some_result` and `NotStuck.not_stuck` write it.
+  abbrev pub entry : State
+  entry = running [ at_node (root (denotation program.declarations f [] values result >>= pure)) (it.next ∷ it.callers) ] world
+
+  pub entered : Steps program it.first entry
+  entered =
+      let step = turn program (at_node (op (inr (call (record { id = id; generic_args = [] }) values result)) it.next) it.callers) world it.awake
+        (moves (calls _ _ _)) in
+      subst (λ tree. Steps program it.first (running [ at_node (root tree) (it.next ∷ it.callers) ] world))
+        (ap (λ found. tree_for program found (call (record { id = id; generic_args = [] }) values result)) it.is_there
+          ∙ sym (bind-pure (denotation program.declarations f [] values result)))
+        (steps_on it.steps (first_step step (no_steps _)))

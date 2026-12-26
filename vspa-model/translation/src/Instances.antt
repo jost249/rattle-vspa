@@ -1,0 +1,1835 @@
+-- The soundness of the translation for the first kernels: `copy_half`, and `copy_word`, which
+-- calls `copy_half` twice. Lean's `copyHalf_exec` and `copyWord_exec`
+-- (`VspaModel/Backend/TranslationCopy*.lean`) give the twin's run; these give Rattle's.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.CopyHalf use copy_half_fn, copy_half_mir
+use VspaTranslation.CopyHalf as Half
+from VspaTranslation.CopyWord use copy_word_fn, copy_word_mir
+use VspaTranslation.CopyWord as Word
+from VspaTranslation.SumLo2 use sum_lo2_fn, sum_lo2_mir
+from VspaTranslation.Signed use signed_step_fn, signed_step_mir, signed_step_translates
+from VspaTranslation.Mul use wrapping_mul_fn, wrapping_mul_mir, wrapping_mul_translates, checked_sum_fn, checked_sum_mir, checked_sum_translates, rev10_fn, rev10_mir, rev10_translates
+from VspaTranslation.Fill4 use fill4_fn, fill4_mir, fill4_translates
+from VspaTranslation.FillLines use fill_lines_fn, fill_lines_mir, fill_lines_translates
+from VspaTranslation.FillSite use fill_site_fn, fill_site_mir, fill_site_translates
+from VspaTranslation.KeepSite use keep_site_fn, keep_site_mir, keep_site_translates
+from VspaTranslation.SwapLines use swap_lines_fn, swap_lines_mir, swap_lines_translates
+from VspaTranslation.GetLine use get_line_fn, get_line_mir, get_line_translates
+from VspaTranslation.Pairs use make_pair_fn, make_pair_mir, make_pair_translates, swap2_fn, swap2_mir, swap2_translates
+use VspaTranslation.Pairs as Pairs
+from VspaTranslation.PairUse use pair_use_fn, pair_use_mir, pair_use_translates, wrapping_sub_fn, wrapping_sub_mir, wrapping_sub_translates
+use VspaTranslation.PairUse as PairUse
+from VspaTranslation.Results use OutFits, ResultIs, words_shape
+use VspaTranslation.GetLine as GetLine
+from VspaTranslation.Copy4 use copy4_fn, copy4_mir, copy4_translates
+from VspaTranslation.Flip use flip_fn, flip_mir, flip_translates, from_bool_fn, from_bool_mir, from_bool_translates
+use VspaTranslation.Flip as Flip
+use VspaTranslation.Fill4 as Fill4
+use VspaTranslation.FillLines as FillLines
+use VspaTranslation.FillSite as FillSite
+use VspaTranslation.KeepSite as KeepSite
+use VspaTranslation.SwapLines as SwapLines
+use VspaTranslation.Copy4 as Copy4
+use VspaTranslation.Mul as Mul
+use VspaTranslation.Signed as Signed
+from VspaTranslation.Lines use line32_fn, line32_mir, line32_translates, line4_fn, line4_mir, line4_translates
+use VspaTranslation.Lines as Lines
+from VspaTranslation.Calls use fill_at_fn, fill_at_mir, fill_at_translates, store_line_fn, store_line_mir,
+    store_line_translates, wrapping_add_fn, wrapping_add_mir, wrapping_add_translates
+use VspaTranslation.Calls as Calls
+use VspaTranslation.SumLo2 as Sum
+from VspaTranslation.Kept use NoOwn, Outcomes, any_abort, at_floor, strict, watch_of
+from VspaTranslation.Relation use Map, Mirror
+from native.List use get_elem?, length
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Sound use NeedOK, ProgOK, function_sound, translation_aborts, translation_sound
+from VspaTranslation.Frames use Clear, NeedAt, need_at_of
+from std.Bool use false, true, ◌&&◌, cond as pick
+from VspaTranslation.Params use ArgWords, plain_args
+use VspaTranslation.CopyLines
+from VspaTranslation.CopyLines use
+    copy_lines_fn, copy_lines_mir, copy_lines_translates, drop_fn, drop_impl, drop_mir, drop_translates
+use VspaTranslation.CopyLinesAt
+from VspaTranslation.CopyLinesAt use copy_lines_at_fn, copy_lines_at_mir, copy_lines_at_translates
+use VspaTranslation.StructParams
+from VspaTranslation.StructParams use
+    pick_tagged_fn, pick_tagged_mir, pick_tagged_translates, pick_use_fn, pick_use_mir, pick_use_translates, tagged_words, weigh_fn, weigh_mir,
+    weigh_translates, weigh_use_fn, weigh_use_mir, weigh_use_translates
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.Translate use Made, made_array, made_struct, made_words, no_foreigns, no_types, translate, translate_drop, translate_made, translate_out, translate_with, u32w
+from VspaTranslation.Trees use Gives
+use VspaTranslation.Mir as V
+from RattleLists.Cases use both_true, by_test
+from native.Bool use eqb, eqb-eq-true_iff
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `copyProg`.
+abbrev pub copy_prog : V.Program
+copy_prog = copy_half_fn ∷ copy_word_fn ∷ []
+
+-- `copy_half` calls nothing, so the names do not change its translation.
+pub half_translates : translate Word.names "copy_half" copy_half_mir ≡ some copy_half_fn
+half_translates = refl
+
+-- The stack the functions take above their caller's frame (`NeedAt`): their frames, and for
+-- `copy_word` that of `copy_half` above it.
+abbrev pub half_need : String → ℕ
+half_need _ = 4 * (copy_half_fn.locals + 3)
+
+abbrev pub word_need : String → ℕ
+word_need nm = pick (V.same_name nm "copy_half") (4 * (copy_half_fn.locals + 3))
+    (4 * (copy_word_fn.locals + 3) + 4 * (copy_half_fn.locals + 3))
+
+abbrev pub sum_need : String → ℕ
+sum_need _ = 4 * (sum_lo2_fn.locals + 3)
+
+abbrev pub line4_need : String → ℕ
+line4_need _ = 4 * (line4_fn.locals + 3)
+
+abbrev pub line32_need : String → ℕ
+line32_need _ = 4 * (line32_fn.locals + 3)
+
+abbrev pub wrapping_mul_need : String → ℕ
+wrapping_mul_need _ = 4 * (wrapping_mul_fn.locals + 3)
+
+abbrev pub checked_sum_need : String → ℕ
+checked_sum_need _ = 4 * (checked_sum_fn.locals + 3)
+
+abbrev pub rev10_need : String → ℕ
+rev10_need _ = 4 * (rev10_fn.locals + 3)
+
+abbrev pub signed_step_need : String → ℕ
+signed_step_need _ = 4 * (signed_step_fn.locals + 3)
+
+abbrev pub fill4_need : String → ℕ
+fill4_need _ = 4 * (fill4_fn.locals + 3)
+
+abbrev pub fill_lines_need : String → ℕ
+fill_lines_need _ = 4 * (fill_lines_fn.locals + 3)
+
+abbrev pub fill_site_need : String → ℕ
+fill_site_need _ = 4 * (fill_site_fn.locals + 3)
+
+abbrev pub copy4_need : String → ℕ
+copy4_need _ = 4 * (copy4_fn.locals + 3)
+
+abbrev pub flip_need : String → ℕ
+flip_need _ = 4 * (flip_fn.locals + 3)
+
+abbrev pub from_bool_need : String → ℕ
+from_bool_need _ = 4 * (from_bool_fn.locals + 3)
+
+pub copy_ok : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → program.functions 18069 ≡ some copy_half_mir
+    → ProgOK program (strict Returns) copy_prog false no_types no_foreigns Word.names narrow little aligned word_need
+copy_ok program Returns narrow little aligned has =
+    (λ id name named g found.
+      by_test (eqb id 18069)
+        (λ yes.
+          let same_id : id ≡ 18069 = (eqb-eq-true_iff id 18069).0 yes in
+          let named1 : ◌≡◌ {A = Option String} (some "copy_half") (some name) = rw yes at named in
+          let same_name : "copy_half" ≡ name = some-injective _ _ named1 in
+          let found1 : V.find_fn copy_prog "copy_half" ≡ some g =
+            subst⁻¹ (λ nm. V.find_fn copy_prog nm ≡ some g) same_name found in
+          let same_g : copy_half_fn ≡ g = some-injective _ _ found1 in
+          subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+              × (translate Word.names name fd ≡ some g)) same_id
+            (copy_half_mir, has,
+             subst (λ nm. translate Word.names nm copy_half_mir ≡ some g) same_name
+               (subst (λ gg. translate Word.names "copy_half" copy_half_mir ≡ some gg) same_g half_translates)))
+        (λ other. absurd (none-ne-some _ (rw other at named))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ _ _ never. absurd (none-ne-some _ never),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+pub copy_needs : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program (strict Returns) copy_prog false no_types no_foreigns Word.names narrow little aligned word_need
+copy_needs program Returns narrow little aligned =
+    (λ id name named g found.
+      by_test (eqb id 18069)
+        (λ yes.
+          let named1 : ◌≡◌ {A = Option String} (some "copy_half") (some name) = rw yes at named in
+          let same_name : "copy_half" ≡ name = some-injective _ _ named1 in
+          let found1 : V.find_fn copy_prog "copy_half" ≡ some g =
+            subst⁻¹ (λ nm. V.find_fn copy_prog nm ≡ some g) same_name found in
+          let same_g : copy_half_fn ≡ g = some-injective _ _ found1 in
+          subst (λ nm. NeedAt word_need nm g) same_name
+            (subst (NeedAt word_need "copy_half") same_g (need_at_of word_need "copy_half" copy_half_fn refl)))
+        (λ other. absurd (none-ne-some _ (rw other at named))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+-- Whenever the twin's `copy_half` returns `v`, at any fuel, from words that stand for the
+-- arguments, on a target with 32-bit pointers, Rattle's tree of `copy_half` gives a value that `v` stands for, and leaves the
+-- caller's memory as it was.
+pub copy_half_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + half_need "copy_half" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top copy_half_fn.locals (length xs - 6)) copy_half_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations copy_half_mir [] values result)
+        memory (Returned bm v m' memory)
+copy_half_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Half.names narrow little aligned half_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_half" copy_half_mir copy_half_fn Half.translates (need_at_of half_need "copy_half" copy_half_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- The same for `copy_word`, in the program `copyProg`, given that function 18069 is `copy_half`.
+pub copy_word_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + word_need "copy_word" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec copy_prog n (V.callee_top top copy_word_fn.locals (length xs - 6)) copy_word_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations copy_word_mir [] values result)
+        memory (Returned bm v m' memory)
+copy_word_sound program Returns narrow little aligned bm has n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) copy_prog false no_types no_foreigns Word.names narrow little aligned word_need
+      (copy_ok program Returns narrow little aligned has) (copy_needs program Returns narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_word" copy_word_mir copy_word_fn Word.translates (need_at_of word_need "copy_word" copy_word_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `sum_lo2_indexed`: whenever its twin returns `v`, from a word that stands for a pointer into the
+-- program's input, which the twin's memory mirrors, Rattle's tree of `sum_lo2_indexed` gives a value
+-- that `v` stands for (the loop, the loads through the pointer, the element addresses `q + 4 i`).
+pub sum_lo2_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + sum_need "sum_lo2_indexed" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top sum_lo2_fn.locals (length xs - 6)) sum_lo2_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations sum_lo2_mir [] values result)
+        memory (Returned bm v m' memory)
+sum_lo2_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Sum.names narrow little aligned sum_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "sum_lo2_indexed" sum_lo2_mir sum_lo2_fn Sum.translates
+      (need_at_of sum_need "sum_lo2_indexed" sum_lo2_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `line4` and `line32` (`Lines.antt`): a stack array, written through a pointer to one of its
+-- elements and read back. Whenever the twin returns `v`, Rattle's tree gives a value that `v` stands
+-- for. The array is a block of Rattle's that the twin keeps in its frame while the body runs.
+pub line4_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + line4_need "line4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top line4_fn.locals (length xs - 6)) line4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations line4_mir [] values result)
+        memory (Returned bm v m' memory)
+line4_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Lines.names narrow little aligned line4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "line4" line4_mir line4_fn line4_translates (need_at_of line4_need "line4" line4_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+pub line32_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + line32_need "line32" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top line32_fn.locals (length xs - 6)) line32_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations line32_mir [] values result)
+        memory (Returned bm v m' memory)
+line32_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Lines.names narrow little aligned line32_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "line32" line32_mir line32_fn line32_translates (need_at_of line32_need "line32" line32_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `fill_at` (`Calls.antt`): a stack array of its own, filled by a callee through a pointer to it
+-- (`store_line`, which calls `wrapping_add`), then read back. The program of the three.
+abbrev pub fill_prog : V.Program
+fill_prog = wrapping_add_fn ∷ store_line_fn ∷ fill_at_fn ∷ []
+
+abbrev pub fill_need : String → ℕ
+fill_need nm = pick (V.same_name nm "wrapping_add") (4 * (wrapping_add_fn.locals + 3))
+    (pick (V.same_name nm "store_line") (4 * (store_line_fn.locals + 3) + 4 * (wrapping_add_fn.locals + 3))
+      (4 * (fill_at_fn.locals + 3) + 4 * (store_line_fn.locals + 3) + 4 * (wrapping_add_fn.locals + 3)))
+
+-- A callee of `fill_at`'s program: its name, its twin and its Rattle function.
+fill_callee : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (id : ℕ) (nm : String) (f : V.Fn) (fd : Function) → program.functions id ≡ some fd
+    → translate Calls.names nm fd ≡ some f → V.find_fn fill_prog nm ≡ some f
+    → (name : String) → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn fill_prog name ≡ some g
+    → (fd' : Function) × (program.functions id ≡ some fd') × (translate Calls.names name fd' ≡ some g)
+fill_callee program Returns narrow little aligned id nm f fd has tr at name named g found =
+    let same_name : nm ≡ name = some-injective _ _ named in
+    let found1 : V.find_fn fill_prog nm ≡ some g = subst⁻¹ (λ x. V.find_fn fill_prog x ≡ some g) same_name found in
+    let same_g : f ≡ g = some-injective _ _ (sym at ∙ found1) in
+    (fd, has, subst (λ x. translate Calls.names x fd ≡ some g) same_name
+      (subst (λ gg. translate Calls.names nm fd ≡ some gg) same_g tr))
+
+pub fill_ok : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → program.functions 14187 ≡ some wrapping_add_mir → program.functions 18065 ≡ some store_line_mir
+    → ProgOK program (strict Returns) fill_prog false no_types no_foreigns Calls.names narrow little aligned fill_need
+fill_ok program Returns narrow little aligned has_add has_line =
+    (λ id name named g found.
+      by_test (eqb id 14187)
+        (λ yes.
+          let same_id : id ≡ 14187 = (eqb-eq-true_iff id 14187).0 yes in
+          subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+              × (translate Calls.names name fd ≡ some g)) same_id
+            (fill_callee program Returns narrow little aligned 14187 "wrapping_add" wrapping_add_fn wrapping_add_mir
+              has_add wrapping_add_translates refl name (rw yes at named) g found))
+        (λ no1. by_test (eqb id 18065)
+          (λ yes.
+            let same_id : id ≡ 18065 = (eqb-eq-true_iff id 18065).0 yes in
+            subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+                × (translate Calls.names name fd ≡ some g)) same_id
+              (fill_callee program Returns narrow little aligned 18065 "store_line" store_line_fn store_line_mir
+                has_line store_line_translates refl name (rw (no1, yes) at named) g found))
+          (λ no2. absurd (none-ne-some _ (rw (no1, no2) at named)))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ _ _ never. absurd (none-ne-some _ never),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+-- The need of a callee, from its name.
+fill_need_at : (nm : String) (f : V.Fn) → V.find_fn fill_prog nm ≡ some f → NeedAt fill_need nm f
+    → (name : String) → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn fill_prog name ≡ some g
+    → NeedAt fill_need name g
+fill_need_at nm f at need name named g found =
+    let same_name : nm ≡ name = some-injective _ _ named in
+    let found1 : V.find_fn fill_prog nm ≡ some g = subst⁻¹ (λ x. V.find_fn fill_prog x ≡ some g) same_name found in
+    let same_g : f ≡ g = some-injective _ _ (sym at ∙ found1) in
+    subst (λ x. NeedAt fill_need x g) same_name (subst (NeedAt fill_need nm) same_g need)
+
+pub fill_needs : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program (strict Returns) fill_prog false no_types no_foreigns Calls.names narrow little aligned fill_need
+fill_needs program Returns narrow little aligned =
+    (λ id name named g found.
+      by_test (eqb id 14187)
+        (λ yes. fill_need_at "wrapping_add" wrapping_add_fn refl
+          (need_at_of fill_need "wrapping_add" wrapping_add_fn refl) name (rw yes at named) g found)
+        (λ no1. by_test (eqb id 18065)
+          (λ yes. fill_need_at "store_line" store_line_fn refl
+            (need_at_of fill_need "store_line" store_line_fn refl) name (rw (no1, yes) at named) g found)
+          (λ no2. absurd (none-ne-some _ (rw (no1, no2) at named)))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+-- Whenever the twin's `fill_at` returns `v`, Rattle's tree of `fill_at` gives a value that `v` stands
+-- for: the array is a block of Rattle's that the twin keeps in `fill_at`'s frame, `store_line` writes
+-- it through the pointer it is given, and the twin's memory follows it.
+pub fill_at_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map)
+    → program.functions 14187 ≡ some wrapping_add_mir → program.functions 18065 ≡ some store_line_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_need "fill_at" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec fill_prog n (V.callee_top top fill_at_fn.locals (length xs - 6)) fill_at_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations fill_at_mir [] values result)
+        memory (Returned bm v m' memory)
+fill_at_sound program Returns narrow little aligned bm has_add has_line n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) fill_prog false no_types no_foreigns Calls.names narrow little aligned fill_need
+      (fill_ok program Returns narrow little aligned has_add has_line) (fill_needs program Returns narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_at" fill_at_mir fill_at_fn fill_at_translates (need_at_of fill_need "fill_at" fill_at_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `flip` (`Flip.antt`): casts between `u32`, `usize` and `i32`, which panic when the top bit is set.
+pub flip_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + flip_need "flip" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top flip_fn.locals (length xs - 6)) flip_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations flip_mir [] values result)
+        memory (Returned bm v m' memory)
+flip_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Flip.names narrow little aligned flip_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "flip" flip_mir flip_fn flip_translates (need_at_of flip_need "flip" flip_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `fill4` (`Fill4.antt`): `[x; 4]` stored through a pointer, a fused pair (the twin's `fill_loop`).
+pub fill4_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill4_need "fill4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill4_fn.locals (length xs - 6)) fill4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations fill4_mir [] values result)
+        memory (Returned bm v m' memory)
+fill4_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Fill4.names narrow little aligned fill4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill4" fill4_mir fill4_fn fill4_translates (need_at_of fill4_need "fill4" fill4_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `fill_lines` (`FillLines.antt`): `[[x; 4]; 3]` stored through a pointer, a chain of two fused locals
+-- (one `fill_loop` of twelve words).
+pub fill_lines_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_lines_need "fill_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill_lines_fn.locals (length xs - 6)) fill_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations fill_lines_mir [] values result)
+        memory (Returned bm v m' memory)
+fill_lines_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns FillLines.names narrow little aligned fill_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_lines" fill_lines_mir fill_lines_fn fill_lines_translates (need_at_of fill_lines_need "fill_lines" fill_lines_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `fill_site` (`FillSite.antt`): a site of `fuseTemps`, `[x; 4]` filled into a temporary and
+-- moved to `*q`, which the twin writes as one `fill_loop` at `q`.
+pub fill_site_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_site_need "fill_site" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill_site_fn.locals (length xs - 6)) fill_site_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations fill_site_mir [] values result)
+        memory (Returned bm v m' memory)
+fill_site_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns FillSite.names narrow little aligned fill_site_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_site" fill_site_mir fill_site_fn fill_site_translates (need_at_of fill_site_need "fill_site" fill_site_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `copy4` (`Copy4.antt`): an array copied between two pinned stack arrays (the twin's `copy_loop`).
+pub copy4_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + copy4_need "copy4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top copy4_fn.locals (length xs - 6)) copy4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations copy4_mir [] values result)
+        memory (Returned bm v m' memory)
+copy4_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Copy4.names narrow little aligned copy4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy4" copy4_mir copy4_fn copy4_translates (need_at_of copy4_need "copy4" copy4_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `wrapping_mul` (`Mul.antt`).
+pub wrapping_mul_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + wrapping_mul_need "wrapping_mul" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top wrapping_mul_fn.locals (length xs - 6)) wrapping_mul_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations wrapping_mul_mir [] values result)
+        memory (Returned bm v m' memory)
+wrapping_mul_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Mul.names narrow little aligned wrapping_mul_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "wrapping_mul" wrapping_mul_mir wrapping_mul_fn wrapping_mul_translates (need_at_of wrapping_mul_need "wrapping_mul" wrapping_mul_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `checked_sum` (`Mul.antt`).
+pub checked_sum_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + checked_sum_need "checked_sum" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top checked_sum_fn.locals (length xs - 6)) checked_sum_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations checked_sum_mir [] values result)
+        memory (Returned bm v m' memory)
+checked_sum_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Mul.names narrow little aligned checked_sum_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "checked_sum" checked_sum_mir checked_sum_fn checked_sum_translates (need_at_of checked_sum_need "checked_sum" checked_sum_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `rev10` (`Mul.antt`).
+pub rev10_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + rev10_need "rev10" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top rev10_fn.locals (length xs - 6)) rev10_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations rev10_mir [] values result)
+        memory (Returned bm v m' memory)
+rev10_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Mul.names narrow little aligned rev10_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "rev10" rev10_mir rev10_fn rev10_translates (need_at_of rev10_need "rev10" rev10_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `signed_step` (`Signed.antt`).
+pub signed_step_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + signed_step_need "signed_step" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top signed_step_fn.locals (length xs - 6)) signed_step_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations signed_step_mir [] values result)
+        memory (Returned bm v m' memory)
+signed_step_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Signed.names narrow little aligned signed_step_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "signed_step" signed_step_mir signed_step_fn signed_step_translates (need_at_of signed_step_need "signed_step" signed_step_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- `from_bool` (`Flip.antt`): casts of a `bool` to `u32`, `i32` and `usize`.
+pub from_bool_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + from_bool_need "from_bool" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top from_bool_fn.locals (length xs - 6)) from_bool_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations from_bool_mir [] values result)
+        memory (Returned bm v m' memory)
+from_bool_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns Flip.names narrow little aligned from_bool_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "from_bool" from_bool_mir from_bool_fn from_bool_translates (need_at_of from_bool_need "from_bool" from_bool_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- ## Panics
+
+-- Whenever the twin's run of one of the functions above panics, Rattle's tree of it gives no value:
+-- on every path it aborts or faults (`any_abort` takes every abort and no value).
+pub copy_half_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + half_need "copy_half" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top copy_half_fn.locals (length xs - 6)) copy_half_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations copy_half_mir [] values result)
+        memory (λ _ _. ⊥)
+copy_half_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Half.names narrow little aligned half_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_half" copy_half_mir copy_half_fn Half.translates (need_at_of half_need "copy_half" copy_half_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub copy_word_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + word_need "copy_word" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec copy_prog n (V.callee_top top copy_word_fn.locals (length xs - 6)) copy_word_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations copy_word_mir [] values result)
+        memory (λ _ _. ⊥)
+copy_word_aborts program narrow little aligned bm has n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort copy_prog false no_types no_foreigns Word.names narrow little aligned word_need
+      (copy_ok program (λ _. ⊥) narrow little aligned has) (copy_needs program (λ _. ⊥) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_word" copy_word_mir copy_word_fn Word.translates (need_at_of word_need "copy_word" copy_word_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub sum_lo2_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + sum_need "sum_lo2_indexed" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top sum_lo2_fn.locals (length xs - 6)) sum_lo2_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations sum_lo2_mir [] values result)
+        memory (λ _ _. ⊥)
+sum_lo2_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Sum.names narrow little aligned sum_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "sum_lo2_indexed" sum_lo2_mir sum_lo2_fn Sum.translates
+      (need_at_of sum_need "sum_lo2_indexed" sum_lo2_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub line4_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + line4_need "line4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top line4_fn.locals (length xs - 6)) line4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations line4_mir [] values result)
+        memory (λ _ _. ⊥)
+line4_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Lines.names narrow little aligned line4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "line4" line4_mir line4_fn line4_translates (need_at_of line4_need "line4" line4_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub line32_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + line32_need "line32" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top line32_fn.locals (length xs - 6)) line32_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations line32_mir [] values result)
+        memory (λ _ _. ⊥)
+line32_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Lines.names narrow little aligned line32_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "line32" line32_mir line32_fn line32_translates (need_at_of line32_need "line32" line32_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub fill_at_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map)
+    → program.functions 14187 ≡ some wrapping_add_mir → program.functions 18065 ≡ some store_line_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_need "fill_at" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec fill_prog n (V.callee_top top fill_at_fn.locals (length xs - 6)) fill_at_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations fill_at_mir [] values result)
+        memory (λ _ _. ⊥)
+fill_at_aborts program narrow little aligned bm has_add has_line n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort fill_prog false no_types no_foreigns Calls.names narrow little aligned fill_need
+      (fill_ok program (λ _. ⊥) narrow little aligned has_add has_line) (fill_needs program (λ _. ⊥) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_at" fill_at_mir fill_at_fn fill_at_translates (need_at_of fill_need "fill_at" fill_at_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub flip_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + flip_need "flip" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top flip_fn.locals (length xs - 6)) flip_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations flip_mir [] values result)
+        memory (λ _ _. ⊥)
+flip_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Flip.names narrow little aligned flip_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "flip" flip_mir flip_fn flip_translates (need_at_of flip_need "flip" flip_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub fill4_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill4_need "fill4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill4_fn.locals (length xs - 6)) fill4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations fill4_mir [] values result)
+        memory (λ _ _. ⊥)
+fill4_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Fill4.names narrow little aligned fill4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill4" fill4_mir fill4_fn fill4_translates (need_at_of fill4_need "fill4" fill4_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub fill_lines_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_lines_need "fill_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill_lines_fn.locals (length xs - 6)) fill_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations fill_lines_mir [] values result)
+        memory (λ _ _. ⊥)
+fill_lines_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns FillLines.names narrow little aligned fill_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_lines" fill_lines_mir fill_lines_fn fill_lines_translates (need_at_of fill_lines_need "fill_lines" fill_lines_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub fill_site_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + fill_site_need "fill_site" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top fill_site_fn.locals (length xs - 6)) fill_site_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations fill_site_mir [] values result)
+        memory (λ _ _. ⊥)
+fill_site_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns FillSite.names narrow little aligned fill_site_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "fill_site" fill_site_mir fill_site_fn fill_site_translates (need_at_of fill_site_need "fill_site" fill_site_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub copy4_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + copy4_need "copy4" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top copy4_fn.locals (length xs - 6)) copy4_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations copy4_mir [] values result)
+        memory (λ _ _. ⊥)
+copy4_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Copy4.names narrow little aligned copy4_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy4" copy4_mir copy4_fn copy4_translates (need_at_of copy4_need "copy4" copy4_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub wrapping_mul_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + wrapping_mul_need "wrapping_mul" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top wrapping_mul_fn.locals (length xs - 6)) wrapping_mul_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations wrapping_mul_mir [] values result)
+        memory (λ _ _. ⊥)
+wrapping_mul_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Mul.names narrow little aligned wrapping_mul_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "wrapping_mul" wrapping_mul_mir wrapping_mul_fn wrapping_mul_translates (need_at_of wrapping_mul_need "wrapping_mul" wrapping_mul_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub checked_sum_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + checked_sum_need "checked_sum" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top checked_sum_fn.locals (length xs - 6)) checked_sum_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations checked_sum_mir [] values result)
+        memory (λ _ _. ⊥)
+checked_sum_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Mul.names narrow little aligned checked_sum_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "checked_sum" checked_sum_mir checked_sum_fn checked_sum_translates (need_at_of checked_sum_need "checked_sum" checked_sum_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub rev10_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + rev10_need "rev10" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top rev10_fn.locals (length xs - 6)) rev10_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations rev10_mir [] values result)
+        memory (λ _ _. ⊥)
+rev10_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Mul.names narrow little aligned rev10_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "rev10" rev10_mir rev10_fn rev10_translates (need_at_of rev10_need "rev10" rev10_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub signed_step_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + signed_step_need "signed_step" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top signed_step_fn.locals (length xs - 6)) signed_step_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations signed_step_mir [] values result)
+        memory (λ _ _. ⊥)
+signed_step_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Signed.names narrow little aligned signed_step_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "signed_step" signed_step_mir signed_step_fn signed_step_translates (need_at_of signed_step_need "signed_step" signed_step_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+pub from_bool_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + from_bool_need "from_bool" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top from_bool_fn.locals (length xs - 6)) from_bool_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations from_bool_mir [] values result)
+        memory (λ _ _. ⊥)
+from_bool_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns Flip.names narrow little aligned from_bool_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "from_bool" from_bool_mir from_bool_fn from_bool_translates (need_at_of from_bool_need "from_bool" from_bool_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- `keep_site` (`KeepSite.antt`): `fill_site`'s site between two loads of `*q` into blocks, array locals
+-- the twin keeps as frame words (`BlockStep.antt`).
+abbrev pub keep_site_need : String → ℕ
+keep_site_need _ = 4 * (keep_site_fn.locals + 3)
+
+pub keep_site_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + keep_site_need "keep_site" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top keep_site_fn.locals (length xs - 6)) keep_site_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations keep_site_mir [] values result)
+        memory (Returned bm v m' memory)
+keep_site_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns KeepSite.names narrow little aligned keep_site_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "keep_site" keep_site_mir keep_site_fn keep_site_translates (need_at_of keep_site_need "keep_site" keep_site_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+pub keep_site_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + keep_site_need "keep_site" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top keep_site_fn.locals (length xs - 6)) keep_site_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations keep_site_mir [] values result)
+        memory (λ _ _. ⊥)
+keep_site_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns KeepSite.names narrow little aligned keep_site_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "keep_site" keep_site_mir keep_site_fn keep_site_translates (need_at_of keep_site_need "keep_site" keep_site_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- `swap_lines` (`SwapLines.antt`): a copy of a block into a block, and stores of blocks (`BlockStep.antt`,
+-- `BlockStore.antt`).
+abbrev pub swap_lines_need : String → ℕ
+swap_lines_need _ = 4 * (swap_lines_fn.locals + 3)
+
+pub swap_lines_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + swap_lines_need "swap_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top swap_lines_fn.locals (length xs - 6)) swap_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations swap_lines_mir [] values result)
+        memory (Returned bm v m' memory)
+swap_lines_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) prog false no_types no_foreigns SwapLines.names narrow little aligned swap_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "swap_lines" swap_lines_mir swap_lines_fn swap_lines_translates (need_at_of swap_lines_need "swap_lines" swap_lines_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+pub swap_lines_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+    (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + swap_lines_need "swap_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top swap_lines_fn.locals (length xs - 6)) swap_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations swap_lines_mir [] values result)
+        memory (λ _ _. ⊥)
+swap_lines_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false no_types no_foreigns SwapLines.names narrow little aligned swap_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never)) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "swap_lines" swap_lines_mir swap_lines_fn swap_lines_translates (need_at_of swap_lines_need "swap_lines" swap_lines_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- `get_line` (`GetLine.antt`): a function that returns a `[u32; 4]`.
+abbrev pub get_line_need : String → ℕ
+get_line_need _ = 4 * (get_line_fn.locals + 3) + 4 * (get_line_fn.params - 6)
+
+pub get_line_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + get_line_need "get_line" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 4 made_array) bm lo hi 1 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top get_line_fn.locals (length (xs ++ [ out ]) - 6)) get_line_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations get_line_mir [] values result)
+        memory (ResultIs (words_shape 4 made_array) bm result (V.val e out) v m' memory)
+get_line_sound program Returns narrow little aligned bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false no_types no_foreigns GetLine.names narrow little aligned get_line_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "get_line" get_line_mir get_line_fn get_line_translates refl (need_at_of get_line_need "get_line" get_line_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub get_line_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + get_line_need "get_line" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 4 made_array) bm lo hi 1 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top get_line_fn.locals (length (xs ++ [ out ]) - 6)) get_line_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations get_line_mir [] values result)
+        memory (λ _ _. ⊥)
+get_line_aborts program narrow little aligned bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false no_types no_foreigns GetLine.names narrow little aligned get_line_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "get_line" get_line_mir get_line_fn get_line_translates refl (need_at_of get_line_need "get_line" get_line_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+-- `make_pair` and `swap2` (`Pairs.antt`): functions that return a struct of two `u32`. The value is one of the
+-- result's type, its fields the words at the address `out` and four bytes on.
+abbrev pub make_pair_need : String → ℕ
+make_pair_need _ = 4 * (make_pair_fn.locals + 3) + 4 * (make_pair_fn.params - 6)
+
+pub make_pair_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + make_pair_need "make_pair" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top make_pair_fn.locals (length (xs ++ [ out ]) - 6)) make_pair_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations make_pair_mir [] values result)
+        memory (ResultIs (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm result (V.val e out) v m' memory)
+make_pair_sound program Returns narrow little aligned defs_ok bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false Pairs.types no_foreigns Pairs.names narrow little aligned make_pair_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok,
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "make_pair" make_pair_mir make_pair_fn make_pair_translates refl (need_at_of make_pair_need "make_pair" make_pair_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub make_pair_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + make_pair_need "make_pair" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top make_pair_fn.locals (length (xs ++ [ out ]) - 6)) make_pair_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations make_pair_mir [] values result)
+        memory (λ _ _. ⊥)
+make_pair_aborts program narrow little aligned defs_ok bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false Pairs.types no_foreigns Pairs.names narrow little aligned make_pair_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok,
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "make_pair" make_pair_mir make_pair_fn make_pair_translates refl (need_at_of make_pair_need "make_pair" make_pair_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+abbrev pub swap2_need : String → ℕ
+swap2_need _ = 4 * (swap2_fn.locals + 3) + 4 * (swap2_fn.params - 6)
+
+pub swap2_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + swap2_need "swap2" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top swap2_fn.locals (length (xs ++ [ out ]) - 6)) swap2_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations swap2_mir [] values result)
+        memory (ResultIs (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm result (V.val e out) v m' memory)
+swap2_sound program Returns narrow little aligned defs_ok bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false Pairs.types no_foreigns Pairs.names narrow little aligned swap2_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok,
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "swap2" swap2_mir swap2_fn swap2_translates refl (need_at_of swap2_need "swap2" swap2_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub swap2_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + swap2_need "swap2" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top swap2_fn.locals (length (xs ++ [ out ]) - 6)) swap2_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations swap2_mir [] values result)
+        memory (λ _ _. ⊥)
+swap2_aborts program narrow little aligned defs_ok bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false Pairs.types no_foreigns Pairs.names narrow little aligned swap2_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok,
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "swap2" swap2_mir swap2_fn swap2_translates refl (need_at_of swap2_need "swap2" swap2_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+-- ## Calls with a struct result: `pair_use` and its callees
+
+abbrev pub pair_use_prog : V.Program
+pair_use_prog = wrapping_sub_fn ∷ make_pair_fn ∷ swap2_fn ∷ pair_use_fn ∷ []
+
+abbrev pub pair_use_need : String → ℕ
+pair_use_need nm = pick (V.same_name nm "pair_use") (4 * (pair_use_fn.locals + 3) + 4 * (make_pair_fn.locals + 3))
+    (4 * (make_pair_fn.locals + 3))
+
+-- A callee's code and words, from its name.
+out_found : (nm : String) (f : V.Fn) → V.find_fn pair_use_prog nm ≡ some f → (name : String) (ks : Made)
+    → ◌≡◌ {A = Option (String × Made)} (some (nm, made_struct (u32w ∷ u32w ∷ []))) (some (name, ks)) → (g : V.Fn) → V.find_fn pair_use_prog name ≡ some g
+    → (nm ≡ name) × (made_struct (u32w ∷ u32w ∷ []) ≡ ks) × (f ≡ g)
+out_found nm f at name ks is g found =
+    let same : ◌≡◌ {A = String × Made} (nm, made_struct (u32w ∷ u32w ∷ [])) (name, ks) = some-injective _ _ is in
+    let same_name : nm ≡ name = ap (λ (it : String × Made). it.0) same in
+    (same_name, ap (λ (it : String × Made). it.1) same,
+     some-injective _ _ (sym at ∙ subst⁻¹ (λ x. V.find_fn pair_use_prog x ≡ some g) same_name found))
+
+sub_found : (name : String) → ◌≡◌ {A = Option String} (some "wrapping_sub") (some name) → (g : V.Fn) → V.find_fn pair_use_prog name ≡ some g
+    → ("wrapping_sub" ≡ name) × (wrapping_sub_fn ≡ g)
+sub_found name is g found =
+    let same_name : "wrapping_sub" ≡ name = some-injective _ _ is in
+    (same_name, some-injective _ _ (subst⁻¹ (λ x. V.find_fn pair_use_prog x ≡ some g) same_name found))
+
+pub pair_use_ok : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations)
+    → program.functions 14188 ≡ some wrapping_sub_mir → program.functions 18070 ≡ some make_pair_mir
+    → program.functions 18072 ≡ some swap2_mir
+    → ProgOK program (strict Returns) pair_use_prog false PairUse.types no_foreigns PairUse.names narrow little aligned pair_use_need
+pair_use_ok program Returns narrow little aligned defs_ok has_sub has_make has_swap =
+    (λ id name named g found. by_test (eqb id 14188)
+      (λ yes.
+        let same_id : id ≡ 14188 = (eqb-eq-true_iff id 14188).0 yes in
+        let (same_name, same_g) = sub_found name (rw yes at named) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_with PairUse.types no_foreigns PairUse.names name fd ≡ some g)) same_id
+          (wrapping_sub_mir, has_sub,
+           subst (λ x. translate_with PairUse.types no_foreigns PairUse.names x wrapping_sub_mir ≡ some g) same_name
+             (subst (λ y. translate_with PairUse.types no_foreigns PairUse.names "wrapping_sub" wrapping_sub_mir ≡ some y) same_g
+               wrapping_sub_translates)))
+      (λ no. absurd (none-ne-some _ (rw no at named))),
+     λ id name ks outs_is g found. by_test (eqb id 18070)
+      (λ yes.
+        let same_id : id ≡ 18070 = (eqb-eq-true_iff id 18070).0 yes in
+        let (same_name, same_ks, same_g) = out_found "make_pair" make_pair_fn refl name ks (rw yes at outs_is) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_made PairUse.types no_foreigns PairUse.names name ks fd ≡ some g)) same_id
+          (make_pair_mir, has_make,
+           subst (λ x. translate_made PairUse.types no_foreigns PairUse.names x ks make_pair_mir ≡ some g) same_name
+             (subst (λ y. translate_made PairUse.types no_foreigns PairUse.names "make_pair" y make_pair_mir ≡ some g) same_ks
+               (subst (λ y. translate_out PairUse.types no_foreigns PairUse.names "make_pair" (2, made_struct (u32w ∷ u32w ∷ [])) make_pair_mir ≡ some y) same_g PairUse.make_pair_translates))))
+      (λ no. by_test (eqb id 18072)
+       (λ yes.
+        let same_id : id ≡ 18072 = (eqb-eq-true_iff id 18072).0 yes in
+        let (same_name, same_ks, same_g) = out_found "swap2" swap2_fn refl name ks (rw (no, yes) at outs_is) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_made PairUse.types no_foreigns PairUse.names name ks fd ≡ some g)) same_id
+          (swap2_mir, has_swap,
+           subst (λ x. translate_made PairUse.types no_foreigns PairUse.names x ks swap2_mir ≡ some g) same_name
+             (subst (λ y. translate_made PairUse.types no_foreigns PairUse.names "swap2" y swap2_mir ≡ some g) same_ks
+               (subst (λ y. translate_out PairUse.types no_foreigns PairUse.names "swap2" (2, made_struct (u32w ∷ u32w ∷ [])) swap2_mir ≡ some y) same_g PairUse.swap2_translates))))
+       (λ no2. absurd (none-ne-some _ (rw (no, no2) at outs_is)))),
+     defs_ok,
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+pub pair_use_needs : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program (strict Returns) pair_use_prog false PairUse.types no_foreigns PairUse.names narrow little aligned pair_use_need
+pair_use_needs program Returns narrow little aligned =
+    (λ id name named g found. by_test (eqb id 14188)
+      (λ yes.
+        let (same_name, same_g) = sub_found name (rw yes at named) g found in
+        subst (λ x. NeedAt pair_use_need x g) same_name
+          (subst (NeedAt pair_use_need "wrapping_sub") same_g (need_at_of pair_use_need "wrapping_sub" wrapping_sub_fn refl)))
+      (λ no. absurd (none-ne-some _ (rw no at named))),
+     λ id name ks outs_is g found. by_test (eqb id 18070)
+      (λ yes.
+        let (same_name, _, same_g) = out_found "make_pair" make_pair_fn refl name ks (rw yes at outs_is) g found in
+        subst (λ x. NeedAt pair_use_need x g) same_name
+          (subst (NeedAt pair_use_need "make_pair") same_g (need_at_of pair_use_need "make_pair" make_pair_fn refl)))
+      (λ no. by_test (eqb id 18072)
+       (λ yes.
+        let (same_name, _, same_g) = out_found "swap2" swap2_fn refl name ks (rw (no, yes) at outs_is) g found in
+        subst (λ x. NeedAt pair_use_need x g) same_name
+          (subst (NeedAt pair_use_need "swap2") same_g (need_at_of pair_use_need "swap2" swap2_fn refl)))
+       (λ no2. absurd (none-ne-some _ (rw (no, no2) at outs_is)))),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+-- Whenever the twin's `pair_use` returns `v`, Rattle's tree of `pair_use` gives a value that `v` stands for: the
+-- callees write their pairs into `pair_use`'s frame, which no block of Rattle's meets.
+pub pair_use_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map)
+    → program.functions 14188 ≡ some wrapping_sub_mir → program.functions 18070 ≡ some make_pair_mir
+    → program.functions 18072 ≡ some swap2_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + pair_use_need "pair_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec pair_use_prog n (V.callee_top top pair_use_fn.locals (length xs - 6)) pair_use_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations pair_use_mir [] values result)
+        memory (Returned bm v m' memory)
+pair_use_sound program Returns narrow little aligned defs_ok bm has_sub has_make has_swap n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) pair_use_prog false PairUse.types no_foreigns PairUse.names narrow little aligned pair_use_need
+      (pair_use_ok program Returns narrow little aligned defs_ok has_sub has_make has_swap)
+      (pair_use_needs program Returns narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "pair_use" pair_use_mir pair_use_fn pair_use_translates (need_at_of pair_use_need "pair_use" pair_use_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+pub pair_use_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (bm : Map)
+    → program.functions 14188 ≡ some wrapping_sub_mir → program.functions 18070 ≡ some make_pair_mir
+    → program.functions 18072 ≡ some swap2_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + pair_use_need "pair_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec pair_use_prog n (V.callee_top top pair_use_fn.locals (length xs - 6)) pair_use_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations pair_use_mir [] values result)
+        memory (λ _ _. ⊥)
+pair_use_aborts program narrow little aligned defs_ok bm has_sub has_make has_swap n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort pair_use_prog false PairUse.types no_foreigns PairUse.names narrow little aligned pair_use_need
+      (pair_use_ok program (λ _. ⊥) narrow little aligned defs_ok has_sub has_make has_swap)
+      (pair_use_needs program (λ _. ⊥) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "pair_use" pair_use_mir pair_use_fn pair_use_translates (need_at_of pair_use_need "pair_use" pair_use_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- ## Struct parameters: `weigh_use` and `pick_use`, and their callees
+
+abbrev pub struct_params_prog : V.Program
+struct_params_prog = weigh_fn ∷ weigh_use_fn ∷ pick_tagged_fn ∷ pick_use_fn ∷ []
+
+abbrev pub struct_params_need : String → ℕ
+struct_params_need nm =
+    pick (V.same_name nm "pick_use") (4 * (pick_use_fn.locals + 3)) (pick (V.same_name nm "weigh_use") (4 * (weigh_use_fn.locals + 3)) 0)
+      + (4 * (pick_tagged_fn.locals + 3) + 4 * (pick_tagged_fn.params - 6))
+
+weigh_found : (name : String) → ◌≡◌ {A = Option String} (some "weigh") (some name) → (g : V.Fn) → V.find_fn struct_params_prog name ≡ some g
+    → ("weigh" ≡ name) × (weigh_fn ≡ g)
+weigh_found name is g found =
+    let same_name : "weigh" ≡ name = some-injective _ _ is in
+    (same_name, some-injective _ _ (subst⁻¹ (λ x. V.find_fn struct_params_prog x ≡ some g) same_name found))
+
+picked_found : (name : String) (ks : Made) → ◌≡◌ {A = Option (String × Made)} (some ("pick_tagged", made_struct tagged_words)) (some (name, ks))
+    → (g : V.Fn) → V.find_fn struct_params_prog name ≡ some g → ("pick_tagged" ≡ name) × (made_struct tagged_words ≡ ks) × (pick_tagged_fn ≡ g)
+picked_found name ks is g found =
+    let same : ◌≡◌ {A = String × Made} ("pick_tagged", made_struct tagged_words) (name, ks) = some-injective _ _ is in
+    let same_name : "pick_tagged" ≡ name = ap (λ (it : String × Made). it.0) same in
+    (same_name, ap (λ (it : String × Made). it.1) same,
+     some-injective _ _ (subst⁻¹ (λ x. V.find_fn struct_params_prog x ≡ some g) same_name found))
+
+pub struct_params_ok : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.tagged_defs program.declarations)
+    → program.functions 3 ≡ some weigh_mir → program.functions 5 ≡ some pick_tagged_mir
+    → ProgOK program Returns struct_params_prog false StructParams.types no_foreigns StructParams.names narrow little aligned struct_params_need
+struct_params_ok program Returns narrow little aligned defs_ok has_weigh has_pick =
+    (λ id name named g found. by_test (eqb id 3)
+      (λ yes.
+        let same_id : id ≡ 3 = (eqb-eq-true_iff id 3).0 yes in
+        let (same_name, same_g) = weigh_found name (rw yes at named) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_with StructParams.types no_foreigns StructParams.names name fd ≡ some g)) same_id
+          (weigh_mir, has_weigh,
+           subst (λ x. translate_with StructParams.types no_foreigns StructParams.names x weigh_mir ≡ some g) same_name
+             (subst (λ y. translate_with StructParams.types no_foreigns StructParams.names "weigh" weigh_mir ≡ some y) same_g weigh_translates)))
+      (λ no. absurd (none-ne-some _ (rw no at named))),
+     λ id name ks outs_is g found. by_test (eqb id 5)
+      (λ yes.
+        let same_id : id ≡ 5 = (eqb-eq-true_iff id 5).0 yes in
+        let (same_name, same_ks, same_g) = picked_found name ks (rw yes at outs_is) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_made StructParams.types no_foreigns StructParams.names name ks fd ≡ some g)) same_id
+          (pick_tagged_mir, has_pick,
+           subst (λ x. translate_made StructParams.types no_foreigns StructParams.names x ks pick_tagged_mir ≡ some g) same_name
+             (subst (λ y. translate_made StructParams.types no_foreigns StructParams.names "pick_tagged" y pick_tagged_mir ≡ some g) same_ks
+               (subst (λ y. translate_out StructParams.types no_foreigns StructParams.names "pick_tagged" (3, made_struct tagged_words) pick_tagged_mir ≡ some y) same_g
+                 pick_tagged_translates))))
+      (λ no. absurd (none-ne-some _ (rw no at outs_is))),
+     defs_ok,
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+pub struct_params_needs : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program Returns struct_params_prog false StructParams.types no_foreigns StructParams.names narrow little aligned struct_params_need
+struct_params_needs program Returns narrow little aligned =
+    (λ id name named g found. by_test (eqb id 3)
+      (λ yes.
+        let (same_name, same_g) = weigh_found name (rw yes at named) g found in
+        subst (λ x. NeedAt struct_params_need x g) same_name
+          (subst (NeedAt struct_params_need "weigh") same_g (need_at_of struct_params_need "weigh" weigh_fn refl)))
+      (λ no. absurd (none-ne-some _ (rw no at named))),
+     λ id name ks outs_is g found. by_test (eqb id 5)
+      (λ yes.
+        let (same_name, _, same_g) = picked_found name ks (rw yes at outs_is) g found in
+        subst (λ x. NeedAt struct_params_need x g) same_name
+          (subst (NeedAt struct_params_need "pick_tagged") same_g (need_at_of struct_params_need "pick_tagged" pick_tagged_fn refl)))
+      (λ no. absurd (none-ne-some _ (rw no at outs_is))),
+     λ _ _ _ _ never. absurd (none-ne-some _ never))
+
+-- Whenever the twin's `weigh_use` returns `v`, Rattle's tree of `weigh_use` gives a value that `v` stands for.
+pub weigh_use_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.tagged_defs program.declarations) (bm : Map)
+    → program.functions 3 ≡ some weigh_mir → program.functions 5 ≡ some pick_tagged_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + struct_params_need "weigh_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec struct_params_prog n (V.callee_top top weigh_use_fn.locals (length xs - 6)) weigh_use_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations weigh_use_mir [] values result)
+        memory (Returned bm v m' memory)
+weigh_use_sound program Returns narrow little aligned defs_ok bm has_weigh has_pick n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) struct_params_prog false StructParams.types no_foreigns StructParams.names narrow little aligned
+      struct_params_need
+      (struct_params_ok program (strict Returns) narrow little aligned defs_ok has_weigh has_pick)
+      (struct_params_needs program (strict Returns) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "weigh_use" weigh_use_mir weigh_use_fn weigh_use_translates (need_at_of struct_params_need "weigh_use" weigh_use_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- The same for `pick_use`, whose parameter and result are structs: the operands `xs` are the 3 words of the
+-- one value (`ArgWords`), `out` the address for the result's.
+pub pick_use_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.tagged_defs program.declarations) (bm : Map)
+    → program.functions 3 ≡ some weigh_mir → program.functions 5 ≡ some pick_tagged_mir
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + struct_params_need "pick_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 3 (made_struct tagged_words)) bm lo hi 3 (length xs) (V.val e out)
+    → V.exec struct_params_prog n (V.callee_top top pick_use_fn.locals (length (xs ++ [ out ]) - 6)) pick_use_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations pick_use_mir [] values result)
+        memory (ResultIs (words_shape 3 (made_struct tagged_words)) bm result (V.val e out) v m' memory)
+pick_use_sound program Returns narrow little aligned defs_ok bm has_weigh has_pick n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) struct_params_prog false StructParams.types no_foreigns StructParams.names narrow little aligned
+      struct_params_need
+      (struct_params_ok program (at_floor lo (strict Returns)) narrow little aligned defs_ok has_weigh has_pick)
+      (struct_params_needs program (at_floor lo (strict Returns)) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "pick_use" pick_use_mir pick_use_fn pick_use_translates refl (need_at_of struct_params_need "pick_use" pick_use_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory args (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+-- ## `copy_lines`: two slices in memory, and the drop of a slice
+
+abbrev pub copy_lines_prog : V.Program
+copy_lines_prog = copy_half_fn ∷ copy_word_fn ∷ drop_fn ∷ copy_lines_fn ∷ []
+
+abbrev pub copy_lines_need : String → ℕ
+copy_lines_need nm =
+    pick (V.same_name nm "copy_lines") (4 * (copy_lines_fn.locals + 3) + 4 * (copy_word_fn.locals + 3))
+        (pick (V.same_name nm "copy_word") (4 * (copy_word_fn.locals + 3)) 0)
+      + (4 * (copy_half_fn.locals + 3) + 4 * (drop_fn.locals + 3))
+
+lines_found : (nm : String) (fn : V.Fn) → V.find_fn copy_lines_prog nm ≡ some fn → (name : String)
+    → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn copy_lines_prog name ≡ some g → (nm ≡ name) × (fn ≡ g)
+lines_found nm fn at name is g found =
+    let same_name : nm ≡ name = some-injective _ _ is in
+    (same_name, some-injective _ _ (sym at ∙ subst⁻¹ (λ x. V.find_fn copy_lines_prog x ≡ some g) same_name found))
+
+-- The name that `types.drops` gives, and for which method.
+dropped : (i t j : ℕ) (name : String) → CopyLines.types.drops i t j ≡ some name → (i ≡ 1239) × (j ≡ 0) × ("drop" ≡ name)
+dropped i t j name has =
+    let has1 : pick (eqb i 1239 && (eqb t 954 && eqb j 0)) (some "drop") none ≡ some name = has in
+    by_test (eqb i 1239 && (eqb t 954 && eqb j 0))
+      (λ yes.
+        let (is_i, rest) = both_true _ _ yes in
+        ((eqb-eq-true_iff i 1239).0 is_i, (eqb-eq-true_iff j 0).0 (both_true _ _ rest).1, some-injective _ _ (rw yes at has1)))
+      (λ no. absurd (none-ne-some _ (rw no at has1)))
+
+pub copy_lines_ok : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations)
+    → program.functions 18069 ≡ some copy_half_mir → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → ProgOK program Returns copy_lines_prog false CopyLines.types no_foreigns CopyLines.names narrow little aligned copy_lines_need
+copy_lines_ok program Returns narrow little aligned defs_ok has_half has_word has_drop has_impl =
+    (λ id name named g found. by_test (eqb id 18069)
+      (λ yes.
+        let same_id : id ≡ 18069 = (eqb-eq-true_iff id 18069).0 yes in
+        let (same_name, same_g) = lines_found "copy_half" copy_half_fn refl name (rw yes at named) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_with CopyLines.types no_foreigns CopyLines.names name fd ≡ some g)) same_id
+          (copy_half_mir, has_half,
+           subst (λ x. translate_with CopyLines.types no_foreigns CopyLines.names x copy_half_mir ≡ some g) same_name
+             (subst (λ y. translate_with CopyLines.types no_foreigns CopyLines.names "copy_half" copy_half_mir ≡ some y) same_g refl)))
+      (λ no. by_test (eqb id 18070)
+       (λ yes.
+        let same_id : id ≡ 18070 = (eqb-eq-true_iff id 18070).0 yes in
+        let (same_name, same_g) = lines_found "copy_word" copy_word_fn refl name (rw (no, yes) at named) g found in
+        subst⁻¹ (λ i. (fd : Function) × (program.functions i ≡ some fd)
+            × (translate_with CopyLines.types no_foreigns CopyLines.names name fd ≡ some g)) same_id
+          (copy_word_mir, has_word,
+           subst (λ x. translate_with CopyLines.types no_foreigns CopyLines.names x copy_word_mir ≡ some g) same_name
+             (subst (λ y. translate_with CopyLines.types no_foreigns CopyLines.names "copy_word" copy_word_mir ≡ some y) same_g refl)))
+       (λ no2. absurd (none-ne-some _ (rw (no, no2) at named)))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     defs_ok,
+     λ i t j name has impl has_i entry has_entry g found.
+      let (i_is, j_is, name_is) = dropped i t j name has in
+      let impl_is : drop_impl ≡ impl =
+        some-injective _ _ (sym has_impl ∙ subst (λ k. program.declarations.impls k ≡ some impl) i_is has_i) in
+      let entry1 : get_elem? impl.methods 0 ≡ some entry = subst (λ k. get_elem? impl.methods k ≡ some entry) j_is has_entry in
+      let entry_is = some-injective _ _ (subst⁻¹ (λ (it : RattleLanguage.Syntax.Impl). get_elem? it.methods 0 ≡ some entry) impl_is entry1) in
+      let (_, same_g) = lines_found "drop" drop_fn refl name (ap some name_is) g found in
+      (drop_mir, subst (λ (it : ℕ × List ℕ). program.functions it.0 ≡ some drop_mir) entry_is has_drop,
+       subst (λ x. translate_drop no_foreigns x drop_mir ≡ some g) name_is
+         (subst (λ y. translate_drop no_foreigns "drop" drop_mir ≡ some y) same_g drop_translates)))
+
+pub copy_lines_needs : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program Returns copy_lines_prog false CopyLines.types no_foreigns CopyLines.names narrow little aligned copy_lines_need
+copy_lines_needs program Returns narrow little aligned =
+    (λ id name named g found. by_test (eqb id 18069)
+      (λ yes.
+        let (same_name, same_g) = lines_found "copy_half" copy_half_fn refl name (rw yes at named) g found in
+        subst (λ x. NeedAt copy_lines_need x g) same_name
+          (subst (NeedAt copy_lines_need "copy_half") same_g (need_at_of copy_lines_need "copy_half" copy_half_fn refl)))
+      (λ no. by_test (eqb id 18070)
+       (λ yes.
+        let (same_name, same_g) = lines_found "copy_word" copy_word_fn refl name (rw (no, yes) at named) g found in
+        subst (λ x. NeedAt copy_lines_need x g) same_name
+          (subst (NeedAt copy_lines_need "copy_word") same_g (need_at_of copy_lines_need "copy_word" copy_word_fn refl)))
+       (λ no2. absurd (none-ne-some _ (rw (no, no2) at named)))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ i t j name has g found.
+      let (_, _, name_is) = dropped i t j name has in
+      let (_, same_g) = lines_found "drop" drop_fn refl name (ap some name_is) g found in
+      subst (λ x. NeedAt copy_lines_need x g) name_is
+        (subst (NeedAt copy_lines_need "drop") same_g (need_at_of copy_lines_need "drop" drop_fn refl)))
+
+-- Whenever the twin's `copy_lines` returns, so does Rattle's tree of `copy_lines`, and the twin's memory mirrors Rattle's: the
+-- same words are copied.
+pub copy_lines_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + copy_lines_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec copy_lines_prog n (V.callee_top top copy_lines_fn.locals (length xs - 6)) copy_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations copy_lines_mir [] values result)
+        memory (Returned bm v m' memory)
+copy_lines_sound program Returns narrow little aligned defs_ok bm has_half has_word has_drop has_impl n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) copy_lines_prog false CopyLines.types no_foreigns CopyLines.names narrow little aligned copy_lines_need
+      (copy_lines_ok program (strict Returns) narrow little aligned defs_ok has_half has_word has_drop has_impl)
+      (copy_lines_needs program (strict Returns) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines" copy_lines_mir copy_lines_fn copy_lines_translates (need_at_of copy_lines_need "copy_lines" copy_lines_fn refl)
+      values result e xs top m v e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- Where the twin's `copy_lines` panics, on an index out of a slice's bounds, Rattle's aborts.
+pub copy_lines_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + copy_lines_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec copy_lines_prog n (V.callee_top top copy_lines_fn.locals (length xs - 6)) copy_lines_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations copy_lines_mir [] values result)
+        memory (λ _ _. ⊥)
+copy_lines_aborts program narrow little aligned defs_ok bm has_half has_word has_drop has_impl n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort copy_lines_prog false CopyLines.types no_foreigns CopyLines.names narrow little aligned copy_lines_need
+      (copy_lines_ok program any_abort narrow little aligned defs_ok has_half has_word has_drop has_impl)
+      (copy_lines_needs program any_abort narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines" copy_lines_mir copy_lines_fn copy_lines_translates (need_at_of copy_lines_need "copy_lines" copy_lines_fn refl)
+      values result e xs top m e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- ## `copy_lines_at`: two arrays, and `copy_lines` on slices of them
+
+abbrev pub lines_at_prog : V.Program
+lines_at_prog = copy_half_fn ∷ copy_word_fn ∷ drop_fn ∷ copy_lines_fn ∷ wrapping_add_fn ∷ wrapping_mul_fn ∷ copy_lines_at_fn ∷ []
+
+abbrev pub lines_at_need : String → ℕ
+lines_at_need nm =
+    pick (V.same_name nm "copy_lines_at") (4 * (copy_lines_at_fn.locals + 3) + 4 * (copy_lines_fn.locals + 3) + 4 * (copy_word_fn.locals + 3))
+        (pick (V.same_name nm "copy_lines") (4 * (copy_lines_fn.locals + 3) + 4 * (copy_word_fn.locals + 3))
+          (pick (V.same_name nm "copy_word") (4 * (copy_word_fn.locals + 3)) 0))
+      + (4 * (copy_half_fn.locals + 3) + 4 * (drop_fn.locals + 3) + 4 * (wrapping_add_fn.locals + 3) + 4 * (wrapping_mul_fn.locals + 3))
+
+at_found : (nm : String) (fn : V.Fn) → V.find_fn lines_at_prog nm ≡ some fn → (name : String)
+    → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn lines_at_prog name ≡ some g → (nm ≡ name) × (fn ≡ g)
+at_found nm fn at name is g found =
+    let same_name : nm ≡ name = some-injective _ _ is in
+    (same_name, some-injective _ _ (sym at ∙ subst⁻¹ (λ x. V.find_fn lines_at_prog x ≡ some g) same_name found))
+
+-- A callee of the program: its Rattle function and its twin.
+at_callee : (program : Program) (id0 id : ℕ) → id ≡ id0 → (nm : String) (fn : V.Fn) (fd : Function) → program.functions id0 ≡ some fd
+    → translate_with CopyLines.types no_foreigns CopyLinesAt.names nm fd ≡ some fn → V.find_fn lines_at_prog nm ≡ some fn
+    → (name : String) → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn lines_at_prog name ≡ some g
+    → (fd' : Function) × (program.functions id ≡ some fd') × (translate_with CopyLines.types no_foreigns CopyLinesAt.names name fd' ≡ some g)
+at_callee program id0 id same_id nm fn fd has tr at name named g found =
+    let (same_name, same_g) = at_found nm fn at name named g found in
+    (fd, subst⁻¹ (λ i. program.functions i ≡ some fd) same_id has,
+     subst (λ x. translate_with CopyLines.types no_foreigns CopyLinesAt.names x fd ≡ some g) same_name
+       (subst (λ y. translate_with CopyLines.types no_foreigns CopyLinesAt.names nm fd ≡ some y) same_g tr))
+
+at_need : (nm : String) (fn : V.Fn) → V.find_fn lines_at_prog nm ≡ some fn → NeedAt lines_at_need nm fn
+    → (name : String) → ◌≡◌ {A = Option String} (some nm) (some name) → (g : V.Fn) → V.find_fn lines_at_prog name ≡ some g
+    → NeedAt lines_at_need name g
+at_need nm fn at need name named g found =
+    let (same_name, same_g) = at_found nm fn at name named g found in
+    subst (λ x. NeedAt lines_at_need x g) same_name (subst (NeedAt lines_at_need nm) same_g need)
+
+pub copy_lines_at_ok : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations)
+    → program.functions 18069 ≡ some copy_half_mir
+    → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 18071 ≡ some copy_lines_mir
+    → program.functions 14187 ≡ some wrapping_add_mir
+    → program.functions 14189 ≡ some wrapping_mul_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → ProgOK program Returns lines_at_prog false CopyLines.types no_foreigns CopyLinesAt.names narrow little aligned lines_at_need
+copy_lines_at_ok program Returns narrow little aligned defs_ok has_half has_word has_lines has_add has_mul has_drop has_impl =
+    (λ id name named g found. by_test (eqb id 18069)
+      (λ yes. at_callee program 18069 id ((eqb-eq-true_iff id 18069).0 yes) "copy_half" copy_half_fn copy_half_mir has_half
+        CopyLinesAt.copy_half_there refl name (rw yes at named) g found)
+      (λ no0. by_test (eqb id 18070)
+      (λ yes. at_callee program 18070 id ((eqb-eq-true_iff id 18070).0 yes) "copy_word" copy_word_fn copy_word_mir has_word
+        CopyLinesAt.copy_word_there refl name (rw (no0, yes) at named) g found)
+      (λ no1. by_test (eqb id 18071)
+      (λ yes. at_callee program 18071 id ((eqb-eq-true_iff id 18071).0 yes) "copy_lines" copy_lines_fn copy_lines_mir has_lines
+        CopyLinesAt.copy_lines_there refl name (rw (no0, no1, yes) at named) g found)
+      (λ no2. by_test (eqb id 14187)
+      (λ yes. at_callee program 14187 id ((eqb-eq-true_iff id 14187).0 yes) "wrapping_add" wrapping_add_fn wrapping_add_mir has_add
+        CopyLinesAt.wrapping_add_there refl name (rw (no0, no1, no2, yes) at named) g found)
+      (λ no3. by_test (eqb id 14189)
+      (λ yes. at_callee program 14189 id ((eqb-eq-true_iff id 14189).0 yes) "wrapping_mul" wrapping_mul_fn wrapping_mul_mir has_mul
+        CopyLinesAt.wrapping_mul_there refl name (rw (no0, no1, no2, no3, yes) at named) g found)
+      (λ no4. absurd (none-ne-some _ (rw (no0, no1, no2, no3, no4) at named))))))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     defs_ok,
+     λ i t j name has impl has_i entry has_entry g found.
+      let (i_is, j_is, name_is) = dropped i t j name has in
+      let impl_is : drop_impl ≡ impl =
+        some-injective _ _ (sym has_impl ∙ subst (λ k. program.declarations.impls k ≡ some impl) i_is has_i) in
+      let entry1 : get_elem? impl.methods 0 ≡ some entry = subst (λ k. get_elem? impl.methods k ≡ some entry) j_is has_entry in
+      let entry_is = some-injective _ _ (subst⁻¹ (λ (it : RattleLanguage.Syntax.Impl). get_elem? it.methods 0 ≡ some entry) impl_is entry1) in
+      let (_, same_g) = at_found "drop" drop_fn refl name (ap some name_is) g found in
+      (drop_mir, subst (λ (it : ℕ × List ℕ). program.functions it.0 ≡ some drop_mir) entry_is has_drop,
+       subst (λ x. translate_drop no_foreigns x drop_mir ≡ some g) name_is
+         (subst (λ y. translate_drop no_foreigns "drop" drop_mir ≡ some y) same_g drop_translates)))
+
+pub copy_lines_at_needs : (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → NeedOK program Returns lines_at_prog false CopyLines.types no_foreigns CopyLinesAt.names narrow little aligned lines_at_need
+copy_lines_at_needs program Returns narrow little aligned =
+    (λ id name named g found. by_test (eqb id 18069)
+      (λ yes. at_need "copy_half" copy_half_fn refl (need_at_of lines_at_need "copy_half" copy_half_fn refl) name (rw yes at named) g found)
+      (λ no0. by_test (eqb id 18070)
+      (λ yes. at_need "copy_word" copy_word_fn refl (need_at_of lines_at_need "copy_word" copy_word_fn refl) name (rw (no0, yes) at named) g found)
+      (λ no1. by_test (eqb id 18071)
+      (λ yes. at_need "copy_lines" copy_lines_fn refl (need_at_of lines_at_need "copy_lines" copy_lines_fn refl) name (rw (no0, no1, yes) at named) g found)
+      (λ no2. by_test (eqb id 14187)
+      (λ yes. at_need "wrapping_add" wrapping_add_fn refl (need_at_of lines_at_need "wrapping_add" wrapping_add_fn refl) name (rw (no0, no1, no2, yes) at named) g found)
+      (λ no3. by_test (eqb id 14189)
+      (λ yes. at_need "wrapping_mul" wrapping_mul_fn refl (need_at_of lines_at_need "wrapping_mul" wrapping_mul_fn refl) name (rw (no0, no1, no2, no3, yes) at named) g found)
+      (λ no4. absurd (none-ne-some _ (rw (no0, no1, no2, no3, no4) at named))))))),
+     λ _ _ _ never _ _. absurd (none-ne-some _ never),
+     λ i t j name has g found.
+      let (_, _, name_is) = dropped i t j name has in
+      at_need "drop" drop_fn refl (need_at_of lines_at_need "drop" drop_fn refl) name (ap some name_is) g found)
+
+-- Whenever the twin's `copy_lines_at` returns, so does Rattle's tree of `copy_lines_at`, and the twin's memory mirrors Rattle's: the
+-- two arrays are blocks in the twin's frame, and the value read is Rattle's.
+pub copy_lines_at_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir
+    → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 18071 ≡ some copy_lines_mir
+    → program.functions 14187 ≡ some wrapping_add_mir
+    → program.functions 14189 ≡ some wrapping_mul_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + lines_at_need "copy_lines_at" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec lines_at_prog n (V.callee_top top copy_lines_at_fn.locals (length xs - 6)) copy_lines_at_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations copy_lines_at_mir [] values result)
+        memory (Returned bm v m' memory)
+copy_lines_at_sound program Returns narrow little aligned defs_ok bm has_half has_word has_lines has_add has_mul has_drop has_impl n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even =
+    translation_sound program (strict Returns) lines_at_prog false CopyLines.types no_foreigns CopyLinesAt.names narrow little aligned lines_at_need
+      (copy_lines_at_ok program (strict Returns) narrow little aligned defs_ok has_half has_word has_lines has_add has_mul has_drop has_impl)
+      (copy_lines_at_needs program (strict Returns) narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines_at" copy_lines_at_mir copy_lines_at_fn copy_lines_at_translates (need_at_of lines_at_need "copy_lines_at" copy_lines_at_fn refl)
+      values result e xs top m v e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+-- Where the twin's `copy_lines_at` panics, Rattle's aborts.
+pub copy_lines_at_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK CopyLines.defs program.declarations) (bm : Map)
+    → program.functions 18069 ≡ some copy_half_mir
+    → program.functions 18070 ≡ some copy_word_mir
+    → program.functions 18071 ≡ some copy_lines_mir
+    → program.functions 14187 ≡ some wrapping_add_mir
+    → program.functions 14189 ≡ some wrapping_mul_mir
+    → program.functions 1240 ≡ some drop_mir → program.declarations.impls 1239 ≡ some drop_impl
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + lines_at_need "copy_lines_at" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec lines_at_prog n (V.callee_top top copy_lines_at_fn.locals (length xs - 6)) copy_lines_at_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations copy_lines_at_mir [] values result)
+        memory (λ _ _. ⊥)
+copy_lines_at_aborts program narrow little aligned defs_ok bm has_half has_word has_lines has_add has_mul has_drop has_impl n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort lines_at_prog false CopyLines.types no_foreigns CopyLinesAt.names narrow little aligned lines_at_need
+      (copy_lines_at_ok program any_abort narrow little aligned defs_ok has_half has_word has_lines has_add has_mul has_drop has_impl)
+      (copy_lines_at_needs program any_abort narrow little aligned) (λ _ _. []) (λ _ g never. absurd (none-ne-some g never))
+      (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines_at" copy_lines_at_mir copy_lines_at_fn copy_lines_at_translates (need_at_of lines_at_need "copy_lines_at" copy_lines_at_fn refl)
+      values result e xs top m e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)

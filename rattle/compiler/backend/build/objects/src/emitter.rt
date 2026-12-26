@@ -490,6 +490,10 @@ impl<'a> Items<'a> for Noted<'a> {
     fn limits(&self) -> CompilationConfig {
         self.library.limits()
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 fn by_id<'s>(callees: &'s [(ItemId, Arc<Signature>)]) -> Signatures<'s> {

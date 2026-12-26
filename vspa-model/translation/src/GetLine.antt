@@ -1,0 +1,27 @@
+-- An array result (tests/agree/fixtures/blocks, written for the test): `get_line` takes a pointer `p`
+-- to four words, loads `a := *p` and returns `a`, a `[u32; 4]`. The twin gets the address for the
+-- result as a last parameter (`Cx.out`), keeps it in local 2, copies the block of `a` there and
+-- returns 0. Its MIR, and FromRattle's `Fn` for it, as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use no_foreigns, no_types, translate_fn
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub get_line_mir : Function
+get_line_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ []; result = M.generic 2; variables = M.generic 2 ∷ []; body = M.seq (M.assign 1 (M.load (M.deref (M.copy 0) (M.generic 2)))) (M.seq (M.return (M.copy 1)) M.skip)}
+
+abbrev pub get_line_fn : V.Fn
+get_line_fn = record { name = "get_line"; params = 2; locals = 21; body = (V.scons (V.assign 2 (V.copy (V.loc 1))) (V.scons (V.assign 12 (V.addr_of 6)) (V.scons (V.assign 13 (V.copy (V.loc 0))) (V.scons (V.assign 7 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 8 (V.binary V.is_below (V.loc 7) (V.const 4))) (V.scons (V.cond (V.loc 8) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 9 (V.binary V.shift_left (V.loc 7) (V.const 2))) (V.scons (V.assign 10 (V.binary V.add (V.loc 13) (V.loc 9))) (V.scons (V.assign 11 (V.load V.bits32 (V.loc 10))) (V.scons (V.assign 10 (V.binary V.add (V.loc 12) (V.loc 9))) (V.scons (V.store V.bits32 (V.loc 10) (V.loc 11)) (V.scons (V.assign 7 (V.binary V.add (V.loc 7) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 20 (V.addr_of 6)) (V.scons (V.assign 14 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 15 (V.binary V.is_below (V.loc 14) (V.const 4))) (V.scons (V.cond (V.loc 15) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 16 (V.binary V.shift_left (V.loc 14) (V.const 2))) (V.scons (V.assign 17 (V.binary V.add (V.loc 20) (V.loc 16))) (V.scons (V.assign 18 (V.load V.bits32 (V.loc 17))) (V.scons (V.assign 17 (V.binary V.add (V.loc 2) (V.loc 16))) (V.scons (V.store V.bits32 (V.loc 17) (V.loc 18)) (V.scons (V.assign 14 (V.binary V.add (V.loc 14) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub get_line_translates : translate_fn no_types no_foreigns names "get_line" get_line_mir ≡ some get_line_fn
+get_line_translates = refl

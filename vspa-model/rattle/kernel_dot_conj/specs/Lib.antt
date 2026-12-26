@@ -1,0 +1,37 @@
+pub mod Formula
+pub from Rattle.line_kernels.specs use Bytes, LinesReq, Share, lent_at, words_at
+pub from vspa.Vspa.Kernels use dot_conj, dot_conj_long
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+from std.Path use ap, ap₂, refl, ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+use Rattle.kernel_dot_conj.specs.Formula as Printed
+
+-- The function that is printed from the kernel's formula in Lean is this one.
+pub dot_re_same : (k lines : ℕ) (a b : List ℕ) → K.dot_sum 0 a b k lines ≡ Printed.dot_conj_sum 0 k lines a b
+unfolding K.dot_sum K.dot_add Printed.dot_conj_sum
+dot_re_same _ zero _ _ = refl
+dot_re_same k (suc l) a b = ap (λ s. K.dot_add 0 a b (32 * l + k + 16) (K.dot_add 0 a b (32 * l + k) s)) (dot_re_same k l a b)
+
+pub dot_im_same : (k lines : ℕ) (a b : List ℕ) → K.dot_sum 1 a b k lines ≡ Printed.dot_conj_sum 1 k lines a b
+unfolding K.dot_sum K.dot_add Printed.dot_conj_sum
+dot_im_same _ zero _ _ = refl
+dot_im_same k (suc l) a b = ap (λ s. K.dot_add 1 a b (32 * l + k + 16) (K.dot_add 1 a b (32 * l + k) s)) (dot_im_same k l a b)
+
+abbrev printed_total : (p n : ℕ) (a b : List ℕ) → ℕ → ℕ
+printed_total p n a b = F.folded 0 (λ k s. cond (eqb p 0) (K.cmad_lane (Printed.dot_conj_sum 0 k (2 * n) a b) O.f32_one (O.fneg (Printed.dot_conj_sum 1 k (2 * n) a b)) 0 s)
+    (K.cmad_lane (Printed.dot_conj_sum 1 k (2 * n) a b) O.f32_one (Printed.dot_conj_sum 0 k (2 * n) a b) 0 s))
+
+pub total_same : (p n : ℕ) (a b : List ℕ) (k : ℕ) → K.dot_total p a b (2 * n) k ≡ printed_total p n a b k
+unfolding K.dot_total
+total_same _ _ _ _ zero = refl
+total_same p n a b (suc k) = rw (dot_re_same k (2 * n) a b, dot_im_same k (2 * n) a b, total_same p n a b k) refl
+
+pub dot_conj_is : (n : ℕ) (a b : List ℕ) → length a ≡ 32 * (2 * n + 4) → length b ≡ 32 * (2 * n + 3) → dot_conj n a b ≡ Printed.dot_conj n a b
+unfolding dot_conj K.copies K.upto Printed.dot_conj_word
+dot_conj_is n a b _ _ = ap₂ (K.copies 16) (total_same 0 n a b 16) (total_same 1 n a b 16)

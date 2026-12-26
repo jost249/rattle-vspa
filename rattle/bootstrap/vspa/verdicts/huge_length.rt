@@ -1,0 +1,7 @@
+// An array length past 2^64 is refused on x86 too.
+//= x86_64: invalid: an array's length doesn't fit usize
+//= x86_64 checks: invalid: an array's length doesn't fit usize
+
+pub struct Past {
+    pub bytes: [u8; 0x1_0000_0000_0000_0000],
+}

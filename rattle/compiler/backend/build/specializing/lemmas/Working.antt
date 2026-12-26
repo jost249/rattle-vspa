@@ -32,6 +32,7 @@ from Rattle.specializing.types use worker-Made as Made
 from RattleDenotation.Program use Program
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use Target
 from RattleLanguage.Value use Callee
 from RattleLists.Elements use is_below
 from RattleMirOptimizer.Copying use Instances
@@ -265,7 +266,8 @@ are_finished it program working is_done read = record {
       };
 }
 
-pub none_worked_out : {limits : CompilationConfig} → AreWorkedOut limits [] [] [] []
+pub none_worked_out : {target : Target} {limits : CompilationConfig}
+    → AreWorkedOut target limits [] [] [] []
 none_worked_out = record { within = λ _ _. every_none }
 
 still_finished : (program : Program) (fewer more : List Entry) (it : Made)
@@ -282,13 +284,13 @@ still_finished _ _ _ _ among done = record {
 
 suits_fewer :
     {read more_read : List Entry} {declared more_declared : Declared} {program : Program}
-    {limits : CompilationConfig}
+    {target : Target} {limits : CompilationConfig}
     → AreAmong read more_read
     → AreAmong declared more_declared
-    → Suits limits more_read more_declared program
-    → Suits limits read declared program
+    → Suits target limits more_read more_declared program
+    → Suits target limits read declared program
 suits_fewer were_read were_declared suits = record {
-  is_for_x86 = suits.is_for_x86;
+  has_target = suits.has_target;
   has_limits = suits.has_limits;
   has_sources = record { each = λ it found. suits.has_sources.each it (were_read.each it found) };
   has_declarations = record {
@@ -313,10 +315,10 @@ still_lists {functions} {more} {declared} {later} _ first second lists = record 
     by_kind _ (a_static _) (copy, is_in, same) = (copy, second.each copy is_in, same)
 
 pub has_read :
-    {limits : CompilationConfig} {sources : List Entry} {declared : Declared} {program : Program}
+    {target : Target} {limits : CompilationConfig} {sources : List Entry} {declared : Declared} {program : Program}
     (read : List (ℕ × Seen))
     → ListsRead read sources declared
-    → Suits limits sources declared program
+    → Suits target limits sources declared program
     → (id : ℕ) (entry : Seen) → IsIn (id, entry) read
     → HasSeen (bodies_in program) id entry
 has_read _ lists suits id (a_function body) listed =
@@ -333,10 +335,10 @@ are_in_back front back = record { each = λ it. in_back it front back }
 
 pub both_worked_out :
     {read more first second : List Entry} {declared others : Declared} {early late : List Made}
-    {limits : CompilationConfig}
-    → AreWorkedOut limits read declared early first
-    → AreWorkedOut limits more others late second
-    → AreWorkedOut limits (read ++ more) (declared ++ others) (early ++ late) (first ++ second)
+    {target : Target} {limits : CompilationConfig}
+    → AreWorkedOut target limits read declared early first
+    → AreWorkedOut target limits more others late second
+    → AreWorkedOut target limits (read ++ more) (declared ++ others) (early ++ late) (first ++ second)
 both_worked_out {read} {more} {first} {second} {declared} {others} {early} {late} sooner later =
     record {
       within = λ program suits. record {
@@ -366,13 +368,13 @@ still_in (Permᴰ.trans first second) it listed = still_in second it (still_in f
 
 pub in_any_order :
     {read called : List Entry} {declared : Declared} {old new : List Made}
-    {limits : CompilationConfig} (more_read more_called : List Entry) (more_declared : Declared)
+    {target : Target} {limits : CompilationConfig} (more_read more_called : List Entry) (more_declared : Declared)
     → Permᴰ old new
     → AreAmong read more_read
     → AreAmong called more_called
     → AreAmong declared more_declared
-    → AreWorkedOut limits read declared old called
-    → AreWorkedOut limits more_read more_declared new more_called
+    → AreWorkedOut target limits read declared old called
+    → AreWorkedOut target limits more_read more_declared new more_called
 in_any_order {called = called} {old = old} {new} _ more_called _ same read are_called declared
       worked =
     record {

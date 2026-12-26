@@ -6,6 +6,7 @@
 ghost { from Rattle.mir.specs.Items use impl_of, repr_of, type_definition_of };
 ghost { from Rattle.specializer.specs.Internal.Terms.Ids use IsStored };
 ghost { from Rattle.specializer.specs.Internal.Terms.Meaning use names_item };
+ghost { from Rattle.specializer.specs.Internal.Terms.Narrow use all_fit_words };
 ghost {
   from Rattle.specializer.specs.Internal.Terms.Reading use
     AddsFields, AreMethods, AreOwnVariants, HasRecipe, IsListed
@@ -173,14 +174,25 @@ fn read_declared(terms: &mut Terms<'_>, item: Item) -> Option<Recipe>
 {
     let declared = terms.noted.library.item(terms.items.item(item))?;
     match declared.declaration() {
-        Declaration::Impl(it) => Some(read_impl(terms, &it)),
-        Declaration::Type(it) => Some(read_type(terms, &it)),
+        Declaration::Impl(it) => {
+            if !own::lengths_fit(terms, &it.generics) {
+                return None;
+            }
+            Some(read_impl(terms, &it))
+        }
+        Declaration::Type(it) => {
+            if !own::lengths_fit(terms, &it.generics) {
+                return None;
+            }
+            Some(read_type(terms, &it))
+        }
         _ => None,
     }
 }
 
 #[never_panics]
 fn read_impl(terms: &mut Terms<'_>, it: &Impl<'_>) -> Recipe
+    requires narrow { all_fit_words terms.old.noted.library.word it.now.generics.terms ≡ true }
     ensures steps {
         Steps terms.old terms.new λ declarations. (id : ℕ)
           → declarations.impls id ≡ some (impl_of it.now)
@@ -234,6 +246,7 @@ fn push_methods(terms: &mut Terms<'_>, methods: List<'_, Method<'_>>)
 
 #[never_panics]
 fn read_type(terms: &mut Terms<'_>, it: &TypeDefinition<'_>) -> Recipe
+    requires narrow { all_fit_words terms.old.noted.library.word it.now.generics.terms ≡ true }
     ensures steps {
         Steps terms.old terms.new λ declarations. (id : ℕ)
           → declarations.types id ≡ some (type_definition_of it.now)

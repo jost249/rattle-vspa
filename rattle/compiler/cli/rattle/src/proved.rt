@@ -22,6 +22,7 @@ use codegen::BuildError;
 use object::Rope;
 use pool::Pool;
 use prover::Verdict;
+use resolve::BuildTarget;
 use runtime::RuntimeConfig;
 use std::fs::File;
 use std::io;
@@ -35,6 +36,9 @@ pub fn write_executable(
     config: RuntimeConfig,
     pool: &Pool,
 ) -> Result<(), String> {
+    if !matches!(verdict.target(), BuildTarget::X64Linux) {
+        return Err(String::from("error: only a verdict for x86-64 makes an executable"));
+    }
     let bytes = executable(arguments, verdict, config, pool)?;
     ids.with_own()?;
 

@@ -2,6 +2,7 @@
 
 -- Which candidate meets a goal, and what an associated type is. The rule is `choose`.
 
+from RattleLanguage.Target use Target
 from RattleReference.Names.Items use Generics, Items, an_alias, held_fuel, item, no_item
 from RattleReference.Names.Queries use auto_traits, bound_behind, is_among, member, trait_of
 from RattleReference.Prelude use
@@ -210,20 +211,22 @@ mod _ (env : ParamEnv) where
       | none ↦ undecided "a bound stays undecided"
     ]
 
-abbrev assuming : Items → List Fact → ParamEnv
-assuming items facts = record {
+abbrev assuming : Target → Items → List Fact → ParamEnv
+assuming target items facts = record {
   items = items;
   assumptions = facts;
   looks_for_rivals = false;
   is_known_valid = false;
   closures = [];
+  target = target;
 }
 
--- A trait's members may also assume its requirements.
-abbrev pub param_env : Items → Generics → Result ParamEnv
-param_env items generics = do
+-- A trait's members may also assume its requirements. The target says what `usize` and `isize` are
+-- when a constant is folded, also one in an assumption.
+abbrev pub param_env : Target → Items → Generics → Result ParamEnv
+param_env target items generics = do
   let is_in_trait = any (λ it. spells "Self" it.name) generics.parameters
   let required = if is_in_trait then requirements items (get_or generics.bounds 0 unit) else []
   facts ← with_supertraits items (held_fuel items) (as_facts given generics.bounds ++ required)
-  let as_written = assuming items facts
-  pure (assuming items (← decide as_written (normalize_assumptions as_written facts)))
+  let as_written = assuming target items facts
+  pure (assuming target items (← decide as_written (normalize_assumptions as_written facts)))

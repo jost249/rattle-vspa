@@ -14,7 +14,8 @@ ghost { use RattleIntegers.Integer };
 ghost { from RattleIntegers.Integer use negative_part, positive_part };
 ghost { from RattleLanguage.Layout.Rules use largest };
 ghost { use RattleLanguage.Syntax };
-ghost { from RattleLanguage.Target use max_align, x86_64 };
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from RattleLanguage.Target use max_align };
 ghost { from RattleLanguage.Types use scalar };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Tests use IsTrue };
@@ -27,17 +28,17 @@ use crate::layout::{Layout, Niche, int_size};
 use crate::tags::{fits_between, modulus, split, wrap};
 use crate::third_party::enum_layout::niches::niche_in_front;
 use crate::variant::Variant;
+use crate::word::Word;
 use base::IdVec;
-use limits::MAX_ALIGN;
 use mir::{Element, IntTy, List, Repr, Ty};
 
 /// Checks the tag, the discriminants and the alignment.
 #[inline]
-pub fn is_supported(repr: &Repr<'_>) -> bool
-    ensures { IsTrue result → is_supported_repr (repr_of repr.now) ≡ true }
+pub fn is_supported(repr: &Repr<'_>, word: Word) -> bool
+    ensures { IsTrue result → is_supported_repr (target_of word) (repr_of repr.now) ≡ true }
 {
     let size = widest_tag(repr.tag);
-    if size > 8 || !is_supported_align(repr.align) {
+    if size > 8 || !is_supported_align(repr.align, word) {
         return false;
     }
     let (below_zero, above_zero) = bounds(&repr.discriminants);
@@ -58,10 +59,10 @@ fn widest_tag(tag: Option<IntTy>) -> u64
 }
 
 #[inline]
-fn is_supported_align(align: u64) -> bool
-    ensures { IsTrue result → (0 < align) × (max_align x86_64 % align ≡ 0) }
+fn is_supported_align(align: u64, word: Word) -> bool
+    ensures { IsTrue result → (0 < align) × (max_align (target_of word) % align ≡ 0) }
 {
-    align != 0 && MAX_ALIGN % align == 0
+    align != 0 && word.max_align() % align == 0
 }
 
 #[inline]

@@ -1,0 +1,18 @@
+-- The parts of a message, as lines and as words.
+from Rattle.fir_message.specs use Filtered
+from Rattle.kernel_fir16.specs use fir16
+from Rattle.line_kernels.specs use words_of
+from Rattle.line_kernels.specs.Lemmas use AreWhole, one_call
+from Rattle.line_kernels.types use Line
+from native.List use drop, length, take
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+pub filtered : (old x taps y : List Line)
+    → AreWhole old → length old ≡ 36 → AreWhole y → length y ≡ 16
+    → x ≡ drop 1 (take 19 (take 20 old))
+    → taps ≡ drop 19 (take 20 old)
+    → words_of y ≡ fir16 16 (words_of x) (words_of taps)
+    → Filtered (words_of old) (words_of (take 20 old ++ y))
+unfolding Filtered
+filtered = one_call (fir16 16) 18 1 16

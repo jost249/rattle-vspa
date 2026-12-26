@@ -295,12 +295,15 @@ pub struct Library<'s, 'a> {
     own: &'s Shelf<'a>,
     below: Vec<&'s Shelf<'a>>,
     limits: CompilationConfig,
+    /// The width of the target's words.
+    pub(crate) word: layout::Word,
 }
 
 /// The declarations that a specializer has been lent so far.
 #[derive(Drop)]
 pub struct Lent<'s> {
     limits: CompilationConfig,
+    pub(crate) word: layout::Word,
     items: HashMap<ItemId, &'s Item>,
 }
 
@@ -308,20 +311,22 @@ impl<'s> Lent<'s> {
     ghost { from Rattle.layout.specs.Internal.Memos use Has };
     ghost { from Rattle.specializer.specs.Library use Lends };
     ghost { from RattleLemmas.Options use IfSome };
-    ghost { from RattleLanguage.Target use x86_64 };
+    ghost { from Rattle.layout.specs.Word use target_of };
     ghost { from RattleLanguage.Types use Declarations };
 
     #[never_panics]
-    pub(crate) fn new(limits: CompilationConfig) -> Self
+    pub(crate) fn new(limits: CompilationConfig, word: layout::Word) -> Self
         ensures {
             (declarations : Declarations)
-            → declarations.target ≡ x86_64
+            → declarations.target ≡ target_of word
             → declarations.limits ≡ limits
             → Lends result declarations
         }
+        ensures word { result.word ≡ word }
     {
         Lent {
             limits,
+            word,
             items: HashMap::with_capacity(64),
         }
     }
@@ -334,6 +339,7 @@ impl<'s> Lent<'s> {
             → Lends self.old declarations
             → Lends self.new declarations
         }
+        ensures word { self.new.word ≡ self.old.word }
     {
         self.items.insert(id, item);
     }
@@ -357,10 +363,19 @@ impl<'s> Lent<'s> {
     {
         self.limits
     }
+
+    #[inline]
+    #[total]
+    pub fn word(&self) -> layout::Word
+        ensures { result ≡ self.now.word }
+    {
+        self.word
+    }
 }
 
 impl<'s, 'a> Library<'s, 'a> {
     ghost { from Rattle.specializer.specs.Library use IsItemFor, IsLibrary, IsShelf };
+    ghost { from Rattle.layout.types use word-Word as Words };
     ghost {
       from Rattle.specializer.specs.Shelves use
         AllAre, DeclaresOwn, DefinesOwn, IsFoundAs, IsOwn, item_in
@@ -368,14 +383,37 @@ impl<'s, 'a> Library<'s, 'a> {
     ghost { from RattleLemmas.Options use IfSome, IsSome };
     ghost { from RattleUsable.Conditions use Each };
 
-    /// Of the shelves below, only the generic and the inline bodies are looked into.
+    /// Of the shelves below, only the generic and the inline bodies are looked into. It is for
+    /// x86-64.
     #[never_panics]
     pub fn new(own: &'s Shelf<'a>, below: Vec<&'s Shelf<'a>>, limits: CompilationConfig) -> Self
         ensures {
             IsShelf own.now → Each (λ it. IsShelf it.now) below → IsLibrary result
         }
+        ensures word { result.word ≡ Words.Bits64 }
     {
-        Library { own, below, limits }
+        Library::for_word(own, below, limits, layout::Word::Bits64)
+    }
+
+    /// The same, for a target whose words have this width.
+    #[never_panics]
+    pub fn for_word(
+        own: &'s Shelf<'a>,
+        below: Vec<&'s Shelf<'a>>,
+        limits: CompilationConfig,
+        word: layout::Word,
+    ) -> Self
+        ensures {
+            IsShelf own.now → Each (λ it. IsShelf it.now) below → IsLibrary result
+        }
+        ensures word { result.word ≡ word }
+    {
+        Library {
+            own,
+            below,
+            limits,
+            word,
+        }
     }
 
     #[total]
@@ -383,6 +421,13 @@ impl<'s, 'a> Library<'s, 'a> {
         ensures { result ≡ self.now.limits }
     {
         self.limits
+    }
+
+    #[total]
+    pub fn word(&self) -> layout::Word
+        ensures { result ≡ self.now.word }
+    {
+        self.word
     }
 
     /// Adds the statics and the thread locals.
@@ -580,5 +625,9 @@ impl<'l, 's, 'a> Items<'s> for &'l Library<'s, 'a> {
     #[total]
     fn limits(&self) -> CompilationConfig {
         self.limits
+    }
+    #[total]
+    fn word(&self) -> layout::Word {
+        self.word
     }
 }

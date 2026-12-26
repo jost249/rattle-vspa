@@ -4,6 +4,8 @@
 -- A type that asks nothing of its layout has one, if its fields do and are small.
 
 from Prim.Native.Nat use min, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.layout.specs.Word use target_of, vspa2
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.specs.Internal.Terms.Plain use Fits, IsWithin
 from Rattle.specializer.specs.Lemmas.Terms.Lists use long_traversed, not_none, same_some, traversed
 from RattleLanguage.Layout use Layout, extent_of, if_small, layout_within, scalar_layout, shape_from
@@ -25,11 +27,12 @@ from RattleLanguage.Proofs.Usable.Numbers use
     tag_size_is_power, tag_size_is_small
 from RattleLanguage.Proofs.Usable.TagInFront use tag_size_is_valid
 from RattleLanguage.Syntax use IntTy, Ty, TypeDefinition, default_repr
-from RattleLanguage.Target use max_type_size, x86_64
+from RattleLanguage.Target use Target, int_align, max_type_size, x86_64
 from RattleLanguage.Types use
     Concrete, Declarations, GenericArgs, array_of, instance_of, maybe_uninit_of, scalar, variants_of
 from RattleLanguage.Value use bits_type, width
-from RattleUsable.Conditions use Each, IsPowerOfTwo, IsProper, has_own_tag, is_order, is_valid_repr
+from RattleUsable.Conditions use
+    Each, IsPowerOfTwo, IsProper, has_own_tag, is_order, is_supported_repr, is_valid_repr
 from RattleUsable.Proofs.Theorems use arrange_succeeds, layout_is_proper, valid_repr_suits
 from native.Bool use all_below_of_forall, eqb, leb, ltb
 from native.List use get_elem?, get_or, length, length-map
@@ -65,7 +68,7 @@ mod _ (room : ℕ) where
           (each_rest IsSmall first rest small) (omega only (offset, size)) in
       omega only (offset, size, later)
 
-  mod _ (count : ℕ) (variants : List (List Extent))
+  mod _ (target : Target) (count : ℕ) (variants : List (List Extent))
       (small : Each (λ extents. Each IsSmall extents × (length extents ≤ count)) variants) where
     abbrev cases : List Case
     cases = cases_from default_repr 0 variants
@@ -108,14 +111,14 @@ mod _ (room : ℕ) where
     abbrev IsSmallPlan : Plan → Type 0
     IsSmallPlan plan = IsWithin (room * count + 1) plan.size plan.align
 
-    small_align : cases_align x86_64 cases ≤ 16
+    small_align : cases_align target cases ≤ 16
     small_align = omega only (
         largest_is_least (λ (case : Case). case.align) 16 cases
           λ case member. (small_cases case member).align)
 
-    with_none : IsSmallPlan (with_no_tag x86_64 cases)
+    with_none : IsSmallPlan (with_no_tag target cases)
     with_none =
-        (rounded_within _ _ (room * count + 1) (cases_align_is_power x86_64 cases are) small_align (
+        (rounded_within _ _ (room * count + 1) (cases_align_is_power target cases are) small_align (
             largest_is_least (λ (case : Case). case.size) _ cases
               λ case member. omega only (small_cases case member).size),
           small_align)
@@ -123,17 +126,19 @@ mod _ (room : ℕ) where
     in_front : (size : ℕ)
         → IsPowerOfTwo size
         → size ≤ 8
-        → IsSmallPlan (with_tag_in_front x86_64 cases size)
+        → IsSmallPlan (with_tag_in_front target cases size)
     in_front size power narrow =
-        let plan = with_tag_in_front x86_64 cases size in
-        let align : plan.align ≤ 16 = omega only small_align in
+        let plan = with_tag_in_front target cases size in
+        let (_, j, _, ints) = target.are_powers in
+        let tag_align : int_align target size ≡ min size target.int_max_align = refl in
+        let align : plan.align ≤ 16 = omega only (small_align, narrow, tag_align) in
         let last =
           largest_is_least
             (λ (case : Case). fields_end (place_in_order case.order size case.extents)) _ cases
             λ case member. (small_cases case member).after_tag size (omega only narrow) in
         (rounded_within _ plan.align (room * count + 1)
-            (power-max _ _ (power-min size 16 power (4, refl))
-              (cases_align_is_power x86_64 cases are))
+            (power-max _ _ (power-min size target.int_max_align power (j, ints))
+              (cases_align_is_power target cases are))
             align (omega only (last, narrow)),
           align)
 
@@ -145,7 +150,7 @@ mod _ (room : ℕ) where
     either false _ _ _ second = second
 
     better : (plain : Plan) (found : Option Plan)
-        → with_tag_in_niche x86_64 cases ≡ found
+        → with_tag_in_niche target cases ≡ found
         → IsSmallPlan plain
         → IsSmallPlan (elim found [
           | some other ↦
@@ -164,18 +169,19 @@ mod _ (room : ℕ) where
         either _ other plain (λ is_better. (grind_qf only (is_better, it.0), align)) it
 
     small_arrangement :
-        let it = (arrangement_of x86_64 default_repr variants).extent in
+        let it = (arrangement_of target default_repr variants).extent in
         IsWithin (room * count + 1) it.size it.align
     small_arrangement =
-        let valid = tag_size_is_valid x86_64 cases are in
-        let plain = with_tag_in_front x86_64 cases (tag_size x86_64 cases) in
+        let valid = tag_size_is_valid target cases are in
+        let plain = with_tag_in_front target cases (tag_size target cases) in
         either (leb (length (present cases)) 1) _ _ (λ _. with_none)
-          (better plain (with_tag_in_niche x86_64 cases) refl
+          (better plain (with_tag_in_niche target cases) refl
             (in_front _ (tag_size_is_power _ valid) (tag_size_is_small _ valid)))
 
-default_is_valid :
-    (counts : List ℕ) → length counts < 2 ^ 32 → is_valid_repr default_repr counts ≡ true
-default_is_valid counts few =
+default_is_valid : (word : Word) (counts : List ℕ)
+    → length counts < 2 ^ 32
+    → is_valid_repr (target_of word) default_repr counts ≡ true
+default_is_valid Word.Bits64 counts few =
     let ordered =
       all_below_of_forall (length counts) (λ variant. is_order (get_or counts variant 0) [])
         λ _ _. refl in
@@ -183,6 +189,18 @@ default_is_valid counts few =
       all_below_of_forall variant (λ earlier. not (eqb (earlier % 256 ^ 8) (variant % 256 ^ 8)))
         λ earlier before. grind_qf only (few, inside, before) in
     and_true (and_true refl ordered) tagged
+default_is_valid Word.Bits32 counts few =
+    let ordered =
+      all_below_of_forall (length counts) (λ variant. is_order (get_or counts variant 0) [])
+        λ _ _. refl in
+    let tagged = all_below_of_forall (length counts) (has_own_tag default_repr) λ variant inside.
+      all_below_of_forall variant (λ earlier. not (eqb (earlier % 256 ^ 8) (variant % 256 ^ 8)))
+        λ earlier before. grind_qf only (few, inside, before) in
+    and_true (and_true refl ordered) tagged
+
+default_is_supported : (word : Word) → is_supported_repr (target_of word) default_repr ≡ true
+default_is_supported Word.Bits32 = refl
+default_is_supported Word.Bits64 = refl
 
 pub found_each : {A B : Type 0} (f : A → Option B) (P : B → Type 0) (xs : List A)
     → Each (λ a. (b : B) × (f a ≡ some b) × P b) xs
@@ -204,24 +222,42 @@ same_counts f (row ∷ rest) p =
       sym (length-map own extent_of ∙ long_traversed f row first) in
     rw (all, long, same_counts f rest others)
 
-int_within : (ty : IntTy) → IsWithin 1 (width ty / 8) (min (width ty / 8) 16)
-int_within IntTy.u8 = (omega, omega)
-int_within _ = (omega, omega)
+int_within : (ty : IntTy) (most : ℕ) → IsWithin 1 (width ty / 8) (min (width ty / 8) most)
+int_within IntTy.u8 _ = (omega, omega)
+int_within _ _ = (omega, omega)
 
-scalar_within : (ty : Ty)
+scalar_within : (word : Word) (ty : Ty)
     → is_some (scalar_layout x86_64 ty) ≡ true
-    → (layout : Layout) × (scalar_layout x86_64 ty ≡ some layout)
+    → (layout : Layout) × (scalar_layout (target_of word) ty ≡ some layout)
       × IsWithin 1 layout.size layout.align
-scalar_within Ty.unit _ = (unit_layout, refl, (omega, omega))
-scalar_within Ty.bool _ = (bool_layout x86_64, refl, (omega, omega))
-scalar_within (Ty.int ty) _ = (int_layout x86_64 ty, refl, int_within ty)
-scalar_within (Ty.float format) _ =
-    (float_layout x86_64 format, refl, int_within (bits_type format))
-scalar_within (Ty.maybe_nan format) _ =
-    (maybe_nan_layout x86_64 format, refl, int_within (bits_type format))
-scalar_within Ty.raw_pointer _ = (pointer_layout x86_64 0, refl, (omega, omega))
-scalar_within Ty.non_null _ = (pointer_layout x86_64 1, refl, (omega, omega))
-scalar_within _ never = absurd (cc only never)
+scalar_within _ Ty.unit _ = (unit_layout, refl, (omega, omega))
+scalar_within word Ty.bool _ = (bool_layout (target_of word), refl, (omega, omega))
+scalar_within word (Ty.int ty) _ =
+    (int_layout (target_of word) ty, refl, int_within ty (target_of word).int_max_align)
+scalar_within word (Ty.float format) _ =
+    (float_layout (target_of word) format, refl,
+      int_within (bits_type format) (target_of word).int_max_align)
+scalar_within word (Ty.maybe_nan format) _ =
+    (maybe_nan_layout (target_of word) format, refl,
+      int_within (bits_type format) (target_of word).int_max_align)
+scalar_within Word.Bits32 Ty.raw_pointer _ = (pointer_layout vspa2 0, refl, (omega, omega))
+scalar_within Word.Bits64 Ty.raw_pointer _ = (pointer_layout x86_64 0, refl, (omega, omega))
+scalar_within Word.Bits32 Ty.non_null _ = (pointer_layout vspa2 1, refl, (omega, omega))
+scalar_within Word.Bits64 Ty.non_null _ = (pointer_layout x86_64 1, refl, (omega, omega))
+scalar_within _ _ never = absurd (cc only never)
+
+-- Which scalars have a layout does not depend on the target.
+pub laid_anywhere : (target : Target) (ty : Ty)
+    → is_some (scalar_layout x86_64 ty) ≡ true
+    → is_some (scalar_layout target ty) ≡ true
+laid_anywhere _ Ty.unit _ = refl
+laid_anywhere _ Ty.bool _ = refl
+laid_anywhere _ (Ty.int _) _ = refl
+laid_anywhere _ (Ty.float _) _ = refl
+laid_anywhere _ (Ty.maybe_nan _) _ = refl
+laid_anywhere _ Ty.raw_pointer _ = refl
+laid_anywhere _ Ty.non_null _ = refl
+laid_anywhere _ _ never = absurd (cc only never)
 
 mod _ (declarations : Declarations) where
   pub fits_in_more : {height room taller larger : ℕ} {ty : Concrete}
@@ -254,22 +290,23 @@ mod _ (declarations : Declarations) where
       let (layout, found, within) = it.at depth (omega only deep) in
       (maybe_uninit_layout ty layout, rw found, within)
 
-  mod _ (on_x86 : declarations.target ≡ x86_64) where
+  mod _ (word : Word) (on_target : declarations.target ≡ target_of word) where
     pub scalar_fits :
         (ty : Ty) → is_some (scalar_layout x86_64 ty) ≡ true → Fits declarations 0 1 (scalar ty)
-    scalar_fits ty has = one_deeper λ _ _. rw on_x86 (scalar_within ty has)
+    scalar_fits ty has = one_deeper λ _ _. rw on_target (scalar_within word ty has)
 
     is_small : (shape : Shape) (room : ℕ)
-        → room < 2 ^ 32
+        → 16 * room ≤ max_type_size declarations.target
         → shape.size ≤ 16 * room
         → if_small declarations shape ≡ some shape
     is_small shape room few size =
-        let fits : leb shape.size (max_type_size x86_64) ≡ true = grind_qf only (few, size) in
-        rw (on_x86, fits)
+        let fits : leb shape.size (max_type_size declarations.target) ≡ true =
+          grind_qf only (few, size) in
+        rw fits
 
     pub array_fits : {height room : ℕ} {ty : Concrete} (count most : ℕ)
         → count ≤ most
-        → room * most < 2 ^ 32
+        → 16 * (room * most) ≤ max_type_size declarations.target
         → Fits declarations height room ty
         → Fits declarations (height + 1) (room * most) (array_of ty count)
     array_fits {room} {ty} count most few small it = one_deeper λ depth deep.
@@ -287,7 +324,7 @@ mod _ (declarations : Declarations) where
         → variants_of declarations (instance_of id arguments) ≡ some types
         → length types < 2 ^ 32
         → Each (λ row. Each (Fits declarations height room) row × (length row ≤ count)) types
-        → room * count + 1 < 2 ^ 32
+        → 16 * (room * count + 1) ≤ max_type_size declarations.target
         → Fits declarations (height + 1) (room * count + 1) (instance_of id arguments)
     instance_fits {room} id arguments definition types count declared plain has few each small =
         one_deeper λ depth deep.
@@ -302,7 +339,7 @@ mod _ (declarations : Declarations) where
                       let (layout, there, within) =
                         ((each row member).0 ty inside).at depth (omega only deep) in
                       (layout, there,
-                        ((layout_is_proper declarations on_x86 depth ty layout there).0, within)) in
+                        ((layout_is_proper declarations on_target depth ty layout there).0, within)) in
                 (layouts, found, (small_fields,
                   omega only (long_traversed field row found, (each row member).1))) in
           let extents = map (map extent_of) variants in
@@ -311,15 +348,16 @@ mod _ (declarations : Declarations) where
               variants
               λ row member. (each_map (IsSmall room) extent_of row (rows row member).0,
                 omega only (length-map row extent_of, (rows row member).1)) in
-          let valid = default_is_valid (map length extents) (
+          let valid = default_is_valid word (map length extents) (
             omega only (few, length-map extents length, length-map variants (map extent_of),
               long_traversed (traverse field) types laid_out)) in
           let arranged =
-            arrange_succeeds default_repr types variants (same_counts field types laid_out)
+            arrange_succeeds (target_of word) default_repr types variants (same_counts field types laid_out)
               (λ row member extent inside. ((small_rows row member).0 extent inside).0)
-              (valid_repr_suits default_repr extents valid) refl declarations on_x86 in
-          let shape = shape_from (arrangement_of x86_64 default_repr extents) variants in
-          let within = small_arrangement room count extents small_rows in
+              (valid_repr_suits (target_of word) default_repr extents valid) (default_is_supported word)
+              declarations on_target in
+          let shape = shape_from (arrangement_of (target_of word) default_repr extents) variants in
+          let within = small_arrangement room (target_of word) count extents small_rows in
           let whole = aggregate_layout declarations.target (instance_of id arguments) shape in
           (record whole { niche = cond definition.hides_niche no_niche whole.niche },
             rw (has, declared, laid_out, plain, arranged,

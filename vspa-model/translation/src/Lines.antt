@@ -1,0 +1,36 @@
+-- Two small functions with a stack array (tests/agree/fixtures/arrays, written for the test, as the
+-- front end would lower `let mut a = [0u32; N]; a[i] = x; a[i]`): `line4`, `[u32; 4]` at element 1, a
+-- run of 4 frame words; `line32`, `[u32; 32]` at element 31, a run of 32 words on a line of 128 bytes.
+-- Their MIR, and FromRattle's `Fn` for it as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub line4_mir : Function
+line4_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.non_null ∷ M.usize ∷ M.non_null ∷ M.int M.u32 ∷ []; body = M.seq (M.with_storage 1 (M.array (M.int M.u32) 4) (M.seq (M.assign 2 (M.operand (M.constant M.usize 1))) (M.seq (M.assign 3 (M.address_of (M.element_of (M.deref (M.copy 1) (M.array (M.int M.u32) 4)) (M.copy 2)))) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.assign 4 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.return (M.copy 4)) M.skip)))))) M.skip}
+
+abbrev pub line4_fn : V.Fn
+line4_fn = record { name = "line4"; params = 1; locals = 11; body = (V.scons (V.assign 1 (V.addr_of 8)) (V.scons (V.assign 2 (V.copy (V.const 1))) (V.scons (V.assign 9 (V.binary V.is_below (V.loc 2) (V.const 4))) (V.scons (V.cond (V.loc 9) V.snil (V.scons (V.abort) V.snil)) (V.scons (V.assign 10 (V.binary V.shift_left (V.loc 2) (V.const 2))) (V.scons (V.assign 10 (V.binary V.add (V.loc 1) (V.loc 10))) (V.scons (V.assign 3 (V.copy (V.loc 10))) (V.scons (V.store V.bits32 (V.loc 3) (V.loc 0)) (V.scons (V.assign 4 (V.load V.bits32 (V.loc 3))) (V.scons (V.ret (V.loc 4)) V.snil)))))))))) }
+
+abbrev pub line32_mir : Function
+line32_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.non_null ∷ M.usize ∷ M.non_null ∷ M.int M.u32 ∷ []; body = M.seq (M.with_storage 1 (M.array (M.int M.u32) 32) (M.seq (M.assign 2 (M.operand (M.constant M.usize 31))) (M.seq (M.assign 3 (M.address_of (M.element_of (M.deref (M.copy 1) (M.array (M.int M.u32) 32)) (M.copy 2)))) (M.seq (M.store (M.deref (M.copy 3) (M.int M.u32)) (M.copy 0)) (M.seq (M.assign 4 (M.load (M.deref (M.copy 3) (M.int M.u32)))) (M.seq (M.return (M.copy 4)) M.skip)))))) M.skip}
+
+abbrev pub line32_fn : V.Fn
+line32_fn = record { name = "line32"; params = 1; locals = 70; body = (V.scons (V.assign 1 (V.addr_of 67)) (V.scons (V.assign 1 (V.binary V.add (V.loc 1) (V.const 124))) (V.scons (V.assign 1 (V.binary V.land (V.loc 1) (V.const 4294967168))) (V.scons (V.assign 2 (V.copy (V.const 31))) (V.scons (V.assign 68 (V.binary V.is_below (V.loc 2) (V.const 32))) (V.scons (V.cond (V.loc 68) V.snil (V.scons (V.abort) V.snil)) (V.scons (V.assign 69 (V.binary V.shift_left (V.loc 2) (V.const 2))) (V.scons (V.assign 69 (V.binary V.add (V.loc 1) (V.loc 69))) (V.scons (V.assign 3 (V.copy (V.loc 69))) (V.scons (V.store V.bits32 (V.loc 3) (V.loc 0)) (V.scons (V.assign 4 (V.load V.bits32 (V.loc 3))) (V.scons (V.ret (V.loc 4)) V.snil)))))))))))) }
+
+-- They call nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translations are FromRattle's (checked against its literals).
+pub line4_translates : translate names "line4" line4_mir ≡ some line4_fn
+line4_translates = refl
+
+pub line32_translates : translate names "line32" line32_mir ≡ some line32_fn
+line32_translates = refl

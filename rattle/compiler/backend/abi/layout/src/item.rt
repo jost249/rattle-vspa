@@ -21,6 +21,7 @@ use crate::concrete::Concrete;
 use crate::error::{Error, Missing, unless_missing};
 use crate::memo::{Measured, Memo};
 use crate::table::Table;
+use crate::word::Word;
 use base::{Id, IdVec, ItemId};
 use limits::CompilationConfig;
 use mir::{Declaration, Impl, PackedDeclaration, TypeDefinition};
@@ -64,6 +65,7 @@ pub trait Items<'a> {
     ghost { from Rattle.layout.specs.Sources use Source, untrusted_source };
     ghost { from RattleLemmas.Options use IfSome };
     ghost { from RattleLanguage.Types use Declarations };
+    ghost { from Rattle.layout.specs.Word use target_of };
 
     // With the default, nothing is promised of the layouts.
     ghost source: { Source Self } = { untrusted_source Self };
@@ -80,6 +82,12 @@ pub trait Items<'a> {
     fn limits(&self) -> CompilationConfig
         ensures {
             (program : Declarations) → source.is_in self.now program → program.limits ≡ result
+        };
+
+    /// The width of the target's words.
+    fn word(&self) -> Word
+        ensures {
+            (program : Declarations) → source.is_in self.now program → program.target ≡ target_of result
         };
 }
 
@@ -108,7 +116,7 @@ impl Item {
             id,
             declaration,
             root: None,
-            memo: Memo::with_capacity(0),
+            memo: Memo::with_capacity(0, Word::Bits64),
             stop: None,
         }
     }
@@ -137,6 +145,7 @@ impl Item {
         let parameter_count = definition.generics.parameter_count;
         let mut table: Table<'a> = Table::with_capacity(
             definition.generics.terms.len().saturating_add(1),
+            items.word(),
         );
         let Some((ty, measured)) = unless_missing(table.lay_out_generic(
             items, self.id, definition,
@@ -154,12 +163,17 @@ impl Item {
             held: _,
             unknown: _,
         } = table;
+        let memo = kept.into_memo();
+        // The root holds at the target of the items, which the table was made for.
+        if !memo.word().is(items.word()) {
+            return Ok(());
+        }
         self.root = Some(Root {
             ty,
             measured,
             parameter_count,
         });
-        self.memo = kept.into_memo();
+        self.memo = memo;
         Ok(())
     }
 
@@ -232,6 +246,7 @@ impl Item {
 #[derive(Drop)]
 pub struct ItemMap {
     limits: CompilationConfig,
+    word: Word,
     items: IdVec<Item, Item>,
     positions: HashMap<ItemId, Id<Item>>,
     ghost invariant: {
@@ -243,16 +258,27 @@ impl Model for ItemMap {
     ghost Value = { FixedItems };
 
     ghost ItemMap = {
-        λ limits items positions. (limits, items)
+        λ limits word items positions. ((limits, word), items)
     };
 }
 
 impl ItemMap {
+    ghost { from Rattle.layout.types use word-Word as Words };
+
+    /// A map for an x86-64 program.
     pub fn new(limits: CompilationConfig) -> Self
-        ensures { result ≡ (limits, []) }
+        ensures { result ≡ ((limits, Words.Bits64), []) }
+    {
+        ItemMap::for_word(limits, Word::Bits64)
+    }
+
+    /// A map for a program whose target has words of this width.
+    pub fn for_word(limits: CompilationConfig, word: Word) -> Self
+        ensures { result ≡ ((limits, word), []) }
     {
         ItemMap {
             limits,
+            word,
             items: IdVec::new(),
             positions: HashMap::new(),
         }
@@ -287,9 +313,15 @@ impl ItemMap {
     }
 
     pub fn limits(&self) -> CompilationConfig
-        ensures { result ≡ self.now.0 }
+        ensures { result ≡ self.now.0.0 }
     {
         self.limits
+    }
+
+    pub fn word(&self) -> Word
+        ensures { result ≡ self.now.0.1 }
+    {
+        self.word
     }
 
     /// Does nothing, but tells the caller's proof the invariant.
@@ -324,5 +356,9 @@ impl<'a> Items<'a> for &'a ItemMap {
 
     fn limits(&self) -> CompilationConfig {
         self.limits
+    }
+
+    fn word(&self) -> Word {
+        self.word
     }
 }

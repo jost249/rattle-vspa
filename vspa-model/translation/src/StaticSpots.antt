@@ -1,0 +1,186 @@
+-- The address of a constant table (`Rvalue.static_pointer`): Rattle looks the static up in its memory, the twin has the address that the table was put
+-- at (`Decls.tables`). `StaticsAt` says that the two are the same place: a premise about the memory that the program starts with, which every step keeps.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, performs
+from RattleDenotation.Denotation use Flow, finish_with, normally, run_statement
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use find_static
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, StaticId
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use BlockId, Pointer, Value, ptr
+from RattleLists.Cases use by_test
+from RattleLists.Elements use is_below
+from RattleMemory.Memory use Block, BlockKind, Memory, block_id, find_block, holds_static, pointer_into
+from RattleMemory.Result use done
+from VspaTranslation.Arrays use entry_other, with_entry
+from VspaTranslation.Blocks use after_required
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Held use Held
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Mir use ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.Operands use dest_found
+from VspaTranslation.Relation use Frame, Good, KeepsBetween, Low, Map, Reach, Rel, StillThere, base_of
+from VspaTranslation.Steps use Ends, Sane, word_fits
+from VspaTranslation.Translate use Cx, Word, dest_of, is_pointer, kind_of, nnw, raww, static_at
+from VspaTranslation.Trees use Claim, Gives, acting, by_action, finishes, in_turn
+from VspaTranslation.Twin use exec_assign
+from VspaTranslation.Values use IsWord
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Each table that the twin knows is a block of the memory, and the map has the twin's address for it.
+abbrev pub StaticsAt : (StaticId → Option ℕ) → Map → Memory → Type 0
+StaticsAt tables bm memory = (id w : ℕ) → tables id ≡ some w
+    → (k : ℕ) × (b : Block) × (rs tb te : ℕ) × (find_block (holds_static id) 0 memory ≡ some (k, b)) × (bm k ≡ some (rs, tb, te)) × (w + rs ≡ b.addresses.start + tb)
+
+-- A program without tables needs nothing.
+pub no_statics : (bm : Map) (memory : Memory) → StaticsAt (λ _. none) bm memory
+no_statics bm memory id w never = absurd (none-ne-some w never)
+
+-- What `find_block` finds is there, and not before `first`.
+pub found_there : (test : Block → Bool) (first : ℕ) (memory : Memory) (k : ℕ) (b : Block) → find_block test first memory ≡ some (k, b)
+    → (i : ℕ) × (k ≡ first + i) × (get_elem? memory i ≡ some b)
+found_there test first [] k b never = absurd (none-ne-some (k, b) never)
+found_there test first (x ∷ memory) k b is = by_test (test x)
+    (λ yes. let same : ◌≡◌ {A = BlockId × Block} (first, x) (k, b) = some-injective _ _ (rw yes at is) in
+      (0, omega (ap (λ (p : BlockId × Block). p.0) same), ap (λ (p : BlockId × Block). some p.1) same))
+    (λ no. let (i, k_is, at) = found_there test (first + 1) memory k b (rw no at is) in (suc i, omega k_is, at))
+
+same_test : (id : StaticId) (a b : Block) → a.kind ≡ b.kind → holds_static id a ≡ holds_static id b
+same_test id a b kind = ap (λ (k : BlockKind). elim k [ RattleMemory.Memory.static own ↦ eqb own id | _ ↦ false ]) kind
+
+-- And it is that static's.
+pub found_kind : (id : StaticId) (first : ℕ) (memory : Memory) (k : ℕ) (b : Block) → find_block (holds_static id) first memory ≡ some (k, b)
+    → b.kind ≡ RattleMemory.Memory.static id
+found_kind id first [] k b never = absurd (none-ne-some (k, b) never)
+found_kind id first (x ∷ memory) k b is = by_test (holds_static id x)
+    (λ yes. let same : ◌≡◌ {A = BlockId × Block} (first, x) (k, b) = some-injective _ _ (rw yes at is) in
+      sym (ap (λ (p : BlockId × Block). p.1.kind) same) ∙ of_static x.kind yes)
+    (λ no. found_kind id (first + 1) memory k b (rw no at is))
+  where
+    of_static : (kind : BlockKind) → elim kind [ RattleMemory.Memory.static own ↦ eqb own id | _ ↦ false ] ≡ true → kind ≡ RattleMemory.Memory.static id
+    of_static (RattleMemory.Memory.static own) is = ap RattleMemory.Memory.static ((eqb-eq-true_iff own id).0 is)
+    of_static _ never = absurd (cc only never)
+
+-- In a later memory, whose first blocks have the kinds that they had, it finds the same one. `Same`: what else is known of each of these blocks.
+pub found_later : (Same : (later before : Block) → Type 0) (id : StaticId) (first : ℕ) (memory later : Memory) (k : ℕ) (b : Block)
+    → find_block (holds_static id) first memory ≡ some (k, b)
+    → ((i : ℕ) (b : Block) → get_elem? memory i ≡ some b → (b' : Block) × (get_elem? later i ≡ some b') × (b'.kind ≡ b.kind) × Same b' b)
+    → (b' : Block) × (find_block (holds_static id) first later ≡ some (k, b')) × Same b' b
+found_later Same id first [] later k b never _ = absurd (none-ne-some (k, b) never)
+found_later Same id first (x ∷ memory) [] k b _ still = let (_, never, _, _) = still 0 x refl in absurd (none-ne-some _ never)
+found_later Same id first (x ∷ memory) (y ∷ later) k b is still =
+    let (y', y'_is, kind, same_y) = still 0 x refl in
+    let y_is : y ≡ y' = some-injective _ _ y'_is in
+    let tests : holds_static id y ≡ holds_static id x = same_test id y x (ap (λ (b : Block). b.kind) y_is ∙ kind) in
+    by_test (holds_static id x)
+      (λ yes.
+        let same : ◌≡◌ {A = BlockId × Block} (first, x) (k, b) = some-injective _ _ (rw yes at is) in
+        (y, rw (tests ∙ yes) (ap (λ (p : BlockId × Block). some (p.0, y)) same),
+         subst (Same y) (ap (λ (p : BlockId × Block). p.1) same) (subst⁻¹ (λ y. Same y x) y_is same_y)))
+      (λ no.
+        let (b', found, same) = found_later Same id (first + 1) memory later k b (rw no at is) (λ i c has. still (suc i) c has) in
+        (b', rw (tests ∙ no) found, same))
+
+abbrev Fixed : (later before : Block) → Type 0
+Fixed b' b = (b'.addresses ≡ b.addresses) × (b.writable ≡ false → b' ≡ b)
+
+pub found_still : (id : StaticId) (memory later : Memory) (k : ℕ) (b : Block) → find_block (holds_static id) 0 memory ≡ some (k, b)
+    → StillThere (length memory) memory later → (b' : Block) × (find_block (holds_static id) 0 later ≡ some (k, b')) × (b'.addresses ≡ b.addresses) × (b.writable ≡ false → b' ≡ b)
+found_still id memory later k b is still =
+    let (b', found, fixed) = found_later Fixed id 0 memory later k b is
+      (λ i c has. let (c', has', kind, place, same) = still i c (is_below memory i has) has in (c', has', kind, (place, same))) in
+    (b', found, fixed.0, fixed.1)
+
+-- Every step keeps it,
+pub statics_kept : {tables : StaticId → Option ℕ} {bm : Map} {memory later : Memory} → StaticsAt tables bm memory → KeepsBetween bm (length memory) memory later
+    → StaticsAt tables bm later
+statics_kept {tables} {bm} {memory} {later} statics (_, _, still) id w at =
+    let (k, b, rs, tb, te, found, mapped, there) = statics id w at in
+    let (b', found', place, _) = found_still id memory later k b found still in
+    (k, b', rs, tb, te, found', mapped, there ∙ ap (λ (r : RattleLanguage.Bytes.Range). r.start + tb) (sym place))
+
+-- and a map with an entry for a later block.
+pub statics_added : {tables : StaticId → Option ℕ} {bm : Map} {memory : Memory} (id : ℕ) (entry : ℕ × ℕ × ℕ) → length memory ≤ id → StaticsAt tables bm memory
+    → StaticsAt tables (with_entry bm id entry) memory
+statics_added {tables} {bm} {memory} id entry above statics s w at =
+    let (k, b, rs, tb, te, found, mapped, there) = statics s w at in
+    let (i, k_is, has) = found_there (holds_static s) 0 memory k b found in
+    let below : i < length memory = is_below memory i has in
+    (k, b, rs, tb, te, found, entry_other bm id entry k (λ same. omega (same, k_is, below, above)) ∙ mapped, there)
+
+pub static_found : (c : Cx) (l : Local) (rv : R.Rvalue) (d w : ℕ) → static_at c l rv ≡ some (d, w)
+    → (id : StaticId) × (k : Word) × (rv ≡ R.static_pointer id) × (c.tables id ≡ some w) × (kind_of c l ≡ some k) × (is_pointer k ≡ true) × (w < 4294967296) × (dest_of c l ≡ some d)
+static_found c l (R.static_pointer id) d w is =
+    let (w', at, r1) = bind_found (c.tables id) _ is in
+    let (k, kind, r2) = bind_found (kind_of c l) _ r1 in
+    let (d', local, r3) = bind_found (dest_of c l) _ r2 in
+    let (tests, made) = only_if_found _ _ r3 in
+    let (pointer, small) = both (is_pointer k) _ tests in
+    let w_is : w' ≡ w = ap (λ (p : ℕ × ℕ). p.1) made in
+    (id, k, refl, at ∙ ap some w_is, kind, pointer, subst (λ w. w < 4294967296) w_is ((ltb-eq-true_iff _ _).0 small), local ∙ ap (λ (p : ℕ × ℕ). some p.0) made)
+  where
+    both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    both true b h = (refl, h)
+    both false b never = absurd (cc only never)
+static_found _ _ _ _ _ never = absurd (cc only never)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- `l := &TABLE`.
+  pub static_step : {tables : StaticId → Option ℕ} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : V.Mode} (prog : V.Program)
+      (n : ℕ) (l : Local) (id : StaticId) (k : Word) (d w : ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → StaticsAt tables bm frame.0 → tables id ≡ some w → kind_of c l ≡ some k → is_pointer k ≡ true → w < 4294967296 → dest_of c l ≡ some d
+      → V.exec_with chk prog n ftop (V.assign d (V.copy (V.const w)) ⸴ V.snil) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign l (R.static_pointer id)) locals) memory (Post' c o)
+  static_step {tables} {c} {next} {locals} {memory} {e} {chk} prog n l id k d w m o good rel sane held statics at kind pointer small local h =
+      let (v, ev, o_is) = exec_assign {chk = chk} prog n ftop d (V.copy (V.const w)) e m o h in
+      let (d_is, _, _, free) = dest_found c l d local in
+      let o_as : o ≡ (V.done, V.set_l e l w, m) = o_is ∙ ap₂ (λ i u. (V.done, V.set_l e i u, m)) d_is (sym (some-injective _ _ ev)) in
+      let (kb, b, rs, tb, te, found, mapped, there) = statics_kept statics sane.1 id w at in
+      let P : Pointer = pointer_into kb b.addresses.start in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals l value) later (Post' c o) in
+      in_turn W (by_action W (acting W (performs (on_memory (find_static id)) λ pointer. some (ptr pointer)) (tt, λ choice answer later performed.
+        let ((kb', b'), found', back) = after_required (find_block (holds_static id) 0 memory) _ performed in
+        let same : ◌≡◌ {A = BlockId × Block} (kb, b) (kb', b') = some-injective _ _ (sym found ∙ found') in
+        let pair = same_done back in
+        let at_answer : P ≡ answer = ap (λ (p : BlockId × Block). pointer_into p.0 p.1.addresses.start) same ∙ ap (λ (it : Pointer × Memory). it.0) pair in
+        let at_later : memory ≡ later = ap (λ (it : Pointer × Memory). it.1) pair in
+        (subst (λ it. NoOwn it) at_later sane.0,
+         λ value value_is.
+           let ptr_is : ptr P ≡ value = ap ptr at_answer ∙ some-injective _ _ value_is in
+           let low : Low bm (ptr P) w = inr (inl (kb, rs, tb, te, refl, mapped, ap (λ x. x % 4294967296) there)) in
+           let reach : Reach bm memory (ptr P) = λ i i_is unmapped.
+             absurd (none-ne-some _ (sym unmapped ∙ subst (λ i. bm i ≡ some (rs, tb, te)) (some-injective _ _ i_is) mapped)) in
+           subst (λ it. Post value it) at_later (subst (λ y. Post y memory) ptr_is
+             (finishes W context c.tys locals l (ptr P) λ fits.
+               subst⁻¹ (λ oo. Post' c oo (normally (update locals l (ptr P))) memory) o_as
+                 (word_fits program Returns context frame bm ftop {c = c} l k k (ptr P) w m good rel sane held kind free (is_word k pointer P) low reach fits)))))))
+    where
+      is_word : (k : Word) → is_pointer k ≡ true → (P : Pointer) → IsWord k (ptr P) w
+      is_word nnw _ P = (P, refl, small)
+      is_word raww _ P = (P, refl, small)
+      is_word VspaTranslation.Translate.u32w never _ = absurd (cc only never)
+      is_word VspaTranslation.Translate.i32w never _ = absurd (cc only never)
+      is_word VspaTranslation.Translate.boolw never _ = absurd (cc only never)
+      is_word VspaTranslation.Translate.usizew never _ = absurd (cc only never)
+      is_word VspaTranslation.Translate.unitw never _ = absurd (cc only never)
+      is_word (VspaTranslation.Translate.smallw _) never _ = absurd (cc only never)

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Negative `isize` constants: in a comparison, as an argument, from a named constant, in arithmetic,
+//! and as a value that is returned.
+
+#![targets("x86_64-linux", "vspa2")]
+
+ghost { from RattleIntegers.Integer use negsuc };
+
+const BACK: isize = -3;
+
+#[inline(never)]
+fn is_above(n: isize) -> bool
+    ensures { (result ≡ true) ↔ (negsuc 4 <ℤ n) }
+{
+    n > -5
+}
+
+#[inline(never)]
+fn back() -> isize
+    ensures { result ≡ negsuc 2 }
+{
+    BACK
+}
+
+#[inline(never)]
+fn below_back(n: u8) -> isize
+    ensures { result ≡ negsuc 2 -ℤ pos n }
+{
+    -3 - n as isize
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    let least = -2147483648;
+    if is_above(-4) && !is_above(least) && back() == -3 && below_back(2) == -5 {
+        7
+    } else {
+        1
+    }
+}

@@ -4,16 +4,17 @@
 -- A term that passes the checks has a meaning.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.layout.specs.Internal.Functions use IsRightIn
+from Rattle.layout.specs.Internal.Functions use IsRightIn, word_of
 from Rattle.mir.specs.Types.Items.ItemImpl use Impl
 from Rattle.mir.specs.Types.Items.ItemMethod use Method
 from Rattle.mir.types use ty-Ty as Ty
 from Rattle.specializer.specs.Internal.Terms.Forms use
-    AreCounted, AreFirst, AreHalves, AreValueKinds, EachNode, IsNothing, IsScalar, IsSummary,
-    IsWellFormed, MeansNothing, WaitsForValues
+    AreCounted, AreFirst, AreHalves, AreValueKinds, EachNode, IsAlone, IsNothing, IsScalar,
+    IsSummary, IsWellFormed, MeansNothing, WaitsForValues
 from Rattle.specializer.specs.Internal.Terms.Meaning use
     AreIn, Graph, Head, Meant, Scope, as_value, built, closed, combined, counted, has_meaning,
-    is_reduced, is_value, joined, meaning_by, meant, nothing, of_value, scalars, value_in, valued
+    is_reduced, is_value, joined, meaning_by, meant, nothing, of_value, scalar_payload, scalars,
+    value_in, valued
 from Rattle.specializer.specs.Internal.Terms.Steps use IsNode, Steps
 from Rattle.specializer.specs.Internal.Terms.Table use
     IsFormed, IsGraph, IsSpan, IsTable, graph_of, head_of, no_index, value_of, within
@@ -25,6 +26,7 @@ from Rattle.specializer.specs.Lemmas.Terms.Lists use
     in_front, in_parts, is_below, is_there, long_drop, long_traversed, mapped_from, not_none,
     read_within, same_found, same_some, span_long, take_next, take_whole, traverse_each,
     traversed_at
+from Rattle.specializer.specs.Lemmas.Terms.Words use payload_is_scalar
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use
     as_valued, meant_by_parameter, meant_by_values, meant_is, meant_unless_parameter, value_means
 from Rattle.specializer.specs.Library use Lends
@@ -426,9 +428,10 @@ pub is_added : (old new : Terms) (node : Node) (arguments : List ℕ)
     → (is_open : Bool) → IsSummary old node.kind node.payload arguments is_open
     → (node.is_open ≡ false → (is_open ≡ false) × IsWellFormed old node.kind node.payload arguments)
     → (node.is_open ≡ true → (is_open ≡ true) ⊎ MeansNothing old node.kind node.payload arguments)
+    → IsAlone old node.kind arguments
     → Steps old new λ _. IsNode new (length old.nodes) node.kind node.payload arguments
 is_added old new node arguments around added (items, shapes) (inside, listed) fresh shallow _
-      summary formed unbound =
+      summary formed unbound alone =
     record {
       at = λ declarations table.
           let head = head_of new node in
@@ -492,7 +495,7 @@ is_added old new node arguments around added (items, shapes) (inside, listed) fr
                         ]
                       ]);
               })
-              shapes in
+              shapes (λ bits32 kind. listed ∙ alone bits32 kind) in
           (last, grows,
             record {
               node = node;
@@ -553,6 +556,13 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
       ap (λ it. it >>= as_value) (value_by closed second refl)
       ∙ rw (upper, second.has_kind, second.has_payload, ltb_of_lt _ _ small)
 
+  -- A constant with no high half is its low one.
+  pub alone_is : {term low : ℕ}
+      → IsNode terms term Kind.Const low []
+      → value_of terms term ≡ some (a_const low)
+  alone_is first =
+      ap (λ it. it >>= as_value) (value_by closed first refl) ∙ rw (first.has_kind, first.has_payload)
+
 pub only_one : (items : List ℕ) (first : ℕ)
     → length items ≡ 1
     → get_elem? items 0 ≡ some first
@@ -561,11 +571,17 @@ only_one [ _ ] _ _ p = ap (λ it. [ it ]) (same_some p)
 only_one [] _ never _ = absurd (omega only never)
 only_one (_ ∷ _ ∷ _) _ never _ = absurd (omega only never)
 
-mod _ (terms : Terms) (first : AreFirst terms.nodes) where
+mod _ (terms : Terms) (first : AreFirst terms.noted.library.word terms.nodes) where
   scalar_head : (term : ℕ) (node : Node)
-      → IsScalar term node
+      → IsScalar terms.noted.library.word term node
       → head_of terms node
-        ≡ record { kind = Kind.Scalar; payload = term; item = 0; arguments = []; is_open = false }
+        ≡ record {
+          kind = Kind.Scalar;
+          payload = scalar_payload terms.noted.library.word term;
+          item = 0;
+          arguments = [];
+          is_open = false;
+        }
   scalar_head _ _ it = rw (it.kind, it.payload, it.arguments.1, it.is_closed)
 
   nothing_head : (node : Node)
@@ -589,7 +605,8 @@ mod _ (terms : Terms) (first : AreFirst terms.nodes) where
                   ap is_some (
                     meant_unless_parameter closed (graph_of terms) term _ (there ∙ ap some is)
                       (λ _ never. absurd never) λ never. absurd (cc only never))
-                  ∙ scalar_is_some term inside;
+                  ∙ scalar_is_some (scalar_payload terms.noted.library.word term)
+                      (payload_is_scalar terms.noted.library.word term inside);
               is_unbound = λ never. absurd (true≢false (sym (rw is at never)));
             }
         | inr (_, it) ↦
@@ -607,6 +624,7 @@ mod _ (terms : Terms) (first : AreFirst terms.nodes) where
   first_are_a_graph : IsGraph (graph_of terms)
   first_are_a_graph = record {
     each = first_are_formed;
+    word = terms.noted.library.word;
     has_scalars = λ term inside.
         let early : term < nothing = inside in
         let (node, at) = at_below terms.nodes term (omega only (first.0, early)) in
@@ -620,24 +638,33 @@ mod _ (terms : Terms) (first : AreFirst terms.nodes) where
           | inl (never, _) ↦ absurd (omega only never)
           | inr (_, it) ↦ head_at terms nothing at ∙ ap some (nothing_head node it)
         ];
+    alone = λ _ term head there kind.
+        let (node, at, same) = mapped_from (head_of terms) terms.nodes term there in
+        elim (first.1 term node at) [
+          | inl (_, it) ↦ absurd (cc only (rw (sym same ∙ scalar_head term node it) at kind))
+          | inr (_, it) ↦ absurd (cc only (rw (sym same ∙ nothing_head node it) at kind))
+        ];
   }
 
 pub first_are_a_table :
     (declarations : Declarations) (terms : Terms) ⦃valid-terms : IsValidTerms terms⦄
     → Lends terms.noted.library declarations
-    → AreFirst terms.nodes
+    → AreFirst terms.noted.library.word terms.nodes
     → (terms.items ≡ []) × (terms.recipes ≡ []) × ((id : ℕ) → get eqb terms.item_numbers id ≡ None)
     → (terms.shapes.numbers ≡ []) × (terms.shapes.all ≡ [])
     → IsRightIn terms.layouts declarations
       × (terms.handles ≡ [])
       × ((terms.laid.shapes ≡ []) × (terms.laid.fields ≡ []))
     → (terms.output.terms ≡ []) × (terms.output.indices ≡ [])
+    → word_of terms.layouts ≡ terms.noted.library.word
     → IsTable declarations terms
-first_are_a_table declarations terms lists first (items, recipes, numbers) shapes right output =
+unfolding first_are_a_graph
+first_are_a_table declarations terms lists first (items, recipes, numbers) shapes right output word =
     record {
       lists = lists;
       are_placed = (of_Terms terms).placed;
       is_graph = first_are_a_graph terms first;
+      graph_word = refl;
       remembers = λ term node there.
           let fresh : (node.memo ≡ no_index) × (node.stamp ≡ no_index) =
             elim (first.1 term node there) [ inl (_, it) ↦ it.is_new | inr (_, it) ↦ it.is_new ] in
@@ -651,6 +678,7 @@ first_are_a_table declarations terms lists first (items, recipes, numbers) shape
       are_numbered = λ _ _ there. absurd (not_none (rw shapes.0 at there));
       shapes = λ _ is_in. absurd (rw shapes.1 at is_in);
       can_load = right.0;
+      layouts_word = word;
       handles = λ _ _ there. absurd (not_none (rw right.1 at there));
       laid = (λ _ _ there. absurd (not_none (rw right.2.0 at there)),
           λ _ _ there. absurd (not_none (rw right.2.1 at there)));

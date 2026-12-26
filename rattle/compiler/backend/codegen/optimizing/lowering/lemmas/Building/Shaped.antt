@@ -4,7 +4,8 @@
 -- Which types have a layout, and which are small enough for a local.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.layout.specs.Internal.Functions use answers_of
+from Rattle.layout.specs.Internal.Functions use answers_of, word_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.specs.Internal.Lookups use resolved, scalar_extent
 from Rattle.layout.specs.Lemmas.Ids use scalar_found, shape_is_current
 from Rattle.layout.specs.Lemmas.Inside use offset_is_inside, tag_is_inside
@@ -36,15 +37,29 @@ from std.Logic use inl, inr
 from std.Option use none as None, some, some as Some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
-scalar_is_short : (ty : Ty) → (scalar_extent ty).size ≤ 16
+scalar_is_short_64 : (ty : Ty) → (scalar_extent Word.Bits64 ty).size ≤ 16
 unfolding scalar_extent
-scalar_is_short (Ty.Int IntTy.U8) = omega only
-scalar_is_short (Ty.Int _) = omega only
-scalar_is_short (Ty.Float Format.Binary32) = omega only
-scalar_is_short (Ty.Float _) = omega only
-scalar_is_short (Ty.MaybeNan Format.Binary32) = omega only
-scalar_is_short (Ty.MaybeNan _) = omega only
-scalar_is_short _ = omega only
+scalar_is_short_64 (Ty.Int IntTy.U8) = omega only
+scalar_is_short_64 (Ty.Int _) = omega only
+scalar_is_short_64 (Ty.Float Format.Binary32) = omega only
+scalar_is_short_64 (Ty.Float _) = omega only
+scalar_is_short_64 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_is_short_64 (Ty.MaybeNan _) = omega only
+scalar_is_short_64 _ = omega only
+
+scalar_is_short_32 : (ty : Ty) → (scalar_extent Word.Bits32 ty).size ≤ 16
+unfolding scalar_extent
+scalar_is_short_32 (Ty.Int IntTy.U8) = omega only
+scalar_is_short_32 (Ty.Int _) = omega only
+scalar_is_short_32 (Ty.Float Format.Binary32) = omega only
+scalar_is_short_32 (Ty.Float _) = omega only
+scalar_is_short_32 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_is_short_32 (Ty.MaybeNan _) = omega only
+scalar_is_short_32 _ = omega only
+
+scalar_is_short : (word : Word) → (ty : Ty) → (scalar_extent word ty).size ≤ 16
+scalar_is_short Word.Bits32 = scalar_is_short_32
+scalar_is_short Word.Bits64 = scalar_is_short_64
 
 mod _ (layouts : Layouts) where
   pub has_layout : (ty : Ty) → is_some ((answers_of layouts).shape ty) ≡ true → HasLayout layouts ty
@@ -138,7 +153,7 @@ mod _ (layouts : Layouts) where
         let own = scalar_found layouts ty λ _ never. cc only never in
         let same : shape ≡ own.id = cc only (sym found ∙ own.found) in
         omega only
-          (ap (λ (it : Extent). it.size) (rw (← same) at own.layout), scalar_is_short (resolved ty))
+          (ap (λ (it : Extent). it.size) (rw (← same) at own.layout), scalar_is_short (word_of layouts) (resolved (word_of layouts) ty))
 
 shape_for : (pass : Lowering) (source : Operand) (ty : Ty)
     → ty_of ty ≡ operand_type (types_of pass) (operand_of source)

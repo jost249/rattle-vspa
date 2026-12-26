@@ -15,7 +15,7 @@ from Rattle.specializer.specs.Lemmas.Terms.Kinds use function_means
 from Rattle.specializer.specs.Lemmas.Terms.Lists use found, in_at, mapped_at
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use as_valued
 from Rattle.specializer.specs.Lemmas.Terms.Reading use scalar_means
-from Rattle.specializer.specs.Lemmas.Terms.Writing use const_parts
+from Rattle.specializer.specs.Lemmas.Terms.Writing use can_write, const_parts
 from RattleDenotation.Constants use constant_of
 from RattleLanguage.Options use bind, is_some
 from RattleLemmas.Proofs.Rules use elements
@@ -83,6 +83,7 @@ terms-constants-look_up-returns-clause-leads known = elim known.match-constant.b
         at_witness
         ∙ is_in_static declarations _ values _ wanted.trait_id wanted.index declared cc _ entry;
     is_word = tt;
+    fits = λ _ _ _. tt;
   })
   | inr (inl way) ↦ rw way.value-is (record {
     is_found = λ declarations table has_value.
@@ -117,6 +118,23 @@ terms-constants-look_up-returns-clause-leads known = elim known.match-constant.b
         ∙ is_number declarations _ values _ wanted.trait_id wanted.index declared cc _ _ entry
             (rw (same, ← is_number_value) place);
     is_word = omega;
+    fits = λ declarations table has_value.
+        let terms = known.args.terms.now in
+        let wanted = known.args.wanted in
+        let (_, bound, _) =
+          witness_parts terms wanted.witness known.item.result known.known-node.result table
+            (found terms.nodes _ known.known-node.ensures.value) known.in-Impl.is
+            (found terms.items _ known.item.ensures.value) has_value in
+        let term = way.in_ok-term.field-0 in
+        let (value, _, has_number) =
+          argument_value terms (rw way.in_ok-term.is at way.argument-term.ensures).is bound in
+        let (number, is_number_value) =
+          const_parts table.is_graph term _
+            (head_at terms term (found terms.nodes _ way.known.ensures.value)) value has_number
+            way.in-Const.is in
+        let same =
+          way.number.ensures.value declarations number table (rw (← is_number_value) has_number) in
+        rw same (rw is_number_value at (can_write terms table term value has_number));
   })
   | inr (inr way) ↦ rw way.value-is (record {
     within = λ declarations table has_value.

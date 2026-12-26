@@ -1,0 +1,24 @@
+# A program that another processor uses by messages, over three line kernels that are proved in Lean. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "lag_c",
+    srcs = ["c/lag.c"],
+    visibility = ["//rattle:__subpackages__"],
+)
+
+rattle_binary(
+    name = "packet_message",
+    axioms = ["kernel_lag16::lag16_kernel", "kernel_cmul_conj::cmul_conj_kernel", "kernel_fir16::fir16_kernel"],
+    cc_deps = [":lag_c", "//rattle/fir_message:fir_c", "//rattle/line_message:own_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/kernel_cmul_conj",
+        "//rattle/kernel_fir16",
+        "//rattle/kernel_lag16",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

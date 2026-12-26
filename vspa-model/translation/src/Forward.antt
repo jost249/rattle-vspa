@@ -1,0 +1,230 @@
+-- Walking a program's one thread forward from its start, where no run faults: each tree that the thread comes to is run to a value, for
+-- answers of the platform that the walk chooses (`Run`). So a state that the program can reach is built, not assumed.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use choose_nans, or_fault
+from RattleDenotation.Operations use Call, Invocation, Op, Room, await_reply, on_memory, on_world, plain, reserve, system_call
+from RattleDenotation.Platform use OpenCall
+from RattleDenotation.Program use Program
+from RattleDenotation.Expressions use holds_of
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, load, store
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Value use Pointer, Value, has_nan
+from RattleMachine.Machine use State, Step, StepBy, Steps, calls_platform, faulted, first_step, halted, halts, misuses_platform, moves, no_steps, performs, running, stopped, violates
+from RattleMachine.Thread use Caller, Computation, Thread, at_node, chooses, reserves
+from RattleMachine.World use World, perform, perform_plain, start_call
+from RattleMemory.Memory use perform_memory
+from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌ as ◌>>=ᵣ◌
+from RattleLists.Cases use by_test
+from RattleTrees.Node use Node, choose, fault, op, ω, ◌⊕◌
+from RattleTrees.Proofs.Tree use bind_assoc, node-bind, pure-bind, root-node
+from RattleTrees.Tree use Tree, node, pure, root, trigger, ◌>>=◌
+from VspaTranslation.Ending use IsSilent, performed
+from VspaTranslation.Reached use never_faults_on, steps_on
+from VspaTranslation.Walk use Answers, NeverFaults, awake, dead, ends_there, memory_answers, gives_one, next_state, only_choice, remembering, turn, world_answers
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+mod _ (program : Program) (first : State) (fine : NeverFaults program first) where
+  abbrev pub Reaches : Thread → World → Type 0
+  Reaches thread world = Steps program first (running [ thread ] world)
+
+  abbrev pub Post : Type 0 → Type 1
+  Post A = A → World → Type 0
+
+  -- From wherever the thread comes to `t`, it can come to what goes on after a value that `Q` takes.
+  abbrev pub Run : {A : Type 0} → Tree (Op ⊕ Call) A → World → Post A → Type 0
+  Run {A} t world Q =
+      (next : A → Computation) (callers : List Caller) → Reaches (at_node (root (t >>= next)) callers) world
+      → (a : A) × (later : World) × Q a later × Reaches (at_node (root (next a)) callers) later
+
+  -- What may follow, by what goes on after a value and by the callers.
+  abbrev pub Cont : Type 0 → Type 1
+  Cont A = (A → Computation) → List Caller → Type 0
+
+  -- What follows if the thread comes to `t`.
+  abbrev pub Leads : {A : Type 0} → Tree (Op ⊕ Call) A → World → Cont A → Type 0
+  Leads {A} t world R = (next : A → Computation) (callers : List Caller) → Reaches (at_node (root (t >>= next)) callers) world → R next callers
+
+  at_tree : {t u : Computation} {callers : List Caller} {world : World} → t ≡ u → Reaches (at_node (root t) callers) world → Reaches (at_node (root u) callers) world
+  at_tree {callers = callers} {world = world} same = subst (λ t. Reaches (at_node (root t) callers) world) same
+
+  at_root : {n : Node (Op ⊕ Call) Value Computation} {callers : List Caller} {world : World} → Reaches (at_node (root (node n)) callers) world → Reaches (at_node n callers) world
+  at_root {n} {callers} {world} = subst (λ n. Reaches (at_node n callers) world) (root-node n)
+
+  pub run_pure : {A : Type 0} (a : A) (world : World) {Q : Post A} → Q a world → Run (pure a) world Q
+  run_pure a world it next callers here = (a, world, it, at_tree (pure-bind a next) here)
+
+  pub run_found : {A : Type 0} (found : Option A) (a : A) (world : World) {Q : Post A} → found ≡ some a → Q a world → Run (or_fault found) world Q
+  run_found found a world {Q} is it = subst⁻¹ (λ found. Run (or_fault found) world Q) is (run_pure a world {Q = Q} it)
+
+  -- A step that has to find something finds it.
+  pub run_finds : {A : Type 0} (found : Option A) (world : World) → awake program world → Run (or_fault found) world (λ a later. (found ≡ some a) × (later ≡ world))
+  run_finds (some a) world _ next callers here = (a, world, (refl, refl), at_tree (pure-bind a next) here)
+  run_finds none world no_sleeper next callers here =
+      absurd (ends_there program (never_faults_on (at_root (at_tree (node-bind fault next) here)) fine)
+        (turn program (at_node fault callers) world no_sleeper (halts _ faulted refl)))
+
+  pub run_bind : {A B : Type 0} (t : Tree (Op ⊕ Call) A) (f : A → Tree (Op ⊕ Call) B) (world : World) {P : Post A} {Q : Post B}
+      → Run t world P → ((a : A) (later : World) → P a later → Run (f a) later Q) → Run (t >>= f) world Q
+  run_bind t f world one two next callers here =
+      let (a, later, it, there) = one (λ a. f a >>= next) callers (at_tree (bind_assoc t f next) here) in
+      two a later it next callers there
+
+  pub leads_after : {A B : Type 0} (t : Tree (Op ⊕ Call) A) (f : A → Tree (Op ⊕ Call) B) (world : World) {P : Post A} {R : Cont B}
+      → Run t world P → ((a : A) (later : World) → P a later → Leads (f a) later R) → Leads (t >>= f) world R
+  leads_after t f world one two next callers here =
+      let (a, later, it, there) = one (λ a. f a >>= next) callers (at_tree (bind_assoc t f next) here) in
+      two a later it next callers there
+
+  pub leads_first : {A B : Type 0} (t : Tree (Op ⊕ Call) A) (f : A → Tree (Op ⊕ Call) B) (world : World) {R : Cont A}
+      → Leads t world R → Leads (t >>= f) world (λ next callers. R (λ a. f a >>= next) callers)
+  leads_first t f world one next callers here = one (λ a. f a >>= next) callers (at_tree (bind_assoc t f next) here)
+
+  pub calling_now : (invocation : Invocation) (world : World)
+      → Leads (trigger (inr invocation)) world (λ next callers. Reaches (at_node (op (inr invocation) λ value. pure value >>= next) callers) world)
+  calling_now invocation world next callers here = at_root (at_tree (node-bind _ next) here)
+
+  one_more : {thread : Thread} {world : World} {after : State} → Reaches thread world → Step program (running [ thread ] world) after → Steps program first after
+  one_more here step = steps_on here (first_step step (no_steps _))
+
+  pub run_room : {A : Type 0} (room : Room) (t : Tree (Op ⊕ Call) A) (world : World) → awake program world → {Q : Post A} → Run t world Q → Run (node (op (inl (reserve room)) λ _. t)) world Q
+  run_room room t world no_sleeper rest next callers here =
+      rest next callers (one_more (at_root (at_tree (node-bind (op (inl (reserve room)) λ _. t) next) here))
+        (turn program _ world no_sleeper (moves (reserves room _ callers))))
+
+  pub leads_room : {A : Type 0} (room : Room) (t : Tree (Op ⊕ Call) A) (world : World) → awake program world → {R : Cont A}
+      → Leads t world R → Leads (node (op (inl (reserve room)) λ _. t)) world R
+  leads_room room t world no_sleeper rest next callers here =
+      rest next callers (one_more (at_root (at_tree (node-bind (op (inl (reserve room)) λ _. t) next) here))
+        (turn program _ world no_sleeper (moves (reserves room _ callers))))
+
+  -- What an operation leaves: the memory it made, nobody asleep, and the trace as it was.
+  abbrev pub Did : (o : MemoryOp) → World → Post (MemoryAnswer o)
+  Did o before answer later = awake program later × (later.trace ≡ before.trace)
+      × ((choice : _) × (perform_memory program.declarations.target o choice before.memory ≡ done (answer, later.memory)))
+
+  pub run_memory : {A : Type 0} (o : MemoryOp) (f : MemoryAnswer o → Tree (Op ⊕ Call) A) (world : World) → only_choice o → IsSilent o → awake program world → {Q : Post A}
+      → ((answer : MemoryAnswer o) (later : World) → Did o world answer later → Run (f answer) later Q)
+      → Run (node (op (inl (on_memory o)) f)) world Q
+  run_memory o f world one silent no_sleeper rest next callers here =
+      let there = at_root (at_tree (node-bind (op (inl (on_memory o)) f) next) here) in
+      let (choice, answer, after, is, awake', _, performed_it) = next_state program o (λ a. f a >>= next) callers one silent world no_sleeper refl (never_faults_on there fine) in
+      rest answer after (awake', (performed (dead program) o choice world answer after silent performed_it).2, (choice, is)) next callers
+        (one_more there (turn program _ world no_sleeper (performs (plain o) (λ a. f a >>= next) callers choice answer after performed_it)))
+
+  -- The run may choose where a stack block lies modulo 4096, if the block's alignment allows it (`Walk.HasPlace`). So for a buffer of the image,
+  -- at a fixed address `r` that has the alignment, there is a run whose block lies like it: that is what `Touches.Residues` asks.
+  pub run_storage_at : {A : Type 0} (size align r : ℕ) → r % align ≡ 0 → (f : MemoryAnswer (allocate_stack size align) → Tree (Op ⊕ Call) A) (world : World)
+      → awake program world → {Q : Post A}
+      → ((answer : MemoryAnswer (allocate_stack size align)) (later : World) → awake program later → later.trace ≡ world.trace
+          → (address : ℕ) → address % 4096 ≡ r % 4096
+          → perform_memory program.declarations.target (allocate_stack size align) address world.memory ≡ done (answer, later.memory)
+          → Run (f answer) later Q)
+      → Run (node (op (inl (on_memory (allocate_stack size align))) f)) world Q
+  run_storage_at size align r even f world no_sleeper rest next callers here =
+      let o : MemoryOp = allocate_stack size align in
+      let there = at_root (at_tree (node-bind (op (inl (on_memory o)) f) next) here) in
+      let its = never_faults_on there fine in
+      let (address, lies, _, _, place) = its.1 _ (no_steps _) r even in
+      let (answer, after, is, awake', _, performed_it) =
+        remembering program o (λ a. f a >>= next) callers world address tt no_sleeper (subst⁻¹ Answers place gives_one) its in
+      rest answer after awake' (performed (dead program) o address world answer after tt performed_it).2 address lies is next callers
+        (one_more there (turn program _ world no_sleeper (performs (plain o) (λ a. f a >>= next) callers address answer after performed_it)))
+
+  pub run_storage : {A : Type 0} (size align : ℕ) (f : MemoryAnswer (allocate_stack size align) → Tree (Op ⊕ Call) A) (world : World) → awake program world
+      → {Q : Post A}
+      → ((answer : MemoryAnswer (allocate_stack size align)) (later : World) → Did (allocate_stack size align) world answer later → Run (f answer) later Q)
+      → Run (node (op (inl (on_memory (allocate_stack size align))) f)) world Q
+  run_storage size align f world no_sleeper rest =
+      run_storage_at size align 0 grind f world no_sleeper (λ answer later still traced address _ is. rest answer later (still, traced, (address, is)))
+
+  -- A system call that does not end the program, and a reply that fills a buffer: the machine makes one store and then `finish`. An access
+  -- that races or does not fit would be a fault of the program.
+  pub run_platform : {A : Type 0} (name : String) (operands : List Value) (f : ℤ → Tree (Op ⊕ Call) A) (world : World) → awake program world → {Q : Post A}
+      → (it : OpenCall) (asked : World) → start_call program.declarations.target 0 (program.system_calls name) name operands (λ _. 0) world ≡ done (it, asked)
+      → it.row.exits ≡ false → awake program asked
+      → (pointer : Pointer) (size : ℕ) (bytes : Bytes) (received : List (List ℕ)) (result : ℤ) (finish : World → World)
+      → perform program.declarations.target 0 (await_reply it) (received, result) asked
+        ≡ (perform_plain program.declarations.target 0 (store pointer size 1 bytes) tt asked >>=ᵣ λ stored. done (result, finish stored.1))
+      → ((filled : World) → Did (store pointer size 1 bytes) asked tt filled → Run (f result) (finish filled) Q)
+      → Run (node (op (inl (system_call name operands)) f)) world Q
+  run_platform name operands f world no_sleeper {Q} it asked starts goes_on still pointer size bytes received result finish replies rest next callers here =
+      by_store (perform_plain program.declarations.target 0 (store pointer size 1 bytes) tt asked) refl
+    where
+      asking : Thread
+      asking = at_node (op (inl (system_call name operands)) (λ a. f a >>= next)) callers
+
+      after : Thread
+      after = at_node (op (inl (on_world (await_reply it))) (λ a. f a >>= next)) callers
+
+      waiting : Reaches (at_node (op (inl (on_world (await_reply it))) (λ a. f a >>= next)) callers) asked
+      waiting = one_more (at_root (at_tree (node-bind (op (inl (system_call name operands)) f) next) here))
+        (turn program asking world no_sleeper (subst (λ exits. StepBy program [ asking ] world 0 asking (cond exits (halted stopped asked.trace) (running [ after ] asked))) goes_on
+          (calls_platform name operands (λ a. f a >>= next) callers (λ _. 0) it asked starts)))
+
+      by_store : (r : Result (Unit {0} × World)) → perform_plain program.declarations.target 0 (store pointer size 1 bytes) tt asked ≡ r
+          → (a : _) × (later : World) × Q a later × Reaches (at_node (root (next a)) callers) later
+      by_store (done (_, filled)) is =
+          let (in_memory, sleepers, traced) = performed (dead program) (store pointer size 1 bytes) tt asked tt filled tt is in
+          rest filled (sleepers ∙ still, traced, (tt, in_memory)) next callers
+            (one_more waiting (turn program _ asked still (performs (await_reply it) (λ a. f a >>= next) callers (received, result) result (finish filled)
+              (replies ∙ ap (λ r. r >>=ᵣ λ stored. done (result, finish stored.1)) is))))
+      by_store undefined is =
+          absurd (ends_there program (never_faults_on waiting fine) (turn program _ asked still
+            (violates (await_reply it) (λ a. f a >>= next) callers (received, result) (replies ∙ ap (λ r. r >>=ᵣ λ stored. done (result, finish stored.1)) is))))
+      by_store impossible is =
+          absurd ((world_answers program (store pointer size 1 bytes) tt asked (memory_answers program.declarations.target (store pointer size 1 bytes) asked.memory tt).1).passes is)
+
+  -- A system call that does not end the program, sends one buffer and fills none. The machine loads the buffer, and `start` makes the request of
+  -- what it gets; a load that is none is a fault of the program. Then the platform gives the result.
+  pub run_sends : {A : Type 0} (name : String) (operands : List Value) (f : ℤ → Tree (Op ⊕ Call) A) (world : World) → awake program world → {Q : Post A}
+      → (pointer : Pointer) (size : ℕ) (start : Result (Bytes × World) → Result (OpenCall × World)) (it : Bytes → OpenCall) (asked finish : Bytes → World → World) (result : ℤ)
+      → start_call program.declarations.target 0 (program.system_calls name) name operands (λ _. 0) world
+        ≡ start (perform_plain program.declarations.target 0 (load pointer size 1) tt world)
+      → start undefined ≡ undefined
+      → ((bytes : Bytes) (after : World) → start (done (bytes, after)) ≡ done (it bytes, asked bytes after))
+      → ((bytes : Bytes) → (it bytes).row.exits ≡ false)
+      → ((bytes : Bytes) (after : World) → (asked bytes after).sleepers ≡ after.sleepers)
+      → ((bytes : Bytes) (after : World) → perform program.declarations.target 0 (await_reply (it bytes)) ([], result) (asked bytes after) ≡ done (result, finish bytes after))
+      → ((bytes : Bytes) (after : World) → Did (load pointer size 1) world bytes after → Run (f result) (finish bytes after) Q)
+      → Run (node (op (inl (system_call name operands)) f)) world Q
+  run_sends name operands f world no_sleeper {Q} pointer size start it asked finish result starts refused goes exits quiet replies rest next callers here =
+      by_load (perform_plain program.declarations.target 0 (load pointer size 1) tt world) refl
+    where
+      asking : Thread
+      asking = at_node (op (inl (system_call name operands)) (λ a. f a >>= next)) callers
+
+      at_call : Reaches asking world
+      at_call = at_root (at_tree (node-bind (op (inl (system_call name operands)) f) next) here)
+
+      by_load : (r : Result (Bytes × World)) → perform_plain program.declarations.target 0 (load pointer size 1) tt world ≡ r
+          → (a : _) × (later : World) × Q a later × Reaches (at_node (root (next a)) callers) later
+      by_load (done (bytes, after)) is =
+          let (in_memory, sleepers, traced) = performed (dead program) (load pointer size 1) tt world bytes after tt is in
+          let waits : Thread = at_node (op (inl (on_world (await_reply (it bytes)))) (λ a. f a >>= next)) callers in
+          let waiting : Reaches waits (asked bytes after) =
+            one_more at_call (turn program asking world no_sleeper
+              (subst (λ exits. StepBy program [ asking ] world 0 asking (cond exits (halted stopped (asked bytes after).trace) (running [ waits ] (asked bytes after)))) (exits bytes)
+                (calls_platform name operands (λ a. f a >>= next) callers (λ _. 0) (it bytes) (asked bytes after) (starts ∙ ap start is ∙ goes bytes after)))) in
+          rest bytes after (sleepers ∙ no_sleeper, traced, (tt, in_memory)) next callers
+            (one_more waiting (turn program _ (asked bytes after) (quiet bytes after ∙ sleepers ∙ no_sleeper)
+              (performs (await_reply (it bytes)) (λ a. f a >>= next) callers ([], result) result (finish bytes after) (replies bytes after))))
+      by_load undefined is =
+          absurd (ends_there program (never_faults_on at_call fine) (turn program asking world no_sleeper
+            (misuses_platform name operands (λ a. f a >>= next) callers (λ _. 0) (starts ∙ ap start is ∙ refused))))
+      by_load impossible is =
+          absurd ((world_answers program (load pointer size 1) tt world (memory_answers program.declarations.target (load pointer size 1) world.memory tt).1).passes is)
+
+  -- The machine may choose any bits for a NaN.
+  pub run_nans : (value : Option Value) (world : World) → awake program world → Run (choose_nans value) world (λ _ later. later ≡ world)
+  run_nans value world no_sleeper = by_test (holds_of value has_nan)
+      (λ yes'. subst⁻¹ (λ test. Run (cond test (node (choose ω pure)) (pure 0)) world (λ _ later. later ≡ world)) yes'
+        (λ next callers here. (0, world, refl,
+          at_tree (pure-bind 0 next) (one_more (at_root (at_tree (node-bind (choose ω pure) next) here)) (turn program _ world no_sleeper (moves (chooses ω _ callers 0)))))))
+      (λ no'. subst⁻¹ (λ test. Run (cond test (node (choose ω pure)) (pure 0)) world (λ _ later. later ≡ world)) no' (run_pure 0 world {Q = λ _ later. later ≡ world} refl))

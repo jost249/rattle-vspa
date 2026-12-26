@@ -1,0 +1,296 @@
+-- Stores of words through a pointer into a block the twin keeps: the bytes Rattle writes, and the
+-- twin's `write_word`, keep `Mirror`.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, byte_number, digits, end_of, in_range, is_inside, overlap, overwrite, range
+from RattleLanguage.Value use Byte, Pointer, Provenance, byte, ptr
+from RattleLists.Cases use below_or_beyond, by_test
+from RattleLists.Elements use at_other, at_set, is_below, same_or_set
+from RattleMemory.Memory use Block, Memory, access, block_id, store_bytes, write_block
+from RattleMemory.Result use Result, done, require, ◌>>◌
+from VspaTranslation.Blocks use after_required
+from VspaTranslation.Ending use done_first, same_done
+from RattleLanguage.Value use BlockId
+from VspaTranslation.Places use four_aligned, sub_inside, twin_at
+from VspaTranslation.Relation use ByteIs, KeepsBetween, Low, Map, Mirror, Reach, word_layout
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Values use IsWord, i32_round
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use i32, u32
+from RattleLanguage.Options use any
+from RattleLanguage.Target use Target, bits32, little_endian, unsigned_word
+from RattleLanguage.Value use Value, fits, from_bits, int, no_provenance, to_bits
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub byte_inj : {x y : ℕ} {px py : Provenance} → byte x px ≡ byte y py → x ≡ y
+byte_inj same = some-injective _ _ (ap byte_number same)
+
+-- What `overwrite` leaves at a byte, inside its range and outside.
+pub overwrite_in : (s n i : ℕ) (new old : Bytes) → s ≤ i → i < s + n
+    → overwrite (range s n) new old i ≡ new (i - s)
+overwrite_in s n i new old le lt =
+    let inside : in_range (range s n) i ≡ true = grind_qf only (le, lt) in
+    rw inside refl
+
+pub overwrite_out : (s n i : ℕ) (new old : Bytes) → (i < s) ⊎ (s + n ≤ i)
+    → overwrite (range s n) new old i ≡ old i
+overwrite_out s n i new old out =
+    let outside : in_range (range s n) i ≡ false = elim out [
+      | inl lt ↦ grind_qf only lt
+      | inr ge ↦ grind_qf only ge
+    ] in
+    rw outside refl
+
+-- The twin's `write_word` at an even half word.
+pub ww_lo : (m : V.Mem) (h n : ℕ) → h % 2 ≡ 0 → V.write_word m h n h ≡ n % 65536
+ww_lo m h n even =
+    let at : h - h % 2 ≡ h = omega even in
+    let differ : eqb h (h + 1) ≡ false = (eqb-eq-false_iff h (h + 1)).1 λ same. omega same in
+    let self : eqb h h ≡ true = (eqb-eq-true_iff h h).1 refl in
+    rw (at, differ, self) refl
+
+pub ww_hi : (m : V.Mem) (h n : ℕ) → h % 2 ≡ 0 → V.write_word m h n (h + 1) ≡ n / 65536 % 65536
+ww_hi m h n even =
+    let at : h - h % 2 ≡ h = omega even in
+    let self : eqb (h + 1) (h + 1) ≡ true = (eqb-eq-true_iff (h + 1) (h + 1)).1 refl in
+    rw (at, self) refl
+
+pub ww_other : (m : V.Mem) (h n a : ℕ) → h % 2 ≡ 0 → (a ≡ h → ⊥) → (a ≡ h + 1 → ⊥)
+    → V.write_word m h n a ≡ m a
+ww_other m h n a even not_lo not_hi =
+    let at : h - h % 2 ≡ h = omega even in
+    let d1 : eqb a (h + 1) ≡ false = (eqb-eq-false_iff a (h + 1)).1 not_hi in
+    let d0 : eqb a h ≡ false = (eqb-eq-false_iff a h).1 not_lo in
+    rw (at, d1, d0) refl
+
+-- A store of `size` bytes through `P`, whose word is `w`, into a live block the twin keeps, and any change of the twin's memory that has
+-- the numbers stored there and leaves the bytes around them, keep `Mirror`.
+pub mirror_changed : (bm : Map) (m m' : V.Mem) (memory : Memory) (P : Pointer) (w size : ℕ)
+    (bytes : Bytes) (id : BlockId) (old : Block)
+    → Mirror bm m memory → (rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → w + rs ≡ P.address + tb
+    → get_elem? memory id ≡ some old → old.live ≡ true
+    → is_inside (range P.address size) old.addresses ≡ true
+    → ((h k i x0 : ℕ) (p0 : Provenance) → k < 2 → i < size → 2 * h + k ≡ w + i → bytes i ≡ byte x0 p0 → ByteIs k (m' h) x0)
+    → ((h k x0 : ℕ) → k < 2 → (2 * h + k < w) ⊎ (w + size ≤ 2 * h + k) → ByteIs k (m h) x0 → ByteIs k (m' h) x0)
+    → Mirror bm m' (set memory id (record old { contents = overwrite (range P.address size) bytes old.contents }))
+mirror_changed bm m m' memory P w size bytes id old (fits, apart, mirror) rs tb te at_bm twin has live inside new_bytes others =
+    let s : ℕ = P.address in
+    let new : Block = record old { contents = overwrite (range s size) bytes old.contents } in
+    let old_of : (i : BlockId) (a : Block) → get_elem? (set memory id new) i ≡ some a
+        → (a' : Block) × (get_elem? memory i ≡ some a') × (a'.addresses ≡ a.addresses) × (a'.live ≡ a.live) =
+      λ i a fa. elim (same_or_set memory id i new fa) [
+        | inl (ii, na) ↦
+            (old, subst (λ t. get_elem? memory t ≡ some old) (sym ii) has,
+             ap (λ (x : Block). x.addresses) na, ap (λ (x : Block). x.live) na)
+        | inr (_, f) ↦ (a, f, refl, refl)
+      ] in
+    (λ i rs' tb' te' at'.
+       let (b, found, st, al', en, tp, lv) = fits i rs' tb' te' at' in
+       by_test (eqb i id)
+         (λ yes.
+           let same : i ≡ id = (eqb-eq-true_iff i id).0 yes in
+           let b_old : b ≡ old = some-injective _ _ (sym found ∙ subst (λ t. get_elem? memory t ≡ some old) (sym same) has) in
+           let at_new : get_elem? (set memory id new) i ≡ some new =
+             subst⁻¹ (λ t. get_elem? (set memory id new) t ≡ some new) same
+               (at_set memory id new (is_below memory id has)) in
+           (new, at_new,
+            subst (λ (t : Block). t.addresses.start ≡ rs') b_old st, al',
+            subst (λ (t : Block). end_of t.addresses + tb' ≤ te' + rs') b_old en, tp,
+            subst (λ (t : Block). t.live ≡ true) b_old lv))
+         (λ no.
+           let differs : ¬ (i ≡ id) = (eqb-eq-false_iff i id).0 no in
+           (b, at_other memory id i new differs ∙ found, st, al', en, tp, lv)),
+     λ i i' r1 t1 u1 r2 t2 u2 a1 a2 a b fa fb la lb h x x' e1 e2 ia ib.
+       let (a', fa', aa, al1) = old_of i a fa in
+       let (b', fb', bb, bl1) = old_of i' b fb in
+       apart i i' r1 t1 u1 r2 t2 u2 a1 a2 a' b' fa' fb' (al1 ∙ la) (bl1 ∙ lb) h x x' e1 e2
+         (subst (λ r. is_inside (range x 1) r ≡ true) (sym aa) ia)
+         (subst (λ r. is_inside (range x' 1) r ≡ true) (sym bb) ib),
+     λ j rs' tb' te' at' b found lb h k x x0 p0 lt eq ins cx.
+       elim (same_or_set memory id j new found) [
+         | inl (jj, nb) ↦
+             let pair : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs', tb', te') (rs, tb, te) =
+               some-injective _ _ (sym at' ∙ subst (λ t. bm t ≡ some (rs, tb, te)) (sym jj) at_bm) in
+             let r_is : rs' ≡ rs = ap (λ (it : ℕ × ℕ × ℕ). it.0) pair in
+             let t_is : tb' ≡ tb = ap (λ (it : ℕ × ℕ × ℕ). it.1) pair in
+             let cx' : new.contents x ≡ byte x0 p0 = subst (λ (t : Block). t.contents x ≡ byte x0 p0) (sym nb) cx in
+             let ins' : is_inside (range x 1) old.addresses ≡ true =
+               subst (λ (t : Block). is_inside (range x 1) t.addresses ≡ true) (sym nb) ins in
+             let kept_at = λ (out : (x < s) ⊎ (s + size ≤ x)).
+               mirror id rs' tb' te' (subst (λ t. bm t ≡ some (rs', tb', te')) jj at') old has live h k x x0 p0 lt eq ins'
+                 (sym (overwrite_out s size x bytes old.contents out) ∙ cx') in
+             elim (below_or_beyond x s) [
+               | inl before ↦ others h k x0 lt (inl (omega (before, eq, r_is, t_is, twin))) (kept_at (inl before))
+               | inr from ↦ elim (below_or_beyond x (s + size)) [
+                   | inr after ↦ others h k x0 lt (inr (omega (after, eq, r_is, t_is, twin))) (kept_at (inr after))
+                   | inl to ↦ new_bytes h k (x - s) x0 p0 lt (omega (from, to)) (omega (from, eq, r_is, t_is, twin))
+                       (sym (overwrite_in s size x bytes old.contents from to) ∙ cx')
+                 ]
+             ]
+         | inr (nj, fb) ↦
+             let shared : (a : ℕ) → a ≡ 2 * h + k → w ≤ a → a < w + size → ⊥ = λ a a_is lo hi.
+               let x' : ℕ = s + (a - w) in
+               nj (apart j id rs' tb' te' rs tb te at' at_bm b old fb has lb live a x x' (omega (eq, a_is)) (omega (twin, lo))
+                 ins (sub_inside s x' size 1 old.addresses inside omega (omega (lo, hi)))) in
+             others h k x0 lt
+               (elim (below_or_beyond (2 * h + k) w) [
+                 | inl before ↦ inl before
+                 | inr from ↦ elim (below_or_beyond (2 * h + k) (w + size)) [
+                     | inl to ↦ absurd (shared (2 * h + k) refl from to)
+                     | inr after ↦ inr after
+                   ]
+               ])
+               (mirror j rs' tb' te' at' b fb lb h k x x0 p0 lt eq ins cx)
+       ])
+
+-- Byte `k` of a half word that is two bytes.
+pub byte_of_half : (k v x : ℕ) → k < 2 → v < 65536 → (k ≡ 0 → x ≡ v % 256) → (k ≡ 1 → x ≡ v / 256) → ByteIs k v x
+byte_of_half zero v x _ small low _ = let is = low refl in (omega is, small, sym is)
+byte_of_half (suc zero) v x _ small _ high = let is = high refl in (omega (is, small), small, sym is)
+byte_of_half (suc (suc _)) _ _ never _ _ _ = absurd (omega never)
+
+-- A store of the word `n` through `P`, whose word is `w`, into a live block the twin keeps, at an
+-- address that is a multiple of 4, and the twin's `write_word` at half word `w / 2`, keep `Mirror`.
+pub mirror_stored : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w n : ℕ) (prov : Provenance)
+    (bytes : Bytes) (id : BlockId) (old : Block)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+    → P.address % 4 ≡ 0 → is_inside (range P.address 4) old.addresses ≡ true → n < 4294967296
+    → ((i : ℕ) → bytes i ≡ digits n prov i)
+    → Mirror bm (V.write_word m (w / 2) n)
+        (set memory id (record old { contents = overwrite (range P.address 4) bytes old.contents }))
+mirror_stored bm m memory P w n prov bytes id old mirror low reach small has_id has live even inside small_n digit =
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 4 id old mirror.0 low reach small has_id has live inside omega in
+    let h0 : ℕ = w / 2 in
+    let w4 : w % 4 ≡ 0 = omega (even, twin, al) in
+    let even0 : h0 % 2 ≡ 0 = omega w4 in
+    let m' = V.write_word m h0 n in
+    mirror_changed bm m m' memory P w 4 bytes id old mirror rs tb te at_bm twin has live inside
+      (λ h k i x0 p0 lt lt4 at made.
+        let is : x0 ≡ digit_value n i = byte_inj (sym made ∙ digit i ∙ digits_are n prov i (omega lt4)) in
+        elim (below_or_beyond i 2) [
+          | inl first ↦
+              let h_is : h ≡ h0 = omega (at, lt, first, w4) in
+              let k_is : k ≡ i = omega (at, lt, first, w4) in
+              let v : m' h ≡ n % 65536 = ap m' h_is ∙ ww_lo m h0 n even0 in
+              subst⁻¹ (λ v. ByteIs k v x0) v (byte_of_half k (n % 65536) x0 lt (omega refl)
+                (λ z. omega (is ∙ ap (digit_value n) (sym k_is ∙ z))) (λ o. omega (is ∙ ap (digit_value n) (sym k_is ∙ o))))
+          | inr later ↦
+              let h_is : h ≡ h0 + 1 = omega (at, lt, later, lt4, w4) in
+              let i_is : i ≡ 2 + k = omega (at, lt, later, lt4, w4) in
+              let v : m' h ≡ n / 65536 % 65536 = ap m' h_is ∙ ww_hi m h0 n even0 in
+              subst⁻¹ (λ v. ByteIs k v x0) v (byte_of_half k (n / 65536 % 65536) x0 lt (omega refl)
+                (λ z. omega (is ∙ ap (digit_value n) (i_is ∙ ap (λ j. 2 + j) z))) (λ o. omega (is ∙ ap (digit_value n) (i_is ∙ ap (λ j. 2 + j) o), small_n)))
+        ])
+      (λ h k x0 lt out it. subst⁻¹ (λ v. ByteIs k v x0)
+        (ww_other m h0 n h even0 (λ same. elim out [ inl lo ↦ omega (same, lo, w4) | inr hi ↦ omega (same, hi, lt, w4) ])
+          (λ same. elim out [ inl lo ↦ omega (same, lo, w4) | inr hi ↦ omega (same, hi, lt, w4) ])) it)
+  where
+    digit_value : ℕ → ℕ → ℕ
+    digit_value n zero = n % 256
+    digit_value n (suc zero) = n / 256 % 256
+    digit_value n (suc (suc zero)) = n / 256 / 256 % 256
+    digit_value n (suc (suc (suc _))) = n / 256 / 256 / 256 % 256
+
+    digits_are : (n : ℕ) (prov : Provenance) (i : ℕ) → i < 4 → digits n prov i ≡ byte (digit_value n i) (prov)
+    digits_are n prov zero _ = refl
+    digits_are n prov (suc zero) _ = refl
+    digits_are n prov (suc (suc zero)) _ = refl
+    digits_are n prov (suc (suc (suc zero))) _ = refl
+    digits_are n prov (suc (suc (suc (suc _)))) never = absurd (omega never)
+
+-- What a store of a word that is no pointer writes: its four bytes, least significant first.
+pub stored_bytes : (target : Target) → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian
+    → 4 ≤ min target.int_max_align target.pointer_align
+    → (k : Word) (x : Value) (n : ℕ) (bytes : Bytes)
+    → IsWord k x n → (word_layout target k).encode 0 x ≡ some bytes
+    → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)
+    → ((word_layout target k).size ≡ 4) × ((word_layout target k).align ≡ 4) × (n < 4294967296)
+      × ((i : ℕ) → bytes i ≡ digits n no_provenance i)
+stored_bytes target narrow little aligned u32w x n bytes (is, small) encoded _ =
+    let fits_n : fits u32 (pos n) ≡ true = grind_qf only small in
+    let bits : to_bits u32 (pos n) ≡ n = grind_qf only small in
+    let made : some (digits n no_provenance) ≡ some bytes = rw (little, fits_n, bits) at (rw is at encoded) in
+    (refl, four_aligned target aligned, small, λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made)))
+stored_bytes target narrow little aligned i32w x n bytes (is, small) encoded _ =
+    let fits_n : fits i32 (from_bits i32 n) ≡ true = grind_qf only small in
+    let bits : to_bits i32 (from_bits i32 n) ≡ n = i32_round n small in
+    let made : some (digits n no_provenance) ≡ some bytes = rw (little, fits_n, bits) at (rw is at encoded) in
+    (refl, four_aligned target aligned, small, λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made)))
+stored_bytes target narrow little aligned usizew x n bytes (is, small) encoded _ =
+    let fits_n : fits u32 (pos n) ≡ true = grind_qf only small in
+    let bits : to_bits u32 (pos n) ≡ n = grind_qf only small in
+    let made : some (digits n no_provenance) ≡ some bytes =
+      rw (little, fits_n, bits) at (rw is at (rw narrow at encoded)) in
+    (rw narrow refl, rw narrow (four_aligned target aligned), small,
+     λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made)))
+stored_bytes _ _ _ _ boolw _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ boolw _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ boolw _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ unitw _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ unitw _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ unitw _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ nnw _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ nnw _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ nnw _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ raww _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ (inl never) = absurd (cc only never)
+stored_bytes _ _ _ _ raww _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+stored_bytes _ _ _ _ raww _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+stored_bytes _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+
+-- What was required holds, and the rest ran.
+required_then : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → (test ≡ true) × (rest ≡ done a)
+required_then true _ is = (refl, is)
+required_then false _ never = absurd (cc only never)
+
+-- A store of some bytes that succeeds changes a block that can be written: Rattle asks for that (`write_block`).
+pub stored_writable : (memory : Memory) (P : Pointer) (size align : ℕ) (bytes : Bytes) (later : Memory) (id : BlockId) (old : Block) → 0 < size
+    → store_bytes memory P size align bytes ≡ done later → block_id P ≡ some id → get_elem? memory id ≡ some old → old.writable ≡ true
+stored_writable memory P size align bytes later id old nonempty is has_id has_old =
+    let full : eqb size 0 ≡ false = grind_qf only nonempty in
+    let (_, rest) = required_then (eqb (P.address % align) 0) _ is in
+    let (found, has, written) = done_first (access memory P size) (write_block memory P size bytes) (rw full at rest) in
+    let (can, _) = required_then found.1.writable _ written in
+    let (its_id, id_is, its_rest) = after_required (block_id P) _ has in
+    let (its_block, block_is, its_last) = after_required (get_elem? memory its_id) _ its_rest in
+    let (_, its_more) = required_then (its_block.live && is_inside (range P.address size) its_block.addresses) _ its_last in
+    let (_, its_end) = required_then (not (any (overlap (range P.address size)) its_block.holes)) _ its_more in
+    let there : its_block ≡ found.1 = ap (λ (it : BlockId × Block). it.1) (same_done its_end) in
+    let same : its_id ≡ id = some-injective _ _ (sym id_is ∙ has_id) in
+    let b_is : its_block ≡ old = some-injective _ _ (sym block_is ∙ subst⁻¹ (λ i. get_elem? memory i ≡ some old) same has_old) in
+    ap (λ (b : Block). b.writable) (sym b_is ∙ there) ∙ can
+
+-- A change of a block the twin keeps leaves the others.
+pub set_between : (bm : Map) (b : ℕ) (memory : Memory) (id : BlockId) (new : Block) (rs tb te : ℕ)
+    → bm id ≡ some (rs, tb, te)
+    → {old : Block} → get_elem? memory id ≡ some old → new.kind ≡ old.kind → new.addresses ≡ old.addresses → old.writable ≡ true
+    → KeepsBetween bm b memory (set memory id new)
+set_between bm b memory id new rs tb te kept {old} has_old kind place can =
+    (rw (length-set memory id new) (omega refl),
+     (λ j free _. at_other memory id j new (λ same. cc only (sym free ∙ subst (λ t. bm t ≡ some (rs, tb, te)) (sym same) kept))),
+     λ j b _ has. by_test (eqb j id)
+       (λ yes.
+         let same : j ≡ id = (eqb-eq-true_iff j id).0 yes in
+         let b_old : old ≡ b = some-injective _ _ (sym has_old ∙ subst (λ t. get_elem? memory t ≡ some b) same has) in
+         (new, subst⁻¹ (λ t. get_elem? (set memory id new) t ≡ some new) same (at_set memory id new (is_below memory id has_old)),
+          kind ∙ ap (λ (b : Block). b.kind) b_old, place ∙ ap (λ (b : Block). b.addresses) b_old,
+          λ no. absurd (cc only (sym no ∙ ap (λ (b : Block). b.writable) (sym b_old) ∙ can))))
+       (λ no. (b, at_other memory id j new ((eqb-eq-false_iff j id).0 no) ∙ has, refl, refl, λ _. refl)))
+

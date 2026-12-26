@@ -1,0 +1,240 @@
+-- FromRattle's `splitArray`: an array local that is assigned more than once becomes one local for each assignment, where that can be seen.
+-- The compiler's inlined code reuses the locals of its callers, and the translation of an array takes a local for one value only.
+-- In a statement list with the assignments `a := …` at `i₁ < i₂ < …`, what stands from one to the next speaks of the first of them, so
+-- it gets a new local. The last one keeps the name `a`, which code outside the list may read; for that, no `exit` before it may leave
+-- the list. `SplitSound.antt` proves that the function means the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from RattleLanguage.Options use is_some, repeat
+from RattleLanguage.Syntax use
+    Arms, Body, FunctionRef, GenericArg, Local, Operand, Place, Rvalue, Statement, Ty, function, known, method, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ## Renaming: local `a` as `b`
+
+abbrev pub at_name : (a b : Local) → Local → Local
+at_name a b l = cond (eqb l a) b l
+
+abbrev pub name_operand : (a b : Local) → Operand → Operand
+name_operand a b (R.copy l) = R.copy (at_name a b l)
+name_operand _ _ (R.constant ty v) = R.constant ty v
+
+abbrev pub name_operands : (a b : Local) → List Operand → List Operand
+name_operands _ _ [] = []
+name_operands a b (o ∷ os) = name_operand a b o ∷ name_operands a b os
+
+abbrev pub name_place : (a b : Local) → Place → Place
+name_place a b (R.deref o ty) = R.deref (name_operand a b o) ty
+name_place a b (R.field_of p v f) = R.field_of (name_place a b p) v f
+name_place a b (R.element_of p o) = R.element_of (name_place a b p) (name_operand a b o)
+name_place a b (R.further p o) = R.further (name_place a b p) (name_operand a b o)
+name_place _ _ p = p
+
+abbrev pub name_rvalue : (a b : Local) → Rvalue → Rvalue
+name_rvalue a b (R.operand o) = R.operand (name_operand a b o)
+name_rvalue a b (R.unary op ty o) = R.unary op ty (name_operand a b o)
+name_rvalue a b (R.binary op ty x y) = R.binary op ty (name_operand a b x) (name_operand a b y)
+name_rvalue a b (R.cast from to o) = R.cast from to (name_operand a b o)
+name_rvalue a b (R.construct ty v os) = R.construct ty v (name_operands a b os)
+name_rvalue a b (R.extract o v f) = R.extract (name_operand a b o) v f
+name_rvalue a b (R.load p) = R.load (name_place a b p)
+name_rvalue a b (R.address_of p) = R.address_of (name_place a b p)
+name_rvalue a b (R.variant_at p) = R.variant_at (name_place a b p)
+name_rvalue a b (R.intrinsic it os) = R.intrinsic it (name_operands a b os)
+name_rvalue _ _ rv = rv
+
+abbrev mutual
+  pub name_statement : (a b : Local) → Statement → Statement
+  name_statement a b (R.assign l rv) = R.assign (at_name a b l) (name_rvalue a b rv)
+  name_statement a b (R.store p o) = R.store (name_place a b p) (name_operand a b o)
+  name_statement a b (R.call l f os) = R.call (at_name a b l) f (name_operands a b os)
+  name_statement a b (R.with_storage p ty body) = R.with_storage (at_name a b p) ty (name_body a b body)
+  name_statement a b (R.cond o x y) = R.cond (name_operand a b o) (name_body a b x) (name_body a b y)
+  name_statement a b (R.switch o arms) = R.switch (name_operand a b o) (name_arms a b arms)
+  name_statement a b (R.block body) = R.block (name_body a b body)
+  name_statement a b (R.loop body) = R.loop (name_body a b body)
+  name_statement a b (R.return o) = R.return (name_operand a b o)
+  name_statement _ _ s = s
+
+  pub name_body : (a b : Local) → Body → Body
+  name_body _ _ skip = skip
+  name_body a b (s ⨾ rest) = name_statement a b s ⨾ name_body a b rest
+
+  pub name_arms : (a b : Local) → Arms → Arms
+  name_arms a b (R.arm keys body rest) = R.arm keys (name_body a b body) (name_arms a b rest)
+  name_arms a b (R.otherwise body) = R.otherwise (name_body a b body)
+
+-- ## The forms that are split
+--
+-- Those that `translate` may take, with every local below `n`. A function with any other form stays as it is; `translate` refuses it.
+
+abbrev pub plain_operand : (n : ℕ) → Operand → Bool
+plain_operand n (R.copy l) = ltb l n
+plain_operand _ (R.constant _ _) = true
+
+abbrev pub plain_operands : (n : ℕ) → List Operand → Bool
+plain_operands _ [] = true
+plain_operands n (o ∷ os) = plain_operand n o && plain_operands n os
+
+abbrev pub plain_place : (n : ℕ) → Place → Bool
+plain_place n (R.deref o _) = plain_operand n o
+plain_place n (R.field_of p _ _) = plain_place n p
+plain_place n (R.element_of p o) = plain_place n p && plain_operand n o
+plain_place n (R.further p o) = plain_place n p && plain_operand n o
+plain_place _ _ = false
+
+abbrev pub plain_rvalue : (n : ℕ) → Rvalue → Bool
+plain_rvalue n (R.operand o) = plain_operand n o
+plain_rvalue n (R.unary _ _ o) = plain_operand n o
+plain_rvalue n (R.binary _ _ x y) = plain_operand n x && plain_operand n y
+plain_rvalue n (R.cast _ _ o) = plain_operand n o
+plain_rvalue n (R.construct _ _ os) = plain_operands n os
+plain_rvalue n (R.extract o _ _) = plain_operand n o
+plain_rvalue n (R.load p) = plain_place n p
+plain_rvalue n (R.address_of p) = plain_place n p
+plain_rvalue n (R.variant_at p) = plain_place n p
+plain_rvalue n (R.intrinsic (R.repeat _) os) = plain_operands n os
+plain_rvalue _ (R.const_value _) = true
+plain_rvalue _ _ = false
+
+-- A callee that no local names.
+abbrev pub plain_callee : FunctionRef → Bool
+plain_callee (function _ _) = true
+plain_callee (method (known _) _ _ _) = true
+plain_callee _ = false
+
+abbrev mutual
+  pub plain_statement : (n : ℕ) → Statement → Bool
+  plain_statement n (R.assign l rv) = ltb l n && plain_rvalue n rv
+  plain_statement n (R.store p o) = plain_place n p && plain_operand n o
+  plain_statement n (R.call l f os) = ltb l n && (plain_callee f && plain_operands n os)
+  plain_statement n (R.with_storage p _ body) = ltb p n && plain_body n body
+  plain_statement n (R.cond o x y) = plain_operand n o && (plain_body n x && plain_body n y)
+  plain_statement n (R.switch o arms) = plain_operand n o && plain_arms n arms
+  plain_statement n (R.block body) = plain_body n body
+  plain_statement n (R.loop body) = plain_body n body
+  plain_statement n (R.return o) = plain_operand n o
+  plain_statement _ (R.exit _) = true
+  plain_statement _ (R.label _) = true
+  plain_statement _ (R.abort _) = true
+  plain_statement _ R.unreachable = true
+  plain_statement _ _ = false
+
+  pub plain_body : (n : ℕ) → Body → Bool
+  plain_body _ skip = true
+  plain_body n (s ⨾ rest) = plain_statement n s && plain_body n rest
+
+  pub plain_arms : (n : ℕ) → Arms → Bool
+  plain_arms n (R.arm _ body rest) = plain_body n body && plain_arms n rest
+  plain_arms n (R.otherwise body) = plain_body n body
+
+-- ## The split
+
+-- Whether an `exit` leaves `k` blocks and loops around the code (FromRattle's `exitsPast`).
+abbrev pub inside : (depth k : ℕ) → Bool
+inside _ zero = false
+inside zero (suc _) = true
+inside (suc depth) (suc k) = inside depth k
+
+abbrev mutual
+  pub statement_leaves : (k : ℕ) → Statement → Bool
+  statement_leaves k (R.exit d) = not (inside d k)
+  statement_leaves k (R.with_storage _ _ body) = body_leaves k body
+  statement_leaves k (R.cond _ x y) = body_leaves k x || body_leaves k y
+  statement_leaves k (R.switch _ arms) = arms_leave k arms
+  statement_leaves k (R.block body) = body_leaves (suc k) body
+  statement_leaves k (R.loop body) = body_leaves (suc k) body
+  statement_leaves _ _ = false
+
+  pub body_leaves : (k : ℕ) → Body → Bool
+  body_leaves _ skip = false
+  body_leaves k (s ⨾ rest) = statement_leaves k s || body_leaves k rest
+
+  pub arms_leave : (k : ℕ) → Arms → Bool
+  arms_leave k (R.arm _ body rest) = body_leaves k body || arms_leave k rest
+  arms_leave k (R.otherwise body) = body_leaves k body
+
+-- What a statement assigns to `a`.
+abbrev pub assigned : (a : Local) → Statement → Option Rvalue
+assigned a (R.assign l rv) = cond (eqb l a) (some rv) none
+assigned _ _ = none
+
+-- Whether a list assigns `a`, twice or more, and whether an exit before the last of these leaves it.
+abbrev pub assigns : (a : Local) → Body → Bool
+assigns _ skip = false
+assigns a (s ⨾ rest) = is_some (assigned a s) || assigns a rest
+
+abbrev pub assigns_again : (a : Local) → Body → Bool
+assigns_again _ skip = false
+assigns_again a (s ⨾ rest) = is_some (assigned a s) && assigns a rest || assigns_again a rest
+
+abbrev pub leaves_early : (a : Local) → Body → Bool
+leaves_early _ skip = false
+leaves_early a (s ⨾ rest) = assigns a rest && (statement_leaves 0 s || leaves_early a rest)
+
+-- The list with a new local, from `next` on, for each assignment of `a` but the last; `b` is the one that `a` has now. Also the next free
+-- local.
+abbrev pub apart : (a b next : Local) → Body → ℕ × Body
+apart a b next skip = (next, skip)
+apart a b next (s ⨾ rest) = elim (assigned a s) [
+  | some rv ↦ cond (assigns a rest)
+      (let more = apart a next (suc next) rest in (more.0, R.assign next (name_rvalue a b rv) ⨾ more.1))
+      (let more = apart a a next rest in (more.0, R.assign a (name_rvalue a b rv) ⨾ more.1))
+  | none ↦ let more = apart a b next rest in (more.0, name_statement a b s ⨾ more.1)
+]
+
+abbrev mutual
+  pub split_statement : (a next : Local) → Statement → ℕ × Statement
+  split_statement a next (R.with_storage p ty body) =
+      let r = split_body a next body in (r.0, R.with_storage (at_name a a p) ty r.1)
+  split_statement a next (R.cond o x y) =
+      let r = split_body a next x in let r' = split_body a r.0 y in (r'.0, R.cond (name_operand a a o) r.1 r'.1)
+  split_statement a next (R.switch o arms) = let r = split_arms a next arms in (r.0, R.switch (name_operand a a o) r.1)
+  split_statement a next (R.block body) = let r = split_body a next body in (r.0, R.block r.1)
+  split_statement a next (R.loop body) = let r = split_body a next body in (r.0, R.loop r.1)
+  split_statement a next s = (next, name_statement a a s)
+
+  pub split_body : (a next : Local) → Body → ℕ × Body
+  split_body a next skip = (next, skip)
+  split_body a next (s ⨾ rest) =
+      cond (assigns_again a (s ⨾ rest))
+        (cond (leaves_early a (s ⨾ rest)) (next, name_body a a (s ⨾ rest)) (apart a a next (s ⨾ rest)))
+        (let r = split_statement a next s in let r' = split_body a r.0 rest in (r'.0, r.1 ⨾ r'.1))
+
+  pub split_arms : (a next : Local) → Arms → ℕ × Arms
+  split_arms a next (R.arm keys body rest) =
+      let r = split_body a next body in let r' = split_arms a r.0 rest in (r'.0, R.arm keys r.1 r'.1)
+  split_arms a next (R.otherwise body) = let r = split_body a next body in (r.0, R.otherwise r.1)
+
+-- A function with other variables and another body.
+abbrev pub Parts : Type 0
+Parts = List Ty × Body
+
+abbrev pub with_parts : R.Function → Parts → R.Function
+with_parts f it = record f { variables = it.0; body = it.1 }
+
+-- One local, of type `ty`; the new ones follow the function's others.
+abbrev pub split_as : (a : Local) → Ty → R.Function → Parts
+split_as a ty f =
+    let n : ℕ = length (R.local_types f) in
+    let r = split_body a n f.body in
+    (f.variables ++ repeat (r.0 - n) ty, r.1)
+
+abbrev pub split_local : (a : Local) → R.Function → Parts
+split_local a f = elim (get_elem? (R.local_types f) a) [
+  | some ty ↦ cond (plain_body (length (R.local_types f)) f.body) (split_as a ty f) (f.variables, f.body)
+  | none ↦ (f.variables, f.body)
+]
+
+-- The locals of `count` from `a` on that are arrays, in turn.
+abbrev pub split_from : (is_array : Local → Bool) → (count a : ℕ) → R.Function → Parts → Parts
+split_from _ zero _ _ it = it
+split_from is_array (suc count) a f it = split_from is_array count (suc a) f (cond (is_array a) (split_local a (with_parts f it)) it)
+
+abbrev pub split_arrays : (is_array : Local → Bool) → R.Function → R.Function
+split_arrays is_array f = with_parts f (split_from is_array (length f.variables) (length f.parameters) f (f.variables, f.body))

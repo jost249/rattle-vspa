@@ -14,6 +14,8 @@ rattle_library(
         "object-unproved",
         "slice-disjoint-unproved",
     ],
+    # A constant that holds `isize::MIN` has no proof yet where a word has 32 bits.
+    unproved_at_vspa2 = ["num-nonzero-word_limits"],
     uses_core = False,
 )
 

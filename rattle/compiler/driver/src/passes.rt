@@ -48,6 +48,7 @@ use failures::{
 use field_order::Orders;
 pub(crate) use headers::{IllFormed, checked_header};
 use known::{Admission, Listing, Marks, admit_item};
+use layout::Word;
 use locations::of_operations;
 use lower::{Context, Lowered};
 pub use lowering::{built_ins, is_in_table, lower_in_order};
@@ -439,6 +440,8 @@ fn elaborate_checked(
 {
     let items = scope.definitions.items();
     let is_number = matches!(text, Text::Number(..));
+    let has_narrow_words = scope.computing.word.is(Word::Bits32);
+    scratch.elaborate.set_narrow_words(has_narrow_words);
     let (buffers, inference, tree) = (
         &mut scratch.elaborate,
         &mut scratch.inference,
@@ -505,6 +508,8 @@ fn derive(scope: &Scope, scratch: &mut Scratch, id: ItemId) -> Result<Box<Elabor
     let (items, inference) = (scope.definitions.items(), &mut scratch.inference);
     inference.clear();
     let solver = Solver::of_known(items, &scope.impls, inference, id);
+    let has_narrow_words = scope.computing.word.is(Word::Bits32);
+    scratch.elaborate.set_narrow_words(has_narrow_words);
     let (buffers, span) = (&mut scratch.elaborate, Span::new(0, 0));
     let outcome = elaborate::derive(buffers, items, &solver, inference, id, span);
     refuse_flaw(&scratch.inference, id)?;

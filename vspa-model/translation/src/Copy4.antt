@@ -1,0 +1,28 @@
+-- A small function that copies an array (tests/agree/fixtures/copies, written for the test):
+-- `copy4` takes `x : u32`, fills a stack array of four words with `x` and copies it into a second
+-- one, `a := *p; *q := a` between two pinned arrays, which the twin copies word by word
+-- (`copy_loop`); it returns 0. Its MIR, and FromRattle's `Fn` for it as tests/agree/PrintFn.lean
+-- prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub copy4_mir : Function
+copy4_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.non_null ∷ M.non_null ∷ M.generic 2 ∷ M.generic 2 ∷ []; body = M.seq (M.with_storage 1 (M.generic 2) (M.seq (M.with_storage 2 (M.generic 2) (M.seq (M.assign 3 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 0 ∷ []))) (M.seq (M.store (M.deref (M.copy 1) (M.generic 2)) (M.copy 3)) (M.seq (M.assign 4 (M.load (M.deref (M.copy 1) (M.generic 2)))) (M.seq (M.store (M.deref (M.copy 2) (M.generic 2)) (M.copy 4)) M.skip))))) M.skip)) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)}
+
+abbrev pub copy4_fn : V.Fn
+copy4_fn = record { name = "copy4"; params = 1; locals = 27; body = (V.scons (V.assign 1 (V.addr_of 8)) (V.scons (V.assign 2 (V.addr_of 12)) (V.scons (V.assign 18 (V.copy (V.loc 1))) (V.scons (V.assign 17 (V.copy (V.loc 0))) (V.scons (V.assign 13 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 14 (V.binary V.is_below (V.loc 13) (V.const 4))) (V.scons (V.cond (V.loc 14) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 15 (V.binary V.shift_left (V.loc 13) (V.const 2))) (V.scons (V.assign 16 (V.binary V.add (V.loc 18) (V.loc 15))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 17)) (V.scons (V.assign 13 (V.binary V.add (V.loc 13) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.assign 25 (V.copy (V.loc 2))) (V.scons (V.assign 26 (V.copy (V.loc 1))) (V.scons (V.assign 20 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 21 (V.binary V.is_below (V.loc 20) (V.const 4))) (V.scons (V.cond (V.loc 21) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 22 (V.binary V.shift_left (V.loc 20) (V.const 2))) (V.scons (V.assign 23 (V.binary V.add (V.loc 26) (V.loc 22))) (V.scons (V.assign 24 (V.load V.bits32 (V.loc 23))) (V.scons (V.assign 23 (V.binary V.add (V.loc 25) (V.loc 22))) (V.scons (V.store V.bits32 (V.loc 23) (V.loc 24)) (V.scons (V.assign 20 (V.binary V.add (V.loc 20) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))))))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub copy4_translates : translate names "copy4" copy4_mir ≡ some copy4_fn
+copy4_translates = refl

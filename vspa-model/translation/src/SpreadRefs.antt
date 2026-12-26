@@ -1,0 +1,555 @@
+-- A whole struct of words and enums without fields loaded and stored through a reference, wherever Rattle puts its fields (`Translate.spread_ref`): Rattle
+-- reads or writes all its bytes at once, the twin one word, half word or byte after the other. Where no field lies Rattle writes uninitialized bytes, of
+-- which `Mirror` says nothing.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, as_pointer, concrete, performs
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_statement
+from RattleDenotation.Expressions use Locals, offset_by, read, store_action, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, Range, end_of, from_offset, in_range, is_inside, overlap, overwrite, range, read_number
+from RattleLanguage.Layout.Shapes use Field, decode_fields
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use any, bind, only_if
+from RattleLanguage.Proofs.Bytes use Agree, same_number
+from RattleLanguage.Proofs.Layout use Covered
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Value use BlockId, Pointer, Value, Values, next_value, no_values, ptr, uninit, unit
+from RattleLists.Cases use by_test
+from RattleLists.Elements use at_set, is_below
+from RattleMemory.Memory use Block, Memory, access, block_id, load_bytes, store_bytes
+from RattleMemory.Result use Result, done, require, ◌>>◌
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.BlockStore use any_nans
+from VspaTranslation.Blocks use after_required, after_store, load_facts, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Fills use set_found
+from VspaTranslation.HalfWords use ran_load_half
+from VspaTranslation.Held use Held, WritesKept, held_update, held_writes, writes_refl, writes_trans
+from VspaTranslation.InnerStructs use Keeps, keeps_value, tree_local_found
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Loops use set_other, set_same
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.MemWords use MetElem, ReadElem, elem_mirror, elem_plain, elem_sized, elem_writes, got, got_is, met_elem, ran_elem
+from VspaTranslation.MixedPlaces use MixedOK, PlainOK
+from VspaTranslation.Operands use local_found, same_word_eq
+from VspaTranslation.Places use twin_at
+from VspaTranslation.RefEnums use mirror_less
+from VspaTranslation.Relation use
+    Among, DeadKept, Distinct, FieldIs, Fields, Frame, Good, KeepsBetween, Low, Map, Mirror, Reach, Rel, WideIs, base_of, below_of_kind, between_trans, called, dead_kept_set,
+    framed, low_word, reach_kept, reach_word, unpacked
+from VspaTranslation.Spots use pointer_read, stands_moved
+from VspaTranslation.SpreadLayout use Spread, spread_laid
+from VspaTranslation.Steps use Ends, Sane
+from VspaTranslation.Stores use set_between, stored_writable
+from VspaTranslation.StructLayout use Written
+from VspaTranslation.Structs use rel_unpacked
+from VspaTranslation.Touches use Touches
+use VspaTranslation.Touches as T
+from VspaTranslation.Translate use
+    Cx, Item, Tree, Word, all_elems, at_spot, boolw, elem_bytes, elem_width, i16s, i32w, i8s, is_elem, is_pointer, items_tree, kind_of, leaf, load_then, local_of, nnw, raww,
+    same_kinds, same_tree, same_word, smallw, spread_loads, spread_puts, spread_ref, tree_local, u16s, u32w, u8s, unitw, usizew, words_in
+from VspaTranslation.TreeTypes use IsTree, TreesOK
+from VspaTranslation.TreeValues use same_trees_eq
+from VspaTranslation.Trees use Acts, Claim, Gives, Run, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn
+from VspaTranslation.Twin use exec_assign_cons, exec_load_cons, exec_store_cons
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Words use word_layout
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length, set, set-set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- ## A part of the bytes of a load
+
+after_require : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → rest ≡ done a
+after_require true _ is = is
+after_require false _ never = absurd (cc only never)
+
+no_hole : (r r' : Range) → r.start ≤ r'.start → end_of r' ≤ end_of r → (hs : List Range) → any (overlap r) hs ≡ false → any (overlap r') hs ≡ false
+no_hole r r' lo hi [] _ = refl
+no_hole r r' lo hi (h ∷ hs) none_in =
+    let first : overlap r h ≡ false = grind_qf only none_in in
+    let rest : any (overlap r) hs ≡ false = grind_qf only none_in in
+    let here : overlap r' h ≡ false = grind_qf only (first, lo, hi) in
+    rw (here, no_hole r r' lo hi hs rest) refl
+
+part_loaded : (memory : Memory) (P : Pointer) (size al : ℕ) (bytes : Bytes) → 0 < size → load_bytes memory P size al ≡ done bytes
+    → (o n a : ℕ) → 0 < n → o + n ≤ size → (P.address + o) % a ≡ 0
+    → (part : Bytes) × (load_bytes memory (offset_by P o) n a ≡ done part) × Agree n (from_offset o bytes) part
+part_loaded memory P size al bytes some_size is o n a some_n fits even =
+    let full : eqb size 0 ≡ false = grind_qf only some_size in
+    let full' : eqb n 0 ≡ false = grind_qf only some_n in
+    let even' : eqb ((P.address + o) % a) 0 ≡ true = grind_qf only even in
+    let rest = after_require (eqb (P.address % al) 0) _ is in
+    let (found, has, last) = done_first (access memory P size) _ (rw full at rest) in
+    let (id, has_id, r1) = after_required (block_id P) _ has in
+    let (b, has_b, r2) = after_required (get_elem? memory id) _ r1 in
+    let r3 = after_require (b.live && is_inside (range P.address size) b.addresses) _ r2 in
+    by_test (b.live && is_inside (range P.address size) b.addresses)
+      (λ inside. by_test (any (overlap (range P.address size)) b.holes)
+        (λ hole. absurd (cc only (rw hole at r3)))
+        (λ clear.
+          let found_is : (id, b) ≡ found = same_done (rw clear at r3) in
+          let bytes_is : overwrite (range 0 size) (from_offset P.address b.contents) (λ _. uninit) ≡ bytes =
+            ap (λ (f : BlockId × Block). overwrite (range 0 size) (from_offset P.address f.1.contents) (λ _. uninit)) found_is ∙ same_done last in
+          let inside' : b.live && is_inside (range (P.address + o) n) b.addresses ≡ true = grind_qf only (inside, fits, some_n) in
+          let clear' : any (overlap (range (P.address + o) n)) b.holes ≡ false =
+            no_hole (range P.address size) (range (P.address + o) n) omega (omega fits) b.holes clear in
+          (overwrite (range 0 n) (from_offset (P.address + o) b.contents) (λ _. uninit),
+           rw (even', full', has_id, has_b, inside', clear') refl,
+           λ i lt.
+             let in_whole : in_range (range 0 size) (o + i) ≡ true = grind_qf only (lt, fits) in
+             let in_part : in_range (range 0 n) i ≡ true = grind_qf only lt in
+             let C : Bytes = from_offset P.address b.contents in
+             let first : bytes (o + i) ≡ overwrite (range 0 size) C (λ _. uninit) (o + i) = ap (λ (b : Bytes). b (o + i)) (sym bytes_is) in
+             let there : P.address + (o + i - 0) ≡ P.address + o + (i - 0) = omega in
+             let second : overwrite (range 0 size) C (λ _. uninit) (o + i) ≡ b.contents (P.address + o + (i - 0)) = rw in_whole (ap b.contents there) in
+             let third : overwrite (range 0 n) (from_offset (P.address + o) b.contents) (λ _. uninit) i ≡ b.contents (P.address + o + (i - 0)) = rw in_part refl in
+             first ∙ second ∙ sym third)))
+      (λ outside. absurd (cc only (rw outside at r2)))
+
+over_same : (a n : ℕ) (x y C : Bytes) → Agree n x y → overwrite (range a n) x C ≡ overwrite (range a n) y C
+over_same a n x y C same = λ j i. at i j
+  where
+    at : (i : ℕ) → overwrite (range a n) x C i ≡ overwrite (range a n) y C i
+    at i = by_test (in_range (range a n) i) (λ yes. let lt : i - a < n = grind_qf only yes in rw yes (same (i - a) lt)) (λ no. rw no refl)
+
+-- ## The twin's steps
+
+-- The address of a spot, and the code there.
+spot_run : {chk : V.Mode} (prog : V.Program) (t l off n top : ℕ) (code : ℕ → V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) → e l < 4294967296
+    → V.exec_with chk prog n top (at_spot t l off code) e m ≡ some o
+    → (a : ℕ) × (e1 : V.Locals) × (e1 a ≡ (e l + off) % 4294967296) × ((j : ℕ) → (j ≡ t → ⊥) → e1 j ≡ e j) × (f : ℕ) × (V.exec_with chk prog f top (code a) e1 m ≡ some o)
+spot_run prog t l zero n top code e m o small h = (l, e, omega small, (λ _ _. refl), n, h)
+spot_run {chk} prog t l (suc off) n top code e m o small h =
+    let (f, v, ev, h1) = exec_assign_cons {chk = chk} prog n top t (V.binary V.add (V.loc l) (V.const (suc off))) _ e m o h in
+    let v_is : (e l + suc off) % 4294967296 ≡ v = some-injective _ _ ev in
+    (t, V.set_l e t v, set_same e t v ∙ sym v_is, (λ j other. set_other e t v j other), f, h1)
+
+ran_then : {chk : V.Mode} {bm : Map} (prog : V.Program) (k : Word) → is_elem k ≡ true → (n top d a : ℕ) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) → Touches chk bm
+    → V.exec_with chk prog n top (load_then k d a rest) e m ≡ some o → ReadElem k bm m (e a)
+    → (f : ℕ) × (e' : V.Locals) × (V.exec_with chk prog f top rest e' m ≡ some o) × ((i : ℕ) → e' i ≡ V.set_l e d (got k m (e a)) i)
+ran_then {bm = bm} prog (smallw i16s) _ n top d a rest e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} i16s touches (exec_load_cons prog n top d V.bits16 (V.loc a) _ e m o run) met in
+    let h : ℕ = V.load_value m V.bits16 (e a) in
+    let e1 = V.set_l e d h in
+    let (f', v, ev, run2) = exec_assign_cons prog f top d (V.unary (V.sign_extend_from V.bits16) (V.loc d)) rest e1 m o run' in
+    let v_is : got (smallw i16s) m (e a) ≡ v = ap (λ u. V.apply_unary (V.sign_extend_from V.bits16) u) (sym (set_same e d h)) ∙ some-injective _ _ ev in
+    (f', V.set_l e1 d v, run2, λ i. by_test (eqb i d) (λ yes. rw (yes, v_is) refl) (λ no. rw no refl))
+ran_then {bm = bm} prog (smallw i8s) _ n top d a rest e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} i8s touches (exec_load_cons prog n top d V.bits8 (V.loc a) _ e m o run) met in
+    let h : ℕ = V.load_value m V.bits8 (e a) in
+    let e1 = V.set_l e d h in
+    let (f', v, ev, run2) = exec_assign_cons prog f top d (V.unary (V.sign_extend_from V.bits8) (V.loc d)) rest e1 m o run' in
+    let v_is : got (smallw i8s) m (e a) ≡ v = ap (λ u. V.apply_unary (V.sign_extend_from V.bits8) u) (sym (set_same e d h)) ∙ some-injective _ _ ev in
+    (f', V.set_l e1 d v, run2, λ i. by_test (eqb i d) (λ yes. rw (yes, v_is) refl) (λ no. rw no refl))
+ran_then {bm = bm} prog (smallw u16s) _ n top d a rest e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} u16s touches (exec_load_cons prog n top d V.bits16 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then {bm = bm} prog (smallw u8s) _ n top d a rest e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} u8s touches (exec_load_cons prog n top d V.bits8 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then {bm = bm} prog boolw _ n top d a rest e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} u8s touches (exec_load_cons prog n top d V.bits8 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then {bm = bm} prog u32w _ n top d a rest e m o touches run met =
+    let (f, run') = T.ran_load {bm = bm} touches (exec_load_cons prog n top d V.bits32 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then {bm = bm} prog i32w _ n top d a rest e m o touches run met =
+    let (f, run') = T.ran_load {bm = bm} touches (exec_load_cons prog n top d V.bits32 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then {bm = bm} prog usizew _ n top d a rest e m o touches run met =
+    let (f, run') = T.ran_load {bm = bm} touches (exec_load_cons prog n top d V.bits32 (V.loc a) _ e m o run) met in (f, _, run', λ _. refl)
+ran_then _ unitw never _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+ran_then _ nnw never _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+ran_then _ raww never _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+
+read_as : (order : RattleLanguage.Target.Endianness) (n : ℕ) (a b : Bytes) (f : ℕ → Option Value) → Agree n a b → bind (read_number order n a) f ≡ bind (read_number order n b) f
+read_as order n a b f same = ap (λ r. bind r f) (same_number order n a b same)
+
+mod _ (target : Target) where
+  -- A word is written whichever bits the NaNs get.
+  no_nans : (k : Word) → is_elem k ≡ true → (z : ℕ) (x : Value) → (word_layout target k).encode z x ≡ (word_layout target k).encode 0 x
+  no_nans u32w _ z x = refl
+  no_nans i32w _ z x = refl
+  no_nans usizew _ z x = refl
+  no_nans boolw _ z x = refl
+  no_nans (smallw u16s) _ z x = refl
+  no_nans (smallw i16s) _ z x = refl
+  no_nans (smallw u8s) _ z x = refl
+  no_nans (smallw i8s) _ z x = refl
+  no_nans unitw never _ _ = absurd (cc only never)
+  no_nans nnw never _ _ = absurd (cc only never)
+  no_nans raww never _ _ = absurd (cc only never)
+
+  -- The bytes that the twin's stores change: each word's own.
+  abbrev spread_over : (p : ℕ) → List ℕ → List Word → (B C : Bytes) → Bytes
+  spread_over p (o ∷ os) (k ∷ ks) B C = spread_over p os ks B (overwrite (range (p + o) (elem_bytes k)) (from_offset o B) C)
+  spread_over _ _ _ _ C = C
+
+  mod _ (narrow : target.pointer_size ≡ bits32) (little : target.endianness ≡ little_endian) (aligned : 4 ≤ Prim.Native.Nat.min target.int_max_align target.pointer_align) where
+    -- A word's value is read from its own bytes only.
+    same_elem : (k : Word) → is_elem k ≡ true → (a b : Bytes) → Agree (elem_bytes k) a b → (word_layout target k).decode a ≡ (word_layout target k).decode b
+    same_elem u32w _ a b same = read_as target.endianness 4 a b _ same
+    same_elem i32w _ a b same = read_as target.endianness 4 a b _ same
+    same_elem usizew _ a b same = rw narrow (read_as target.endianness 4 a b _ same)
+    same_elem boolw _ a b same = read_as target.endianness 1 a b _ same
+    same_elem (smallw u16s) _ a b same = read_as target.endianness 2 a b _ same
+    same_elem (smallw i16s) _ a b same = read_as target.endianness 2 a b _ same
+    same_elem (smallw u8s) _ a b same = read_as target.endianness 1 a b _ same
+    same_elem (smallw i8s) _ a b same = read_as target.endianness 1 a b _ same
+    same_elem unitw never _ _ _ = absurd (cc only never)
+    same_elem nnw never _ _ _ = absurd (cc only never)
+    same_elem raww never _ _ _ = absurd (cc only never)
+
+    width_of : (k : Word) (f : Field) → is_elem k ≡ true → f.layout ≡ word_layout target k → f.layout.size ≡ elem_bytes k
+    width_of k f elem is = ap (λ (l : RattleLanguage.Layout.Layout). l.size) is ∙ (elem_sized target narrow little aligned k elem).0
+
+    -- What stands there then: `B` at a field, what was there elsewhere.
+    over_at : (size al p : ℕ) (os : List ℕ) (ks : List Word) (fs : List Field) → Spread target size al os ks fs → (B C : Bytes) (x : ℕ)
+        → ((i : ℕ) × (x ≡ p + i) × (i < size) × (spread_over p os ks B C x ≡ B i))
+          ⊎ ((spread_over p os ks B C x ≡ C x) × ((i : ℕ) → x ≡ p + i → Covered target fs i → ⊥))
+    over_at size al p [] [] [] _ B C x = inr (refl, λ _ _ never. never)
+    over_at size al p (o ∷ os) (k ∷ ks) (f ∷ fs) ((off, lay, elem, _, room), more) B C x =
+        elim (over_at size al p os ks fs more B (overwrite (range (p + o) (elem_bytes k)) (from_offset o B) C) x) [
+          | inl it ↦ inl it
+          | inr (same, out) ↦
+              let wide = width_of k f elem lay in
+              by_test (in_range (range (p + o) (elem_bytes k)) x)
+                (λ yes.
+                  let at : x ≡ p + (o + (x - (p + o))) = grind_qf only yes in
+                  let lt : o + (x - (p + o)) < size = grind_qf only (yes, room) in
+                  inl (o + (x - (p + o)), at, lt, same ∙ rw yes refl))
+                (λ no. inr (same ∙ rw no refl, λ i at cover. elim cover [
+                  | inl here ↦ absurd (cc only (sym no ∙ (let yes : in_range (range (p + o) (elem_bytes k)) x ≡ true = grind_qf only (here, off, wide, at) in yes)))
+                  | inr later ↦ out i at later
+                ]))
+        ]
+    over_at _ _ _ [] [] (_ ∷ _) never _ _ _ = absurd never
+    over_at _ _ _ [] (_ ∷ _) _ never _ _ _ = absurd never
+    over_at _ _ _ (_ ∷ _) [] _ never _ _ _ = absurd never
+    over_at _ _ _ (_ ∷ _) (_ ∷ _) [] never _ _ _ = absurd never
+
+    -- Rattle's store says no more than that.
+    over_less : (size al p : ℕ) (os : List ℕ) (ks : List Word) (fs : List Field) → Spread target size al os ks fs → (B C : Bytes)
+        → ((i : ℕ) → (Covered target fs i → ⊥) → B i ≡ uninit) → (x : ℕ)
+        → (overwrite (range p size) B C x ≡ spread_over p os ks B C x) ⊎ (overwrite (range p size) B C x ≡ uninit)
+    over_less size al p os ks fs spread B C gaps x = elim (over_at size al p os ks fs spread B C x) [
+      | inl (i, at, lt, is) ↦
+          let yes : in_range (range p size) x ≡ true = grind_qf only (at, lt) in
+          let there : x - p ≡ i = omega at in
+          inl (rw yes (ap B there) ∙ sym is)
+      | inr (is, out) ↦ by_test (in_range (range p size) x)
+          (λ yes. let at : x ≡ p + (x - p) = grind_qf only yes in inr (rw yes (gaps (x - p) (out (x - p) at))))
+          (λ no. inl (rw no refl ∙ sym is))
+    ]
+
+    -- A struct of `size` bytes behind `P`, whose address is `w` for the twin.
+    mod _ (bm : Map) (P : Pointer) (w size al : ℕ) (id : BlockId) (has_id : block_id P ≡ some id) (low : Low bm (ptr P) w) (small : w < 4294967296)
+        (even : P.address % al ≡ 0) where
+      low_at : (o : ℕ) → Low bm (ptr (offset_by P o)) ((w + o) % 4294967296)
+      low_at o = stands_moved bm P o w ((w + o) % 4294967296) low refl (inr (id, has_id))
+
+      spread_loaded : {chk : V.Mode} (prog : V.Program) (t l : ℕ) (m : V.Mem) (memory : Memory) (bytes : Bytes) (b : Block)
+          → Mirror bm m memory → Reach bm memory (ptr P) → get_elem? memory id ≡ some b → b.live ≡ true → is_inside (range P.address size) b.addresses ≡ true
+          → 0 < size → load_bytes memory P size al ≡ done bytes → (l ≡ t → ⊥) → Touches chk bm
+          → (os : List ℕ) (ks : List Word) (fs : List Field) (ws : List (ℕ × Word)) (xs : Values) → Spread target size al os ks fs → same_kinds ws ks ≡ true
+          → decode_fields fs bytes ≡ some xs → ((j : ℕ) → Among j ws → (j ≡ t → ⊥) × (l ≡ j → ⊥)) → Distinct ws
+          → (n top : ℕ) (e : V.Locals) (o : V.Out) → e l ≡ w → V.exec_with chk prog n top (spread_loads t l os ws) e m ≡ some o
+          → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((j : ℕ) → (j ≡ t → ⊥) → (Among j ws → ⊥) → e' j ≡ e j) × Fields bm memory e' ws xs
+      spread_loaded prog t l m memory bytes b _ _ _ _ _ _ _ _ _ [] [] [] [] xs _ _ dec _ _ zero top e o _ h = absurd (none-ne-some o h)
+      spread_loaded prog t l m memory bytes b _ _ _ _ _ _ _ _ _ [] [] [] [] xs _ _ dec _ _ (suc n) top e o _ h =
+          (e, sym (some-injective _ _ h), (λ _ _ _. refl), subst (Fields bm memory e []) (some-injective _ _ dec) tt)
+      spread_loaded {chk} prog t l m memory bytes b mirror reach has_b live inside some_size loaded l_t touches (off ∷ os) (k ∷ ks) (f ∷ fs) (jk ∷ ws) xs
+          ((off_is, lay, elem, even_at, room), more) same dec other (fresh, distinct) n top e o at h =
+          let (same_k, same_ks) = both _ _ same in
+          let k_is : jk.1 ≡ k = same_word_eq jk.1 k same_k in
+          let (x, x_is, r) = bind_found (f.layout.decode (from_offset f.offset bytes)) _ dec in
+          let (rest, rest_is, made) = bind_found (decode_fields fs bytes) _ r in
+          let (sized, al_is, some_n) = elem_sized target narrow little aligned k elem in
+          let Pk : Pointer = offset_by P off in
+          let wk : ℕ = (w + off) % 4294967296 in
+          let even_k : Pk.address % elem_bytes k ≡ 0 = even_at P.address even in
+          let (part, part_is, agree) = part_loaded memory P size al bytes some_size loaded off (elem_bytes k) (elem_bytes k) some_n room even_k in
+          let part_is' : load_bytes memory Pk (word_layout target k).size (word_layout target k).align ≡ done part =
+            subst⁻¹ (λ s. load_bytes memory Pk s (word_layout target k).align ≡ done part) sized (subst⁻¹ (λ a. load_bytes memory Pk (elem_bytes k) a ≡ done part) al_is part_is) in
+          let x_is' : (word_layout target k).decode (from_offset off bytes) ≡ some x =
+            subst (λ (L : RattleLanguage.Layout.Layout). L.decode (from_offset off bytes) ≡ some x) lay (subst (λ o. f.layout.decode (from_offset o bytes) ≡ some x) off_is x_is) in
+          let x_part : (word_layout target k).decode part ≡ some x = sym (same_elem k elem (from_offset off bytes) part agree) ∙ x_is' in
+          let small_k : wk < 4294967296 = omega in
+          let inside_k : is_inside (range Pk.address (elem_bytes k)) b.addresses ≡ true = grind_qf only (inside, room, some_n) in
+          let (is_w, known) = got_is target narrow little aligned k elem bm m memory Pk wk part x mirror (low_at off) reach small_k part_is' x_part in
+          let met : MetElem k bm wk = met_elem bm memory Pk wk id b mirror.0 (low_at off) reach small_k has_id has_b live k elem inside_k even_k in
+          let h' : V.exec_with chk prog n top (at_spot t l off λ a. load_then k jk.0 a (spread_loads t l os ws)) e m ≡ some o =
+            subst (λ k. V.exec_with chk prog n top (at_spot t l off λ a. load_then k jk.0 a (spread_loads t l os ws)) e m ≡ some o) k_is h in
+          let (a, e1, a_is, keep1, g, h1) = spot_run {chk = chk} prog t l off n top (λ a. load_then k jk.0 a (spread_loads t l os ws)) e m o (omega (at, small)) h' in
+          let a_at : e1 a ≡ wk = a_is ∙ ap (λ v. (v + off) % 4294967296) at in
+          let (g', e2, h2, e2_is) = ran_then {bm = bm} prog k elem g top jk.0 a (spread_loads t l os ws) e1 m o touches h1 (subst⁻¹ (ReadElem k bm m) a_at (met, known)) in
+          let (jk_t, l_jk) = other jk.0 (inl refl) in
+          let word : e2 jk.0 ≡ got k m wk = e2_is jk.0 ∙ set_same e1 jk.0 (got k m (e1 a)) ∙ ap (got k m) a_at in
+          let (e', o_is, keep, fields) = spread_loaded {chk = chk} prog t l m memory bytes b mirror reach has_b live inside some_size loaded l_t touches os ks fs ws rest more same_ks
+            rest_is (λ j it. other j (inr it)) distinct g' top e2 o (e2_is l ∙ set_other e1 jk.0 (got k m (e1 a)) l l_jk ∙ keep1 l l_t ∙ at) h2 in
+          let here : IsWord k x (e' jk.0) = subst⁻¹ (IsWord k x) (keep jk.0 jk_t fresh ∙ word) is_w in
+          (e', o_is,
+           (λ j not_t out. keep j not_t (λ it. out (inr it)) ∙ e2_is j ∙ set_other e1 jk.0 (got k m (e1 a)) j (λ same. out (inl same)) ∙ keep1 j not_t),
+           subst (Fields bm memory e' (jk ∷ ws)) (some-injective _ _ made)
+             (subst⁻¹ (λ k. FieldIs bm memory k x (e' jk.0)) k_is (here, low_word k (elem_plain k elem) here, reach_word k (elem_plain k elem) here), fields))
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] [] [] (_ ∷ _) _ _ never _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) (_ ∷ _) [] _ _ never _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] [] (_ ∷ _) _ _ never _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ [] (_ ∷ _) _ _ _ never _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] _ _ _ never _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_loaded _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) [] _ _ never _ _ _ _ _ _ _ _ _ _ = absurd never
+
+      spread_stored : {chk : V.Mode} (prog : V.Program) (t l : ℕ) (memory now : Memory) (B : Bytes) (old : Block)
+          → Reach bm memory (ptr P) → get_elem? memory id ≡ some old → old.live ≡ true → is_inside (range P.address size) old.addresses ≡ true
+          → (l ≡ t → ⊥) → Touches chk bm
+          → (os : List ℕ) (ks : List Word) (fs : List Field) (ws : List (ℕ × Word)) (vals : Values) → Spread target size al os ks fs → same_kinds ws ks ≡ true
+          → Written target fs ks vals B → ((j : ℕ) → Among j ws → j ≡ t → ⊥)
+          → (n top : ℕ) (e : V.Locals) (m : V.Mem) (C : Bytes) (o : V.Out) → Fields bm now e ws vals → e l ≡ w → Mirror bm m (set memory id (record old { contents = C }))
+          → V.exec_with chk prog n top (spread_puts t l os ws) e m ≡ some o
+          → (e' : V.Locals) × (m' : V.Mem) × (o ≡ (V.done, e', m')) × ((j : ℕ) → (j ≡ t → ⊥) → e' j ≡ e j) × WritesKept bm m m'
+            × Mirror bm m' (set memory id (record old { contents = spread_over P.address os ks B C }))
+      spread_stored prog t l memory now B old _ _ _ _ _ _ [] [] [] [] vals _ _ _ _ zero top e m C o _ _ _ h = absurd (none-ne-some o h)
+      spread_stored prog t l memory now B old _ _ _ _ _ _ [] [] [] [] vals _ _ _ _ (suc n) top e m C o _ _ mirror h =
+          (e, m, sym (some-injective _ _ h), (λ _ _. refl), writes_refl bm m, mirror)
+      spread_stored {chk} prog t l memory now B old reach has_old live inside l_t touches (off ∷ os) (k ∷ ks) (f ∷ fs) (jk ∷ ws) (next_value v vals)
+          ((off_is, lay, elem, even_at, room), more) same ((z, c, enc, agree), written) other n top e m C o ((here, _, _), fields) at mirror h =
+          let (same_k, same_ks) = both _ _ same in
+          let k_is : jk.1 ≡ k = same_word_eq jk.1 k same_k in
+          let is_w : IsWord k v (e jk.0) = subst (λ k. IsWord k v (e jk.0)) k_is here in
+          let (sized, _, some_n) = elem_sized target narrow little aligned k elem in
+          let enc0 : (word_layout target k).encode 0 v ≡ some c = sym (no_nans k elem z v) ∙ enc in
+          let Pk : Pointer = offset_by P off in
+          let wk : ℕ = (w + off) % 4294967296 in
+          let even_k : Pk.address % elem_bytes k ≡ 0 = even_at P.address even in
+          let small_k : wk < 4294967296 = omega in
+          let inside_k : is_inside (range Pk.address (elem_bytes k)) old.addresses ≡ true = grind_qf only (inside, room, some_n) in
+          let new : Block = record old { contents = C } in
+          let mem1 : Memory = set memory id new in
+          let has_new : get_elem? mem1 id ≡ some new = at_set memory id new (is_below memory id has_old) in
+          let reach1 : Reach bm mem1 (ptr Pk) = reach_kept (ptr Pk) (dead_kept_set memory id old new has_old live) reach in
+          let met : MetElem k bm wk = met_elem bm mem1 Pk wk id new mirror.0 (low_at off) reach1 small_k has_id has_new live k elem inside_k even_k in
+          let m1 : V.Mem = V.store_effect m (elem_width k) wk (e jk.0) in
+          let writes1 : WritesKept bm m m1 = elem_writes bm mem1 Pk wk id new mirror.0 (low_at off) reach1 small_k has_id has_new live k elem inside_k even_k m (e jk.0) in
+          let step = elem_mirror target narrow little aligned k elem v (e jk.0) c is_w enc0 bm m mem1 Pk wk id new mirror (low_at off) reach1 small_k has_id has_new live even_k inside_k in
+          let C1 : Bytes = overwrite (range (P.address + off) (elem_bytes k)) (from_offset off B) C in
+          let contents : overwrite (range (P.address + off) (elem_bytes k)) c C ≡ C1 =
+            over_same (P.address + off) (elem_bytes k) c (from_offset off B) C (λ i lt.
+              sym (ap (λ o. B (o + i)) (sym off_is) ∙ agree i (subst⁻¹ (λ s. i < s) sized lt))) in
+          let mirror1 : Mirror bm m1 (set memory id (record old { contents = C1 })) =
+            subst (Mirror bm m1) (set-set memory id new _ ∙ ap (λ (D : Bytes). set memory id (record old { contents = D })) contents) step in
+          let h' : V.exec_with chk prog n top (at_spot t l off λ a. V.store (elem_width k) (V.loc a) (V.loc jk.0) ⸴ spread_puts t l os ws) e m ≡ some o =
+            subst (λ k. V.exec_with chk prog n top (at_spot t l off λ a. V.store (elem_width k) (V.loc a) (V.loc jk.0) ⸴ spread_puts t l os ws) e m ≡ some o) k_is h in
+          let (a, e1, a_is, keep1, g, h1) = spot_run {chk = chk} prog t l off n top (λ a. V.store (elem_width k) (V.loc a) (V.loc jk.0) ⸴ spread_puts t l os ws) e m o (omega (at, small)) h' in
+          let a_at : e1 a ≡ wk = a_is ∙ ap (λ v. (v + off) % 4294967296) at in
+          let (g', h2) = ran_elem {bm = bm} k touches (exec_store_cons prog g top (elem_width k) (V.loc a) (V.loc jk.0) _ e1 m o h1) (subst⁻¹ (MetElem k bm) a_at met) in
+          let m1_is : V.store_effect m (elem_width k) (e1 a) (e1 jk.0) ≡ m1 =
+            ap (λ p. V.store_effect m (elem_width k) p (e1 jk.0)) a_at ∙ ap (V.store_effect m (elem_width k) wk) (keep1 jk.0 (other jk.0 (inl refl))) in
+          let (e', m', o_is, keep, writes, mirror') = spread_stored {chk = chk} prog t l memory now B old reach has_old live inside l_t touches os ks fs ws vals more same_ks written
+            (λ j it. other j (inr it)) g' top e1 m1 C1 o (still ws vals (λ j it. keep1 j (other j (inr it))) fields) (keep1 l l_t ∙ at) mirror1
+            (subst (λ m. V.exec_with chk prog g' top (spread_puts t l os ws) e1 m ≡ some o) m1_is h2) in
+          (e', m', o_is, (λ j not_t. keep j not_t ∙ keep1 j not_t), writes_trans bm m m1 m' writes1 writes, mirror')
+        where
+          still : {e e1 : V.Locals} (ws : List (ℕ × Word)) (vals : Values) → ((j : ℕ) → Among j ws → e1 j ≡ e j) → Fields bm now e ws vals → Fields bm now e1 ws vals
+          still [] no_values _ _ = tt
+          still (jk ∷ ws) (next_value x vals) keep (first, rest) = (subst⁻¹ (FieldIs bm now jk.1 x) (keep jk.0 (inl refl)) first, still ws vals (λ j it. keep j (inr it)) rest)
+          still [] (next_value _ _) _ never = absurd never
+          still (_ ∷ _) no_values _ never = absurd never
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) (_ ∷ _) (_ ∷ _) no_values _ _ never _ _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ [] [] [] (_ ∷ _) _ _ never _ _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) (_ ∷ _) [] _ _ never _ _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ [] [] (_ ∷ _) _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ [] (_ ∷ _) _ _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) [] _ _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd never
+      spread_stored _ _ _ _ _ _ _ _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) [] _ _ never _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd never
+
+-- ## What the translation takes
+
+spread_ref_found : (c : Cx) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (l : ℕ) (os : List ℕ) → spread_ref c a ws place ≡ some (l, os)
+    → (q : Local) × (j : ℕ) × (ms : List (ℕ × Item)) × (R.deref (R.copy q) (Ty.generic j) ≡ place) × (local_of c q ≡ some l)
+      × (c.nests (Ty.generic j) ≡ some (items_tree ms)) × (c.mixed (Ty.generic j) ≡ some ms) × (os ≡ map (λ (it : ℕ × Item). it.0) ms)
+      × (same_kinds ws (words_in (items_tree ms)) ≡ true) × (c.variants a ≡ none) × Keeps c a (items_tree ms) × (all_elems (words_in (items_tree ms)) ≡ true)
+spread_ref_found c a ws (R.deref (R.copy q) (Ty.generic j)) l os is =
+    let (l', l_is, r1) = bind_found (local_of c q) _ is in
+    let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+    let (t, t_is, r3) = bind_found (c.nests (Ty.generic j)) _ r2 in
+    let (ms, ms_is, r4) = bind_found (c.mixed (Ty.generic j)) _ r3 in
+    let (test, same) = only_if_found _ _ r4 in
+    let (_, others) = both _ _ test in
+    let (local_is, more) = both _ _ others in
+    let (tree_is, elems) = both _ _ more in
+    let t_same : t ≡ items_tree ms = ap (λ (l : List Tree). get_or l 0 leaf) (same_trees_eq (t ∷ []) (items_tree ms ∷ []) (rw tree_is refl)) in
+    let (kinds, struct, keeps) = tree_local_found c a ws (items_tree ms) (subst (λ t. tree_local c a ws t ≡ true) t_same local_is) in
+    (q, j, ms, refl, l_is ∙ ap (λ (p : ℕ × List ℕ). some p.0) same, t_is ∙ ap some t_same, ms_is, ap (λ (p : ℕ × List ℕ). p.1) (sym same), kinds, struct, keeps,
+     subst (λ t. all_elems (words_in t) ≡ true) t_same elems)
+spread_ref_found _ _ _ _ _ _ never = absurd (cc only never)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  abbrev target' : Target
+  target' = context.declarations.target
+
+  -- The struct local's words are other locals than the pointer's and the temporary.
+  words_apart : {c : Cx} {next : ℕ} (a q l : Local) (ws : List (ℕ × Word)) → Good c next → c.wide a ≡ some ws → local_of c q ≡ some l
+      → (l < next) × ((j : ℕ) → Among j ws → (j ≡ next → ⊥) × (l ≡ j → ⊥))
+  words_apart {c} {next} a q l ws good at local_q =
+      let (same_q, kq, kind_q) = local_found c q l local_q in
+      let kind_l : kind_of c l ≡ some kq = subst⁻¹ (λ i. kind_of c i ≡ some kq) same_q kind_q in
+      let below : l < next = omega (below_of_kind c l kq kind_l, good.locals_below) in
+      (below, λ j it.
+        let (j_below, no_kind, _) = good.wide_word a ws at j it in
+        (λ same. omega (same, j_below),
+         λ same. none-ne-some _ (sym no_kind ∙ subst (λ i. kind_of c i ≡ some kq) same kind_l)))
+
+  room_of_some : {size al : ℕ} (os : List ℕ) (ks : List Word) (fs : List Field) → Spread target' size al os ks fs → 0 < length ks → 0 < size
+  room_of_some (o ∷ _) (k ∷ _) (_ ∷ _) ((_, _, elem, _, room), _) _ = by_word k elem room
+    where
+      by_word : {size : ℕ} (k : Word) → is_elem k ≡ true → o + elem_bytes k ≤ size → 0 < size
+      by_word u32w _ room = omega room
+      by_word i32w _ room = omega room
+      by_word usizew _ room = omega room
+      by_word boolw _ room = omega room
+      by_word (smallw u16s) _ room = omega room
+      by_word (smallw i16s) _ room = omega room
+      by_word (smallw u8s) _ room = omega room
+      by_word (smallw i8s) _ room = omega room
+      by_word unitw never _ = absurd (cc only never)
+      by_word nnw never _ = absurd (cc only never)
+      by_word raww never _ = absurd (cc only never)
+  room_of_some _ [] _ _ never = absurd (omega never)
+  room_of_some [] (_ ∷ _) _ never _ = absurd never
+  room_of_some (_ ∷ _) (_ ∷ _) [] never _ = absurd never
+
+  -- `a := *q`.
+  pub load_spread : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : V.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (l : ℕ) (os : List ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → TreesOK false context c.nests → MixedOK context c.mixed → PlainOK context c.mixed → Touches chk bm
+      → c.wide a ≡ some ws → spread_ref c a ws place ≡ some (l, os)
+      → V.exec_with chk prog n ftop (spread_loads next l os ws) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.load place)) locals) memory (Post' c o)
+  load_spread {c} {next} {locals} {memory} {e} {chk} prog n a ws place l os m o good rel sane held nested placed plain touches at is h =
+      let (q, j, ms, place_is, local_q, t_is, ms_is, os_is, same, struct, keeps, elems) = spread_ref_found c a ws place l os is in
+      let t : Tree = items_tree ms in
+      let ty = Ty.generic j in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals a value) later (Post' c o) in
+      let (l_below, own_word) = words_apart a q l ws good at local_q in
+      subst (λ p. Gives W (run_statement context c.tys (R.assign a (R.load p)) locals) memory (Post' c o)) place_is
+        (in_turn W (by_action W (acts_on W (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+          let (low, reach, small) = pointer_read W context bm {next = next} {chk = chk} prog q l P rel local_q found in
+          acts_on W (concrete context ty) _ λ own own_is.
+          acts_with_layout W context own _ λ L L_is.
+          acting W (performs (on_memory (load P L.size L.align)) L.decode) (tt, λ choice answer later performed.
+            let (bytes, loaded, back) =
+              done_first (load_bytes memory P L.size L.align) (λ bytes. done (bytes, memory)) performed in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               subst (λ it. Post value it) at_later
+                 (finishes W context c.tys locals a value λ _.
+                   let (typed, some_word) = nested ty t own t_is own_is in
+                   let laid = spread_laid context c.mixed rel.narrow rel.little rel.aligned placed plain ty ms own L ms_is own_is typed elems L_is in
+                   let spread = subst⁻¹ (λ os. Spread target' L.size L.align os (words_in t) laid.fs) os_is laid.spread in
+                   let some_size : 0 < L.size = room_of_some os (words_in t) laid.fs spread some_word in
+                   let (own', vals, xs, value_is, flat_is, xs_is) = laid.decodes bytes value (subst⁻¹ (λ b. L.decode b ≡ some value) at_answer decoded) in
+                   let (even, id, b, (has_id, has_b), _, live, inside) = load_facts memory P L.size L.align bytes some_size loaded in
+                   let (e', o_is, keep, fields) = spread_loaded target' rel.narrow rel.little rel.aligned bm P (e l) L.size L.align id has_id low small even {chk = chk} prog next l m memory
+                     bytes b sane.2 reach has_b live inside some_size loaded (λ same. omega (same, l_below)) touches os (words_in t) laid.fs ws xs spread same xs_is own_word
+                     (good.wide_distinct a ws at) n ftop e o refl h in
+                   let e1 : V.Locals = V.set_l e next (e' next) in
+                   let rel1 : Rel context bm (base_of frame) c locals memory e1 =
+                     framed context good rel (λ i below. set_other e next (e' next) i (λ same. omega (same, below))) in
+                   let keep1 : (i : ℕ) → (Among i ws → ⊥) → e' i ≡ e1 i = λ i out. by_test (eqb i next)
+                     (λ yes. let i_is : i ≡ next = (native.Bool.eqb-eq-true_iff i next).0 yes in
+                       ap e' i_is ∙ sym (ap e1 i_is ∙ set_same e next (e' next)))
+                     (λ no. let not_t = (native.Bool.eqb-eq-false_iff i next).0 no in keep i not_t out ∙ sym (set_other e next (e' next) i not_t)) in
+                   let now : WideIs bm memory e' (c.variants a) ws (unpacked (c.trees a) (some value)) =
+                     subst⁻¹ (λ y. WideIs bm memory e' (c.variants a) ws (unpacked (c.trees a) (some y))) value_is
+                       ((keeps_value bm memory e' ws (c.trees a) (c.variants a) t own' vals xs struct keeps flat_is).0 fields) in
+                   subst⁻¹ (λ oo. Post' c oo (normally (update locals a value)) memory) o_is
+                     (rel_unpacked a ws value good at keep1 now rel1, sane,
+                      held_update c ftop bm locals m a value held (good.wide_kind a ws at).4)))))))
+
+  -- `*q := a`.
+  pub store_spread : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : V.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (l : ℕ) (os : List ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → TreesOK false context c.nests → MixedOK context c.mixed → PlainOK context c.mixed → Touches chk bm
+      → c.wide a ≡ some ws → spread_ref c a ws place ≡ some (l, os)
+      → V.exec_with chk prog n ftop (spread_puts next l os ws) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.store place (R.copy a)) locals) memory (Post' c o)
+  store_spread {c} {next} {locals} {memory} {e} {chk} prog n a ws place l os m o good rel sane held nested placed plain touches at is h =
+      let (q, j, ms, place_is, local_q, t_is, ms_is, os_is, same, struct, keeps, elems) = spread_ref_found c a ws place l os is in
+      let t : Tree = items_tree ms in
+      let ty = Ty.generic j in
+      let pl = R.deref (R.copy q) ty in
+      let (l_below, own_word) = words_apart a q l ws good at local_q in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context locals pl (R.copy a) nans) >>= λ _. pure (normally locals) in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally locals)) later (Post' c o) in
+      subst (λ p. Gives W (run_statement context c.tys (R.store p (R.copy a)) locals) memory (Post' c o)) place_is
+        (in_turn W {first = choose_nans (read context locals (R.copy a))} {second = K}
+        (any_nans program Returns context frame bm ftop (read context locals (R.copy a)) memory (λ nans later. Gives W (K nans) later (Post' c o)) λ z.
+          in_turn W (by_action W
+            (acts_on W (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+              let (low, reach, small) = pointer_read W context bm {next = next} {chk = chk} prog q l P rel local_q found in
+              acts_on W (concrete context ty) _ λ own own_is.
+              acts_with_layout W context own _ λ L L_is.
+              acts_on W (bind (read context locals (R.copy a)) (L.encode z)) _ λ bytes found_b.
+                let (x, read_x, encoded) = bind_found (read context locals (R.copy a)) (L.encode z) found_b in
+                let (typed, some_word) = nested ty t own t_is own_is in
+                let laid = spread_laid context c.mixed rel.narrow rel.little rel.aligned placed plain ty ms own L ms_is own_is typed elems L_is in
+                let spread = subst⁻¹ (λ os. Spread target' L.size L.align os (words_in t) laid.fs) os_is laid.spread in
+                let some_size : 0 < L.size = room_of_some os (words_in t) laid.fs spread some_word in
+                let ((own', vals, vs, x_is, flat_is, written), gaps) = laid.encodes z x bytes encoded in
+                let fields : Fields bm memory e ws vs =
+                  (keeps_value bm memory e ws (c.trees a) (c.variants a) t own' vals vs struct keeps flat_is).1
+                    (subst (λ y. WideIs bm memory e (c.variants a) ws (unpacked (c.trees a) (some y))) x_is
+                      (subst (λ y. WideIs bm memory e (c.variants a) ws (unpacked (c.trees a) y)) read_x (rel.wides a ws at))) in
+                acting W _ (tt, λ choice answer later performed.
+                  let (changed, stored_now, back) =
+                    done_first (store_bytes memory P L.size L.align bytes) (λ changed. done (tt, changed)) performed in
+                  let at_later : changed ≡ later = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                  let (even, id, old, (has_id, has_old), live, inside, set_is) =
+                    stored_at memory P L.size L.align bytes changed some_size stored_now in
+                  let (rs, tb, te, at_bm, twin, al) =
+                    twin_at bm memory P (e l) L.size id old sane.2.0 low reach small has_id has_old live inside some_size in
+                  let (e', m', o_is, keep, writes, mirror0) = spread_stored target' rel.narrow rel.little rel.aligned bm P (e l) L.size L.align id has_id low small even {chk = chk} prog next l
+                    memory memory bytes old reach has_old live inside (λ same. omega (same, l_below)) touches os (words_in t) laid.fs ws vs spread same written (λ j it. (own_word j it).0)
+                    n ftop e m old.contents o fields refl (subst⁻¹ (Mirror bm m) (set_found memory id old has_old) sane.2) h in
+                  let mirror' : Mirror bm m' changed = subst (Mirror bm m') set_is
+                    (mirror_less bm m' memory id old (overwrite (range P.address L.size) bytes old.contents) (spread_over target' P.address os (words_in t) bytes old.contents) has_old
+                      (over_less target' rel.narrow rel.little rel.aligned L.size L.align P.address os (words_in t) laid.fs spread bytes old.contents gaps) mirror0) in
+                  let between : (b : ℕ) → KeepsBetween bm b memory changed = λ b.
+                    subst (KeepsBetween bm b memory) set_is (set_between bm b memory id _ rs tb te at_bm has_old refl refl
+                          (stored_writable memory P L.size L.align bytes changed id old some_size stored_now has_id has_old)) in
+                  elim (after_store memory P L.size L.align bytes changed stored_now) [
+                    | inl (empty, _) ↦ absurd (omega (empty, some_size))
+                    | inr it ↦
+                        let dead : DeadKept memory changed = subst (DeadKept memory) set_is (dead_kept_set memory id old _ has_old live) in
+                        let rel' = framed context {e' = e'} good (called context rel (between (length memory)) dead)
+                          (λ i below. keep i (λ same. omega (same, below))) in
+                        let sane' : Sane program Returns context frame bm ftop m' changed =
+                          (kept_changed it sane.0, between_trans sane.1 (between (base_of frame).0), mirror') in
+                        let held' : Held c ftop bm locals m' = held_writes c ftop bm locals m m' held writes in
+                        subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it)) at_later
+                          (sane'.0, λ _ _. at_once W _ (subst⁻¹ (λ oo. Post' c oo (normally locals) changed) o_is (rel', sane', held')))
+                  ])))))

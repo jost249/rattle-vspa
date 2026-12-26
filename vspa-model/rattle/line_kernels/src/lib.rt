@@ -1,0 +1,185 @@
+//! One safe function for every kernel with two inputs, over lines of 32 words, and one each for those with one input and with three. The type of a line gives the alignment that a kernel needs.
+//! The kernels are in crates of their own (`kernel_cmul_conj` and others).
+
+#![targets("x86_64-linux", "vspa2")]
+
+use core::mem::MaybeUninit;
+
+/// The 32 words that the vector unit loads and stores at once.
+#[repr(C, align(128))]
+#[derive(Clone, Copy)]
+pub struct Line {
+    pub words: [u32; 32],
+}
+
+/// A routine `void f(y, a, b, n)` that makes lines from lines.
+pub trait Kernel2 {
+    /// What it asks of the count, or of its own parameters. A kernel that asks for nothing leaves it out.
+    ghost allowed: { ℕ → Type 0 } = { λ _. ⊤ };
+    /// How many lines it writes, and how many it loads of each input, for a count `n`.
+    ghost lines: { ℕ → ℕ };
+    ghost first: { ℕ → ℕ };
+    ghost second: { ℕ → ℕ };
+    /// The words that it writes.
+    ghost made: { ℕ → List ℕ → List ℕ → List ℕ };
+    ghost long: { (n : ℕ) (a b : List ℕ) → length a ≡ 32 * first n → length b ≡ 32 * second n → length (made n a b) ≡ 32 * lines n };
+
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        requires { specs.LinesReq y.address a.address b.address n (lines n) (first n) (second n) }
+        requires { length into ≡ 32 * lines n }
+        requires { length from_a ≡ 32 * first n }
+        requires { length from_b ≡ 32 * second n }
+        requires { allowed n }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.words_at y (made n from_a from_b) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b };
+}
+
+/// Runs the kernel `K`. The slices are as long as `K` says, with the lines that it loads and doesn't use.
+#[total]
+pub fn apply2<K: Kernel2>(y: &mut [Line], a: &[Line], b: &[Line], n: u32)
+    requires { 0 < n }
+    requires { n ≤ 65536 }
+    requires { 0 < K-Kernel2.lines n }
+    requires { 0 < K-Kernel2.first n }
+    requires { 0 < K-Kernel2.second n }
+    requires { length y.old ≡ K-Kernel2.lines n }
+    requires { length a.now ≡ K-Kernel2.first n }
+    requires { length b.now ≡ K-Kernel2.second n }
+    requires { K-Kernel2.allowed n }
+    ensures { specs.words_of y.new ≡ K-Kernel2.made n (specs.words_of a.now) (specs.words_of b.now) }
+{
+    unsafe { K::run(y.as_mut_ptr() as *mut u32, a.as_ptr() as *const u32, b.as_ptr() as *const u32, n) }
+}
+
+/// A routine `void f(y, a, n)` that makes lines from lines.
+pub trait Kernel1 {
+    /// What it asks of the count, or of its own parameters. A kernel that asks for nothing leaves it out.
+    ghost allowed: { ℕ → Type 0 } = { λ _. ⊤ };
+    /// How many lines it writes, and how many it loads of its input, for a count `n`.
+    ghost lines: { ℕ → ℕ };
+    ghost first: { ℕ → ℕ };
+    /// The words that it writes.
+    ghost made: { ℕ → List ℕ → List ℕ };
+    ghost long: { (n : ℕ) (a : List ℕ) → length a ≡ 32 * first n → length (made n a) ≡ 32 * lines n };
+
+    unsafe fn run(y: *mut u32, a: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.LinesReq1 y.address a.address n (lines n) (first n) }
+        requires { length into ≡ 32 * lines n }
+        requires { length from ≡ 32 * first n }
+        requires { allowed n }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share from held }
+        ensures* { specs.words_at y (made n from) }
+        ensures* { specs.lent_at a share from held };
+}
+
+/// Runs the kernel `K`. The slices are as long as `K` says, with the lines that it loads and doesn't use.
+#[total]
+pub fn apply1<K: Kernel1>(y: &mut [Line], a: &[Line], n: u32)
+    requires { 0 < n }
+    requires { n ≤ 65536 }
+    requires { 0 < K-Kernel1.lines n }
+    requires { 0 < K-Kernel1.first n }
+    requires { length y.old ≡ K-Kernel1.lines n }
+    requires { length a.now ≡ K-Kernel1.first n }
+    requires { K-Kernel1.allowed n }
+    ensures { specs.words_of y.new ≡ K-Kernel1.made n (specs.words_of a.now) }
+{
+    unsafe { K::run(y.as_mut_ptr() as *mut u32, a.as_ptr() as *const u32, n) }
+}
+
+/// A routine `void f(y, a, b, c, n)` that makes lines from lines.
+pub trait Kernel3 {
+    /// What it asks of the count, or of its own parameters. A kernel that asks for nothing leaves it out.
+    ghost allowed: { ℕ → Type 0 } = { λ _. ⊤ };
+    /// How many lines it writes, and how many it loads of each input, for a count `n`.
+    ghost lines: { ℕ → ℕ };
+    ghost first: { ℕ → ℕ };
+    ghost second: { ℕ → ℕ };
+    ghost third: { ℕ → ℕ };
+    /// The words that it writes.
+    ghost made: { ℕ → List ℕ → List ℕ → List ℕ → List ℕ };
+    ghost long: { (n : ℕ) (a b c : List ℕ) → length a ≡ 32 * first n → length b ≡ 32 * second n → length c ≡ 32 * third n → length (made n a b c) ≡ 32 * lines n };
+
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, c: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        ghost share_c: { specs.Share }
+        ghost held_c: { specs.Bytes }
+        ghost from_c: { List ℕ }
+        requires { specs.LinesReq3 y.address a.address b.address c.address n (lines n) (first n) (second n) (third n) }
+        requires { length into ≡ 32 * lines n }
+        requires { length from_a ≡ 32 * first n }
+        requires { length from_b ≡ 32 * second n }
+        requires { length from_c ≡ 32 * third n }
+        requires { allowed n }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        requires* { specs.lent_at c share_c from_c held_c }
+        ensures* { specs.words_at y (made n from_a from_b from_c) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.lent_at c share_c from_c held_c };
+}
+
+/// Runs the kernel `K`. The slices are as long as `K` says, with the lines that it loads and doesn't use.
+#[total]
+pub fn apply3<K: Kernel3>(y: &mut [Line], a: &[Line], b: &[Line], c: &[Line], n: u32)
+    requires { 0 < n }
+    requires { n ≤ 65536 }
+    requires { 0 < K-Kernel3.lines n }
+    requires { 0 < K-Kernel3.first n }
+    requires { 0 < K-Kernel3.second n }
+    requires { 0 < K-Kernel3.third n }
+    requires { length y.old ≡ K-Kernel3.lines n }
+    requires { length a.now ≡ K-Kernel3.first n }
+    requires { length b.now ≡ K-Kernel3.second n }
+    requires { length c.now ≡ K-Kernel3.third n }
+    requires { K-Kernel3.allowed n }
+    ensures { specs.words_of y.new ≡ K-Kernel3.made n (specs.words_of a.now) (specs.words_of b.now) (specs.words_of c.now) }
+{
+    unsafe { K::run(y.as_mut_ptr() as *mut u32, a.as_ptr() as *const u32, b.as_ptr() as *const u32, c.as_ptr() as *const u32, n) }
+}
+
+/// Room for a message of `N` words, where they can be seen as lines. The field without elements gives the room a line's alignment.
+/// Make it where it is used: `Room::<N> { words: MaybeUninit::uninit(), lines: [] }`. Our backend refuses a function that returns one.
+#[repr(C)]
+#[derive(Drop)]
+pub struct Room<const N: usize> {
+    pub words: MaybeUninit<[u32; N]>,
+    pub lines: [Line; 0],
+}
+
+impl<const N: usize> Room<N> {
+    /// The words as lines, once they are there.
+    #[total]
+    pub fn lines<const L: usize>(&mut self) -> &mut [Line; L]
+        requires { N ≡ 32 * L }
+        requires { (words : List ℕ) × (self.old.words ≡ Some words) }
+        ensures value { self.old.words ≡ Some (specs.words_of result.old) }
+        ensures writes_back { self.new.words ≡ Some (specs.words_of result.new) }
+    {
+        unsafe { &mut *(self as *mut Room<N> as *mut [Line; L]) }
+    }
+}

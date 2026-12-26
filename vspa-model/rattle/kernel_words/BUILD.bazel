@@ -1,0 +1,9 @@
+# What the crates of foreign kernels share. A program's verdict asks for an axiom of each kernel in a crate that it depends on, so
+# these can't lie in one of them.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "kernel_words",
+    logic = "//rattle/c_kernels:logic",
+    visibility = ["//visibility:public"],
+)

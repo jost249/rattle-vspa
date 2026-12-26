@@ -1,0 +1,157 @@
+-- Fields of structs in structs, `(*q).f.g`, where all words of the outer struct lie in a row (`Translate.whole_tree`). Such a place is the pointer in `q`
+-- and four bytes for each word before the field, whatever the number of steps (`Translate.chain_of`), and Rattle's type of it is what the tree says.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete
+from RattleDenotation.Expressions use Locals, offset_by, read, with_field, with_place
+from RattleLanguage.Layout use shape_of
+from RattleLanguage.Layout.Shapes use Field
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, variants_of
+from RattleLanguage.Value use Pointer
+from RattleMemory.Memory use Memory
+from VspaTranslation.Deep use TreeTypes, numbers_apart, row_shape, widths
+from VspaTranslation.Ending use Watch
+from VspaTranslation.SolidRooms use steps
+from VspaTranslation.StructLayout use word_concrete
+from VspaTranslation.Translate use a_choice, chosen
+from VspaTranslation.Translate use Kind, Tree, a_struct, a_word, all_numbers, chain_of, inner, is_number, leaf, part_field, tree_part, word, words_in
+from VspaTranslation.TreeTypes use IsTree
+from VspaTranslation.Trees use Acts, Claim, acts_on, acts_with_layout
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Rattle's type of such a part.
+abbrev pub PartIs : Declarations → Kind → Concrete → Type 0
+PartIs declarations (a_word k) T = (T ≡ word_concrete declarations.target k) × (is_number k ≡ true)
+PartIs declarations (a_choice _) T = ⊥
+PartIs declarations (a_struct t) T = IsTree declarations true t T × (all_numbers (words_in t) ≡ true)
+
+-- What a body's context knows of the types that `deep` gives a tree.
+abbrev pub DeepOK : Context → (Ty → Option Tree) → Type 0
+DeepOK context deep =
+    (ty : Ty) (tree : Tree) (own : Concrete) → deep ty ≡ some tree → concrete context ty ≡ some own → PartIs context.declarations (a_struct tree) own
+
+two : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+two true b h = (refl, h)
+two false b never = absurd (cc only never)
+
+heads : (a b : ℕ) (xs ys : List ℕ) → a ∷ xs ≡ b ∷ ys → (a ≡ b) × (xs ≡ ys)
+heads a b xs ys same = (ap (λ (l : List ℕ). get_or l 0 0) same, ap (λ (l : List ℕ). others l) same)
+  where
+    others : List ℕ → List ℕ
+    others [] = []
+    others (_ ∷ l) = l
+
+-- Field `f`: its offset, and its type.
+part_offset : (t : Tree) (i f o : ℕ) (k : Kind) (fs : List Field) (g : Field) → tree_part t f ≡ some (o, k)
+    → map (λ (f : Field). f.offset) fs ≡ steps i (widths t) → get_elem? fs f ≡ some g → g.offset ≡ 4 * (i + o)
+part_offset (word _ _) i zero o k (g' ∷ fs) g is at found =
+    let zero_is : 0 ≡ o = ap (λ (p : ℕ × Kind). p.0) (some-injective _ _ is) in
+    sym (ap (λ (g : Field). g.offset) (some-injective _ _ found)) ∙ (heads _ _ _ _ at).0 ∙ omega zero_is
+part_offset (inner _ _) i zero o k (g' ∷ fs) g is at found =
+    let zero_is : 0 ≡ o = ap (λ (p : ℕ × Kind). p.0) (some-injective _ _ is) in
+    sym (ap (λ (g : Field). g.offset) (some-injective _ _ found)) ∙ (heads _ _ _ _ at).0 ∙ omega zero_is
+part_offset (word _ rest) i (suc f) o k (_ ∷ fs) g is at found =
+    let ((o', k'), there, made) = bind_found (tree_part rest f) _ is in
+    let o_is : suc o' ≡ o = ap (λ (p : ℕ × Kind). p.0) (some-injective _ _ made) in
+    part_offset rest (i + 1) f o' k' fs g there (heads _ _ _ _ at).1 found ∙ omega o_is
+part_offset (inner fields rest) i (suc f) o k (_ ∷ fs) g is at found =
+    let ((o', k'), there, made) = bind_found (tree_part rest f) _ is in
+    let o_is : length (words_in fields) + o' ≡ o = ap (λ (p : ℕ × Kind). p.0) (some-injective _ _ made) in
+    part_offset rest (i + length (words_in fields)) f o' k' fs g there (heads _ _ _ _ at).1 found ∙ omega o_is
+part_offset (chosen _ _) _ _ _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+part_offset leaf _ _ _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+part_offset (word _ _) _ zero _ _ [] _ _ _ never = absurd (none-ne-some _ never)
+part_offset (word _ _) _ (suc _) _ _ [] _ _ _ never = absurd (none-ne-some _ never)
+part_offset (inner _ _) _ zero _ _ [] _ _ _ never = absurd (none-ne-some _ never)
+part_offset (inner _ _) _ (suc _) _ _ [] _ _ _ never = absurd (none-ne-some _ never)
+
+part_type : (declarations : Declarations) (t : Tree) (f o : ℕ) (k : Kind) (Cs : List Concrete) (T : Concrete) → tree_part t f ≡ some (o, k)
+    → TreeTypes true declarations t Cs → all_numbers (words_in t) ≡ true → get_elem? Cs f ≡ some T → PartIs declarations k T
+part_type declarations (word j rest) zero o k (C ∷ Cs) T is (C_is, _) are found =
+    subst (λ (p : ℕ × Kind). PartIs declarations p.1 T) (some-injective _ _ is)
+      (sym (some-injective _ _ found) ∙ C_is, (two _ _ are).0)
+part_type declarations (inner fields rest) zero o k (C ∷ Cs) T is ((id, args, C_is, tight, typed), _) are found =
+    subst (λ (p : ℕ × Kind). PartIs declarations p.1 T) (some-injective _ _ is)
+      (subst (PartIs declarations (a_struct fields)) (some-injective _ _ found)
+        ((id, args, C_is, tight, typed), (numbers_apart (words_in fields) (words_in rest) are).0))
+part_type declarations (word j rest) (suc f) o k (C ∷ Cs) T is (_, more) are found =
+    let ((o', k'), there, made) = bind_found (tree_part rest f) _ is in
+    subst (λ (p : ℕ × Kind). PartIs declarations p.1 T) (some-injective _ _ made)
+      (part_type declarations rest f o' k' Cs T there more (two _ _ are).1 found)
+part_type declarations (inner fields rest) (suc f) o k (C ∷ Cs) T is (_, more) are found =
+    let ((o', k'), there, made) = bind_found (tree_part rest f) _ is in
+    subst (λ (p : ℕ × Kind). PartIs declarations p.1 T) (some-injective _ _ made)
+      (part_type declarations rest f o' k' Cs T there more (numbers_apart (words_in fields) (words_in rest) are).1 found)
+part_type _ (chosen _ _) _ _ _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+part_type _ leaf _ _ _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+part_type _ (word _ _) _ _ _ [] _ _ never _ _ = absurd never
+part_type _ (inner _ _) _ _ _ [] _ _ never _ _ = absurd never
+
+pub further_by : (P : Pointer) (a b c : ℕ) → a + b ≡ c → offset_by (offset_by P a) b ≡ offset_by P c
+further_by P a b c sum = let same : P.address + a + b ≡ P.address + c = omega sum in ap (λ (n : ℕ). record P { address = n }) same
+
+mod _ (watch : Watch) (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (deep : Ty → Option Tree) (known : DeepOK context deep) (locals : Locals) (memory : Memory) where
+  -- One step, from a part to its field.
+  step : (s : ℕ × Kind) (f : ℕ) (r : ℕ × Kind) → part_field s f ≡ some r → (P Q : Pointer) → Q ≡ offset_by P (4 * s.0) → (T : Concrete) → PartIs context.declarations s.1 T
+      → (on : Pointer → Concrete → Option Action) (Post : Claim RattleLanguage.Value.Value)
+      → ((T' : Concrete) → PartIs context.declarations r.1 T' → Acts watch (on (offset_by P (4 * r.0)) T') memory Post)
+      → Acts watch (with_field context locals 0 f on Q T) memory Post
+  step (o, a_struct t) f r is P Q Q_is T ((id, args, T_is, tight, typed), numbers) on Post later =
+      let ((o', k), part, made) = bind_found (tree_part t f) _ is in
+      acts_with_layout watch context T _ λ _ _.
+      acts_on watch (shape_of context.declarations T) _ λ S S_is.
+      let (fs, S_one, offsets) = row_shape context.declarations true refl narrow aligned t context.declarations.limits.max_type_depth id args S
+            (subst (λ c. (vs : List (List Concrete)) → variants_of context.declarations c ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes true context.declarations t Cs) T_is typed)
+            tight numbers (subst (λ c. shape_of context.declarations c ≡ some S) T_is S_is) in
+      acts_on watch (bind (get_elem? S.variants 0) λ fields. get_elem? fields f) _ λ g g_is.
+      acts_on watch (variants_of context.declarations T) _ λ vs vs_is.
+      acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types f) _ λ T' T'_is.
+      let (Cs, vs_one, types) = typed vs vs_is in
+      let g_at : g.offset ≡ 4 * (0 + o') = part_offset t 0 f o' k fs g part offsets (subst (λ l. bind (get_elem? l 0) (λ fields. get_elem? fields f) ≡ some g) S_one g_is) in
+      let it = part_type context.declarations t f o' k Cs T' part types numbers (subst (λ l. bind (get_elem? l 0) (λ types. get_elem? types f) ≡ some T') vs_one T'_is) in
+      let r_is : (o + o', k) ≡ r = some-injective _ _ made in
+      let sum : 4 * o + g.offset ≡ 4 * (o + o') = omega g_at in
+      let place : offset_by P (4 * r.0) ≡ offset_by Q g.offset =
+        ap (λ (r : ℕ × Kind). offset_by P (4 * r.0)) (sym r_is) ∙ sym (further_by P (4 * o) g.offset (4 * (o + o')) sum) ∙ ap (λ X. offset_by X g.offset) (sym Q_is) in
+      subst (λ X. Acts watch (on X T') memory Post) place
+        (later T' (subst (λ (r : ℕ × Kind). PartIs context.declarations r.1 T') r_is it))
+  step (_, a_choice _) _ _ never _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+  step (_, a_word _) _ _ never _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+
+  -- The whole chain.
+  pub chain_acts : (place : R.Place) (q o : ℕ) (k : Kind) → chain_of deep place ≡ some (q, o, k)
+      → (on : Pointer → Concrete → Option Action) (Post : Claim RattleLanguage.Value.Value)
+      → ((P : Pointer) → bind (read context locals (R.copy q)) as_pointer ≡ some P → (T : Concrete) → PartIs context.declarations k T
+          → Acts watch (on (offset_by P (4 * o)) T) memory Post)
+      → Acts watch (with_place context locals place on) memory Post
+  chain_acts (R.deref (R.copy q') ty) q o k is on Post later =
+      let (t, t_is, made) = bind_found (deep ty) _ is in
+      let same : ◌≡◌ {A = ℕ × ℕ × Kind} (q', 0, a_struct t) (q, o, k) = some-injective _ _ made in
+      acts_on watch (bind (read context locals (R.copy q')) as_pointer) _ λ P found.
+      acts_on watch (concrete context ty) _ λ own own_is.
+      let given = subst⁻¹ (λ (s : ℕ × ℕ × Kind). (P : Pointer) → bind (read context locals (R.copy s.0)) as_pointer ≡ some P → (T : Concrete) → PartIs context.declarations s.2 T
+            → Acts watch (on (offset_by P (4 * s.1)) T) memory Post) same later in
+      subst (λ X. Acts watch (on X own) memory Post) (nothing P) (given P found own (known ty t own t_is own_is))
+    where
+      nothing : (P : Pointer) → offset_by P (4 * 0) ≡ P
+      nothing P = let same : P.address + 4 * 0 ≡ P.address = omega in ap (λ (n : ℕ). record P { address = n }) same
+  chain_acts (R.field_of place zero f) q o k is on Post later =
+      let ((q', o', k'), before, r1) = bind_found (chain_of deep place) _ is in
+      let (r, r_is, made) = bind_found (part_field (o', k') f) _ r1 in
+      let same : ◌≡◌ {A = ℕ × ℕ × Kind} (q', r.0, r.1) (q, o, k) = some-injective _ _ made in
+      let given = subst⁻¹ (λ (s : ℕ × ℕ × Kind). (P : Pointer) → bind (read context locals (R.copy s.0)) as_pointer ≡ some P → (T : Concrete) → PartIs context.declarations s.2 T
+            → Acts watch (on (offset_by P (4 * s.1)) T) memory Post) same later in
+      chain_acts place q' o' k' before (with_field context locals 0 f on) Post
+        (λ P found T it. step (o', k') f r r_is P (offset_by P (4 * o')) refl T it on Post (λ T' it'. given P found T' it'))
+  chain_acts _ _ _ _ never _ _ _ = absurd (none-ne-some _ never)

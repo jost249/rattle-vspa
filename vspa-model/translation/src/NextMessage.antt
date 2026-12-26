@@ -1,0 +1,70 @@
+-- From one message to the next, for a program with constant tables (`LineProgram.tables`). The function leaves the tables as they were (`LinesTwin.Answers.tables_left`). If the
+-- routine that answers and whoever brings the next message write to no table, the image is again as `LinesTwin.main_twin` wants it (`next_image`). So that the tables lie
+-- in the memory has to be assumed once, for the start of the image, and not for each message.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLists.Cases use by_test
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.MainTwin use nth
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use all_in, written
+from VspaTranslation.TableList use Table, table_end
+from VspaTranslation.TablesLaid use in_table, in_tables, is_in
+from VspaTranslation.Told use Kernels
+from VspaTranslation.TwinTables use AllHave, HasAll
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+
+-- Half word `h` is one of a table's.
+abbrev pub tabled : List Table → ℕ → Bool
+tabled ts = in_tables ts (λ _. false)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true _ is = (refl, is)
+both false _ never = absurd (cc only never)
+
+-- What isn't written stays.
+unwritten : (is : ℕ → Bool) (ws : List (ℕ × ℕ)) (m : V.Mem) (h : ℕ) → all_in (λ h. not (is h)) (written ws) ≡ true → is h ≡ true → V.apply_writes m ws h ≡ m h
+unwritten is [] m h _ _ = refl
+unwritten is ((at, v) ∷ ws) m h spared mine =
+    let (first, more) = both (not (is at)) (all_in (λ h. not (is h)) (written ws)) spared in
+    unwritten is ws (V.upd_mem m at v) h more mine
+      ∙ by_test (eqb h at)
+          (λ yes. absurd (cc only (first, subst (λ h. is h ≡ true) ((eqb-eq-true_iff h at).0 yes) mine)))
+          (λ no. rw no refl)
+
+-- Tables that lie in `m` lie in every memory that is the same there.
+tables_moved : (ts : List Table) (m m' m0 : V.Mem) (G : ℕ → Bool) (lo hi : ℕ) → ((h : ℕ) → tabled ts h ≡ true → m' h ≡ m h) → AllHave m ts → HasAll m0 G lo hi ts → HasAll m' G lo hi ts
+tables_moved [] _ _ _ _ _ _ _ _ _ = tt
+tables_moved (t ∷ ts) m m' m0 G lo hi same (has, more_has) ((_, whole, ends, may, clear), others) =
+    (((λ h k two lt.
+        let mine : tabled (t ∷ ts) (t.at / 2 + h) ≡ true = rw (is_in t (t.at / 2 + h) (omega whole) (omega (whole, lt))) refl in
+        rw (same (t.at / 2 + h) mine) (has h k two lt)),
+      whole, ends, may, clear),
+     tables_moved ts m m' m0 G lo hi (λ h mine. same h (by_test (in_table t h) (λ yes. rw yes refl) (λ no. rw no mine))) more_has others)
+
+mod _ (p : LineProgram) where
+  -- The routine that answers writes to no table.
+  abbrev pub Spares : (reply : ℕ) → V.Foreign → Type 0
+  Spares reply c = (request status : ℕ) (m : V.Mem) → all_in (λ h. not (tabled p.tables h)) (written (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) m).1) ≡ true
+
+  -- The next message has come: it lies at `at`, and the tables are as they were in `before`. Of the rest of the memory nothing is said.
+  pub record Arrives (message : List ℕ) (at : ℕ) (before now : V.Mem) : Type 0 where
+    pub holds : (i : ℕ) → i < p.count → now (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+    pub small : (h : ℕ) → now h < 65536
+    pub spared : (h : ℕ) → tabled p.tables h ≡ true → now h ≡ before h
+
+  -- `after` is the memory that the function left, and `request` and `status` are what the routine was called with.
+  pub next_image : (message next : List ℕ) (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) → T.ImageHas p message at reply c kernels G top m
+      → Spares reply c → (after : V.Mem) → AllHave after p.tables → (request status : ℕ) (now : V.Mem)
+      → Arrives next at (V.apply_writes after (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) after).1) now → T.ImageHas p next at reply c kernels G top now
+  next_image message next at reply c kernels G top m its spares after left request status now arrives = record {
+    lo = its.lo; hi = its.hi; whole = its.whole; ends = its.ends; holds = arrives.holds; allowed = its.allowed; clear = its.clear; above = its.above; fits = its.fits;
+    below = its.below; even = its.even; small = arrives.small;
+    tables = tables_moved p.tables after now m G its.lo its.hi
+      (λ h mine. arrives.spared h mine ∙ unwritten (tabled p.tables) (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) after).1 after h (spares request status after) mine) left its.tables;
+    beside = its.beside; kernel = its.kernel; known = its.known; may = its.may; writes = its.writes
+  }

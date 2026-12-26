@@ -1,0 +1,37 @@
+-- Two small functions with casts (tests/agree/fixtures/casts, written for the test): `flip` takes
+-- `a : u32` and `b : i32` and returns `((a as i32) ^ b) as usize as i32 as u32`; each cast between
+-- `u32` (or `usize`) and `i32` panics when the top bit is set. `from_bool` casts `a < b` to `u32`,
+-- `i32` and `usize`, and the `i32` and `usize` back to `u32`. Their MIR, and FromRattle's `Fn` for
+-- it as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub flip_mir : Function
+flip_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ M.int M.i32 ∷ []; result = M.int M.u32; variables = M.int M.i32 ∷ M.int M.i32 ∷ M.usize ∷ M.int M.i32 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 2 (M.cast (M.int M.u32) (M.int M.i32) (M.copy 0))) (M.seq (M.assign 3 (M.binary M.bit_xor (M.int M.i32) (M.copy 2) (M.copy 1))) (M.seq (M.assign 4 (M.cast (M.int M.i32) M.usize (M.copy 3))) (M.seq (M.assign 5 (M.cast M.usize (M.int M.i32) (M.copy 4))) (M.seq (M.assign 6 (M.cast (M.int M.i32) (M.int M.u32) (M.copy 5))) (M.seq (M.return (M.copy 6)) M.skip)))))}
+
+abbrev pub flip_fn : V.Fn
+flip_fn = record { name = "flip"; params = 2; locals = 11; body = (V.scons (V.assign 7 (V.binary V.is_less (V.loc 0) (V.const 0))) (V.scons (V.cond (V.loc 7) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 2 (V.copy (V.loc 0))) (V.scons (V.assign 3 (V.binary V.lxor (V.loc 2) (V.loc 1))) (V.scons (V.assign 8 (V.binary V.is_less (V.loc 3) (V.const 0))) (V.scons (V.cond (V.loc 8) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 4 (V.copy (V.loc 3))) (V.scons (V.assign 9 (V.binary V.is_less (V.loc 4) (V.const 0))) (V.scons (V.cond (V.loc 9) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 5 (V.copy (V.loc 4))) (V.scons (V.assign 10 (V.binary V.is_less (V.loc 5) (V.const 0))) (V.scons (V.cond (V.loc 10) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 6 (V.copy (V.loc 5))) (V.scons (V.ret (V.loc 6)) V.snil)))))))))))))) }
+
+abbrev pub from_bool_mir : Function
+from_bool_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.bool ∷ M.int M.u32 ∷ M.int M.i32 ∷ M.usize ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 2 (M.binary M.lt (M.int M.u32) (M.copy 0) (M.copy 1))) (M.seq (M.assign 3 (M.cast M.bool (M.int M.u32) (M.copy 2))) (M.seq (M.assign 4 (M.cast M.bool (M.int M.i32) (M.copy 2))) (M.seq (M.assign 5 (M.cast M.bool M.usize (M.copy 2))) (M.seq (M.assign 6 (M.cast (M.int M.i32) (M.int M.u32) (M.copy 4))) (M.seq (M.assign 7 (M.cast M.usize (M.int M.u32) (M.copy 5))) (M.seq (M.assign 8 (M.binary M.bit_xor (M.int M.u32) (M.copy 3) (M.copy 6))) (M.seq (M.assign 9 (M.binary M.bit_or (M.int M.u32) (M.copy 8) (M.copy 7))) (M.seq (M.return (M.copy 9)) M.skip))))))))}
+
+abbrev pub from_bool_fn : V.Fn
+from_bool_fn = record { name = "from_bool"; params = 2; locals = 11; body = (V.scons (V.assign 2 (V.binary V.is_below (V.loc 0) (V.loc 1))) (V.scons (V.assign 3 (V.copy (V.loc 2))) (V.scons (V.assign 4 (V.copy (V.loc 2))) (V.scons (V.assign 5 (V.copy (V.loc 2))) (V.scons (V.assign 10 (V.binary V.is_less (V.loc 4) (V.const 0))) (V.scons (V.cond (V.loc 10) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 6 (V.copy (V.loc 4))) (V.scons (V.assign 7 (V.copy (V.loc 5))) (V.scons (V.assign 8 (V.binary V.lxor (V.loc 3) (V.loc 6))) (V.scons (V.assign 9 (V.binary V.lor (V.loc 8) (V.loc 7))) (V.scons (V.ret (V.loc 9)) V.snil))))))))))) }
+
+-- They call nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translations are FromRattle's (checked against its literals).
+pub flip_translates : translate names "flip" flip_mir ≡ some flip_fn
+flip_translates = refl
+
+pub from_bool_translates : translate names "from_bool" from_bool_mir ≡ some from_bool_fn
+from_bool_translates = refl

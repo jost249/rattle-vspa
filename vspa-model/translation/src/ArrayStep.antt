@@ -1,0 +1,330 @@
+-- `with_storage p: [T; n] { body }` for a stack array of T1: Rattle allocates the array's block and
+-- frees it after the body; the twin's array is a run of its frame words at `tb`. The body runs under
+-- the map with the array's entry (`with_entry`), which goes when the block dies.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, has_type, performs, type_layout, with_layout
+from RattleDenotation.Denotation use Flow, exiting, normally, or_fault, returning, run_action, run_body, run_statement, write
+from RattleDenotation.Expressions use Locals, end_storage, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.MemoryOp use allocate_stack, free_stack
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Value use Pointer, Value, ptr, uninit, unit
+from RattleLists.Elements use at_end, at_set, is_below
+from RattleMemory.Memory use Block, Memory, block_id, deallocate, is_stack, new_block, pointer_into, stack
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.Held use BlocksApart, Held, held_entry, held_sub, held_update
+from VspaTranslation.Arrays use
+    array_layout, at_fourth, between_added, between_removed, entry_at, entry_other, mirror_added, mirror_removed,
+    reach_removed, low_removed, rel_added, rel_freed, rel_removed, same_or_not, with_entry
+from VspaTranslation.Blocks use Changes, after_allocate, after_free, allocate_aligned, freed_dead, freed_live
+from VspaTranslation.Ending use Sought, ask_for, asked_run, done_first, in_fours, met_fours, met_so, same_done
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Kept use NoOwn, kept_changed, Outcomes, watch_of
+from VspaTranslation.Places use ptr_typed
+from VspaTranslation.Translate use Made, made_row, made_enum, made_struct, row_words
+from VspaTranslation.Relation use
+    Base, Frame, base_of, Good, Low, Map, Mirror, Reach, Rel, assigned, between_of, called, dead_kept_appended, dead_kept_changed,
+    Pins, fits_fresh, framed, not_fresh, pins_fresh, keeps_appended, kind_typed, reach_kept, wide_map, word_ty_found, word_type, kind_not_block
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Arrays use entry_at, entry_other, same_or_not, with_entry
+from VspaTranslation.Steps use OutOk, ResultAt, RetOk, Ends, Sane, words_in, ends_own, ret_changed, sane_allocated, sane_changed
+from VspaTranslation.Translate use Cx, Word, array_words, kind_of, numbered
+from VspaTranslation.Trees use Acts, Claim, Gives, Run, acting, acts_on, acts_with_layout, after_found, at_once, by_action, in_turn, weaker
+use VspaTranslation.Mir as V
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A type that `n` words have room for. Its alignment is a multiple of 4, or the proof is of runs that lay it so (`Outcomes.seeks`).
+abbrev pub TakesWords : (seeks : Sought) → Context → Ty → ℕ → Type 0
+TakesWords seeks context ty n =
+    (own : RattleLanguage.Types.Concrete) (L : Layout) → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L → (L.size ≤ 4 * n) × ((L.align % 4 ≡ 0) ⊎ (in_fours seeks ≡ true))
+
+-- `tb` is a multiple of the type's alignment.
+abbrev pub Suits : Context → Ty → (tb : ℕ) → Type 0
+Suits context ty tb = (own : RattleLanguage.Types.Concrete) (L : Layout) → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L → tb % L.align ≡ 0
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- The block of `it` is dead after it.
+  freed_at : {later freed : Memory} {P : Pointer} {size : ℕ}
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents))
+      → get_elem? freed it.id ≡ some it.new
+  freed_at {later} it =
+      subst (λ mm. get_elem? mm it.id ≡ some it.new) it.is_set (at_set later it.id it.new (is_below later it.id it.is_in.1))
+
+  -- `Sane` without the entry, after the free.
+  pub sane_freed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) {m : V.Mem} {P : Pointer} {size : ℕ}
+      {later freed : Memory} → bm id ≡ none → base.0 ≤ id
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents)) → it.id ≡ id
+      → Sane program Returns context frame (with_entry bm id entry) ftop m later
+      → Sane program Returns context frame bm ftop m freed
+  sane_freed bm id entry {m} {P} {size} {later} {freed} free above it at (kept, keeps, mirror) =
+      sane_changed program Returns context frame bm ftop it (subst (λ i. base.0 ≤ i) (sym at) above)
+        (subst (λ i. bm i ≡ none) (sym at) free)
+        (kept, between_removed bm id entry base.0 frame.0 later above keeps, mirror_removed bm id entry m later free mirror)
+
+  -- The relation without the entry, after the free.
+  pub rel_after : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) {c : Cx} {locals : Locals} {e : V.Locals}
+      {P : Pointer} {size : ℕ} {later freed : Memory} → bm id ≡ none
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents)) → it.id ≡ id
+      → it.old.live ≡ true → it.new.live ≡ false
+      → Rel context (with_entry bm id entry) base c locals later e
+      → Rel context bm base c locals freed e
+  rel_after bm id entry free it at live dead rel =
+      rel_removed (rel_freed rel it live) free it.new (subst (λ i. get_elem? _ i ≡ some it.new) at (freed_at it)) dead
+
+  -- An entry of the map is one of the map with a new entry at a free id.
+  entry_kept : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) → bm id ≡ none
+      → (i rs tb te : ℕ) → bm i ≡ some (rs, tb, te) → with_entry bm id entry i ≡ some (rs, tb, te)
+  entry_kept bm id entry free i rs tb te has =
+      entry_other bm id entry i (λ same. none-ne-some _ (sym free ∙ subst (λ j. bm j ≡ some (rs, tb, te)) same has)) ∙ has
+
+  -- For an array result: the entry's words are the function's stack.
+  abbrev pub Beside : Option (ℕ × ℕ × Made) → (tb te : ℕ) → Type 0
+  Beside none _ _ = Unit
+  Beside (some _) tb te = (Returns.floor ≤ tb) × (te ≤ ftop)
+
+  -- The result's address is no worse under the map with the entry.
+  out_entry : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (a n : ℕ) → Returns.floor ≤ entry.1 → entry.2 ≤ ftop
+      → OutOk Returns.floor bm ftop a n → OutOk Returns.floor (with_entry bm id entry) ftop a n
+  out_entry bm id (rs, tb, te) a n lo hi (al, room, clear, out) =
+      (al, room, (λ i rs' tb' te' has. elim (same_or_not i id) [
+        | inl same ↦
+            let ent : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs, tb, te) (rs', tb', te') =
+              some-injective _ _ (sym (entry_at bm id (rs, tb, te)) ∙ subst (λ j. with_entry bm id (rs, tb, te) j ≡ some (rs', tb', te')) same has) in
+            let tb_is : tb ≡ tb' = ap (λ (t : ℕ × ℕ × ℕ). t.1) ent in
+            let te_is : te ≡ te' = ap (λ (t : ℕ × ℕ × ℕ). t.2) ent in
+            elim out [
+              | inl below ↦ inr (omega (below, lo, tb_is))
+              | inr above ↦ inl (omega (above, hi, te_is))
+            ]
+        | inr differ ↦ clear i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differ) ∙ has)
+      ]), out)
+
+  result_freed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (made : Made) (n : ℕ) {P : Pointer} {size : ℕ}
+      {later freed : Memory} → bm id ≡ none
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents)) → it.id ≡ id
+      → it.old.live ≡ true → it.new.live ≡ false → (m : V.Mem) (a : ℕ) (x : Value)
+      → ResultAt made n (with_entry bm id entry) later m a x → ResultAt made n bm freed m a x
+  result_freed bm id entry (made_row _) n free it at live dead m a x words = words
+  result_freed bm id entry (made_enum vs) n {later = later} free it at live dead m a x fields =
+      wide_map {bm = with_entry bm id entry} {bm' = bm} {memory = later} {e = words_in m a} {vs = some vs} (numbered 0 (row_words vs)) (some x) (λ i k y _ (is, low, reach).
+        (is, low_removed free y (words_in m a i) low,
+         reach_removed it.new (subst (λ i. get_elem? _ i ≡ some it.new) at (freed_at it)) dead y
+           (reach_kept y (dead_kept_changed it live) reach))) fields
+  result_freed bm id entry (made_struct ks) n {later = later} free it at live dead m a x fields =
+      wide_map {bm = with_entry bm id entry} {bm' = bm} {memory = later} {e = words_in m a} {vs = none} (numbered 0 ks) (some x) (λ i k y _ (is, low, reach).
+        (is, low_removed free y (words_in m a i) low,
+         reach_removed it.new (subst (λ i. get_elem? _ i ≡ some it.new) at (freed_at it)) dead y
+           (reach_kept y (dead_kept_changed it live) reach))) fields
+
+  -- A return under the map with the entry, after the free of the array's block.
+  ret_freed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (out : Option (ℕ × ℕ × Made)) (tag : Option (List (List Word))) {P : Pointer} {size : ℕ}
+      {later freed : Memory} → bm id ≡ none → base.0 ≤ id
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents)) → it.id ≡ id
+      → it.old.live ≡ true → it.new.live ≡ false → Beside out entry.1 entry.2
+      → (w : ℕ) (e : V.Locals) (m : V.Mem) (x : Value)
+      → RetOk program Returns context frame (with_entry bm id entry) ftop out tag w e m x later
+      → RetOk program Returns context frame bm ftop out tag w e m x freed
+  ret_freed bm id entry none (some _) free above it at live dead _ w e m x (own, is, there, small, sane) =
+      (own, is, there, small, sane_freed bm id entry free above it at sane)
+  ret_freed bm id entry none none free above it at live dead _ w e m x (k, is, low, reach, sane) =
+      (k, is, low_removed free x w low,
+       reach_removed it.new (subst (λ i. get_elem? _ i ≡ some it.new) at (freed_at it)) dead x
+         (reach_kept x (dead_kept_changed it live) reach),
+       sane_freed bm id entry free above it at sane)
+  ret_freed bm id entry (some ow) _ free above it at live dead (lo, hi) w e m x (own, more) =
+      (kept_changed it own, λ ok.
+        let (v0, known, words, sane) = more (out_entry bm id entry (e ow.0) ow.1 lo hi ok) in
+        (v0, known, result_freed bm id entry ow.2 ow.1 free it at live dead m (e ow.0) x words, sane_freed bm id entry free above it at sane))
+
+  -- The flow of the body under the map with the entry, after the free of the array's block.
+  pub ends_freed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (c : Cx) {P : Pointer} {size : ℕ}
+      {later freed : Memory} → bm id ≡ none → base.0 ≤ id
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents)) → it.id ≡ id
+      → it.old.live ≡ true → it.new.live ≡ false → Beside c.out entry.1 entry.2
+      → (o : V.Out) (flow : Flow)
+      → Ends program Returns context frame (with_entry bm id entry) ftop c o flow later
+      → Ends program Returns context frame bm ftop c o flow freed
+  ends_freed bm id entry c free above it at live dead _ (V.done, _, m) (normally L) (rel, sane, held) =
+      (rel_after bm id entry free it at live dead rel, sane_freed bm id entry free above it at sane,
+       held_sub c ftop bm (with_entry bm id entry) L m (entry_kept bm id entry free) held)
+  ends_freed bm id entry c free above it at live dead _ (V.exits _, _, m) (exiting _ L) (same, rel, sane, held) =
+      (same, rel_after bm id entry free it at live dead rel, sane_freed bm id entry free above it at sane,
+       held_sub c ftop bm (with_entry bm id entry) L m (entry_kept bm id entry free) held)
+  ends_freed bm id entry c free above it at live dead beside (V.returns w, e, m) (returning x) left =
+      ret_freed bm id entry c.out c.tag free above it at live dead beside w e m x left
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.done, _, _) (exiting _ _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.done, _, _) (returning _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.exits _, _, _) (normally _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.exits _, _, _) (returning _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.returns _, _, _) (normally _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.returns _, _, _) (exiting _ _) never = never
+  ends_freed _ _ _ _ _ _ _ _ _ _ _ (V.aborts, _, _) _ never = never
+
+  -- The body has run under the map with the entry; the array's block is freed.
+  array_closing : (bm : Map) (c : Cx) (memory : Memory) (rs tb te : ℕ) (ty : Ty) (layout : Layout) (o : V.Out)
+      → type_layout context ty ≡ some layout
+      → bm (length memory) ≡ none → base.0 ≤ length memory → Beside c.out tb te
+      → (flow : Flow) (later : Memory)
+      → Ends program Returns context frame (with_entry bm (length memory) (rs, tb, te)) ftop c o flow later
+      → Gives W (run_action (end_storage context ty (ptr (pointer_into (length memory) rs))) >>= λ _. pure flow)
+          later (Ends program Returns context frame bm ftop c o)
+  array_closing bm c memory rs tb te ty layout o tl_is free above beside flow later ends =
+      let P : Pointer = pointer_into (length memory) rs in
+      let Post3 : Claim Value = λ _ later'. Gives W (pure flow) later' (Ends program Returns context frame bm ftop c o) in
+      let G : Layout → Option Action = λ lay.
+        bind (as_pointer (ptr P)) λ pointer.
+          performs (on_memory (free_stack pointer lay.size)) λ _. some unit in
+      in_turn W (by_action W
+        (subst⁻¹ (λ tl. Acts W (bind tl G) later Post3) tl_is
+          (acting W (G layout) (tt, λ choice answer freed_memory performed.
+            let (changed, freed, back) =
+              done_first (deallocate later P layout.size is_stack) (λ ch. done (tt, ch)) performed in
+            let at : changed ≡ freed_memory = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+            let it = after_free later P layout.size is_stack changed freed in
+            let id_is : it.id ≡ length memory = some-injective _ _ (sym it.is_in.0) in
+            let live = freed_live later P layout.size is_stack changed freed in
+            let dead = freed_dead later P layout.size is_stack changed freed in
+            let own = ends_own program Returns context frame (with_entry bm (length memory) (rs, tb, te)) ftop c o flow later ends in
+            subst (λ m3. NoOwn m3 × ((value : Value) → some unit ≡ some value → Post3 value m3)) at
+              (kept_changed it own,
+               λ _ _. at_once W flow
+                 (ends_freed bm (length memory) (rs, tb, te) c free above it id_is live dead beside o flow ends))))))
+
+  -- What the body is given: its locals and memory, under the map with the array's entry at `rs`.
+  abbrev pub ArrayBody : (bm : Map) (c : Cx) (memory : Memory) (m : V.Mem) (e' : V.Locals) (b : R.Body)
+      (o : V.Out) (n tb : ℕ) → Type 0
+  ArrayBody bm c memory m e' b o n tb =
+      (rs : ℕ) (inner : Locals) (later : Memory)
+      → (Returns.seeks ≡ asked_run → tb % 4096 ≡ rs % 4096)
+      → Rel context (with_entry bm (length memory) (rs, tb, tb + 4 * n)) base c inner later e'
+      → Sane program Returns context frame (with_entry bm (length memory) (rs, tb, tb + 4 * n)) ftop m later
+      → Held c ftop (with_entry bm (length memory) (rs, tb, tb + 4 * n)) inner m
+      → Gives W (run_body context c.tys b inner) later
+          (Ends program Returns context frame (with_entry bm (length memory) (rs, tb, tb + 4 * n)) ftop c o)
+
+  -- The block is there, and its pointer goes into `p`; the twin's `p` is `tb`.
+  array_opened : (bm : Map) (c : Cx) (next : ℕ) (locals : Locals) (memory : Memory) (e e' : V.Locals) (m : V.Mem)
+      (p : Local) (ty : Ty) (b : R.Body) (o : V.Out) (n : ℕ) (k : Word) (tb : ℕ)
+      → Good c next → Rel context bm base c locals memory e → bm (length memory) ≡ none
+      → kind_of c p ≡ some k
+      → tb % 4 ≡ 0 → tb + 4 * n < 4294967296 → Clear bm tb (tb + 4 * n)
+      → ((i : ℕ) → e' i ≡ V.set_l e p tb i)
+      → Held c ftop bm locals m → BlocksApart c ftop tb (tb + 4 * n)
+      → Beside c.out tb (tb + 4 * n)
+      → ArrayBody bm c memory m e' b o n tb
+      → (address : ℕ) (layout : Layout) → layout.size ≤ 4 * n → address % 4 ≡ 0 → (Returns.seeks ≡ asked_run → tb % 4096 ≡ address % 4096)
+      → type_layout context ty ≡ some layout
+      → Sane program Returns context frame bm ftop m (memory ++ [ new_block stack (range address layout.size) (λ _. uninit) ])
+      → Gives W
+          (or_fault (write context c.tys locals p (ptr (pointer_into (length memory) address))) >>= λ inner.
+            run_body context c.tys b inner >>= λ flow.
+            run_action (end_storage context ty (ptr (pointer_into (length memory) address))) >>= λ _. pure flow)
+          (memory ++ [ new_block stack (range address layout.size) (λ _. uninit) ])
+          (Ends program Returns context frame bm ftop c o)
+  array_opened bm c next locals memory e e' m p ty b o n k tb good rel free kind al4 small clear e'_is hd apart beside body
+      address layout size_is al_address lies tl_is sane1 =
+      let P : Pointer = pointer_into (length memory) address in
+      let new : Block = new_block stack (range address layout.size) (λ _. uninit) in
+      let entry : ℕ × ℕ × ℕ = (address, tb, tb + 4 * n) in
+      let bm' : Map = with_entry bm (length memory) entry in
+      after_found W (write context c.tys locals p (ptr P)) λ inner is_inner.
+        let (ty', ty_is, only) = bind_found (get_elem? c.tys p) _ is_inner in
+        let (typed, at_inner) = only_if_found _ _ only in
+        let (_, wt) = kind_typed c p k kind in
+        let (ty'', ty''_is, w_is) = bind_found (get_elem? c.tys p) _ wt in
+        let same_ty : ty' ≡ word_type k = some-injective _ _ (sym ty_is ∙ ty''_is) ∙ word_ty_found ty'' k w_is in
+        let (_, isw) = ptr_typed context rel.narrow k P (subst (λ t. has_type context (ptr P) t ≡ true) same_ty typed) in
+        let rel_a : Rel context bm' base c locals memory e = rel_added rel free (omega) in
+        let rel_b : Rel context bm' base c locals (memory ++ [ new ]) e =
+          called context rel_a (between_of (keeps_appended (length memory) memory new omega)) (dead_kept_appended memory new) in
+        let low_P : Low bm' (ptr P) tb =
+          inr (inl (length memory, address, tb, tb + 4 * n, refl, entry_at bm (length memory) entry, omega)) in
+        let reach_P : Reach bm' (memory ++ [ new ]) (ptr P) = λ id' has none'.
+          absurd (none-ne-some _ (sym none' ∙ subst (λ i. bm' i ≡ some entry) (some-injective _ _ has) (entry_at bm (length memory) entry))) in
+        let pins_P : Pins c (update locals p (ptr P)) =
+          pins_fresh {c = c} {locals = locals} p P rel.pins (λ q pq _ b at_q i hP hb.
+            let (kq, kind_q) = good.pinned_kind q pq in
+            not_fresh context rel free q kq kind_q b at_q (hb ∙ sym hP)) in
+        let rel_c = assigned context p k (ptr P) tb good rel_b kind (isw tb (omega small)) low_P reach_P pins_P in
+        let rel_d : Rel context bm' base c (update locals p (ptr P)) (memory ++ [ new ]) e' =
+          framed context good rel_c (λ i _. e'_is i) in
+        let ends_at : end_of (range address layout.size) ≡ address + layout.size = refl in
+        let sane_d : Sane program Returns context frame bm' ftop m (memory ++ [ new ]) =
+          (sane1.0, between_added bm (length memory) entry base.0 frame.0 (memory ++ [ new ]) sane1.1,
+           mirror_added bm (length memory) m (memory ++ [ new ]) address tb (tb + 4 * n) sane1.2 clear new
+             (at_end memory new) refl (omega (al4, al_address)) (omega (ends_at, size_is)) (omega small) refl (λ _. refl)) in
+        subst (λ (L : Locals). Gives W
+            (run_body context c.tys b L >>= λ flow.
+              run_action (end_storage context ty (ptr P)) >>= λ _. pure flow)
+            (memory ++ [ new ]) (Ends program Returns context frame bm ftop c o))
+          at_inner
+          (in_turn W (weaker W (body address (update locals p (ptr P)) (memory ++ [ new ]) lies rel_d sane_d
+            (held_update c ftop bm' locals m p (ptr P) (held_entry c ftop bm locals m (length memory) address tb (tb + 4 * n) hd apart)
+              (kind_not_block good p kind)))
+            (λ flow later ends. array_closing bm c memory address tb (tb + 4 * n) ty layout o tl_is free
+               (omega rel.base_in) beside flow later ends)))
+
+  -- `with_storage p: ty { b }` of `n` words, such as an array, whose twin is the run at `tb`.
+  pub array_step : (bm : Map) (c : Cx) (next : ℕ) (locals : Locals) (memory : Memory) (e e' : V.Locals)
+      (m : V.Mem) (p : Local) (ty : Ty) (b : R.Body) (o : V.Out) (n : ℕ) (k : Word) (tb : ℕ)
+      → Good c next → Rel context bm base c locals memory e → Sane program Returns context frame bm ftop m memory
+      → TakesWords Returns.seeks context ty n → Suits context ty tb → kind_of c p ≡ some k
+      → tb % 4 ≡ 0 → tb + 4 * n < 4294967296 → Clear bm tb (tb + 4 * n)
+      → ((i : ℕ) → e' i ≡ V.set_l e p tb i)
+      → Held c ftop bm locals m → BlocksApart c ftop tb (tb + 4 * n)
+      → Beside c.out tb (tb + 4 * n)
+      → ArrayBody bm c memory m e' b o n tb
+      → Gives W (run_statement context c.tys (R.with_storage p ty b) locals) memory
+          (Ends program Returns context frame bm ftop c o)
+  array_step bm c next locals memory e e' m p ty b o n k tb good rel sane words suits kind al4 small clear e'_is
+      hd apart beside body =
+      let Rest : Value → Run Flow = λ pointer.
+        or_fault (write context c.tys locals p pointer) >>= λ inner.
+        run_body context c.tys b inner >>= λ flow.
+        run_action (end_storage context ty pointer) >>= λ _. pure flow in
+      let Post1 : Claim Value = λ pointer later. Gives W (Rest pointer) later (Ends program Returns context frame bm ftop c o) in
+      let F : Layout → Option Action = λ lay.
+        performs (on_memory (allocate_stack lay.size lay.align)) λ pointer. some (ptr pointer) in
+      in_turn W (by_action W
+        (acts_on W (concrete context ty) (λ own. with_layout context own F) λ own own_is.
+          acts_with_layout W context own F λ layout lay_is.
+            let (size_is, align_is) = words own layout own_is lay_is in
+            let tl_is : type_layout context ty ≡ some layout = rw own_is lay_is in
+            acting W (F layout) (ask_for W.seeks layout.size layout.align tb (suits own layout own_is lay_is), λ address answer later met performed.
+              let new : Block = new_block stack (range address layout.size) λ _. uninit in
+              let made = after_allocate program.declarations.target new layout.align memory (answer, later) performed in
+              let lies : Returns.seeks ≡ asked_run → tb % 4096 ≡ address % 4096 =
+                λ seeks. sym (met_so W.seeks layout.size layout.align tb address (suits own layout own_is lay_is) met seeks) in
+              let al : address % layout.align ≡ 0 = allocate_aligned program.declarations.target new layout.align memory (answer, later) performed in
+              let kept1 = sane_allocated program Returns context frame bm ftop memory new refl rel.base_in sane in
+              subst (λ (it : Pointer × Memory).
+                  NoOwn it.1 × ((value : Value) → some (ptr it.0) ≡ some value → Post1 value it.1))
+                made
+                (kept1.0, λ value is_value.
+                  subst (λ v. Post1 v (memory ++ [ new ])) (some-injective _ _ is_value)
+                    (array_opened bm c next locals memory e e' m p ty b o n k tb good rel (fits_fresh sane.2.0) kind
+                      al4 small clear e'_is hd apart beside body address layout size_is
+                      (elim align_is [ | inl by4 ↦ at_fourth address layout.align al by4 | inr four ↦ met_fours W.seeks layout.size layout.align tb address (suits own layout own_is lay_is) met al4 four ]) lies tl_is kept1)))))

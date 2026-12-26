@@ -1,0 +1,19 @@
+pub mod Formula
+pub from Rattle.kernel_cmul_conj_sf.specs.Formula use cmul_conj_sf, cmul_conj_sf_long
+pub from Rattle.line_kernels.specs use Bytes, LinesReq, Share, lent_at, words_at
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from native.List use get_or, get_or-take, take
+from std.List use List
+from std.Path use refl, sym, ◌≡◌
+use vspa.Vspa.Formula as F
+from Rattle.kernel_cmul_conj_sf.specs.Formula use cmul_conj_sf_word
+
+-- The lines past the first `2 n` are loaded, but make no difference.
+pub cmul_conj_sf_first : (n : ℕ) (h f : List ℕ) → cmul_conj_sf n h f ≡ cmul_conj_sf n (take (64 * n) h) (take (64 * n) f)
+unfolding cmul_conj_sf_word
+cmul_conj_sf_first n h f =
+    F.words_same (cmul_conj_sf_word n h f) (cmul_conj_sf_word n (take (64 * n) h) (take (64 * n) f)) (32 * n) (λ i below.
+      let first : (ws : List ℕ) (q : ℕ) → q < 2 * i + 2 → get_or ws q 0 ≡ get_or (take (64 * n) ws) q 0 =
+        λ ws q small. sym (get_or-take (64 * n) ws q 0 (omega only (below, small))) in
+      rw (first h (2 * i) omega, first h (2 * i + 1) omega, first f (2 * i) omega, first f (2 * i + 1) omega) refl)

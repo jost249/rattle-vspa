@@ -1,0 +1,72 @@
+-- The code of a kernel over lines (`VspaCode.Kernels.line_code`) in the check of what a call writes: it loads its inputs and stores words, so every byte that it
+-- stores is a number (`line_inks`). So it is one that a function may call that `Inked` looks at (`Inked.Good`), and a call that settles is back at its
+-- caller through the calls of kernels too (`Arrives.arrives`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Provenance, Value, unit
+from RattleTrees.Node use fault
+from RattleTrees.Tree use node, root
+from VspaCode.Kernels use
+    Code, LineKernel, LineKernelWith, addresses, arguments_with, asked, code_with, known, line_arguments, line_asks, line_code, line_run, loading, loading_all, number_asks, number_in, run_with,
+    storing, with_number, word_seen
+from VspaTranslation.Inked use Inks, at_node_of, faulty, gives_back
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, some
+
+mod _ (program : Program) (id : ℕ) where
+  abbrev Clean : Code → Type 0
+  Clean code = (n : ℕ) → Inks program id n (λ _. Unit) (root code)
+
+  faults : Clean (node fault)
+  faults n = faulty program id n
+
+  number_known : (found : Option ℕ) (next : ℕ → Code) → ((w : ℕ) → Clean (next w)) → Clean (known found next)
+  number_known none next each = faults
+  number_known (some w) next each = each w
+
+  asks : (met : Bool) (code : Code) → Clean code → Clean (asked met code)
+  asks true _ it = it
+  asks false _ _ = faults
+
+  loads : (from : Provenance) (x count : ℕ) (next : List ℕ → Code) → ((words : List ℕ) → Clean (next words)) → Clean (loading from x count next)
+  unfolding loading
+  loads from x zero next each n = each [] n
+  loads from x (suc count) next each zero = tt
+  loads from x (suc count) next each (suc n) =
+      at_node_of program id (suc n) _ λ found.
+        number_known (word_seen λ i. number_in (found i)) _ (λ w. loads from (x + 4) count (λ rest. next (w ∷ rest)) λ rest. each (w ∷ rest)) n
+
+  stores : (to : Provenance) (y : ℕ) (words : List ℕ) (next : Code) → Clean next → Clean (storing to y words next)
+  unfolding storing
+  stores to y [] next it n = it n
+  stores to y (w ∷ words) next it zero = tt
+  stores to y (w ∷ words) next it (suc n) = at_node_of program id (suc n) _ (inr (λ _. tt), λ _. stores to (y + 4) words next it n)
+
+  loads_all : (n : ℕ) (inputs : List (ℕ → ℕ)) (xs : List Pointer) (next : List (List ℕ) → Code) → ((from : List (List ℕ)) → Clean (next from)) → Clean (loading_all n inputs xs next)
+  unfolding loading_all
+  loads_all n (f ∷ fs) (x ∷ xs) next each = loads x.provenance x.address (32 * f n) _ λ words. loads_all n fs xs (λ rest. next (words ∷ rest)) λ rest. each (words ∷ rest)
+  loads_all _ [] _ next each = each []
+  loads_all _ (_ ∷ _) [] next each = each []
+
+  pub line_inks : (kernel : LineKernel) (n : ℕ) (values : List Value) (result : Concrete) → Inks program id n (λ _. Unit) (root (line_code kernel values result))
+  unfolding line_code
+  line_inks kernel n values _ = runs (line_arguments kernel.inputs values) n
+    where
+      runs : (found : Option (Pointer × List Pointer × ℕ)) → Clean (line_run kernel found)
+      runs none = faults
+      runs (some (y, xs, count)) = asks (line_asks kernel y.address (addresses xs) count) _
+        (loads_all count kernel.inputs xs _ λ from. stores y.provenance y.address (kernel.made count from) _ λ n. gives_back program id n unit tt)
+
+  -- With one more number it has one more test.
+  pub with_inks : (kernel : LineKernelWith) (n : ℕ) (values : List Value) (result : Concrete) → Inks program id n (λ _. Unit) (root (code_with kernel values result))
+  unfolding code_with
+  with_inks kernel n values _ = runs (arguments_with kernel.inputs values) n
+    where
+      runs : (found : Option (Pointer × List Pointer × ℕ × ℕ)) → Clean (run_with kernel found)
+      runs none = faults
+      runs (some (y, xs, count, t)) = asks (number_asks kernel t) _ (asks (line_asks (with_number kernel t) y.address (addresses xs) count) _
+        (loads_all count kernel.inputs xs _ λ from. stores y.provenance y.address (kernel.made count t from) _ λ n. gives_back program id n unit tt))

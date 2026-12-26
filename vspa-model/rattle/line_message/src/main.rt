@@ -1,0 +1,21 @@
+#![targets("x86_64-linux", "vspa2")]
+//! A proved equalizer over a kernel that its author proved in Lean: `conj(h) * (conj(s) * x)`, 16 lines of 32 numbers.
+
+use kernel_cmul_conj::CmulConj;
+use line_kernels::{apply2, Line};
+
+/// The kernel loads four lines of each input past the ones that it uses.
+#[total]
+pub fn product(y: &mut [Line; 16], a: &[Line; 20], b: &[Line; 20])
+    ensures { specs.words_of y.new ≡ specs.cmul_conj 16 (specs.words_of a.now) (specs.words_of b.now) }
+{
+    apply2::<CmulConj>(y, a, b, 16);
+}
+
+fn main() -> u8 {
+    let a = [Line { words: [0x2000_4000; 32] }; 20];
+    let b = [Line { words: [0x1000_4000; 32] }; 20];
+    let mut y = [Line { words: [0; 32] }; 16];
+    product(&mut y, &a, &b);
+    ((y[15].words[31] >> 8) & 0xFF) as u8
+}

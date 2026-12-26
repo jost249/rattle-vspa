@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.fft256.crate.needs use fft256-returns-goal
+from Rattle.fft256.specs use fft256, words_of
+from Rattle.kernel_fft256_1.specs use fft256_1
+from Rattle.kernel_fft256_2.specs use fft256_2
+from Rattle.kernel_fft256_3.specs use fft256_3
+from Rattle.kernel_fft256_4.specs use fft256_4
+from Rattle.line_kernels.specs.Lemmas use whole, words_take
+from Rattle.line_kernels.types use Line
+from Prim.Native.Nat use ℕ, ◌*◌, ◌≤◌
+from native.List use take
+from std.List use List
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- Each pass takes the beginning of the table, and what the pass before has written.
+pub fft256-returns {𝓁} : fft256-returns-goal {𝓁}
+unfolding fft256
+fft256-returns known =
+    let n = known.args.n in
+    let table = known.args.table.now in
+    let part : (r : ℕ) → r ≤ 34 → (lines : List Line) → lines ≡ take r table → words_of lines ≡ take (32 * r) (words_of table) = λ r inside lines is.
+      ap words_of is ∙ words_take r table (whole table known.ranges.table-items-words-length) (omega only (inside, known.requires.unnamed-5)) in
+    let made1 = known.apply2.ensures.value ∙ ap (fft256_1 n (words_of known.args.x.now)) (part 2 omega known.index.result.now known.index.ensures.value) in
+    let made2 = known.apply2-2.ensures.value ∙ (λ i. fft256_2 n (made1 i) (part 4 omega known.index-2.result.now known.index-2.ensures.value i)) in
+    let made3 = known.apply2-3.ensures.value ∙ (λ i. fft256_3 n (made2 i) (part 10 omega known.index-3.result.now known.index-3.ensures.value i)) in
+    ap words_of known.end-y ∙ known.apply2-4.ensures.value ∙ ap (λ a. fft256_4 n a (words_of table)) made3

@@ -11,6 +11,7 @@ from Rattle.body.specs.Types use
     Arguments, Table, Term, array, dyn_table, impl, inferred, named, number, pointer, reference,
     scalar, type_parameter
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use word_bytes
 from RattleLanguage.Types use compare_numbers
 from RattleReference.Encoding.Numbering use
     arrays, closures, dyn_parts, has_table, methods, never_type, objects, pointers, slots,
@@ -20,13 +21,14 @@ from RattleReference.Names.Queries use bound_behind, contents_of, lang_bound, tr
 from RattleReference.Prelude use
     Action, List, [], expect, false, find, for_each, get, get_or, invalid, is_empty, length, lift,
     map, modify, nested, no_fuel, none, not, position, pure, require, skip, some, suc, take, true,
-    try_map, unwrap, without, zero, ℕ, if◌then◌else◌, ◌&&◌, ◌++◌, ◌+◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌||◌, ◌∷◌
+    try_map, unwrap, without, zero, ℕ, if◌then◌else◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌==◌, ◌>>=◌, ◌>>◌, ◌||◌,
+    ◌∷◌
 from RattleReference.Traits use
     Closure, ParamEnv, Witness, built_in, by_impl, given, holds, implied, normalize_fully,
     requirements, subject, with_subject, witness
 from RattleReference.Types use
     Bound, Ty, array_ty, closure_ty, coroutine_ty, from_parts, function_ty, head, implements,
-    inner_tuples, node, of_char, of_closure, of_coroutine, of_dyn, of_function, of_named, of_never,
+    inner_tuples, lengths_below, node, of_char, of_closure, of_coroutine, of_dyn, of_function, of_named, of_never,
     of_number, of_parameter, of_pointer, of_projection, of_reference, of_scalar, of_trait, of_tuple,
     parts, same, substitute, tuple_fields, unit
 
@@ -128,7 +130,11 @@ mod _ (env : ParamEnv) (owner : Id) where
       add (impl (nested type trait.id) (← entries arguments))
 
     abbrev normal_entry : Ty → Action Table ℕ
-    normal_entry (array_ty element count) = do add (array (← entry element) (← entry count))
+    normal_entry (array_ty element count) = do
+      lift
+          (require (lengths_below (8 * word_bytes env.target) (array_ty element count))
+            "an array's length doesn't fit usize")
+      add (array (← entry element) (← entry count))
     normal_entry τ = elim (head τ) [
       | of_parameter _ ↦ index_of τ (slots items owner)
       | of_number n ↦ add (number n)

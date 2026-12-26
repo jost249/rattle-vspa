@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Each target's bounds are at most x86-64's, so bounds at x86-64 hold of every layout.
+
+from Prim.Native.Nat use min, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
+from RattleLanguage.Target use
+    PointerSize, Target, bits32, bits64, max_align, max_type_size, word_bytes, x86_64
+from std.Path use refl, ◌≡◌
+
+size_bound : (size : PointerSize)
+    → 256 ^ elim size [ bits32 ↦ 4 | bits64 ↦ 8 ] / 2 - 1 ≤ max_type_size x86_64
+size_bound bits32 = omega
+size_bound bits64 = omega
+
+pub max_type_size_at_most : (target : Target) → max_type_size target ≤ max_type_size x86_64
+max_type_size_at_most target = size_bound target.pointer_size
+
+align_bound : (size : PointerSize)
+    → 256 ^ elim size [ bits32 ↦ 4 | bits64 ↦ 8 ] / 4 ≤ max_align x86_64
+align_bound bits32 = omega
+align_bound bits64 = omega
+
+pub max_align_at_most : (target : Target) → max_align target ≤ max_align x86_64
+max_align_at_most target = align_bound target.pointer_size
+
+align_positive : (size : PointerSize) → 0 < 256 ^ elim size [ bits32 ↦ 4 | bits64 ↦ 8 ] / 4
+align_positive bits32 = omega
+align_positive bits64 = omega
+
+pub max_align_is_positive : (target : Target) → 0 < max_align target
+max_align_is_positive target = align_positive target.pointer_size
+
+pub int_max_align_at_most : (word : Word) → (target_of word).int_max_align ≤ 16
+int_max_align_at_most Word.Bits32 = omega
+int_max_align_at_most Word.Bits64 = omega
+
+-- A byte is aligned to one byte, at each target.
+pub min_one_align : (word : Word) → min 1 (target_of word).int_max_align ≡ 1
+min_one_align Word.Bits32 = refl
+min_one_align Word.Bits64 = refl
+
+-- A pointer is aligned as an integer of its size.
+pub pointer_align_is : (word : Word)
+    → (target_of word).pointer_align ≡ min (word_bytes (target_of word)) (target_of word).int_max_align
+pointer_align_is Word.Bits32 = refl
+pointer_align_is Word.Bits64 = refl

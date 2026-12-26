@@ -1,0 +1,145 @@
+-- The twin ends where Rattle's run ends (`some_result`): if Rattle's run of a function never faults and every fair run of it halts, then
+-- some fuel gives the twin's guarded run a result, for the code of `not_stuck` without the twin's own loops.
+--
+-- If no fuel did, the hunt would end with a panic at every bound on its rounds and calls (`Fuel.enough`). By the soundness theorem Rattle's
+-- tree then settles up to every bound without a value, and one fair run of it goes on forever (`Endless.never_ends`).
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.Trees use Gives, Run
+from VspaTranslation.Results use OutFits, operands, shape_of
+from VspaTranslation.Ending use SettlesIn, any_run, by_fours, in_fours
+from VspaTranslation.Endless use Halts, never_ends
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Fuel use all_steady, enough, found_steady
+from VspaTranslation.Kept use NoOwn, Outcomes, at_fours, strict, up_to, at_floor, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use nothing, covered, Covers, clean_program, found_clean, not_stuck, Allows, made_even, not_stuck_any, wide_open
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use NeedOK, ProgOK, bodies_at, fn_sound, shape_sound
+from VspaTranslation.Told use Kernels, Told, exec_told, out_of_fuel, stuck
+from VspaTranslation.Touches use Owns, enters_grown
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, no_foreigns, translate_with, fn_arity, split_fn, translate_fn
+from VspaTranslation.Walk use NeverFaults, dead_at
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, ◌≡◌
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) where
+  -- With stack arrays of narrow integers, the runs that are looked at have their blocks at multiples of 4.
+  as_fours : types.small_arrays ≡ true → in_fours (by_fours types.small_arrays any_run) ≡ true
+  as_fours small = rw small refl
+
+  -- A run that never ends is hunted at every bound, and Rattle's tree would then go on for ever.
+  endless_breaks : clean_program prog ≡ true → all_steady prog ≡ true → (G : ℕ → Bool) (name : String) (g : V.Fn) → V.find_fn prog name ≡ some g
+      → (its : ℕ) (e : V.Locals) (m : V.Mem) (tree : Run Value) (world : World)
+      → ((n : ℕ) → exec_told kernels own prog G n its g.body e m ≡ inl stuck → ⊥)
+      → ((bound : ℕ) (e' : V.Locals) (m' : V.Mem) → (n : ℕ) × (V.exec_with (V.hunting own none G (some bound) false) prog n its g.body e m ≡ some (V.aborts, e', m'))
+          → Gives (watch_of program (up_to (some bound) (at_fours types.small_arrays (strict (λ _. ⊥))))) tree world.memory (λ _ _. ⊥))
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program (running [ at_node (root (tree >>= next)) callers ] world)
+      → Halts program (running [ at_node (root (tree >>= next)) callers ] world)
+      → ((n : ℕ) (o : V.Out) → exec_told kernels own prog G n its g.body e m ≡ inr o → ⊥) → ⊥
+  endless_breaks clean_all steady_all G name g found its e m tree world never_stuck gives next callers awake fine halts no_result =
+      never_ends program types.small_arrays _ world awake fine bounded halts
+    where
+      no_end : (n : ℕ) → exec_told kernels own prog G n its g.body e m ≡ inl out_of_fuel
+      no_end n = by_end (exec_told kernels own prog G n its g.body e m) refl
+        where
+          by_end : (t : Told) → exec_told kernels own prog G n its g.body e m ≡ t → t ≡ inl out_of_fuel
+          by_end (inl out_of_fuel) _ = refl
+          by_end (inl stuck) is = absurd (never_stuck n is)
+          by_end (inr o) is = absurd (no_result n o is)
+
+      bounded : (bound : ℕ) → SettlesIn (dead_at program types.small_arrays) (some bound) (at_node (root (tree >>= next)) callers) world.memory
+      bounded bound =
+          let (n, over) = enough kernels own prog clean_all steady_all bound g.body nothing (found_clean prog prog name g clean_all found) (found_steady prog name g steady_all found) G its e m tt in
+          elim over [
+            | inl ended ↦ absurd (ended (no_end n))
+            | inr (e', m', ran) ↦ (gives bound e' m' (n, ran)).then next callers λ _ _ never. absurd never
+          ]
+
+  pub some_result : ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true → all_steady prog ≡ true
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_with types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → Halts program (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+        ((n : ℕ) (o : V.Out) → exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e xs) m ≡ inr o → ⊥) → ⊥
+  some_result ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs top m world args kept mirror covers
+      clear lo_le up hi_le even next callers awake fine =
+      let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+      endless_breaks clean_all steady_all (λ h. G h || own name its h) name g found its (V.entry_locals e xs) m (denotation program.declarations fd [] values result) world
+        (λ n. not_stuck program prog types names narrow little aligned need kernels own ok needs_ok owns clean_all n G bm lo hi name fd g tr found needs
+          values result e xs top m world args kept mirror covers clear lo_le up hi_le even next callers awake fine)
+        (λ bound e' m' ran.
+          let ends : Outcomes = up_to (some bound) (at_fours types.small_arrays (strict (λ _. ⊥))) in
+          let hunt : V.Mode = V.hunting own none (λ h. G h || own name its h) (some bound) false in
+          let every = λ (n : ℕ). bodies_at program ends prog hunt types no_foreigns names narrow little aligned need ok needs_ok ((owns, λ never. absurd (cc only never)), (λ never. absurd (cc only never)), as_fours) (λ _ _. [])
+            (λ _ _ never. absurd (none-ne-some _ never)) (λ _ _ never. absurd (none-ne-some _ never)) (refl, λ never. absurd (cc only never)) n 0 in
+          fn_sound program ends prog hunt types no_foreigns names narrow little aligned need (ok.2, as_fours) ran.0 (every ran.0) bm lo name fd g tr needs
+            values result e xs top m (V.aborts, e', m') world.memory args kept mirror (enters_grown (V.hunting own none G none false) prog name its bm g (owns, λ never. absurd (cc only never)) found
+              (covered false kernels own G bm covers λ never. absurd (cc only never))) hi clear lo_le up hi_le even ran.1
+            (λ never. absurd (cc only never)))
+        next callers awake fine
+
+  -- The same for a function with a result of any shape (`NotStuck.not_stuck_any`).
+  pub some_result_any : ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true → all_steady prog ≡ true
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_fn types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Allows G (shape_of types fd) (V.val e out)
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → OutFits (shape_of types fd) bm lo hi (fn_arity types (split_fn types fd)) (length xs) (V.val e out)
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → Halts program (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let its : ℕ = V.callee_top top g.locals (length (operands (shape_of types fd) xs out) - 6) in
+        ((n : ℕ) (o : V.Out) → exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e (operands (shape_of types fd) xs out)) m ≡ inr o → ⊥) → ⊥
+  some_result_any ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs out top m world args kept mirror covers
+      allows clear lo_le up hi_le even fits next callers awake fine =
+      let its : ℕ = V.callee_top top g.locals (length (operands (shape_of types fd) xs out) - 6) in
+      endless_breaks clean_all steady_all (λ h. G h || own name its h) name g found its (V.entry_locals e (operands (shape_of types fd) xs out)) m (denotation program.declarations fd [] values result) world
+        (λ n. not_stuck_any program prog types names narrow little aligned need kernels own ok needs_ok owns clean_all n G bm lo hi name fd g tr found needs
+          values result e xs out top m world args kept mirror covers allows clear lo_le up hi_le even fits next callers awake fine)
+        (λ bound e' m' ran.
+          let ends : Outcomes = up_to (some bound) (at_fours types.small_arrays (strict (λ _. ⊥))) in
+          let hunt : V.Mode = V.hunting own none (λ h. G h || own name its h) (some bound) false in
+          let every = λ (n : ℕ). bodies_at program ends prog hunt types no_foreigns names narrow little aligned need ok needs_ok ((owns, λ never. absurd (cc only never)), (λ never. absurd (cc only never)), as_fours) (λ _ _. [])
+            (λ _ _ never. absurd (none-ne-some _ never)) (λ _ _ never. absurd (none-ne-some _ never)) (refl, λ never. absurd (cc only never)) n lo in
+          shape_sound program (at_floor lo ends) prog hunt types no_foreigns names narrow little aligned need (ok.2, as_fours) ran.0 (every ran.0) bm lo hi name fd g tr refl needs
+            values result e xs out top m (V.aborts, e', m') world.memory args kept mirror (enters_grown (V.hunting own none G none false) prog name its bm g (owns, λ never. absurd (cc only never)) found
+              (covered false kernels own G bm covers λ never. absurd (cc only never)))
+            (wide_open program (at_floor lo ends) prog types no_foreigns names narrow little aligned need own none (some bound) G name its (shape_of types fd) (V.val e out) (made_even (shape_of types fd) fits) allows)
+            clear lo_le up hi_le even fits ran.1 (λ never. absurd (cc only never)))
+        next callers awake fine

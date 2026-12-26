@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# Only `vspa2` has the two system calls, so this isn't built with the rest.
+rattle_library(
+    name = "vspa_host",
+    needs_type_depth = 1,
+    sliced = True,
+    tags = ["manual"],
+)

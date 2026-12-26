@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The place of a `[u32; N]` is its bytes.
+mod Arrays {𝓁} where
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌
+from Rattle.vspa_host.crate.proofs.Message.Words {𝓁} use
+    U32, word_count, word_models, word_size, words_from_bytes, words_to_bytes
+from RattleAssertions.Assertion {𝓁} use Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists
+from RattleAssertions.Shares use whole
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Target use int_align, little_endian
+from RattleLanguage.Types use array_of
+from RattleLanguage.Value use Pointer, Value
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, Mut
+from RattleOwnership.Lifetime use Lifetime, ◌⊑◌
+from RattleOwnership.Meaning {𝓁} use own, place
+from RattleOwnership.Model use Model, listed, unlisted
+from RattleOwnership.Name {𝓁} use concrete_of
+from RattleOwnership.Observations.Observing use observed
+from RattleOwnership.References use mut_name, mut_now
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array
+from RattleOwnership.Stored.World {𝓁} use ◌⇛◌
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use AreBytes, int_type, pointer_of, type_align, type_size
+from RattleSep.Obtaining use learn
+from RattleSep.Places.Arrays {𝓁} use array_size
+from RattleSep.Places.Typing use layout_is
+from RattleSep.Quantifiers use learned
+from RattleSep.Script {𝓁} use ◌▸◌
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each
+from RattleSpecs.Proofs.SepScript {𝓁} use begin, by, entailed, finish, have, update, ◌>>=◌, ◌>>◌
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Builtin.Mutable {𝓁} use mut_close, mut_drop, mut_open, mut_shape, opened_mut
+from RattleTypes.Slice {𝓁} use HasSlices
+from RattleTypes.Slice.Arrays {𝓁} use
+    IsArrayAt, array_aligned, array_end, array_facts, array_places, places_array
+from RattleTypes.Slice.Buffers {𝓁} use AreNumbers
+from RattleTypes.Tracking {𝓁} use tracks_ends
+from native.List use length
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (little : S.declarations.target.endianness ≡ little_endian)
+    (wide : int_align S.declarations.target 4 ≡ 4) where
+  word_align : type_align (int_type u32) ≡ 4
+  word_align =
+      ap (λ (l : Layout). l.align)
+        (layout_is (int_type u32) (int_layout S.declarations.target u32) refl)
+      ∙ wide
+
+  by_words : (count : ℕ) → count * type_size (concrete_of U32) ≡ count * 4
+  by_words count = ap (λ n. count * n) (word_size little)
+
+  pub words_size : {count : ℕ} {p : Pointer}
+      → IsArrayAt U32 count p
+      → type_size (array_of (int_type u32) count) ≡ 4 * count
+  words_size {count} is =
+      (array_size is.valid_target is.has_layout).0 ∙ by_words count ∙ omega
+
+  pub array_to_bytes : (count : ℕ) (m : Model) (p : Pointer)
+      → place (Array U32 count) m p
+        ⊢ exists λ (z : (b : Bytes) × (length (unlisted m) ≡ count) × (listed (unlisted m) ≡ m)
+              × (word_models count b ≡ unlisted m)
+              × AreNumbers (4 * count) b × AreBytes b × IsArrayAt U32 count p).
+          bytes_at whole p (4 * count) z.0
+  array_to_bytes count m p =
+      learned _ (array_facts U32 count m p)
+      ⨾ for_each λ facts.
+        array_places U32 count m p
+        ⨾ words_to_bytes little p (unlisted m)
+        ⨾ for_each λ z.
+          choosing _
+            (z.0, facts.0.1, facts.0.0, subst (λ n. word_models n z.0 ≡ unlisted m) facts.0.1 z.1,
+              subst (λ n. AreNumbers (4 * n) z.0) facts.0.1 z.2, z.3, facts.1)
+            (along (λ n. bytes_at whole p (4 * n) z.0) facts.0.1)
+
+  pub bytes_to_array : {count : ℕ} {p : Pointer} (b : Bytes)
+      → IsArrayAt U32 count p
+      → AreNumbers (4 * count) b
+      → AreBytes b
+      → bytes_at whole p (4 * count) b ⊢ place (Array U32 count) (listed (word_models count b)) p
+  bytes_to_array {count} {p} b is numbers good =
+      words_from_bytes little count p b is.not_null
+        (ap (λ a. p.address % a) (sym word_align) ∙ array_aligned U32 is)
+        (omega only (array_end U32 is, by_words count)) numbers good
+      ⨾ places_array U32 (word_models count b) is (word_count count b)
+
+  -- ---- A borrowed one, that is only read
+
+  abbrev pub Held : Model → ℕ → Pointer → Type 0
+  Held m count p =
+      (b : Bytes) × (length (unlisted m) ≡ count) × (listed (unlisted m) ≡ m)
+      × (word_models count b ≡ unlisted m)
+      × AreNumbers (4 * count) b × AreBytes b × IsArrayAt U32 count p
+
+  pub open_array : {κ : Lifetime} (τ : Token) (count : ℕ) (m : Model) (v : Value)
+      → τ.lifetime ⊑ κ
+      → own (Mut κ (Array U32 count)) m v ∗ alive τ
+        ⇛ exists λ (z : Held (mut_now m) count (pointer_of v)).
+          opened_mut κ (Array U32 count) (mut_name m) v τ
+          ∗ bytes_at whole (pointer_of v) (4 * count) z.0
+  open_array {κ} τ count m v lasts = by do
+      begin [ "self", "alive" ]
+      is_mut ← learn [ "self" ] (mut_shape κ (Array U32 count) m v)
+      have [ "self" ] [ "self" ] (along (λ y. own (Mut κ (Array U32 count)) y v) is_mut)
+      update [ "self", "alive" ] [ "opened", "place" ]
+          (mut_open emp τ (Array U32 count) (mut_name m) (mut_now m) v lasts)
+      z ← obtain "place" (array_to_bytes count (mut_now m) (pointer_of v))
+      finish [ "opened", "place" ] (choosing _ z itself)
+
+  pub close_array : (κ : Lifetime) (τ : Token) (count γ : ℕ) (m : Model) (v : Value)
+      (z : Held m count (pointer_of v))
+      → opened_mut κ (Array U32 count) γ v τ ∗ bytes_at whole (pointer_of v) (4 * count) z.0
+        ⇛ observed (λ π. π γ ≡ m) ∗ alive τ
+  close_array κ τ count γ m v (b, _, whole_list, same, numbers, good, is) =
+      let T = Array U32 count in
+      entailed (
+          mono itself (
+            bytes_to_array b is numbers good
+            ⨾ along (λ y. place T y (pointer_of v)) (ap listed same ∙ whole_list)))
+      ▸ mut_close emp κ τ T γ m v
+      ▸ entailed (mono (mut_drop κ T γ m v ⨾ tracks_ends γ m) itself)

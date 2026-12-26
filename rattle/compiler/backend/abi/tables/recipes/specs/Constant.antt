@@ -48,7 +48,7 @@ pub record AreConstantWords (layouts : Layouts) (it : TypeDefinition) (words : L
   pub has_layout : (declarations : Declarations) (id : ℕ) (word : ℕ → Option ℕ) (table : ℕ)
       → declarations.target ≡ x86_64
       → declarations.types id ≡ some it
-      → is_valid_repr it.repr (map length it.variants) ≡ true
+      → is_valid_repr x86_64 it.repr (map length it.variants) ≡ true
       → IsFor layouts declarations (own_generics id)
       → AreBelow word table words
       → HasLayout declarations word table (instance_of id no_args)

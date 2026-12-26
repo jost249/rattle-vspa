@@ -1,0 +1,60 @@
+    .section .text
+    .global _own_rows3
+    .type _own_rows3, @function
+_own_rows3:
+    clr.VRA; set.VRAptr rV, 0;
+    set.prec half, half_fixed, half_fixed, single, half;
+    set.VRAincr rV, 32;
+    mv a2, a1;
+    add a2, 112;
+    add a1, 192;
+    set.Smode S0real1, S1real1, S2zeros; rd S0; rd S1; rd S2;
+    set.Smode S0zeros, S1real1, S2zeros; rd S0; rd S1; rd S2;
+    rmad; rd S0; rd S1; rd S2;
+    rmad; set.Smode S0real1, S1real1, S2zeros; rd S0; rd S1; rd S2;
+    rmad;
+    rmad;
+    wr.hlinecplx;
+    wr.hlinecplx;
+    wr.hlinecplx;
+    wr.hlinecplx; set.prec half, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0straight, S1r2c, S2zeros; rd S2;
+    set.VRAptr rS1, 128; set.VRAincr rS1, -64;
+    set.VRAptr rS0, 0; set.VRAincr rS0, 64;
+    set.VRAptr rV, 448; set.VRAincr rV, 32;
+    set.VRAptr rSt, 7;
+    set.VRArange1 rS0, 0, 64;
+    set.VRArange1 rV, 448, 480;
+    set.loop g0, 12;
+    nop;
+    ld.laddr [a2]+3;
+    ld.laddr [a2]+0;
+    nop;
+    ld.h2l R4;
+    ld.l2h R4; ld.laddr [a1]+2;
+    ld.laddr [a1]+1;
+    nop;
+    ld.normal R2;
+    rd S0; rd S1; ld.normal R3; set.VRAptr rS1, 256;
+    rd S0; rd S1;
+    rmad; rd S0; rd S1;
+    rmac; rd S0; rd S1; set.VRAptr rS1, 288;
+    rmad; rd S0; rd S1; ld.laddr [a2]+3; set.VRAptr rS1, 192;
+    rmac; rd S0; rd S1; ld.laddr [a2]+0; set.VRAptr rS1, 160;
+    rmad; rd S0; rd S1; set.VRAptr rS1, 288;
+    wr.hlinecplx; rmac; rd S0; rd S1; ld.h2l R4; loop_begin;
+    rmad; rd S0; rd S1; ld.l2h R4; ld.laddr [a1]+2;
+    wr.hlinecplx; rmac; rd S0; rd S1; ld.laddr [a1]+1; set.VRAptr rS1, 256;
+    rmad; rd S0; rd S1; st.laddr [a0]+1; set.VRAptr rS1, 224;
+    wr.hlinecplx; rmac; rd S0; rd S1; ld.normal R2; set.VRAptr rS1, 128;
+    rmad; rd S0; rd S1; ld.normal R3; set.VRAptr rS1, 256;
+    wr.hlinecplx; rmac; rd S0; rd S1;
+    rmad; rd S0; rd S1; st.laddr [a0]+1;
+    wr.hlinecplx; rmac; rd S0; rd S1; set.VRAptr rS1, 288;
+    rmad; rd S0; rd S1; ld.laddr [a2]+3; set.VRAptr rS1, 192;
+    wr.hlinecplx; rmac; rd S0; rd S1; ld.laddr [a2]+0; set.VRAptr rS1, 160;
+    rmad; rd S0; rd S1; st.laddr [a0]+1; set.VRAptr rS1, 288; loop_end;
+    rts;
+    nop;
+    nop;
+    .size _own_rows3, . - _own_rows3

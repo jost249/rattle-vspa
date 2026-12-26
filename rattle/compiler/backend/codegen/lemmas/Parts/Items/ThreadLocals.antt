@@ -61,8 +61,7 @@ mod _ (program : Program) (whole : List Definition) where
         let (ty, has_type, describes) = sound.shape it.ty room.shape room.has_shape in
         let (own, is_own, extent) = sound.layout room.shape ty describes in
         (own,
-          ap (λ target. bind (concrete_type target environment (ty_of it.ty)) laid_out) is_x86
-            ∙ ap (λ found. bind found laid_out) has_type
+          ap (λ found. bind found laid_out) has_type
             ∙ is_own,
           subst (Defines whole (Symbols.ThreadLocal id))
             (room.fits ∙ ap (λ (it : Extent). Forms.ThreadLocal it.size it.align) (sym extent))

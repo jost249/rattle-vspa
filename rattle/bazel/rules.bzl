@@ -201,6 +201,11 @@ def _verdict(ctx, options, bodies, listed):
     interfaces = [dep[CrateInfo].interface for dep in ctx.attr.deps] if is_io_harness(ctx) else []
     return prove_and_compile(ctx, _prove(ctx, is_program = True), options + if_io_tests(ctx, interfaces), bodies, interfaces + _profile(ctx), listed)
 
+def _format(ctx):
+    """Only x86-64 has executables. For another target, a verdict writes the MIR for its backend."""
+    words = limit_words(ctx)
+    return ["--mir"] if "vspa2" in words else _level_options(ctx) + _runtime_options(ctx)
+
 def _publish(ctx, linked):
     executable = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.run_shell(
@@ -243,7 +248,7 @@ def _binary_impl(ctx):
         # An IO harness with no test writes no list, so only the plain harness declares one. The two would be equal.
         if ctx.attr.axioms and not is_io_harness(ctx):
             listed.append(ctx.actions.declare_file(ctx.label.name + ".verdict.axioms"))
-        executable = _verdict(ctx, _level_options(ctx) + _runtime_options(ctx), _hints(ctx, crate), listed)
+        executable = _verdict(ctx, _format(ctx), _hints(ctx, crate), listed)
     elif ctx.attr.o3:
         executable = _build_whole(ctx, crate)
     else:
@@ -284,10 +289,11 @@ def _check_axioms(ctx):
 def _conditional_binary_impl(ctx):
     _check_axioms(ctx)
     crate, proof, image = ctx.attr.crate[CrateInfo], ctx.attr.crate[ProofInfo], ctx.executable.image
-    options = ["--image", image.path] + _level_options(ctx) + _runtime_options(ctx)
+    makes_mir = "--mir" in _format(ctx)
+    options = _format(ctx) if makes_mir else ["--image", image.path] + _level_options(ctx) + _runtime_options(ctx)
 
     listed = ctx.actions.declare_file(ctx.label.name + ".verdict.axioms")
-    executable = prove_and_compile(ctx, proof, options, _hints(ctx, crate), [image] + _profile(ctx), [listed])
+    executable = prove_and_compile(ctx, proof, options, _hints(ctx, crate), ([] if makes_mir else [image]) + _profile(ctx), [listed])
     published = _publish(ctx, executable)
     return [crate, DefaultInfo(executable = published, files = depset([published, listed])), OutputGroupInfo(_validation = proof.checks)]
 
@@ -467,6 +473,7 @@ def rattle_binary(name, deps = [], cc_deps = None, rust_deps = None, axioms = []
 
     With `cc_deps` or `rust_deps`, libc starts it, and its verdict is conditional. `axioms` has the crates, functions or
     modules, as `app::ffi::*`, whose foreign contracts that may assume, and NAME.verdict.axioms lists each one.
+    For vspa2 the verdict writes MIR, so there is no image, and the backend gives the foreign functions their code.
     Any program's `axioms` may also have the logic's, like `Prim.Axiom.lem`, which that file lists too.
     """
     _export_files(name)

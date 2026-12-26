@@ -1,0 +1,287 @@
+-- The safe function around every kernel with two inputs: it opens the slices as words, runs the kernel, and closes them.
+mod Applying {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌*◌
+use Rattle.core.contracts {𝓁} as core
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, calls_down, naming_latest_pointer, rewriting_latest, scalar_owned
+from Rattle.core.specs.Lemmas.Steps.Calling {𝓁} use bound_floor
+from Rattle.core.specs.Lemmas.Steps.Entering {𝓁} use entered, passed_on
+from Rattle.core.specs.Lemmas.Steps.Invoking use invoking, invoking_method
+from Rattle.core.specs.Lemmas.Steps.Unlimited {𝓁} use covering, implementing_plain
+from Rattle.core.specs.Lemmas.Steps.Wrappers {𝓁} use the_row
+from Rattle.core.specs.Lemmas.Tokens {𝓁} use for_ever
+from Rattle.core.specs.Lemmas.Unsafe.Slices {𝓁} use decoded_length, open_slice, slice_facts, slice_parts, slices_used
+from Rattle.core.specs.Lemmas.Written use asked_possible, fact_among, to_clause
+use Rattle.core.types {𝓁} as core_types
+from Rattle.kernel_words.specs.Lemmas.Around {𝓁} use renumbered, sides, starred_rest
+from Rattle.kernel_words.specs.Lemmas.Worded {𝓁} use apart, lend, unlock
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use U32
+use Rattle.line_kernels.contracts {𝓁} as contracts
+use Rattle.line_kernels.crate.goals {𝓁} as goals
+from Rattle.line_kernels.crate.proofs.Lines {𝓁} use as_array, line_facts, lines_aligned, lines_copy, lines_shown, lines_words, some_lines
+use Rattle.line_kernels.crate.src
+from Rattle.line_kernels.specs use words_of
+use Rattle.line_kernels.types {𝓁} as types
+from RattleAssertions.Assertion {𝓁} use Resources, emp
+from RattleContracts.Bounds {𝓁} use Found
+from RattleContracts.Copy {𝓁} use done_reading
+from RattleContracts.Steps {𝓁, 𝓁} use leaving
+from RattleDenotation.Expressions use method_of
+from RattleDescriptions.Callable {𝓁} use Callable, call_at, row_at
+from RattleDescriptions.Calls use ThisCall, panic
+from RattleDescriptions.Function {𝓁} use method_is
+from RattleDescriptions.Linking.HostFacts {𝓁} use Supports
+from RattleDescriptions.Rows {𝓁} use calls_rows, row_for_index
+from RattleDescriptions.Use {𝓁} use Basics, lower_rank, of_the_host
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use int_align
+from RattleLanguage.Types use Concrete, instance_of, no_args, to_args
+from RattleLanguage.Value use Value, ptr
+from RattleOwnership.Builtin {𝓁} use Scalar
+from RattleOwnership.Meaning {𝓁} use own
+from RattleOwnership.Model use left_of, nil, number, number_of, right_of, unlisted
+from RattleOwnership.Name {𝓁} use concrete_of
+from RattleOwnership.Proofs.Lifetime use ⊑_static, ⊑_trans
+from RattleOwnership.References use as_long_as, decode_list, mut, mut_name, mut_now, scalar_model
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array
+from RattleOwnership.Source {𝓁} use SourceType
+from RattleOwnership.Tokens use halved
+from RattleOwnership.Values use first_value, other_values, pointer_of, slice_length, slice_start
+from RattleSep.Obtaining use learn
+from RattleSep.Places.Arrays {𝓁} use element_layout, other_layout
+from RattleSep.Places.Typing use declared_variants
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Steps {𝓁} use assigning, returning, rewriting, typing
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use add_emp, along, applied, first, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give, picking
+from RattleSpecs.Proofs.SepScript {𝓁} use have, update, ◌>>=◌, ◌>>◌
+from RattleStatements.Goal {𝓁} use Budget, IsMet
+from RattleStatements.Proofs.Calls {𝓁} use known_by, met_above, method_found
+from RattleStatements.Proofs.Floors {𝓁} use may_call_at, to_height
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Alive {𝓁} use alive_join, alive_split
+from RattleTypes.Builtin.Mutable {𝓁} use mut_close, mut_drop
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Lifetime use meet_left, meet_right, ⊑_refl
+from RattleTypes.Observing use observed_mono
+from RattleTypes.Slice.Arrays {𝓁} use array_facts
+from RattleTypes.Slice.Elements {𝓁} use places
+from RattleTypes.Slice.Lengths {𝓁} use is_as_long
+from RattleTypes.Slice.References {𝓁} use ref_slice_out
+from RattleTypes.Tracking {𝓁} use tracks_ends
+from RattleTyping.Givens {𝓁} use use_among
+from native.List use length, length-map
+from std.List use [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  -- As in the alloc library, whose proof is private: a method that a bound promises.
+  bound_method : {G : Basics} {w : Concrete} {trait index : ℕ} {c : Callable} (B : Budget)
+      → IsMet G B.wanted.is_total B.witnesses (method_is w trait index c)
+      → Found (method_of S.declarations w trait index []) (row_at c B.wanted (bound_floor B 0))
+  bound_method {G} B met =
+      method_found B.wanted
+        (met_above G B.wanted.is_total _ (to_height B B.witnesses.during 0 ⊑_refl) met)
+
+  pub apply2-by_hand : goals.apply2
+  apply2-by_hand G B x uses met _ =
+      let used = goals.apply2-uses in
+      let K = known_by G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let instance slices = slices_used G B.callees used uses refl in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact_among G B.callees used uses (of_the_host 0 Supports) refl).aligns_atomics in
+      let is_defined = K.has_types types.Line-head.id _ refl in
+      let L = line_facts wide (has contracts.Line-ownership refl) (declared_variants is_defined no_args refl) is_defined refl in
+      implementing_plain src.apply2 [ concrete_of x.K.name, x.K-Kernel2-witness ] contracts.apply2-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let T = types.Line-name
+          let κ = a.ghost.0 0
+          let ι = a.ghost.0 1
+          let μ = a.ghost.0 2
+          let my = left_of a.models
+          let ma = left_of (right_of a.models)
+          let mb = left_of (right_of (right_of a.models))
+          let mn = left_of (right_of (right_of (right_of a.models)))
+          let vy = first_value a.values
+          let va = first_value (other_values a.values)
+          let vb = first_value (other_values (other_values a.values))
+          let vn = first_value (other_values (other_values (other_values a.values)))
+          let y = pointer_of (slice_start vy)
+          let p = pointer_of (slice_start va)
+          let q = pointer_of (slice_start vb)
+          let ρ = halved (halved τ)
+          let in_y = ⊑_trans lasts (meet_left κ _)
+          let in_a = ⊑_trans lasts (⊑_trans (meet_right κ _) (meet_left ι _))
+          let in_b = ⊑_trans lasts (⊑_trans (meet_right κ _) (⊑_trans (meet_right ι _) (meet_left μ _)))
+          let arguments = to_args [ concrete_of T ]
+          let unique = core_types.slice-MutSlice-head.id
+          let mutable = instance_of unique arguments
+          typed ← typing 0 refl
+          rewriting 0 refl (slice_parts (declared_variants (K.has_types unique _ refl) arguments refl) typed).0
+          z ← learn [ "pre" ] (second _ ⨾ asked_possible _)
+          let asked = z.1.0
+          have [ "pre" ] [ "arguments", "requires" ] itself
+          have [ "arguments" ] [ "y", "a", "b", "n" ] itself
+          n_is ← learn [ "n" ] (first _ ⨾ scalar_out (Ty.int u32) mn vn)
+          a_is ← learn [ "a" ] (slice_facts _ ι T ma va)
+          have [ "a" ] [ "a" ] (ref_slice_out _ ι T ma va)
+          b_is ← learn [ "b" ] (slice_facts _ μ T mb vb)
+          have [ "b" ] [ "b" ] (ref_slice_out _ μ T mb vb)
+          let n = number_of mn
+          let long_a : slice_length va ≡ x.K-Kernel2.first n = sym (decoded_length _ ma a_is.0) ∙ asked.unnamed-7
+          let long_b : slice_length vb ≡ x.K-Kernel2.second n = sym (decoded_length _ mb b_is.0) ∙ asked.unnamed-8
+          have [ "alive" ] [ "alive", "own" ] (alive_split τ)
+          have [ "own" ] [ "own", "more" ] (alive_split (halved τ))
+          have [ "more" ] [ "token-a", "token-b" ] (alive_split ρ)
+          update [ "y", "own" ] [ "both" ] (open_slice mutable ρ T my vy in_y)
+          y_is ← obtain "both" itself
+          have [ "both" ] [ "y", "own" ] itself
+          let long_y : slice_length vy ≡ x.K-Kernel2.lines n = sym (decoded_length _ (mut_now my) y_is.0) ∙ asked.unnamed-6
+          let laid = element_layout y_is.1.has_layout
+          update [ "y", "own" ] [ "unlocked" ]
+              (unlock (some_lines L (slice_length vy)) ρ (mut (mut_name my) (mut_now my)) (ptr y) in_y)
+          is_y ← obtain "unlocked" itself
+          have [ "unlocked" ] [ "opened", "place" ] itself
+          update [ "a", "token-a" ] [ "a", "token-a" ]
+              (as_array T (slice_length va) (halved ρ) ma p L.copies (omega only (long_a, asked.unnamed-4)) (other_layout S.valid_target y_is.1.has_layout (slice_length va) a_is.2) in_a)
+          update [ "a", "token-a" ] [ "lent" ]
+              (lend (some_lines L (slice_length va)) (lines_copy L (slice_length va)) ι (halved ρ) ma p in_a)
+          za ← obtain "lent" itself
+          have [ "lent" ] [ "bytes-a", "away-a" ] itself
+          update [ "b", "token-b" ] [ "b", "token-b" ]
+              (as_array T (slice_length vb) (halved ρ) mb q L.copies (omega only (long_b, asked.unnamed-5))
+                (other_layout S.valid_target y_is.1.has_layout (slice_length vb) b_is.2) in_b)
+          update [ "b", "token-b" ] [ "lent" ]
+              (lend (some_lines L (slice_length vb)) (lines_copy L (slice_length vb)) μ (halved ρ) mb q in_b)
+          zb ← obtain "lent" itself
+          have [ "lent" ] [ "bytes-b", "away-b" ] itself
+          apart_a ← learn [ "place", "bytes-a" ] (apart (some_lines L (slice_length vy)) (mut_now my) y za.0 p _ za.1)
+          apart_b ← learn [ "place", "bytes-b" ] (apart (some_lines L (slice_length vy)) (mut_now my) y zb.0 q _ zb.1)
+          have [ "place" ] [ "into", "back" ] ((some_lines L (slice_length vy)).swaps (mut_now my) y)
+          -- y.as_mut_ptr()
+          assigning refl
+          assigning refl
+          assigning refl
+          let line : SourceType = record { name = T; Value = Unit {0}; decode = λ _ _. tt }
+          let as_mut_ptr = core.slice-impl-MutSlice-a-T-as_mut_ptr-contract
+          let mut_rows = core.slice-impl-MutSlice-a-T-as_mut_ptr-rows
+          _ ←
+              invoking (halved τ) t
+                (the_row G B as_mut_ptr mut_rows (record { lifetime-a = []; T = line })
+                  (has (calls_rows lower_rank as_mut_ptr mut_rows) refl) (tt, (for_ever, (for_ever, tt))) (row_for_index tt))
+                _ [] "field" refl ⊑_static (passed_on B t _ suits) (calls_down B 1) itself
+          is_start ← obtain "field" itself
+          naming_latest_pointer refl λ is_raw. is_raw
+          rewriting_latest refl (ap (λ w. ptr (pointer_of w)) is_start)
+          past_copies refl
+          -- a.as_ptr(), b.as_ptr()
+          let as_ptr = core.slice-impl-RefSlice-a-T-as_ptr-contract
+          let rows = core.slice-impl-RefSlice-a-T-as_ptr-rows
+          _ ←
+              invoking (halved τ) t
+                (the_row G B as_ptr rows (record { lifetime-a = []; T = line })
+                  (has (calls_rows lower_rank as_ptr rows) refl) (tt, (for_ever, (for_ever, tt))) (row_for_index tt))
+                va [] "field" refl ⊑_static (passed_on B t _ suits) (calls_down B 1) itself
+          is_first ← obtain "field" itself
+          naming_latest_pointer refl λ is_raw. is_raw
+          rewriting_latest refl (ap (λ w. ptr (pointer_of w)) is_first)
+          past_copies refl
+          _ ←
+              invoking (halved τ) t
+                (the_row G B as_ptr rows (record { lifetime-a = []; T = line })
+                  (has (calls_rows lower_rank as_ptr rows) refl) (tt, (for_ever, (for_ever, tt))) (row_for_index tt))
+                vb [] "field" refl ⊑_static (passed_on B t _ suits) (calls_down B 1) itself
+          is_second ← obtain "field" itself
+          naming_latest_pointer refl λ is_raw. is_raw
+          rewriting_latest refl (ap (λ w. ptr (pointer_of w)) is_second)
+          past_copies refl
+          -- K::run
+          let into = map number_of (lines_words (mut_now my))
+          let from_a = map number_of (lines_words ma)
+          let from_b = map number_of (lines_words mb)
+          let long_into : length into ≡ 32 * x.K-Kernel2.lines n = omega only (length-map (lines_words (mut_now my)) number_of ∙ is_y.0, long_y)
+          let long_from_a : length from_a ≡ 32 * x.K-Kernel2.first n = omega only (length-map (lines_words ma) number_of ∙ za.2.2, long_a)
+          let long_from_b : length from_b ≡ 32 * x.K-Kernel2.second n = omega only (length-map (lines_words mb) number_of ∙ zb.2.2, long_b)
+          let asks : (this : ThisCall) → contracts.Kernel2-run-requires-as-written x.K.Value x.K-Kernel2 (record { lower = record {
+              into = into; share_a = za.0; held_a = za.1; from_a = from_a; share_b = zb.0; held_b = zb.1; from_b = from_b } })
+              this y p q n = λ _. record {
+            unnamed-1 = record {
+              pos = asked.unnamed-1;
+              bound = asked.unnamed-2;
+              y_line = lines_aligned L is_y.2;
+              a_line = lines_aligned L za.3;
+              b_line = lines_aligned L zb.3;
+              a_apart = elim (sides y.address _ p.address _ (omega only (long_y, asked.unnamed-3)) (omega only (long_a, asked.unnamed-4)) apart_a) [
+                | inl below ↦ inr (omega only (below, long_y))
+                | inr above ↦ inl (omega only (above, long_a))
+              ];
+              b_apart = elim (sides y.address _ q.address _ (omega only (long_y, asked.unnamed-3)) (omega only (long_b, asked.unnamed-5)) apart_b) [
+                | inl below ↦ inr (omega only (below, long_y))
+                | inr above ↦ inl (omega only (above, long_b))
+              ];
+            };
+            unnamed-2 = long_into;
+            unnamed-3 = long_from_a;
+            unnamed-4 = long_from_b;
+            unnamed-5 = asked.unnamed-9;
+          }
+          w ←
+              invoking_method (halved τ) t (bound_method B met.1.0)
+                (record {
+                  ghost = (λ _. [], record { lower = record {
+                    into = into; share_a = za.0; held_a = za.1; from_a = from_a;
+                    share_b = zb.0; held_b = zb.1; from_b = from_b } });
+                  models = RattleOwnership.Model.listed [ scalar_model (ptr y), scalar_model (ptr p), scalar_model (ptr q), mn ];
+                  values = RattleLanguage.Value.to_values [ ptr y, ptr p, ptr q, vn ];
+                }, tt)
+                [ "requires", "into", "bytes-a", "bytes-b" ] "done" refl
+                (⊑_trans lasts (⊑_trans (meet_right κ _) (⊑_trans (meet_right ι _) (meet_right μ _))))
+                (passed_on B t _ suits) (may_call_at B B.witnesses.during B.witnesses.level 0)
+                (mono (observed_mono λ π h. (record { lower = asks (call_at B.wanted (bound_floor B 0) π) }, λ e. (h.1 e).0.0 _ _ _ _, covering _ B.wanted (λ does. h.2 panic (inl (inl (_, (_, (_, (_, does))))))), tt))
+                  (mono (along (places U32 y) (sym is_y.1)) (
+                    mono (along (λ n. bytes_at za.0 p (4 * n) za.1) (sym za.2.2 ∙ sym (length-map (lines_words ma) number_of)) ⨾ give za.2.0 ⨾ give za.2.1)
+                      (along (λ n. bytes_at zb.0 q (4 * n) zb.1) (sym zb.2.2 ∙ sym (length-map (lines_words mb) number_of)) ⨾ give zb.2.0 ⨾ give zb.2.1)))
+                  ⨾ add_emp ⨾ mono (and_scalar G _ (ptr y) (and_scalar G _ (ptr p) (and_scalar G _ (ptr q) (
+                        and_scalar G (Ty.int u32) vn itself ⨾ mono (along (λ m. own (Scalar (Ty.int u32)) m vn) n_is) itself)))) itself)
+          have [ "done" ] [ "into", "from-a", "from-b" ] (starred_rest w _ _ _)
+          have [ "from-a" ] [ "bytes-a" ] (
+              for_each λ _. for_each λ _. along (λ n. bytes_at za.0 p (4 * n) za.1) (length-map (lines_words ma) number_of ∙ za.2.2))
+          have [ "from-b" ] [ "bytes-b" ] (
+              for_each λ _. for_each λ _. along (λ n. bytes_at zb.0 q (4 * n) zb.1) (length-map (lines_words mb) number_of ∙ zb.2.2))
+          update [ "away-a", "bytes-a" ] [ "token-a" ] (done_reading _ (halved ρ))
+          update [ "away-b", "bytes-b" ] [ "token-b" ] (done_reading _ (halved ρ))
+          have [ "token-a", "token-b" ] [ "more" ] (alive_join ρ)
+          let made = x.K-Kernel2.made n from_a from_b
+          let long_made = x.K-Kernel2.long n from_a from_b long_from_a long_from_b
+          -- `lock` step by step, since the new slice's length is needed too.
+          have [ "back", "into" ] [ "place" ]
+              (mono (picking _ (map number made, omega only (length-map made number, long_made, long_y))) itself ⨾ applied _)
+          new ← obtain "place" itself
+          new_is ← learn [ "place" ] (array_facts T (slice_length vy) new.0 y)
+          update [ "opened", "place" ] [ "ends", "own" ]
+              (mut_close emp κ ρ (Array T (slice_length vy)) (mut_name my) new.0 (ptr y))
+          have [ "ends" ] [ "ends" ] (mut_drop κ (Array T (slice_length vy)) (mut_name my) new.0 (ptr y) ⨾ tracks_ends _ _)
+          have [ "own", "more" ] [ "own" ] (alive_join (halved τ))
+          have [ "alive", "own" ] [ "alive" ] (alive_join τ)
+          past_copies refl
+          returning refl
+          leaving [ "ends" ] refl (
+              add_emp
+              ⨾ choosing _ nil
+                  (mono (scalar_owned G _ Value.unit) (to_clause λ π ends.
+                    let shown = contracts.Line-read S.declarations π in
+                    let as_read : (core.slice-MutSlice-read S.declarations contracts.Line-Value π shown my).new ≡ map shown (unlisted new.0) =
+                      ap (decode_list (λ _. shown) π) (ap (as_long_as (mut_now my)) ends ∙ is_as_long (mut_now my) new.0 y_is.0 new_is.0) in
+                    ap words_of as_read
+                    ∙ lines_shown shown (λ _. refl) (unlisted new.0)
+                    ∙ ap (map number_of) new.1
+                    ∙ renumbered made
+                    ∙ (λ i. x.K-Kernel2.made n (sym (lines_shown shown (λ _. refl) (unlisted ma)) i) (sym (lines_shown shown (λ _. refl) (unlisted mb)) i)))))

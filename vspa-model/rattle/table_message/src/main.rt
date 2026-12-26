@@ -1,0 +1,69 @@
+#![targets("x86_64-linux", "vspa2")]
+//! `dot_message` with its first operand in the image: the sum of `conj(COEFFICIENTS[i]) * b[i]` over 512 complex samples `b` from the message. A test of tables
+//! (docs/BACKEND.md): the kernel reads one through a pointer, the program reads the other itself. It has no contract.
+//!
+//! The message is lines of 32 words. The first holds the request's number. Then come `b` and a line for the result, which gets 16 copies of the sum, the first word
+//! mixed with a word of `MARKS`.
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use kernel_dot_conj::DotConj;
+use line_kernels::{Line, Room, apply2};
+use vspa_host::message;
+
+const PAIRS: usize = 8;
+const A: usize = 2 * PAIRS + 4;
+const B: usize = 2 * PAIRS + 3;
+const INPUTS: usize = 1 + B;
+const LINES: usize = INPUTS + 1;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+
+static MARKS: [u32; 8] = [0x11, 0x2200, 0x330000, 0x44000000, 0x55, 0x6600, 0x770000, 0x88000000];
+static COEFFICIENTS: [Line; A] = [
+    Line { words: [0xfedd4000; 32] },
+    Line { words: [0x024633cb; 32] },
+    Line { words: [0xfc972796; 32] },
+    Line { words: [0x048c1b61; 32] },
+    Line { words: [0xfa510f2c; 32] },
+    Line { words: [0x06d202f7; 32] },
+    Line { words: [0xf80bf6c2; 32] },
+    Line { words: [0x0918ea8d; 32] },
+    Line { words: [0xf5c5de58; 32] },
+    Line { words: [0x0b5ed223; 32] },
+    Line { words: [0xf37fc5ee; 32] },
+    Line { words: [0x0da4b9b9; 32] },
+    Line { words: [0xf139ad84; 32] },
+    Line { words: [0x0feaa14f; 32] },
+    Line { words: [0xeef3951a; 32] },
+    Line { words: [0x123088e5; 32] },
+    Line { words: [0xecad7cb0; 32] },
+    Line { words: [0x1476707b; 32] },
+    Line { words: [0xea676446; 32] },
+    Line { words: [0x16bc5811; 32] },
+];
+
+#[inline(never)]
+fn correlate(message: &mut [Line; LINES]) {
+    let (inputs, sum) = message.split_at_mut(INPUTS);
+    apply2::<DotConj>(sum, &COEFFICIENTS, &inputs[1..], PAIRS as u32);
+}
+
+fn answer(room: &mut Room<WORDS>) -> u32 {
+    let lines = room.lines::<LINES>();
+    let request = lines[0].words[0];
+    correlate(lines);
+    lines[INPUTS].words[0] ^= MARKS[(request & 7) as usize];
+    request
+}
+
+fn main() -> u8 {
+    let mut room = Room::<WORDS> { words: MaybeUninit::uninit(), lines: [] };
+    if !message::receive(&mut room.words) {
+        return 1;
+    }
+    let request = answer(&mut room);
+    message::complete(request, DONE, 0, unsafe { room.words.assume_init_mut() });
+    0
+}

@@ -1,0 +1,424 @@
+-- The memory of a constant table: Rattle's `static` of numbers, or of arrays of them, as the half words that the machine holds before the program
+-- starts. `table_of` computes them from the dumped constant; `table_says` proves them equal to the bytes that Rattle's semantics gives the static
+-- (`RattleMachine.Statics`: `value_of_constant`, then the layout's `encode`).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete, type_layout
+from RattleDenotation.Expressions use scalar_value
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, number_bytes, overwrite, range
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.Operators use constant_value
+from RattleLanguage.Options use bind, only_if, repeat
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Value use to_bits-from_bits
+from RattleLanguage.Syntax use
+    Constant, Constants, IntTy, Static, StaticId, Term, Ty, aggregate_constant, function_constant, next_constant, no_constants, repeat_constant, scalar_constant, static_constant,
+    table_constant, u32, i32
+from RattleLanguage.Target use Target, bits32, little_endian, unsigned_word
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use Provenance, Value, Values, aggregate, bool, byte, from_bits, int, next_value, no_provenance, no_values, to_values, width
+from RattleLists.Cases use by_test
+from RattleMachine.Statics use Placement, value_of_constant, values_of_constants
+from VspaTranslation.LineStructs use LinesOK, numbers_room
+from VspaTranslation.ArrayValues use array_encode_at, array_is
+from VspaTranslation.Relation use ByteIs
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Stores use overwrite_in, overwrite_out
+from VspaTranslation.StructLayout use concrete_word, word_at_depth, word_concrete
+from VspaTranslation.Translate use TypeDefs, Word, line_of, boolw, elem_bytes, i16s, i32w, i8s, is_elem, nnw, raww, resolve, same_word, small_int, smallw, u16s, u32w, u8s, unitw, usizew, word_ty
+from VspaTranslation.Operands use same_word_eq
+from VspaTranslation.Words use word_layout, word_ty_found, word_type
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The table
+
+-- The `n` bytes of a number, least significant first.
+abbrev pub low_bytes : (n bits : ℕ) → List ℕ
+low_bytes zero _ = []
+low_bytes (suc n) bits = bits % 256 ∷ low_bytes n (bits / 256)
+
+abbrev pub scalar_bytes : (k k' : Word) (bits : ℕ) → Option (List ℕ)
+scalar_bytes k k' bits = only_if (same_word k k' && (is_elem k && ltb bits (256 ^ elem_bytes k))) (low_bytes (elem_bytes k) bits)
+
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (first ∷ rest) = first ++ joined rest
+
+-- The bytes of a constant of a type: a number or a `bool`, an array of such constants, or a struct around an array of words (`Translate.line_of`), such
+-- as a line. Any other struct, a pointer to a function or to another static is outside.
+abbrev mutual
+  pub const_bytes : TypeDefs → List Term → Ty → Constant → Option (List ℕ)
+  const_bytes types terms ty (scalar_constant ty' bits) = bind (word_ty (resolve terms 8 ty)) λ k. bind (word_ty ty') λ k'. scalar_bytes k k' bits
+  const_bytes types terms ty (aggregate_constant _ zero constants) = elim (resolve terms 8 ty) [
+    | Ty.array el n ↦ bind (each_bytes types terms el n constants) λ parts. some (joined parts)
+    | _ ↦ bind (line_of types terms ty) λ line. bind (only_bytes types terms (Ty.array (word_type line.1) line.0) constants) λ bytes. some (joined [ bytes ])
+  ]
+  const_bytes types terms ty (repeat_constant _ count constant) = elim (resolve terms 8 ty) [
+    | Ty.array el n ↦ bind (const_bytes types terms el constant) λ bytes. only_if (eqb n count) (joined (repeat count bytes))
+    | _ ↦ none
+  ]
+  const_bytes _ _ _ _ = none
+
+  -- One constant alone.
+  pub only_bytes : TypeDefs → List Term → Ty → Constants → Option (List ℕ)
+  only_bytes types terms ty (next_constant only no_constants) = const_bytes types terms ty only
+  only_bytes _ _ _ _ = none
+
+  pub each_bytes : TypeDefs → List Term → Ty → (n : ℕ) → Constants → Option (List (List ℕ))
+  each_bytes types terms el zero no_constants = some []
+  each_bytes types terms el (suc n) (next_constant first rest) = bind (const_bytes types terms el first) λ bytes. bind (each_bytes types terms el n rest) λ parts. some (bytes ∷ parts)
+  each_bytes _ _ _ _ _ = none
+
+-- Two bytes to a half word, the first one low; after an odd one a zero.
+abbrev pub halves : List ℕ → List ℕ
+halves [] = []
+halves (a ∷ []) = a ∷ []
+halves (a ∷ (b ∷ rest)) = (a + 256 * b) ∷ halves rest
+
+abbrev pub table_of : TypeDefs → Static → Option (List ℕ)
+table_of types item = bind (const_bytes types item.terms item.type item.initial) λ bytes. some (halves bytes)
+
+-- How many bytes these are.
+abbrev pub table_size : TypeDefs → Static → ℕ
+table_size types item = elim (const_bytes types item.terms item.type item.initial) [ some bytes ↦ length bytes | none ↦ 0 ]
+
+-- Two half words to a word, the first one low: how `FromRattle`'s driver prints a table. After an odd one a zero.
+abbrev pub in_words : List ℕ → List ℕ
+in_words [] = []
+in_words (a ∷ []) = a ∷ []
+in_words (a ∷ (b ∷ rest)) = (a + 65536 * b) ∷ in_words rest
+
+-- ## What it says of Rattle's bytes
+
+-- The numbers `bytes` stand in `B` from `start` on.
+abbrev pub Holds : (start : ℕ) → List ℕ → Bytes → Type 0
+Holds start bytes B = (i x : ℕ) → get_elem? bytes i ≡ some x → (x < 256) × ((p : Provenance) × (B (start + i) ≡ byte x p))
+
+abbrev pub Says : Layout → List ℕ → Value → Type 0
+Says L bytes v = (z : ℕ) (B : Bytes) → L.encode z v ≡ some B → (length bytes ≡ L.size) × Holds 0 bytes B
+
+abbrev AllSay : Layout → List (List ℕ) → Values → Type 0
+AllSay L [] no_values = Unit
+AllSay L (bytes ∷ parts) (next_value v vals) = Says L bytes v × AllSay L parts vals
+AllSay _ _ _ = ⊥
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+low_length : (n bits : ℕ) → length (low_bytes n bits) ≡ n
+low_length zero _ = refl
+low_length (suc n) bits = ap suc (low_length n (bits / 256))
+
+low_digits : (n bits : ℕ) (p : Provenance) (i x : ℕ) → get_elem? (low_bytes n bits) i ≡ some x → (x < 256) × (digits bits p i ≡ byte x p)
+low_digits zero _ _ _ x never = absurd (none-ne-some x never)
+low_digits (suc n) bits p zero x is =
+    let same : bits % 256 ≡ x = some-injective _ _ is in
+    (omega same, ap (λ d. byte d p) same)
+low_digits (suc n) bits p (suc i) x is = low_digits n (bits / 256) p i x is
+
+number_holds : (n bits : ℕ) (p : Provenance) (B : Bytes) → number_bytes little_endian n bits p ≡ B → Holds 0 (low_bytes n bits) B
+number_holds n bits p B is i x at = let (small, digit) = low_digits n bits p i x at in (small, (p, ap (λ (b : Bytes). b (0 + i)) (sym is) ∙ (ap (digits bits p) {x = 0 + i} {y = i} omega ∙ digit)))
+
+mod _ (target : Target) (narrow : target.pointer_size ≡ bits32) (little : target.endianness ≡ little_endian) where
+  int_says : (ty : IntTy) (n bits : ℕ) (v : Value) → width ty / 8 ≡ n → 2 ^ width ty ≡ 256 ^ n → bits < 256 ^ n → constant_value (Ty.int ty) bits ≡ some v
+      → Says (int_layout target ty) (low_bytes n bits) v
+  int_says ty n bits v size power small is z B enc =
+      let v_is : int ty (from_bits ty bits) ≡ v = (only_if_found _ _ is).1 in
+      let enc' = (only_if_found _ _ (subst⁻¹ (λ v. (int_layout target ty).encode z v ≡ some B) v_is enc)).1 in
+      let back = to_bits-from_bits ty bits (subst⁻¹ (λ p. bits < p) power small) in
+      let made : number_bytes little_endian n bits no_provenance ≡ B =
+        subst (λ s. number_bytes little_endian s bits no_provenance ≡ B) size
+          (subst (λ b. number_bytes little_endian (width ty / 8) b no_provenance ≡ B) back
+            (subst (λ e. number_bytes e (width ty / 8) (RattleLanguage.Value.to_bits ty (from_bits ty bits)) no_provenance ≡ B) little enc')) in
+      (low_length n bits ∙ sym size, number_holds n bits no_provenance B made)
+
+  bool_says : (bits : ℕ) (v : Value) → constant_value Ty.bool bits ≡ some v → Says (word_layout target boolw) (low_bytes 1 bits) v
+  bool_says bits v is z B enc =
+      let (small, v_is) = only_if_found _ _ is in
+      let enc' : some (number_bytes target.endianness 1 (cond (eqb bits 1) 1 0) no_provenance) ≡ some B =
+        subst⁻¹ (λ v. (word_layout target boolw).encode z v ≡ some B) v_is enc in
+      let bit : cond (eqb bits 1) 1 0 ≡ bits = by_test (eqb bits 1) (λ yes. rw yes (sym ((eqb-eq-true_iff bits 1).0 yes)))
+        (λ no. rw no (grind_qf only (no, small))) in
+      let made : number_bytes little_endian 1 bits no_provenance ≡ B =
+        subst (λ b. number_bytes little_endian 1 b no_provenance ≡ B) bit
+          (subst (λ e. number_bytes e 1 (cond (eqb bits 1) 1 0) no_provenance ≡ B) little (some-injective _ _ enc')) in
+      (refl, number_holds 1 bits no_provenance B made)
+
+  -- The type of the scalar that stands for a word's type.
+  abbrev known_type : Word → Ty
+  known_type usizew = Ty.int (unsigned_word target)
+  known_type k = word_type k
+
+  word_says : (k : Word) → is_elem k ≡ true → (bits : ℕ) (v : Value) → bits < 256 ^ elem_bytes k
+      → constant_value (known_type k) bits ≡ some v → Says (word_layout target k) (low_bytes (elem_bytes k) bits) v
+  word_says u32w _ bits v small is = int_says u32 4 bits v refl refl small is
+  word_says i32w _ bits v small is = int_says i32 4 bits v refl refl small is
+  word_says usizew _ bits v small is = int_says (unsigned_word target) 4 bits v (rw narrow refl) (rw narrow refl) small is
+  word_says boolw _ bits v small is = bool_says bits v is
+  word_says (smallw u16s) _ bits v small is = int_says (small_int u16s) 2 bits v refl refl small is
+  word_says (smallw i16s) _ bits v small is = int_says (small_int i16s) 2 bits v refl refl small is
+  word_says (smallw u8s) _ bits v small is = int_says (small_int u8s) 1 bits v refl refl small is
+  word_says (smallw i8s) _ bits v small is = int_says (small_int i8s) 1 bits v refl refl small is
+  word_says unitw never _ _ _ _ = absurd (cc only never)
+  word_says nnw never _ _ _ _ = absurd (cc only never)
+  word_says raww never _ _ _ _ = absurd (cc only never)
+
+  -- ## Arrays
+
+  -- What stands in a list after another one.
+  in_joined : (a b : List ℕ) (i x : ℕ) → get_elem? (a ++ b) i ≡ some x
+      → ((i < length a) × (get_elem? a i ≡ some x)) ⊎ ((j : ℕ) × (i ≡ length a + j) × (get_elem? b j ≡ some x))
+  in_joined [] b i x at = inr (i, omega, at)
+  in_joined (_ ∷ a) b zero x at = inl (omega, at)
+  in_joined (_ ∷ a) b (suc i) x at = elim (in_joined a b i x at) [
+    | inl (lt, it) ↦ inl (omega lt, it)
+    | inr (j, is, it) ↦ inr (j, omega is, it)
+  ]
+
+  joined_length : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
+  joined_length [] b = omega
+  joined_length (_ ∷ a) b = omega (joined_length a b)
+
+  fields_say : (L : Layout) (z : ℕ) (parts : List (List ℕ)) (cnt start : ℕ) (vals : Values) (B : Bytes) → AllSay L parts vals
+      → encode_fields z (elements L start cnt) vals ≡ some B → (length (joined parts) ≡ cnt * L.size) × Holds start (joined parts) B
+  fields_say L z [] zero start no_values B _ _ = (omega, λ i x never. absurd (none-ne-some x never))
+  fields_say L z (bytes ∷ parts) (suc cnt) start (next_value v vals) B (says, more) enc =
+      let (first, first_is, r1) = bind_found (L.encode (z / 256 ^ start) v) _ enc in
+      let (rest, rest_is, made) = bind_found (encode_fields z (elements L (start + L.size) cnt) vals) _ r1 in
+      let B_is : overwrite (range start L.size) first rest ≡ B = some-injective _ _ made in
+      let (size, here) = says (z / 256 ^ start) first first_is in
+      let (sizes, there) = fields_say L z parts cnt (start + L.size) vals rest more rest_is in
+      (joined_length bytes (joined parts) ∙ grind only (size, sizes),
+       λ i x at. elim (in_joined bytes (joined parts) i x at) [
+         | inl (lt, it) ↦
+             let (small, (p, is)) = here i x it in
+             (small, (p, ap (λ (b : Bytes). b (start + i)) (sym B_is)
+               ∙ (overwrite_in start L.size (start + i) first rest omega (omega (lt, size)) ∙ (ap first {y = 0 + i} omega ∙ is))))
+         | inr (j, i_is, it) ↦
+             let (small, (p, is)) = there j x it in
+             (small, (p, ap (λ (b : Bytes). b (start + i)) (sym B_is)
+               ∙ (overwrite_out start L.size (start + i) first rest (inr (omega (i_is, size))) ∙ (ap rest {y = start + L.size + j} (omega (i_is, size)) ∙ is))))
+       ])
+  fields_say L z [] (suc cnt) start no_values B _ never = absurd (none-ne-some B never)
+  fields_say L z (_ ∷ _) zero start (next_value _ _) B _ never = absurd (none-ne-some B never)
+  fields_say L z [] _ start (next_value _ _) B never _ = absurd never
+  fields_say L z (_ ∷ _) _ start no_values B never _ = absurd never
+
+  repeats_say : (L : Layout) (bytes : List ℕ) (v : Value) → Says L bytes v → (n : ℕ) → AllSay L (repeat n bytes) (to_values (repeat n v))
+  repeats_say L bytes v says zero = tt
+  repeats_say L bytes v says (suc n) = (says, repeats_say L bytes v says n)
+
+-- ## Constants
+
+array_or : {A : Type 0} {a : A} (r : Ty) (f : Ty → ℕ → Option A) (y : Option A) → (elim r [ Ty.array el n ↦ f el n | _ ↦ y ]) ≡ some a
+    → ((el : Ty) × (n : ℕ) × (r ≡ Ty.array el n) × (f el n ≡ some a)) ⊎ (y ≡ some a)
+array_or (Ty.array el n) f y is = inl (el, n, refl, is)
+array_or _ f y is = inr is
+
+mod _ (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32) (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (placement : Placement program.declarations.target) (inside : StaticId) (context : Context) (same : context.declarations ≡ program.declarations)
+    (terms : List Term) (resolves : Resolves context terms) (types : TypeDefs) (lines : LinesOK context (line_of types terms)) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  narrow' : target.pointer_size ≡ bits32
+  narrow' = ap (λ (d : RattleLanguage.Types.Declarations). d.target.pointer_size) same ∙ narrow
+
+  little' : target.endianness ≡ little_endian
+  little' = ap (λ (d : RattleLanguage.Types.Declarations). d.target.endianness) same ∙ little
+
+  aligned' : 4 ≤ min target.int_max_align target.pointer_align
+  aligned' = subst⁻¹ (λ (d : RattleLanguage.Types.Declarations). 4 ≤ min d.target.int_max_align d.target.pointer_align) same aligned
+
+  scalar_known : (k : Word) → is_elem k ≡ true → (bits : ℕ) (v : Value) → scalar_value context (word_type k) bits ≡ some v
+      → constant_value (known_type target narrow' little' k) bits ≡ some v
+  scalar_known k elem bits v is = by_word k elem is
+    where
+      by_word : (k : Word) → is_elem k ≡ true → scalar_value context (word_type k) bits ≡ some v → constant_value (known_type target narrow' little' k) bits ≡ some v
+      by_word u32w _ is = let (x, x_is, r) = bind_found _ _ is in x_is ∙ ap some (only_if_found _ _ r).1
+      by_word i32w _ is = let (x, x_is, r) = bind_found _ _ is in x_is ∙ ap some (only_if_found _ _ r).1
+      by_word usizew _ is = let (x, x_is, r) = bind_found _ _ is in x_is ∙ ap some (only_if_found _ _ r).1
+      by_word boolw _ is = let (x, x_is, r) = bind_found _ _ is in x_is ∙ ap some (only_if_found _ _ r).1
+      by_word (smallw _) _ is = let (x, x_is, r) = bind_found _ _ is in x_is ∙ ap some (only_if_found _ _ r).1
+      by_word unitw never _ = absurd (cc only never)
+      by_word nnw never _ = absurd (cc only never)
+      by_word raww never _ = absurd (cc only never)
+
+  scalar_says : (ty ty' : Ty) (bits : ℕ) (bytes : List ℕ) (v : Value) (C : Concrete) (d : ℕ) (L : Layout)
+      → const_bytes types terms ty (scalar_constant ty' bits) ≡ some bytes → scalar_value context ty' bits ≡ some v → concrete context ty ≡ some C
+      → layout_within context.declarations (suc d) C ≡ some L → Says L bytes v
+  scalar_says ty ty' bits bytes v C d L is v_is C_is L_is =
+      let (k, k_is, r1) = bind_found (word_ty (resolve terms 8 ty)) _ is in
+      let (k', k'_is, r2) = bind_found (word_ty ty') _ r1 in
+      let (tests, made) = only_if_found _ _ r2 in
+      let (kinds, more) = both _ _ tests in
+      let (elem, small) = both _ _ more in
+      let k_same : k ≡ k' = same_word_eq k k' kinds in
+      let ty'_is : ty' ≡ word_type k = word_ty_found ty' k' k'_is ∙ ap word_type (sym k_same) in
+      let C_word : word_concrete target k ≡ C = some-injective _ _
+        (sym (concrete_word target context.environment k) ∙ (ap (concrete context) (sym (word_ty_found (resolve terms 8 ty) k k_is)) ∙ resolves.0 8 ty C C_is)) in
+      let L_word : L ≡ word_layout target k = word_at_depth context.declarations (suc d) k L (subst⁻¹ (λ C. layout_within context.declarations (suc d) C ≡ some L) C_word L_is) in
+      subst⁻¹ (λ L. Says L bytes v) L_word (subst (λ b. Says (word_layout target k) b v) made
+        (word_says target narrow' little' k elem bits v ((ltb-eq-true_iff _ _).0 small)
+          (scalar_known k elem bits v (subst (λ t. scalar_value context t bits ≡ some v) ty'_is v_is))))
+
+  abbrev Table : Constant → Type 0
+  Table c = (ty : Ty) (bytes : List ℕ) (v : Value) (C : Concrete) (d : ℕ) (L : Layout)
+      → const_bytes types terms ty c ≡ some bytes → value_of_constant program placement inside context c ≡ some v → concrete context ty ≡ some C
+      → layout_within context.declarations d C ≡ some L → Says L bytes v
+
+  abbrev Each : Constants → Type 0
+  Each cs = (el : Ty) (n : ℕ) (parts : List (List ℕ)) (vals : Values) (T : Concrete) (d : ℕ) (L : Layout)
+      → each_bytes types terms el n cs ≡ some parts → values_of_constants program placement inside context cs ≡ some vals → concrete context el ≡ some T
+      → layout_within context.declarations d T ≡ some L → AllSay L parts vals
+
+  abbrev Only : Constants → Type 0
+  Only cs = (ty : Ty) (one : List ℕ) (vals : Values) (T : Concrete) (d : ℕ) (L : Layout)
+      → only_bytes types terms ty cs ≡ some one → values_of_constants program placement inside context cs ≡ some vals → concrete context ty ≡ some T
+      → layout_within context.declarations d T ≡ some L → AllSay L [ one ] vals
+
+  -- A struct around an array of words, whose one field says `one`.
+  line_says : (ty : Ty) (n : ℕ) (k : Word) (al : ℕ) (one : List ℕ) (own : Concrete) (vals : Values) (C : Concrete) (d : ℕ) (L : Layout)
+      → line_of types terms ty ≡ some (n, k, al) → concrete context ty ≡ some C → layout_within context.declarations d C ≡ some L
+      → ((d' : ℕ) (LA : Layout) → layout_within context.declarations d' (array_of (word_concrete target k) n) ≡ some LA → AllSay LA [ one ] vals)
+      → Says L (joined [ one ]) (aggregate own 0 vals)
+  line_says ty n k al one own vals C d L line_is C_is L_is field z B enc =
+      let (which, _, _, layouts) = lines ty n k al C line_is C_is in
+      let (size, _, _, writes, _, _) = layouts d L L_is in
+      let (d', LA, LA_is, own', vals', v_is, fields) = writes z (aggregate own 0 vals) B enc in
+      let room = (numbers_room context.declarations narrow' aligned' k which n d' LA LA_is).0 in
+      let vals_same : vals ≡ vals' = same_values v_is in
+      let (len, holds) = fields_say target narrow' little' LA z [ one ] 1 0 vals' B (subst (AllSay LA [ one ]) vals_same (field d' LA LA_is)) fields in
+      (omega (len, room, size), holds)
+    where
+      parts_of : Value → Values
+      parts_of (aggregate _ _ vals) = vals
+      parts_of _ = no_values
+      same_values : {a b : Concrete} {x y : Values} → aggregate a 0 x ≡ aggregate b 0 y → x ≡ y
+      same_values same = ap parts_of same
+
+  -- An array's value whose elements say `parts`.
+  array_says : (el : Ty) (n : ℕ) (parts : List (List ℕ)) (own : Concrete) (vals : Values) (ty : Ty) (C : Concrete) (d : ℕ) (L : Layout)
+      → resolve terms 8 ty ≡ Ty.array el n → concrete context ty ≡ some C → layout_within context.declarations d C ≡ some L
+      → ((T : Concrete) (d' : ℕ) (LT : Layout) → concrete context el ≡ some T → layout_within context.declarations d' T ≡ some LT → AllSay LT parts vals)
+      → Says L (joined parts) (aggregate own 0 vals)
+  array_says el n parts own vals ty C zero L _ _ never _ _ _ _ = absurd (none-ne-some L never)
+  array_says el n parts own vals ty C (suc d) L ty_is C_is L_is elems z B enc =
+      let (T, T_is, made) = bind_found (concrete context el) _ (subst (λ t. concrete context t ≡ some C) ty_is (resolves.0 8 ty C C_is)) in
+      let L_is' : layout_within context.declarations (suc d) (array_of T n) ≡ some L = subst⁻¹ (λ C. layout_within context.declarations (suc d) C ≡ some L) (some-injective _ _ made) L_is in
+      let (LT, LT_is, _, fields, size, _) = array_encode_at context.declarations d T n z L L_is' own vals B enc in
+      let (len, holds) = fields_say target narrow' little' LT z parts n 0 vals B (elems T d LT T_is LT_is) fields in
+      (len ∙ sym size, holds)
+
+  mutual
+    pub table_says : (c : Constant) → Table c
+    table_says (scalar_constant ty' bits) ty bytes v C zero L _ _ _ never = absurd (none-ne-some L never)
+    table_says (scalar_constant ty' bits) ty bytes v C (suc d) L is v_is C_is L_is = scalar_says ty ty' bits bytes v C d L is v_is C_is L_is
+    table_says (aggregate_constant ty' zero cs) ty bytes v C d L is v_is C_is L_is =
+        let (own, _, r1) = bind_found (concrete context ty') _ v_is in
+        let (vals, vals_is, made_v) = bind_found (values_of_constants program placement inside context cs) _ r1 in
+        subst (Says L bytes) (some-injective _ _ made_v)
+          (elim (array_or (resolve terms 8 ty) (λ el n. bind (each_bytes types terms el n cs) λ parts. some (joined parts)) _ is) [
+            | inl (el, n, at, arr) ↦
+                let (parts, parts_is, made) = bind_found (each_bytes types terms el n cs) _ arr in
+                subst (λ b. Says L b (aggregate own 0 vals)) (some-injective _ _ made)
+                  (array_says el n parts own vals ty C d L at C_is L_is λ T d' LT T_is LT_is. each_say cs el n parts vals T d' LT parts_is vals_is T_is LT_is)
+            | inr line ↦
+                let (it, it_is, r2) = bind_found (line_of types terms ty) _ line in
+                let (one, one_is, made) = bind_found (only_bytes types terms (Ty.array (word_type it.1) it.0) cs) _ r2 in
+                subst (λ b. Says L b (aggregate own 0 vals)) (some-injective _ _ made)
+                  (line_says ty it.0 it.1 it.2 one own vals C d L it_is C_is L_is λ d' LA LA_is.
+                    only_say cs (Ty.array (word_type it.1) it.0) one vals (array_of (word_concrete target it.1) it.0) d' LA one_is vals_is
+                      (ap (λ c. bind c (λ el. some (array_of el it.0))) (concrete_word target context.environment it.1)) LA_is)
+          ])
+    table_says (repeat_constant ty' count c) ty bytes v C d L is v_is C_is L_is = by_type (table_says c) (resolve terms 8 ty) refl
+      where
+        by_type : Table c → (r : Ty) → resolve terms 8 ty ≡ r → Says L bytes v
+        by_type one (Ty.array el n) at =
+            let (first, first_is, r0) = bind_found (const_bytes types terms el c) _ (rw at at is) in
+            let (count_is, made) = only_if_found _ _ r0 in
+            let n_is : n ≡ count = (eqb-eq-true_iff n count).0 count_is in
+            let (own, _, r1) = bind_found (concrete context ty') _ v_is in
+            let (x, x_is, made_v) = bind_found (value_of_constant program placement inside context c) _ r1 in
+            subst (λ b. Says L b v) made (subst (Says L (joined (repeat count first))) (some-injective _ _ made_v)
+              (array_says el n (repeat count first) own (to_values (repeat count x)) ty C d L at C_is L_is λ T d' LT T_is LT_is.
+                repeats_say target narrow' little' LT first x (one el first x T d' LT first_is x_is T_is LT_is) count))
+        by_type _ _ at = absurd (none-ne-some bytes (rw at at is))
+    table_says (aggregate_constant _ (suc _) _) _ bytes _ _ _ _ never _ _ _ = absurd (none-ne-some bytes never)
+    table_says (function_constant _ _) _ bytes _ _ _ _ never _ _ _ = absurd (none-ne-some bytes never)
+    table_says (table_constant _) _ bytes _ _ _ _ never _ _ _ = absurd (none-ne-some bytes never)
+    table_says (static_constant _ _) _ bytes _ _ _ _ never _ _ _ = absurd (none-ne-some bytes never)
+
+    only_say : (cs : Constants) → Only cs
+    only_say (next_constant c no_constants) ty one vals T d L is vals_is T_is L_is =
+        let (x, x_is, s1) = bind_found (value_of_constant program placement inside context c) _ vals_is in
+        subst (AllSay L [ one ]) (some-injective _ _ s1) (table_says c ty one x T d L is x_is T_is L_is, tt)
+    only_say no_constants _ one _ _ _ _ never _ _ _ = absurd (none-ne-some one never)
+    only_say (next_constant _ (next_constant _ _)) _ one _ _ _ _ never _ _ _ = absurd (none-ne-some one never)
+
+    each_say : (cs : Constants) → Each cs
+    each_say no_constants el zero parts vals T d L is vals_is _ _ =
+        subst (λ p. AllSay L p vals) (some-injective _ _ is) (subst (AllSay L []) (some-injective _ _ vals_is) tt)
+    each_say no_constants el (suc n) parts _ _ _ _ never _ _ _ = absurd (none-ne-some parts never)
+    each_say (next_constant c cs) el zero parts _ _ _ _ never _ _ _ = absurd (none-ne-some parts never)
+    each_say (next_constant c cs) el (suc n) parts vals T d L is vals_is T_is L_is =
+        let (first, first_is, r1) = bind_found (const_bytes types terms el c) _ is in
+        let (rest, rest_is, made) = bind_found (each_bytes types terms el n cs) _ r1 in
+        let (x, x_is, s1) = bind_found (value_of_constant program placement inside context c) _ vals_is in
+        let (xs, xs_is, made_v) = bind_found (values_of_constants program placement inside context cs) _ s1 in
+        subst (λ p. AllSay L p vals) (some-injective _ _ made) (subst (AllSay L (first ∷ rest)) (some-injective _ _ made_v)
+          (table_says c el first x T d L first_is x_is T_is L_is, each_say cs el n rest xs T d L rest_is xs_is T_is L_is))
+
+-- ## Half words
+
+halves_hold : (bytes : List ℕ) → ((i x : ℕ) → get_elem? bytes i ≡ some x → x < 256) → (h k x : ℕ) → k < 2 → get_elem? bytes (2 * h + k) ≡ some x
+    → (v : ℕ) × (get_elem? (halves bytes) h ≡ some v) × ByteIs k v x
+halves_hold [] _ h k x _ never = absurd (none-ne-some x never)
+halves_hold (a ∷ []) small zero zero x _ at =
+    let a_is : a ≡ x = some-injective _ _ at in let lt = small 0 a refl in (a, refl, (omega (lt, a_is), omega lt, omega (lt, a_is)))
+halves_hold (a ∷ []) small zero (suc k) x _ at = absurd (none-ne-some x (subst (λ i. get_elem? (a ∷ []) i ≡ some x) {y = suc k} omega at))
+halves_hold (a ∷ []) small (suc h) k x _ at = absurd (none-ne-some x (subst (λ i. get_elem? (a ∷ []) i ≡ some x) {y = suc (suc (2 * h + k))} omega at))
+halves_hold (a ∷ (b ∷ rest)) small zero zero x _ at =
+    let a_is : a ≡ x = some-injective _ _ at in let la = small 0 a refl in let lb = small 1 b refl in
+    (a + 256 * b, refl, (omega (la, a_is), omega (la, lb), omega (la, a_is)))
+halves_hold (a ∷ (b ∷ rest)) small zero (suc zero) x _ at =
+    let b_is : b ≡ x = some-injective _ _ at in let la = small 0 a refl in let lb = small 1 b refl in
+    (a + 256 * b, refl, (omega (lb, b_is), omega (la, lb), omega (la, b_is)))
+halves_hold (a ∷ (b ∷ rest)) small zero (suc (suc k)) x lt _ = absurd (omega lt)
+halves_hold (a ∷ (b ∷ rest)) small (suc h) k x lt at =
+    halves_hold rest (λ i x at. small (suc (suc i)) x at) h k x lt (subst (λ i. get_elem? (a ∷ (b ∷ rest)) i ≡ some x) {y = suc (suc (2 * h + k))} omega at)
+
+-- The half words of a table and the bytes that Rattle gives the static: byte `2 h + k` of the static is byte `k` of half word `h`.
+pub table_is : (program : Program) → program.declarations.target.pointer_size ≡ bits32 → program.declarations.target.endianness ≡ little_endian
+    → 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align
+    → (placement : Placement program.declarations.target) (item : Static) (context : Context) → context.declarations ≡ program.declarations → Resolves context item.terms
+    → (types : TypeDefs) → LinesOK context (line_of types item.terms) → (table : List ℕ) (L : Layout) (v : Value) (z : ℕ) (B : Bytes)
+    → table_of types item ≡ some table → type_layout context item.type ≡ some L → value_of_constant program placement item.id context item.initial ≡ some v → L.encode z v ≡ some B
+    → (L.size ≡ table_size types item) × ((h k : ℕ) → k < 2 → 2 * h + k < L.size
+        → (w x : ℕ) × (p : Provenance) × (get_elem? table h ≡ some w) × (B (2 * h + k) ≡ byte x p) × ByteIs k w x)
+table_is program narrow little aligned placement item context same resolves types lines table L v z B is L_is v_is enc =
+    let (bytes, bytes_is, made) = bind_found (const_bytes types item.terms item.type item.initial) _ is in
+    let (C, C_is, laid) = bind_found (concrete context item.type) _ L_is in
+    let (len, holds) = table_says program narrow little aligned placement item.id context same item.terms resolves types lines item.initial item.type bytes v C (suc context.declarations.limits.max_type_depth) L bytes_is v_is C_is laid z B enc in
+    let table_is' : halves bytes ≡ table = some-injective _ _ made in
+    (omega len ∙ ap (λ (found : Option (List ℕ)). elim found [ some bytes ↦ length bytes | none ↦ 0 ]) (sym bytes_is),
+     λ h k two lt.
+       let (x, at) = there bytes (2 * h + k) (omega (lt, len)) in
+       let (small, (p, B_is)) = holds (2 * h + k) x at in
+       let (w, w_is, byte_is) = halves_hold bytes (λ i x at. (holds i x at).0) h k x two at in
+       (w, x, p, subst (λ t. get_elem? t h ≡ some w) table_is' w_is, ap B {y = 0 + (2 * h + k)} omega ∙ B_is, byte_is))
+  where
+    there : (l : List ℕ) (i : ℕ) → i < length l → (x : ℕ) × (get_elem? l i ≡ some x)
+    there [] i never = absurd (omega never)
+    there (x ∷ _) zero _ = (x, refl)
+    there (_ ∷ l) (suc i) lt = there l i (omega lt)

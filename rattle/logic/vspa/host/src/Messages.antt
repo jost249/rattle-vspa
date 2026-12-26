@@ -1,0 +1,100 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/logic/statements/src/Linking/Bare.antt, changed.
+
+-- The VSPA2's two calls. The other processor, called the host here, leaves a message in one buffer and
+-- wakes the VSPA2. The program answers it when it is done.
+--
+-- On the chip both work in place. The message is in the buffer before `receive`, which is no code at all.
+-- `complete` stores three words that no buffer holds: the result, then the status, and last the request's
+-- number, for which the host waits. What the host has to keep to is assumed (vspa-model/docs/STARTUP.md).
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleDenotation.Intrinsics use null
+from RattleDenotation.Platform use Buffer, Exchange, Footprint, SystemCall
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use bind
+from RattleLanguage.Value use Pointer, Value, int, ptr
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl
+
+abbrev pub no_buffer : Buffer
+no_buffer = record { start = null; size = 0 }
+
+abbrev pub number_in : Value → Option ℕ
+number_in (int _ (pos n)) = some n
+number_in _ = none
+
+abbrev pub start_in : Value → Option Pointer
+start_in (ptr start) = some start
+start_in _ = none
+
+abbrev pub its_room : (operands : List Value) → Option Footprint
+its_room [ a, b ] =
+    bind (start_in a) λ start.
+    bind (number_in b) λ size.
+    some (record {
+      arguments = [ size ];
+      sent = [];
+      filled = [ record { start = start; size = size } ];
+    })
+its_room _ = none
+
+abbrev pub fills_all : Exchange → (result : ℤ) → Bool
+fills_all call (pos count) =
+    eqb count (get_or call.request.arguments 0 0) && eqb count (length (get_or call.received 0 []))
+fills_all _ (negsuc error) = eqb error 0
+
+-- It fills the whole buffer with a message, about which nothing is known, and answers the size. Or it
+-- answers -1, and then there is none.
+abbrev pub receive : SystemCall
+receive = record {
+  header = λ _. no_buffer;
+  list = λ _ _. no_buffer;
+  footprint = λ _ _. its_room;
+  accepts = λ _. true;
+  exits = false;
+  allows = λ _ call. fills_all call call.result;
+  can_answer = λ _ _. (negsuc 0, refl, refl);
+}
+
+abbrev pub its_answer : (operands : List Value) → Option Footprint
+its_answer [ a, b, c, d, e ] =
+    bind (number_in a) λ request.
+    bind (number_in b) λ status.
+    bind (number_in c) λ result.
+    bind (start_in d) λ start.
+    bind (number_in e) λ size.
+    some (record {
+      arguments = [ request, status, result, size ];
+      sent = [ record { start = start; size = size } ];
+      filled = [];
+    })
+its_answer _ = none
+
+abbrev pub is_zero : ℤ → Bool
+is_zero (pos n) = eqb n 0
+is_zero (negsuc _) = false
+
+-- The host takes the three numbers and the buffer as it then is. It always answers 0.
+abbrev pub complete : SystemCall
+complete = record {
+  header = λ _. no_buffer;
+  list = λ _ _. no_buffer;
+  footprint = λ _ _. its_answer;
+  accepts = λ _. true;
+  exits = false;
+  allows = λ _ call. is_zero call.result;
+  can_answer = λ _ _. (pos 0, refl, refl);
+}
+
+abbrev pub message_calls : (name : String) → Option SystemCall
+message_calls name =
+    cond (is_named "vspa_receive" name) (some receive)
+      (cond (is_named "vspa_complete" name) (some complete) none)

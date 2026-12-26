@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# What a program sees of its target. Run with `--//bazel:target=vspa2` too, and with
+# `--norun_validations`, since only x86-64 has proofs so far.
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "interpreter_test")
+
+config_setting(
+    name = "vspa2",
+    flag_values = {"//bazel:target": "vspa2"},
+)
+
+rattle_binary(
+    name = "sizes",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["//library/std"],
+)
+
+interpreter_test(
+    name = "sizes_interpreter_test",
+    size = "small",
+    output = select({
+        ":vspa2": "sizes_vspa2.txt",
+        "//conditions:default": "sizes_x86_64.txt",
+    }),
+    program = ":sizes",
+    tags = ["manual"],
+)

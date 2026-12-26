@@ -1,0 +1,156 @@
+-- The variant of an enum without fields that is a field of a struct in `with_storage` memory (`Translate.field_tag`): the twin's local for that field
+-- has the variant's number.
+
+from RattleLanguage.Layout.Shapes use Field
+from RattleLanguage.Proofs.Bytes use Agree
+from RattleLanguage.Types use Concrete, variants_of
+from VspaTranslation.Relation use low_word, part_at, tree_contents
+from VspaTranslation.StructLayout use field_at, field_covered
+from RattleLanguage.Value use Pointer
+from RattleDenotation.Context use with_layout
+from VspaTranslation.Translate use Tree, byte_word, tree_slot, tree_tag, u8s, words_in
+from VspaTranslation.Trees use Acts
+from VspaTranslation.Values use IsWord, small_number
+from native.List use get_elem?
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from RattleDenotation.Context use Action, Context, as_bits, as_pointer, concrete, performs
+from RattleDenotation.Denotation use Flow, exiting, finish_with, normally, returning, run_body, run_statement
+from RattleDenotation.Expressions use Locals, needed_align, offset_by, read, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Layout.Shapes use Shape, read_variant
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Bytes use same_number
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, int_align
+from RattleLanguage.Value use Value, int, ptr
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Blocks use Stores, loads_stored
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.EnumLayout use EnumLaid
+from VspaTranslation.Held use Held
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.MirFacts use IsEnd, Split, exec_append
+from VspaTranslation.Operands use dest_found
+from VspaTranslation.Relation use
+    Frame, Good, Map, Rel, base_of, enum_contents, framed, good_known, known_found, known_lost, reach_word, variant_in, variant_value
+from VspaTranslation.Steps use Ends, Sane, word_fits
+from VspaTranslation.Translate use Cx, Word, bin, dest_of, enum_slot, u32w, with_slot
+from VspaTranslation.Trees use Before, Claim, Gives, acting, acts_on, acts_with_layout, after_found, at_once, by_action, finishes, in_turn, runs_nothing, runs_seq, weaker
+from VspaTranslation.Twin use exec_assign, exec_assign_cons, exec_cond, exec_exit, exec_nil
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- `t := variant_at (*p).f`.
+  pub field_tag_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (p k0 j : ℕ) (tree : Tree) (f o : ℕ) (t dt : Local) (m : V.Mem) (out : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.storage p ≡ some (k0, tree_slot j tree) → tree_tag tree f ≡ some o → dest_of c t ≡ some dt
+      → V.exec_with chk prog n ftop (V.assign dt (V.copy (V.loc (k0 + o))) ⸴ V.snil) e m ≡ some out
+      → Gives W (run_statement context c.tys (R.assign t (R.variant_at (R.field_of (R.deref (R.copy p) (Ty.generic j)) 0 f))) locals) memory (Post' c out)
+  field_tag_step {c} {next} {locals} {memory} {e} {chk} prog n p k0 j tree f o t dt m out good rel sane held sp tag local h =
+      let (w, ev, o_is) = exec_assign {chk = chk} prog n ftop dt (V.copy (V.loc (k0 + o))) e m out h in
+      let o_as : out ≡ (V.done, V.set_l e t (e (k0 + o)), m) =
+        o_is ∙ ap₂ (λ i u. (V.done, V.set_l e i u, m)) (dest_found c t dt local).0 (sym (some-injective _ _ ev)) in
+      let (_, k, kind, free) = dest_found c t dt local in
+      let sl = rel.slots p (k0, tree_slot j tree) sp in
+      let ty = Ty.generic j in
+      let place : R.Place = R.field_of (R.deref (R.copy p) ty) 0 f in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals t value) later (Post' c out) in
+      let act : Pointer → Concrete → Option Action = λ pointer ty. with_layout context ty λ _.
+        bind (RattleLanguage.Layout.shape_of context.declarations ty) λ S.
+          performs (on_memory (load (offset_by pointer S.tag.start) S.tag.size (needed_align place (max 1 (min (int_align target S.tag.size) target.pointer_align)))))
+            λ bytes. bind (read_variant S target bytes) λ variant. some (int R.u32 (pos variant)) in
+      in_turn W (by_action W (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+        let (v0, at_p, as_p) = bind_found (locals p) as_pointer found in
+        let held_p : some (ptr sl.pointer) ≡ some v0 = sym sl.is_pointer ∙ at_p in
+        let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+        acts_on W (concrete context ty) _ λ own own_is.
+        acts_with_layout W context own _ λ L L_is.
+        let ((deep, size_is, parts), top) = tree_contents {context = context} own L own_is L_is sl.holds in
+        acts_on W (RattleLanguage.Layout.shape_of context.declarations own) _ λ S0 S0_is.
+        let (g, (g_at, g', g'_at, same), k_at, types) = top.tags_at S0 S0_is f o tag in
+        acts_on W (bind (get_elem? S0.variants 0) λ fields. get_elem? fields f) _ λ g1 g1_is.
+        let g_same : g ≡ g1 = some-injective _ _ (sym g_at ∙ g1_is) in
+        acts_on W (variants_of context.declarations own) _ λ Vs Vs_is.
+        let (C, C_at, its) = types Vs Vs_is in
+        acts_on W (bind (get_elem? Vs 0) λ types. get_elem? types f) _ λ T T_is.
+        let C_same : C ≡ T = some-injective _ _ (sym C_at ∙ T_is) in
+        subst (λ (g : Field). Acts W (act (offset_by P g.offset) T) memory Post) g_same
+          (subst (λ C. Acts W (act (offset_by P g.offset) C) memory Post) C_same
+          (acts_with_layout W context C _ λ LC _.
+          acts_on W (RattleLanguage.Layout.shape_of context.declarations C) _ λ S S_is.
+          let (start0, size1, reads) = its S S_is in
+          (acting W _ (tt, λ choice answer later performed.
+            let (bytes, loaded, back) = done_first (load_bytes memory (offset_by (offset_by P g.offset) S.tag.start) S.tag.size
+                (needed_align place (max 1 (min (int_align target S.tag.size) target.pointer_align))))
+              (λ bytes. done (bytes, memory)) performed in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            let (g2, g2_at, lay_is) = field_at target deep.fs (words_in tree) o byte_word deep.words k_at in
+            let room : (n : ℕ) → n < 1 → g.offset + n < sl.size = λ n lt.
+              let below = deep.inside (g'.offset + n) (field_covered target deep.fs o n g' g'_at
+                (subst⁻¹ (λ (g : Field). n < g.layout.size) (some-injective _ _ (sym g'_at ∙ g2_at))
+                  (subst⁻¹ (λ (lay : RattleLanguage.Layout.Layout). n < lay.size) lay_is lt))) in
+              omega (below, same, size_is) in
+            let its_bytes : Bytes = from_offset g.offset sl.bytes in
+            let part_stores : Stores memory (offset_by (offset_by P g.offset) S.tag.start) S.tag.size its_bytes =
+              subst (λ q. Stores memory (offset_by (offset_by q g.offset) S.tag.start) S.tag.size its_bytes) P_is
+                (λ id block at n lt. ap block.contents omega ∙ sl.stores id block at (g.offset + n) (room n (omega (lt, size1)))) in
+            let agree = loads_stored memory (offset_by (offset_by P g.offset) S.tag.start) S.tag.size _ bytes its_bytes loaded part_stores in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               let decoded' = subst⁻¹ (λ b. bind (read_variant S target b) (λ variant. some (int R.u32 (pos variant))) ≡ some value) at_answer decoded in
+               let (v, v_is, made) = bind_found (read_variant S target bytes) (λ variant. some (int R.u32 (pos variant))) decoded' in
+               let value_is : variant_value v ≡ value = some-injective _ _ made in
+               let (small, number) = reads bytes v v_is in
+               let part = part_at target k0 deep.fs (words_in tree) sl.bytes o g' byte_word parts g'_at k_at in
+               let agree1 : Agree 1 bytes (from_offset g'.offset sl.bytes) = subst⁻¹ (λ n. Agree 1 bytes (from_offset n sl.bytes)) same (subst (λ n. Agree n bytes its_bytes) size1 agree) in
+               let (is_v, _, _) = part bytes (int R.u8 (RattleLanguage.Value.from_bits R.u8 v)) agree1
+                 (ap (λ r. bind r (λ bits. some (int R.u8 (RattleLanguage.Value.from_bits R.u8 bits)))) number) in
+               let num : e (k0 + o) ≡ v = number_is v (e (k0 + o)) small (is_v.1.fit) (is_v.0) in
+               let word : IsWord u32w (variant_value v) (e (k0 + o)) = (ap variant_value (sym num), omega (num, small)) in
+               subst (λ it. Post value it) at_later (subst (λ y. Post y memory) value_is
+                 (finishes W context c.tys locals t (variant_value v) λ fits.
+                   subst⁻¹ (λ oo. Post' c oo (normally (update locals t (variant_value v))) memory) o_as
+                     (word_fits program Returns context frame bm ftop {c = c} t k u32w
+                       (variant_value v) (e (k0 + o)) m good rel sane held kind free word (low_word {bm = bm} u32w refl word) (reach_word {bm = bm} {memory = memory} u32w refl word) fits))))))))))
+    where
+      number_is : (v w : ℕ) → v < 256 → RattleLanguage.Value.fits R.u8 (small_number u8s w) ≡ true
+          → int R.u8 (RattleLanguage.Value.from_bits R.u8 v) ≡ int R.u8 (small_number u8s w) → w ≡ v
+      number_is v w small fit same = sym (pos_is (sym (of_byte v small) ∙ ap number same))
+        where
+          number : Value → RattleIntegers.Integer.ℤ
+          number (int _ n) = n
+          number _ = pos 0
+          of_byte : (v : ℕ) → v < 256 → RattleLanguage.Value.from_bits R.u8 v ≡ pos v
+          of_byte v small = grind
+          pos_is : {a b : ℕ} → pos a ≡ pos b → a ≡ b
+          pos_is same = grind_qf only same

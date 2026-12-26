@@ -1,0 +1,475 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/library/std/proofs/System/Io/Steps.antt, changed.
+
+-- The two functions that make the calls.
+from RattleGenerated.Prelude use ThisTarget
+mod Calls {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌≤◌
+use Rattle.core.contracts {𝓁} as core_contracts
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use
+    naming_pointer, nth_number, plain_result, scalar_owned, starred_result
+from Rattle.core.specs.Lemmas.Steps.Entering {𝓁} use entered
+from Rattle.core.specs.Lemmas.Steps.Unlimited {𝓁} use implementing_plain, may_call_system
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Rooms {𝓁} use room_id
+from Rattle.core.specs.Lemmas.Unsafe.Memory.SlotLayout {𝓁} use is_slot_for
+from Rattle.core.specs.Lemmas.Unsafe.Slices {𝓁} use slices_used
+from Rattle.core.specs.Lemmas.Written use fact_among, impossible, to_clause
+from Rattle.core.specs.Unsafe.Slot.Owning use decode
+use Rattle.core.types {𝓁} as core_types
+use Rattle.vspa_host.crate.contracts {𝓁} as private
+use Rattle.vspa_host.crate.goals {𝓁} as goals
+from Rattle.vspa_host.crate.proofs.Message.Arrays {𝓁} use close_array, open_array
+from Rattle.vspa_host.crate.proofs.Message.Room {𝓁} use Left, close_room, open_room
+from Rattle.vspa_host.crate.proofs.Message.Rules {𝓁} use
+    IsReply, answer_for, answered_as, complete_rule, receive_rule, received_as
+from Rattle.vspa_host.crate.proofs.Message.Words {𝓁} use bytes_length, spells_words
+use Rattle.vspa_host.crate.src
+from Rattle.vspa_host.specs.Message use Completes, Receives, bytes_of, is_message, with_answer, words_in
+from RattleAssertions.Assertion {𝓁} use Resources, ◌⊢◌
+from RattleContracts.Steps use implementing
+from RattleContracts.Steps {𝓁, 𝓁} use leaving
+from RattleDescriptions.Calls use needs_for
+from RattleDescriptions.Derived {𝓁} use arguments_of
+from RattleDescriptions.Linking.HostFacts {𝓁} use
+    Supports, SupportsSystemCalls, makes_system_call, on_this_target
+from RattleDescriptions.Use {𝓁} use of_the_host
+from RattleGenerated.Logic.Special {𝓁} use nth_model, nth_value
+from RattleIntegers.Integer use negsuc, pos, positive_part, ℤ
+from RattleLanguage.Proofs.Value use fits_iff, from_bits-to_bits
+from RattleLanguage.Syntax use IntTy, Ty, u32
+from RattleLanguage.Target use int_align, little_endian, signed_word
+from RattleLanguage.Types use a_const, array_of, maybe_uninit_of, to_args
+from RattleLanguage.Value use Value, fits, int
+from RattleLinuxSignatures.Signatures use named
+from RattleOwnership.Builtin {𝓁} use Scalar
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Formula.Forms {𝓁} use Never
+from RattleOwnership.Model use
+    Model, left_of, listed, nil, number, number_of, pair, right_of, unlisted
+from RattleOwnership.Name {𝓁} use concrete_of
+from RattleOwnership.Proofs.Lifetime use ⊑_trans
+from RattleOwnership.References use decode_list, mut_name, mut_now, scalar_model
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array
+from RattleOwnership.Source {𝓁} use decode_signed
+from RattleOwnership.Values use
+    HasLayout, HasType, a_usize, first_value, int_type, integer_of, other_values, pointer_of
+from RattleSep.Obtaining use learn
+from RattleSep.Operations.SystemCalls {𝓁} use Spells
+from RattleSep.Places.Typing use declared_variants, int_typed, place_non_null
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Effects {𝓁} use addressing_part, by_intrinsic, performing
+from RattleSep.Statements.Scalars use as_raw, typed_int, typed_usize, usize_type
+from RattleSep.Statements.Steps {𝓁} use receiving, returning, rewriting, typing
+from RattleSpecs.Accounts use Thread
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Forms.Needs use Offers
+from RattleSpecs.Proofs.SepAssertion {𝓁} use add_emp, along, assoc', itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, give
+from RattleSpecs.Proofs.SepScript {𝓁} use have, update, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleSpecs.Steps {𝓁, 𝓁} use on_thread
+from RattleStatements.Goal {𝓁} use Budget, own_floor
+from RattleStatements.Proofs.Calls {𝓁} use known_by
+from RattleStatements.Proofs.HostFacts {𝓁} use host_calls
+from RattleStatements.Proofs.Sessions {𝓁} use free_right, may_own, own_right
+from RattleTriples.Memory {𝓁} use obligations
+from RattleTriples.Rule {𝓁} use rests_in_call
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Lifetime use meet_left
+from RattleTypes.Observing use observed_possible
+from RattleTypes.Slice.Elements {𝓁} use unlisted_listed
+from RattleTyping.Givens {𝓁} use use_among
+from native.List use get_or, length, length-map
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev decoded : Ends → Model → Option (List ℕ)
+decoded = decode (decode_list λ _. number_of)
+
+renumbered : (words : List ℕ) → map number_of (map number words) ≡ words
+renumbered [] = refl
+renumbered (word ∷ rest) = ap (word ∷◌) (renumbered rest)
+
+-- What the room holds, in the words of the contract.
+held : (count : ℕ) (got : List ℕ) (is_full : Bool) (π : Ends) (m : Model)
+    → (is_full ≡ true → length got ≡ 4 * count)
+    → Left count got is_full m
+    → cond is_full
+        ((length got ≡ 4 * count) × (decoded π m ≡ some (words_in count got)))
+        (Unit {0})
+held count got true π m long left =
+    let words = words_in count got in
+    (long refl,
+      ap (decoded π) left
+      ∙ ap (λ ms. some (map number_of ms)) (unlisted_listed (map number words))
+      ∙ ap some (renumbered words))
+held _ _ false _ _ _ _ = tt
+
+not_negative : (n : ℤ) → fits u32 n ≡ true → n ≡ pos (positive_part n)
+not_negative (pos _) _ = refl
+not_negative (negsuc n) h = absurd (omega only ((fits_iff u32 (negsuc n)).0 h).0)
+
+signed_decodes :
+    (ty : IntTy) (n : ℤ) → fits ty n ≡ true → decode_signed ty (scalar_model (int ty n)) ≡ n
+signed_decodes ty (pos _) _ = refl
+signed_decodes ty (negsuc n) h = from_bits-to_bits ty (negsuc n) h
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  abbrev an_isize : ℤ → Value
+  an_isize = int (signed_word S.declarations.target)
+
+  whole_message : (count : ℕ) (received : List (List ℕ)) (answer : ℤ)
+      → IsReply (4 * count) received answer
+      → is_message count answer ≡ true
+      → length (get_or received 0 []) ≡ 4 * count
+  whole_message count received (pos size) reply whole =
+      let enough : size ≤ length (get_or received 0 []) = reply.means.0 in
+      grind only (enough, reply.is_short, whole)
+  whole_message _ _ (negsuc _) _ whole = absurd (cc only whole)
+
+  size_is : {v : Value} {m : Model} {n : ℕ}
+      → HasType usize_type v
+      → scalar_model v ≡ m
+      → number_of m ≡ n
+      → v ≡ a_usize n
+  size_is typed e is =
+      let shape = (typed_usize typed).0 in
+      shape
+      ∙ ap (λ y. a_usize (number_of y)) (ap scalar_model (sym shape) ∙ e)
+      ∙ ap a_usize is
+
+  word_is : {v : Value} {m : Model}
+      → HasType (int_type u32) v
+      → scalar_model v ≡ m
+      → v ≡ int u32 (pos (number_of m))
+  word_is {v} typed e =
+      let shape = (typed_int typed).0 ∙ ap (int u32) (not_negative (integer_of v) (typed_int typed).1) in
+      shape ∙ ap (λ y. int u32 (pos (number_of y))) (ap scalar_model (sym shape) ∙ e)
+
+  -- Partial code owes nothing, so it may wait for a reply for good.
+  may_rest : (B : Budget) (t : Thread)
+      → let needs = needs_for B.wanted (own_floor B) in
+        Offers needs t
+        → (B.wanted.is_total ≡ true → Never)
+        → on_thread t ⊢ rests_in_call (record { thread = t.id; fold = needs.fold })
+  may_rest B t =
+      elim B.wanted.is_total
+        as (λ b.
+          let needs = needs_for (record B.wanted { is_total = b }) (own_floor B) in
+          Offers needs t
+          → (b ≡ true → Never)
+          → on_thread t ⊢ rests_in_call (record { thread = t.id; fold = needs.fold })) [
+            | true ↦ λ _ is_partial. impossible (is_partial refl)
+            | false ↦ λ offers _. second _ ⨾ along (obligations t.id) offers.0 ⨾ give refl
+          ]
+
+  pub message-receive_into-by_hand : goals.message-receive_into
+  message-receive_into-by_hand G B x uses _ granted =
+      let used = goals.message-receive_into-uses in
+      let K = known_by G B.callees used uses in
+      let fact = fact_among G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let host = fact (of_the_host 6 SupportsSystemCalls) refl in
+      let instance calls = host_calls host in
+      let instance slices = slices_used G B.callees used uses refl in
+      let defined = has core_contracts.mem-maybe_uninit-MaybeUninit-ownership refl in
+            let little = host.is_little_endian in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact (of_the_host 0 Supports) refl).aligns_atomics in
+      let can = fact (makes_system_call "vspa_receive" (named "vspa_receive")) refl in
+      implementing_plain src.message-receive_into [ a_const x.N ]
+        private.message-receive_into-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let U = core_types.mem-maybe_uninit-MaybeUninit-name (Array (Scalar (Ty.int u32)) x.N)
+          let κ = a.ghost.0 0
+          let self = left_of a.models
+          let v = first_value a.values
+          let p = pointer_of v
+          let size = first_value (other_values a.values)
+          let count = x.N
+          have [ "pre" ] [ "arguments", "requires" ] itself
+          have [] [ "permit" ] itself
+          have [ "arguments" ] [ "self", "size", "_" ] itself
+          z ← learn [ "requires" ] (observed_possible _)
+          let asked = z.1.0.lower
+          is ← learn [ "size" ] (scalar_out _ _ _)
+          typed ← typing 1 refl
+          rewriting 1 refl (size_is typed is asked.1)
+          let place_of = declared_variants
+            {variants = [ [ maybe_uninit_of (array_of (int_type u32) count) ] ]}
+            (K.has_types room_id _ refl) (to_args [ array_of (int_type u32) count ]) refl
+          let laid = λ (has : HasLayout (concrete_of U)).
+            is_slot_for S.valid_target place_of (K.has_types room_id _ refl) refl has
+          update [ "self", "alive" ] [ "self" ]
+              (open_room little wide defined
+                (arguments_of U) laid count refl τ self v
+                (⊑_trans lasts (meet_left κ B.witnesses.during)))
+          room ← obtain "self" itself
+          have [ "self" ] [ "opened", "bytes" ] itself
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null room.2)
+          past_copies refl
+          answer ← performing [ "bytes", "permit", "thread" ] "after" refl (by_intrinsic refl) (
+              strengthen (assoc' _ _ _) (receive_rule (free_right λ call. granted.calls call refl) can
+                (on_thread t) (may_rest B t suits λ e. absurd (z.1.1 e).lower) p (4 * count)
+                ⦃allowed = may_call_system B.wanted _ _⦄ room.0 (omega only z.1.0.lower.0)
+                λ _ _. tt))
+          have [ "after" ] [ "call", "thread" ] itself
+          r ← obtain "call" itself
+          have [ "call" ] [ "bytes", "permit" ] itself
+          let got = get_or r.0 0 []
+          let is_full = is_message count answer
+          update [ "opened", "bytes" ] [ "ends", "alive" ]
+              (close_room little wide defined (arguments_of U) room.3 count refl κ τ (mut_name self) v
+                room.0 got is_full room.2 room.1 (whole_message count r.0 answer r.1) r.1.are_bytes)
+          receiving refl refl (int_typed _ answer r.1.is_word)
+          past_copies refl
+          returning refl
+          leaving [] refl (plain_result G _ _ (an_isize answer) λ _. tt)
+
+  pub message-receive_into-io-by_hand : goals.message-receive_into-io
+  message-receive_into-io-by_hand G B x uses _ granted =
+      let used = goals.message-receive_into-uses in
+      let K = known_by G B.callees used uses in
+      let fact = fact_among G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let host = fact (of_the_host 6 SupportsSystemCalls) refl in
+      let instance calls = host_calls host in
+      let instance slices = slices_used G B.callees used uses refl in
+      let defined = has core_contracts.mem-maybe_uninit-MaybeUninit-ownership refl in
+            let little = host.is_little_endian in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact (of_the_host 0 Supports) refl).aligns_atomics in
+      let can = fact (makes_system_call "vspa_receive" (named "vspa_receive")) refl in
+      implementing_plain src.message-receive_into [ a_const x.0.N ]
+        private.message-receive_into-io-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let U = core_types.mem-maybe_uninit-MaybeUninit-name (Array (Scalar (Ty.int u32)) x.0.N)
+          let κ = a.ghost.0 0
+          let self = left_of a.models
+          let v = first_value a.values
+          let p = pointer_of v
+          let size = first_value (other_values a.values)
+          let count = x.0.N
+          have [ "pre" ] [ "arguments", "requires", "permit" ] itself
+          have [ "arguments" ] [ "self", "size", "_" ] itself
+          z ← learn [ "requires" ] (observed_possible _)
+          let asked = z.1.0.0.lower
+          is ← learn [ "size" ] (scalar_out _ _ _)
+          typed ← typing 1 refl
+          rewriting 1 refl (size_is typed is asked.plain.1)
+          let place_of = declared_variants
+            {variants = [ [ maybe_uninit_of (array_of (int_type u32) count) ] ]}
+            (K.has_types room_id _ refl) (to_args [ array_of (int_type u32) count ]) refl
+          let laid = λ (has : HasLayout (concrete_of U)).
+            is_slot_for S.valid_target place_of (K.has_types room_id _ refl) refl has
+          update [ "self", "alive" ] [ "self" ]
+              (open_room little wide defined
+                (arguments_of U) laid count refl τ self v
+                (⊑_trans lasts (meet_left κ B.witnesses.during)))
+          room ← obtain "self" itself
+          have [ "self" ] [ "opened", "bytes" ] itself
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null room.2)
+          past_copies refl
+          answer ← performing [ "bytes", "permit", "thread" ] "after" refl (by_intrinsic refl) (
+              strengthen (assoc' _ _ _) (receive_rule (own_right x.1 (a.ghost.1).1) can (on_thread t)
+                (may_rest B t suits λ e. absurd (z.1.1 e).lower) p (4 * count)
+                ⦃allowed = may_call_system B.wanted _ _⦄ room.0 (omega only asked.plain.0)
+                λ received answer. may_own x.1 (a.ghost.1).1 (Receives count (a.ghost.1).1)
+                  (λ it step. z.1.0.1 it (record { lower = step })) (received_as (4 * count) received answer)
+                  (received_as (4 * count) received answer, (refl, refl))))
+          have [ "after" ] [ "call", "thread" ] itself
+          r ← obtain "call" itself
+          have [ "call" ] [ "bytes", "permit" ] itself
+          let got = get_or r.0 0 []
+          let is_full = is_message count answer
+          update [ "opened", "bytes" ] [ "ends", "alive" ]
+              (close_room little wide defined (arguments_of U) room.3 count refl κ τ (mut_name self) v
+                room.0 got is_full room.2 room.1 (whole_message count r.0 answer r.1) r.1.are_bytes)
+          receiving refl refl (int_typed _ answer r.1.is_word)
+          past_copies refl
+          returning refl
+          leaving [ "permit", "ends" ] refl (
+              starred_result G _ _ _ (an_isize answer) (λ _. tt) (
+                choosing _ ((a.ghost.1).1 ++ [ received_as (4 * count) r.0 answer ]) (
+                  mono itself (to_clause λ π left. record {
+                    plain = tt;
+                    io = (received_as (4 * count) r.0 answer, (refl, refl),
+                      signed_decodes _ answer r.1.is_word,
+                      held count got is_full π (π (mut_name self)) (whole_message count r.0 answer r.1) left);
+                  }))))
+
+  pub message-complete_from-by_hand : goals.message-complete_from
+  message-complete_from-by_hand G B x uses _ granted =
+      let used = goals.message-complete_from-uses in
+      let K = known_by G B.callees used uses in
+      let fact = fact_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let host = fact (of_the_host 6 SupportsSystemCalls) refl in
+      let instance calls = host_calls host in
+      let instance slices = slices_used G B.callees used uses refl in
+      let little = host.is_little_endian in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact (of_the_host 0 Supports) refl).aligns_atomics in
+      let can = fact (makes_system_call "vspa_complete" (named "vspa_complete")) refl in
+      implementing_plain src.message-complete_from [ a_const x.N ]
+        private.message-complete_from-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let count = x.N
+          let κ = a.ghost.0 0
+          let n0 = nth_number a.models 0
+          let n1 = nth_number a.models 1
+          let n2 = nth_number a.models 2
+          let self = nth_model a.models 3
+          let v = nth_value a.values 3
+          let p = pointer_of v
+          have [ "pre" ] [ "arguments", "requires" ] itself
+          have [] [ "permit" ] itself
+          have [ "arguments" ] [ "0", "1", "2", "self", "size", "_" ] itself
+          z ← learn [ "requires" ] (observed_possible _)
+          let asked = z.1.0.lower
+          is0 ← learn [ "0" ] (scalar_out _ _ _)
+          typed ← typing 0 refl
+          rewriting 0 refl (word_is typed is0)
+          is1 ← learn [ "1" ] (scalar_out _ _ _)
+          typed ← typing 1 refl
+          rewriting 1 refl (word_is typed is1)
+          is2 ← learn [ "2" ] (scalar_out _ _ _)
+          typed ← typing 2 refl
+          rewriting 2 refl (word_is typed is2)
+          is ← learn [ "size" ] (scalar_out _ _ _)
+          typed ← typing 4 refl
+          rewriting 4 refl (size_is typed is asked.1)
+          update [ "self", "alive" ] [ "self" ]
+              (open_array little wide τ count self v
+                (⊑_trans lasts (meet_left κ B.witnesses.during)))
+          held ← obtain "self" itself
+          have [ "self" ] [ "opened", "bytes" ] itself
+          let words = map number_of (unlisted (mut_now self))
+          let numbers = bytes_of words
+          let many : length words ≡ count = length-map (unlisted (mut_now self)) number_of ∙ held.1
+          let spelled : Spells numbers held.0 =
+            subst (λ ms. Spells (bytes_of (map number_of ms)) held.0) held.3
+              (spells_words count held.0 held.4)
+          let made = answered_as n0 n1 n2 (4 * count) numbers
+          let is_asked : answer_for n0 n1 n2 (4 * count) numbers ≡ with_answer n0 n1 n2 words =
+            ap (λ n. answer_for n0 n1 n2 (4 * n) numbers) (sym many)
+          addressing_part refl refl (place_non_null held.6)
+          past_copies refl
+          answer ← performing [ "bytes", "permit", "thread" ] "after" refl (by_intrinsic refl) (
+              strengthen (assoc' _ _ _) (complete_rule (free_right λ call. granted.calls call refl) can
+                (on_thread t)
+                (may_rest B t suits λ e. absurd (z.1.1 e).lower) n0 n1 n2 p (4 * count)
+                ⦃allowed = may_call_system B.wanted _ _⦄ held.0 numbers
+                (omega only asked.0) (bytes_length words ∙ ap (λ n. 4 * n) many) spelled
+                λ _ _. tt))
+          have [ "after" ] [ "call", "thread" ] itself
+          r ← obtain "call" itself
+          have [ "call" ] [ "bytes", "permit" ] itself
+          update [ "opened", "bytes" ] [ "ends", "alive" ]
+              (close_array little wide κ τ count (mut_name self) (mut_now self) v held)
+          receiving refl refl (int_typed _ answer r.1)
+          past_copies refl
+          returning refl
+          leaving [ "ends" ] refl (
+              choosing _ (scalar_model (an_isize answer)) (
+                add_emp
+                ⨾ mono (scalar_owned G (Ty.int (signed_word S.declarations.target)) (an_isize answer))
+                    (to_clause λ π e. ap (λ m. map number_of (unlisted m)) e)))
+
+  pub message-complete_from-io-by_hand : goals.message-complete_from-io
+  message-complete_from-io-by_hand G B x uses _ granted =
+      let used = goals.message-complete_from-uses in
+      let K = known_by G B.callees used uses in
+      let fact = fact_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let host = fact (of_the_host 6 SupportsSystemCalls) refl in
+      let instance calls = host_calls host in
+      let instance slices = slices_used G B.callees used uses refl in
+      let little = host.is_little_endian in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact (of_the_host 0 Supports) refl).aligns_atomics in
+      let can = fact (makes_system_call "vspa_complete" (named "vspa_complete")) refl in
+      implementing_plain src.message-complete_from [ a_const x.0.N ]
+        private.message-complete_from-io-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let count = x.0.N
+          let κ = a.ghost.0 0
+          let n0 = nth_number a.models 0
+          let n1 = nth_number a.models 1
+          let n2 = nth_number a.models 2
+          let self = nth_model a.models 3
+          let v = nth_value a.values 3
+          let p = pointer_of v
+          have [ "pre" ] [ "arguments", "requires", "permit" ] itself
+          have [ "arguments" ] [ "0", "1", "2", "self", "size", "_" ] itself
+          z ← learn [ "requires" ] (observed_possible _)
+          let asked = z.1.0.0.lower
+          is0 ← learn [ "0" ] (scalar_out _ _ _)
+          typed ← typing 0 refl
+          rewriting 0 refl (word_is typed is0)
+          is1 ← learn [ "1" ] (scalar_out _ _ _)
+          typed ← typing 1 refl
+          rewriting 1 refl (word_is typed is1)
+          is2 ← learn [ "2" ] (scalar_out _ _ _)
+          typed ← typing 2 refl
+          rewriting 2 refl (word_is typed is2)
+          is ← learn [ "size" ] (scalar_out _ _ _)
+          typed ← typing 4 refl
+          rewriting 4 refl (size_is typed is asked.plain.1)
+          update [ "self", "alive" ] [ "self" ]
+              (open_array little wide τ count self v
+                (⊑_trans lasts (meet_left κ B.witnesses.during)))
+          held ← obtain "self" itself
+          have [ "self" ] [ "opened", "bytes" ] itself
+          let words = map number_of (unlisted (mut_now self))
+          let numbers = bytes_of words
+          let many : length words ≡ count = length-map (unlisted (mut_now self)) number_of ∙ held.1
+          let spelled : Spells numbers held.0 =
+            subst (λ ms. Spells (bytes_of (map number_of ms)) held.0) held.3
+              (spells_words count held.0 held.4)
+          let made = answered_as n0 n1 n2 (4 * count) numbers
+          let is_asked : answer_for n0 n1 n2 (4 * count) numbers ≡ with_answer n0 n1 n2 words =
+            ap (λ n. answer_for n0 n1 n2 (4 * n) numbers) (sym many)
+          addressing_part refl refl (place_non_null held.6)
+          past_copies refl
+          answer ← performing [ "bytes", "permit", "thread" ] "after" refl (by_intrinsic refl) (
+              strengthen (assoc' _ _ _) (complete_rule (own_right x.1 (a.ghost.1).1) can (on_thread t)
+                (may_rest B t suits λ e. absurd (z.1.1 e).lower) n0 n1 n2 p (4 * count)
+                ⦃allowed = may_call_system B.wanted _ _⦄ held.0 numbers
+                (omega only asked.plain.0) (bytes_length words ∙ ap (λ n. 4 * n) many) spelled
+                λ received answer. may_own x.1 (a.ghost.1).1 (Completes n0 n1 n2 words (a.ghost.1).1)
+                  (λ it step. z.1.0.1 it (record { lower = step })) (made received answer)
+                  (made received answer, (is_asked, refl))))
+          have [ "after" ] [ "call", "thread" ] itself
+          r ← obtain "call" itself
+          have [ "call" ] [ "bytes", "permit" ] itself
+          update [ "opened", "bytes" ] [ "ends", "alive" ]
+              (close_array little wide κ τ count (mut_name self) (mut_now self) v held)
+          receiving refl refl (int_typed _ answer r.1)
+          past_copies refl
+          returning refl
+          leaving [ "permit", "ends" ] refl (
+              starred_result G _ _ _ (an_isize answer) (λ _. tt) (
+                choosing _ ((a.ghost.1).1 ++ [ made r.0 answer ]) (
+                  mono itself (to_clause λ π e. record {
+                    plain = ap (λ m. map number_of (unlisted m)) e;
+                    io = (made r.0 answer, (is_asked, refl));
+                  }))))

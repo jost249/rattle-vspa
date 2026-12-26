@@ -41,7 +41,7 @@ pub struct Description {
 pub fn describe(definition: &TypeDefinition<'_>) -> Result<Description, Error>
     ensures { IfOk result (IsDescribed (type_definition_of definition.now)) }
 {
-    if !layout::is_supported(&definition.repr) {
+    if !layout::is_supported(&definition.repr, layout::Word::Bits64) {
         return Err(Error::UnsupportedRepr);
     }
     let Some(exponent) = log2(definition.repr.align) else {

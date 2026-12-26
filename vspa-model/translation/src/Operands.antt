@@ -1,0 +1,481 @@
+-- What the operands and rvalues that T1 translates read and compute, on both sides.
+
+from VspaTranslation.Translate use tree_word
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Action, Context, has_type
+from RattleDenotation.Expressions use Locals, read, read_as
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty, i32, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, bool, fits, from_bits, from_values, int, next_value, no_values, unit
+from RattleMemory.Memory use Memory
+from VspaTranslation.Relation use Base, Low, Map, Reach, low_word, reach_word, Good, Holds, Rel, kind_typed, word_layout, word_ty_found, word_type
+from VspaTranslation.Relation use FieldIs, Fields, WideIs, variant_value
+from VspaTranslation.Translate use retyped, value_field
+from VspaTranslation.Translate use Slotted, read_slot, struct_at, struct_of, struct_slot, word_at, word_slot, enum_slot, tree_slot, unread_slot, tree_at, tree_of, Tree, enum_at, enum_of, is_known, struct_field
+from VspaTranslation.Translate use
+    Cx, Word, const_bits, i16s, i8s, smallw, u16s, u8s, boolw, const_word, i32w, is_pointer, dest_of, kind_of, local_of, nnw, operand_of, raww, same_word,
+    slot_of, u32w, unitw, usizew, word_ty
+from RattleLanguage.Target use Target, bits32
+from VspaTranslation.Values use IsWord, u32_round
+use VspaTranslation.Mir as V
+use VspaTranslation.Rows
+from RattleLists.Cases use by_test, none_or_some
+from native.Bool use eqb-eq-true_iff, eqb, ltb, ltb-eq-true_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A local that `local_of` takes is a local of a word type, and keeps its number.
+pub local_found : (c : Cx) (l d : Local) → local_of c l ≡ some d
+    → (d ≡ l) × (k : Word) × (kind_of c l ≡ some k)
+local_found c l d is = by_storage (c.storage l) refl is
+  where
+    by_storage : (s : Option (ℕ × Slotted)) → c.storage l ≡ s
+        → cond (is_some s) none (bind (kind_of c l) λ _. some l) ≡ some d
+        → (d ≡ l) × (k : Word) × (kind_of c l ≡ some k)
+    by_storage (some _) _ never = absurd (cc only never)
+    by_storage none _ is =
+        let (k, kind, made) = bind_found (kind_of c l) _ is in
+        (some-injective _ _ (sym made), k, kind)
+
+-- A local that `dest_of` takes: as `local_of`, and no pinned array pointer.
+pub dest_found : (c : Cx) (l d : Local) → dest_of c l ≡ some d
+    → (d ≡ l) × (k : Word) × (kind_of c l ≡ some k) × (c.pinned l ≡ false)
+dest_found c l d is = by_test (c.pinned l)
+    (λ yes. absurd (cc only (rw yes at is)))
+    (λ no. let (same, k, kind) = local_found c l d (rw no at is) in (same, k, kind, no))
+
+-- A constant's word type is its type's, and no pointer.
+pub const_found : (ty : Ty) (k : Word) → const_word ty ≡ some k
+    → (word_ty ty ≡ some k) × (is_pointer k ≡ false)
+const_found ty k is =
+    let (j, wt, rest) = bind_found (word_ty ty) _ is in
+    by_test (is_pointer j)
+      (λ yes. absurd (cc only (rw yes at rest)))
+      (λ no.
+        let same : j ≡ k = some-injective _ _ (rw no at rest) in
+        (subst (λ i. word_ty ty ≡ some i) same wt, subst (λ i. is_pointer i ≡ false) same no))
+
+-- Neither a pointer nor narrow.
+abbrev plain_word : Word → Bool
+plain_word nnw = false
+plain_word raww = false
+plain_word (smallw _) = false
+plain_word _ = true
+
+-- A constant of a word type that has a value.
+constant_same : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (k : Word) (bits : ℕ) (x : Value) → plain_word k ≡ true
+    → bits < 4294967296
+    → RattleDenotation.Expressions.scalar_value context (word_type k) bits ≡ some x
+    → IsWord k x bits
+constant_same context _ u32w bits x _ small found =
+    let (value, made, typed) =
+      bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width u32)) (int u32 (from_bits u32 bits))) (λ v. only_if (has_type context v (word_type u32w)) v) found in
+    let (_, same) = only_if_found (ltb bits (2 ^ RattleLanguage.Value.width u32)) (int u32 (from_bits u32 bits)) made in
+    let (_, is_x) = only_if_found (has_type context value (word_type u32w)) value typed in
+    (sym is_x ∙ sym same ∙ ap (int u32) (u32_round bits small), small)
+constant_same context _ i32w bits x _ small found =
+    let (value, made, typed) =
+      bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width i32)) (int i32 (from_bits i32 bits))) (λ v. only_if (has_type context v (word_type i32w)) v) found in
+    let (_, same) = only_if_found (ltb bits (2 ^ RattleLanguage.Value.width i32)) (int i32 (from_bits i32 bits)) made in
+    let (_, is_x) = only_if_found (has_type context value (word_type i32w)) value typed in
+    (sym is_x ∙ sym same, small)
+constant_same context _ boolw bits x _ small found =
+    let (value, made, typed) =
+      bind_found (only_if (ltb bits 2) (bool (eqb bits 1))) (λ v. only_if (has_type context v (word_type boolw)) v) found in
+    let (low, same) = only_if_found (ltb bits 2) (bool (eqb bits 1)) made in
+    let (_, is_x) = only_if_found (has_type context value (word_type boolw)) value typed in
+    let below : bits < 2 = (ltb-eq-true_iff bits 2).0 low in
+    (eqb bits 1, sym is_x ∙ sym same, by_test (eqb bits 1)
+      (λ one. rw one ((native.Bool.eqb-eq-true_iff bits 1).0 one))
+      (λ other. rw other (omega (below, (native.Bool.eqb-eq-false_iff bits 1).0 other))))
+constant_same context narrow usizew bits x _ small found =
+    let found' : RattleDenotation.Expressions.scalar_value context (Ty.int u32) bits ≡ some x = rw narrow at found in
+    let (value, made, typed) =
+      bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width u32)) (int u32 (from_bits u32 bits))) (λ v. only_if (has_type context v (Ty.int u32)) v) found' in
+    let (_, same) = only_if_found (ltb bits (2 ^ RattleLanguage.Value.width u32)) (int u32 (from_bits u32 bits)) made in
+    let (_, is_x) = only_if_found (has_type context value (Ty.int u32)) value typed in
+    (sym is_x ∙ sym same ∙ ap (int u32) (u32_round bits small), small)
+constant_same context _ unitw bits x _ small found =
+    let (value, made, typed) =
+      bind_found (only_if (eqb bits 0) unit) (λ v. only_if (has_type context v (word_type unitw)) v) found in
+    let (_, same) = only_if_found (eqb bits 0) unit made in
+    let (_, is_x) = only_if_found (has_type context value (word_type unitw)) value typed in
+    (sym is_x ∙ sym same, tt)
+constant_same context _ nnw bits x never _ _ = absurd (cc only never)
+constant_same context _ raww bits x never _ _ = absurd (cc only never)
+
+constant_same context _ (smallw _) bits x never _ _ = absurd (cc only never)
+
+-- The bits of an `i16`, as the word of its number.
+sign_extended : (bits : ℕ) → bits < 65536 → from_bits R.i16 bits ≡ from_bits i32 (cond (ltb bits 32768) bits (bits + 4294901760))
+sign_extended bits small = by_test (ltb bits 32768)
+    (λ low. let lt = (ltb-eq-true_iff bits 32768).0 low in rw low (grind only lt))
+    (λ high. let ge = (native.Bool.ltb-eq-false_iff bits 32768).0 high in rw high (grind only (ge, small)))
+
+sign_range : (bits : ℕ) → bits < 65536
+    → (cond (ltb bits 32768) bits (bits + 4294901760) < 4294967296) × (fits R.i16 (from_bits i32 (cond (ltb bits 32768) bits (bits + 4294901760))) ≡ true)
+sign_range bits small = by_test (ltb bits 32768)
+    (λ low. let lt = (ltb-eq-true_iff bits 32768).0 low in rw low (omega small, grind only lt))
+    (λ high. let ge = (native.Bool.ltb-eq-false_iff bits 32768).0 high in rw high (omega small, grind only (ge, small)))
+
+sign_extended_8 : (bits : ℕ) → bits < 256 → from_bits R.i8 bits ≡ from_bits i32 (cond (ltb bits 128) bits (bits + 4294967040))
+sign_extended_8 bits small = by_test (ltb bits 128)
+    (λ low. let lt = (ltb-eq-true_iff bits 128).0 low in rw low (grind only lt))
+    (λ high. let ge = (native.Bool.ltb-eq-false_iff bits 128).0 high in rw high (grind only (ge, small)))
+
+sign_range_8 : (bits : ℕ) → bits < 256
+    → (cond (ltb bits 128) bits (bits + 4294967040) < 4294967296) × (fits R.i8 (from_bits i32 (cond (ltb bits 128) bits (bits + 4294967040))) ≡ true)
+sign_range_8 bits small = by_test (ltb bits 128)
+    (λ low. let lt = (ltb-eq-true_iff bits 128).0 low in rw low (omega small, grind only lt))
+    (λ high. let ge = (native.Bool.ltb-eq-false_iff bits 128).0 high in rw high (omega small, grind only (ge, small)))
+
+-- A constant's word, from its bits (`const_bits`).
+pub constant_reads : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (k : Word) (bits w : ℕ) (x : Value) → is_pointer k ≡ false → const_bits k bits ≡ some w
+    → RattleDenotation.Expressions.scalar_value context (word_type k) bits ≡ some x
+    → IsWord k x w
+constant_reads context narrow k bits w x no_ptr made found = by_word k no_ptr made found
+  where
+    whole : (k : Word) → plain_word k ≡ true → only_if (ltb bits 4294967296) bits ≡ some w
+        → RattleDenotation.Expressions.scalar_value context (word_type k) bits ≡ some x → IsWord k x w
+    whole k plain made found =
+        let (small, same) = only_if_found _ _ made in
+        subst (IsWord k x) same (constant_same context narrow k bits x plain ((ltb-eq-true_iff bits 4294967296).0 small) found)
+
+    by_word : (k : Word) → is_pointer k ≡ false → const_bits k bits ≡ some w
+        → RattleDenotation.Expressions.scalar_value context (word_type k) bits ≡ some x → IsWord k x w
+    by_word u32w _ made found = whole u32w refl made found
+    by_word i32w _ made found = whole i32w refl made found
+    by_word boolw _ made found = whole boolw refl made found
+    by_word usizew _ made found = whole usizew refl made found
+    by_word unitw _ made found = whole unitw refl made found
+    by_word nnw never _ _ = absurd (cc only never)
+    by_word raww never _ _ = absurd (cc only never)
+    by_word (smallw u16s) _ made found =
+        let (value, m, typed) = bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width R.u16)) (int R.u16 (from_bits R.u16 bits))) (λ v. only_if (has_type context v (Ty.int R.u16)) v) found in
+        let (low, same) = only_if_found (ltb bits 65536) (int R.u16 (from_bits R.u16 bits)) m in
+        let (_, is_x) = only_if_found (has_type context value (Ty.int R.u16)) value typed in
+        let (_, is_w) = only_if_found (ltb bits 65536) bits made in
+        let small : bits < 65536 = (ltb-eq-true_iff bits 65536).0 low in
+        let number : from_bits R.u16 bits ≡ pos bits = grind only small in
+        subst (IsWord (smallw u16s) x) is_w (sym is_x ∙ sym same ∙ ap (int R.u16) number, record { below = omega small; fit = grind only small })
+    by_word (smallw u8s) _ made found =
+        let (value, m, typed) = bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width R.u8)) (int R.u8 (from_bits R.u8 bits))) (λ v. only_if (has_type context v (Ty.int R.u8)) v) found in
+        let (low, same) = only_if_found (ltb bits 256) (int R.u8 (from_bits R.u8 bits)) m in
+        let (_, is_x) = only_if_found (has_type context value (Ty.int R.u8)) value typed in
+        let (_, is_w) = only_if_found (ltb bits 256) bits made in
+        let small : bits < 256 = (ltb-eq-true_iff bits 256).0 low in
+        let number : from_bits R.u8 bits ≡ pos bits = grind only small in
+        subst (IsWord (smallw u8s) x) is_w (sym is_x ∙ sym same ∙ ap (int R.u8) number, record { below = omega small; fit = grind only small })
+    by_word (smallw i16s) _ made found =
+        let (value, m, typed) = bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width R.i16)) (int R.i16 (from_bits R.i16 bits))) (λ v. only_if (has_type context v (Ty.int R.i16)) v) found in
+        let (low, same) = only_if_found (ltb bits 65536) (int R.i16 (from_bits R.i16 bits)) m in
+        let (_, is_x) = only_if_found (has_type context value (Ty.int R.i16)) value typed in
+        let (_, is_w) = only_if_found (ltb bits 65536) (cond (ltb bits 32768) bits (bits + 4294901760)) made in
+        let small : bits < 65536 = (ltb-eq-true_iff bits 65536).0 low in
+        let (lt, fit) = sign_range bits small in
+        subst (IsWord (smallw i16s) x) is_w (sym is_x ∙ sym same ∙ ap (int R.i16) (sign_extended bits small), record { below = lt; fit = fit })
+    by_word (smallw i8s) _ made found =
+        let (value, m, typed) = bind_found (only_if (ltb bits (2 ^ RattleLanguage.Value.width R.i8)) (int R.i8 (from_bits R.i8 bits))) (λ v. only_if (has_type context v (Ty.int R.i8)) v) found in
+        let (low, same) = only_if_found (ltb bits 256) (int R.i8 (from_bits R.i8 bits)) m in
+        let (_, is_x) = only_if_found (has_type context value (Ty.int R.i8)) value typed in
+        let (_, is_w) = only_if_found (ltb bits 256) (cond (ltb bits 128) bits (bits + 4294967040)) made in
+        let small : bits < 256 = (ltb-eq-true_iff bits 256).0 low in
+        let (lt, fit) = sign_range_8 bits small in
+        subst (IsWord (smallw i8s) x) is_w (sym is_x ∙ sym same ∙ ap (int R.i8) (sign_extended_8 bits small), record { below = lt; fit = fit })
+
+mod _ (context : Context) (target : RattleLanguage.Target.Target) where
+  -- What an operand reads, if anything, the twin's operand stands for.
+  pub operand_reads : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (o : R.Operand) (a : V.Operand)
+      → operand_of c o ≡ some a → Rel context bm base c locals memory e
+      → (x : Value) → read context locals o ≡ some x
+      → (k : Word) × IsWord k x (V.val e a) × Low bm x (V.val e a) × Reach bm memory x
+  operand_reads {bm} {base} {c} {locals} {memory} {e} (R.copy l) a is rel x found =
+      let (d, local, made) = bind_found (local_of c l) _ is in
+      let (same, k, kind) = local_found c l d local in
+      let at : V.loc d ≡ a = some-injective _ _ made in
+      let holds : Holds bm k (locals l) (e l) = rel.words l k kind in
+      let (is_x, low) = rw found at holds in
+      let low' : Low bm x (e d) = subst⁻¹ (λ i. Low bm x (e i)) same low in
+      (k, subst (λ b. IsWord k x (V.val e b)) at (subst⁻¹ (λ i. IsWord k x (e i)) same is_x),
+       subst (λ b. Low bm x (V.val e b)) at low', rel.reach l k kind x found)
+  operand_reads {bm} {base} {c} {locals} {memory} {e} (R.constant ty bits) a is rel x found =
+      let (k, cw, made) = bind_found (const_word ty) _ is in
+      let (kind, no_ptr) = const_found ty k cw in
+      let (w, bits_are, at_w) = bind_found (const_bits k bits) (λ w. some (V.const w)) made in
+      let at : V.const w ≡ a = some-injective _ _ at_w in
+      let is_ty = word_ty_found ty k kind in
+      let is_x = constant_reads context rel.narrow k bits w x no_ptr bits_are
+          (subst (λ t. RattleDenotation.Expressions.scalar_value context t bits ≡ some x) is_ty found) in
+      (k, subst (λ b. IsWord k x (V.val e b)) at is_x,
+       subst (λ b. Low bm x (V.val e b)) at (low_word k no_ptr is_x), reach_word k no_ptr is_x)
+
+pub same_word_eq : (v w : Word) → same_word v w ≡ true → v ≡ w
+same_word_eq u32w u32w _ = refl
+same_word_eq i32w i32w _ = refl
+same_word_eq boolw boolw _ = refl
+same_word_eq usizew usizew _ = refl
+same_word_eq unitw unitw _ = refl
+same_word_eq nnw nnw _ = refl
+same_word_eq raww raww _ = refl
+same_word_eq (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ = refl
+same_word_eq (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ = refl
+same_word_eq (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ = refl
+same_word_eq (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ = refl
+same_word_eq _ _ never = absurd (cc only never)
+
+-- `*p` that `slot_of` takes: `p` has a slot, and the place has the slot's type.
+pub slot_found : (c : Cx) (p : Local) (ty : Ty) (k : ℕ)
+    → slot_of c (R.deref (R.copy p) ty) ≡ some k
+    → (w : Word) × (c.storage p ≡ some (k, word_slot w)) × (ty ≡ word_type w)
+slot_found c p ty k is =
+    let (slot, sp, rest) = bind_found (c.storage p) (λ slot. word_at slot.0 ty slot.1) is in
+    by_slot slot.0 slot.1 sp rest
+  where
+    by_slot : (j : ℕ) (s : Slotted) → c.storage p ≡ some (j, s) → word_at j ty s ≡ some k
+        → (w : Word) × (c.storage p ≡ some (k, word_slot w)) × (ty ≡ word_type w)
+    by_slot j (word_slot v) sp rest =
+        let (w, wt, last) = bind_found (word_ty ty) (λ w. only_if (same_word v w) j) rest in
+        let (sw, k_eq) = only_if_found (same_word v w) j last in
+        let pair : ◌≡◌ {A = ℕ × Slotted} (j, word_slot v) (k, word_slot w) =
+          ap (λ j. (j, word_slot v)) k_eq ∙ ap (λ v. (k, word_slot v)) (same_word_eq v w sw) in
+        (w, sp ∙ ap some pair, word_ty_found ty w wt)
+    by_slot j (struct_slot _ _) _ never = absurd (none-ne-some _ never)
+    by_slot j (enum_slot _ _ _) _ never = absurd (none-ne-some _ never)
+    by_slot j (tree_slot _ _) _ never = absurd (none-ne-some _ never)
+    by_slot j (unread_slot _) _ never = absurd (none-ne-some _ never)
+
+-- `*p` that `struct_of` takes: `p` has a slot of a struct, and the place has the slot's type.
+pub struct_found : (c : Cx) (place : R.Place) (s : ℕ × ℕ × List Word) → struct_of c place ≡ some s
+    → (p : Local) × (place ≡ R.deref (R.copy p) (Ty.generic s.1)) × (c.storage p ≡ some (s.0, struct_slot s.1 s.2))
+struct_found c (R.deref (R.copy p) ty) s is =
+    let (slot, sp, rest) = bind_found (c.storage p) (λ slot. struct_at slot.0 ty slot.1) is in
+    by_slot p slot.0 ty slot.1 sp rest
+  where
+    by_slot : (p : Local) (k : ℕ) (ty : Ty) (t : Slotted) → c.storage p ≡ some (k, t) → struct_at k ty t ≡ some s
+        → (p' : Local) × (R.deref (R.copy p) ty ≡ R.deref (R.copy p') (Ty.generic s.1)) × (c.storage p' ≡ some (s.0, struct_slot s.1 s.2))
+    by_slot p k (Ty.generic i) (struct_slot j ks) sp rest =
+        let (same, made) = only_if_found (eqb i j) (k, j, ks) rest in
+        let i_is : i ≡ s.1 = (eqb-eq-true_iff i j).0 same ∙ ap (λ (t : ℕ × ℕ × List Word). t.1) made in
+        (p, ap (λ i. R.deref (R.copy p) (Ty.generic i)) i_is, sp ∙ ap (λ (t : ℕ × ℕ × List Word). some (t.0, struct_slot t.1 t.2)) made)
+    by_slot _ _ _ _ _ never = absurd (none-ne-some _ never)
+struct_found c _ s never = absurd (none-ne-some _ never)
+
+-- The same for a struct with structs in it.
+pub tree_found : (c : Cx) (place : R.Place) (s : ℕ × ℕ × Tree) → tree_of c place ≡ some s
+    → (p : Local) × (place ≡ R.deref (R.copy p) (Ty.generic s.1)) × (c.storage p ≡ some (s.0, tree_slot s.1 s.2))
+tree_found c (R.deref (R.copy p) ty) s is =
+    let (slot, sp, rest) = bind_found (c.storage p) (λ slot. tree_at slot.0 ty slot.1) is in
+    by_slot p slot.0 ty slot.1 sp rest
+  where
+    by_slot : (p : Local) (k : ℕ) (ty : Ty) (t : Slotted) → c.storage p ≡ some (k, t) → tree_at k ty t ≡ some s
+        → (p' : Local) × (R.deref (R.copy p) ty ≡ R.deref (R.copy p') (Ty.generic s.1)) × (c.storage p' ≡ some (s.0, tree_slot s.1 s.2))
+    by_slot p k (Ty.generic i) (tree_slot j ks) sp rest =
+        let (same, made) = only_if_found (eqb i j) (k, j, ks) rest in
+        let i_is : i ≡ s.1 = (eqb-eq-true_iff i j).0 same ∙ ap (λ (t : ℕ × ℕ × Tree). t.1) made in
+        (p, ap (λ i. R.deref (R.copy p) (Ty.generic i)) i_is, sp ∙ ap (λ (t : ℕ × ℕ × Tree). some (t.0, tree_slot t.1 t.2)) made)
+    by_slot _ _ _ _ _ never = absurd (none-ne-some _ never)
+tree_found c _ s never = absurd (none-ne-some _ never)
+
+-- `*p` that `enum_of` takes: `p` has a slot of an enum, and the place has the slot's type.
+pub enum_found : (c : Cx) (place : R.Place) (s : ℕ × ℕ × List (List Word) × Option ℕ) → enum_of c place ≡ some s
+    → (p : Local) × (place ≡ R.deref (R.copy p) (Ty.generic s.1)) × (c.storage p ≡ some (s.0, enum_slot s.1 s.2 s.3))
+enum_found c (R.deref (R.copy p) ty) s is =
+    let (slot, sp, rest) = bind_found (c.storage p) (λ slot. enum_at slot.0 ty slot.1) is in
+    by_slot p slot.0 ty slot.1 sp rest
+  where
+    by_slot : (p : Local) (k : ℕ) (ty : Ty) (t : Slotted) → c.storage p ≡ some (k, t) → enum_at k ty t ≡ some s
+        → (p' : Local) × (R.deref (R.copy p) ty ≡ R.deref (R.copy p') (Ty.generic s.1)) × (c.storage p' ≡ some (s.0, enum_slot s.1 s.2 s.3))
+    by_slot p k (Ty.generic i) (enum_slot j vs kn) sp rest =
+        let (same, made) = only_if_found (eqb i j) (k, j, vs, kn) rest in
+        let i_is : i ≡ s.1 = (eqb-eq-true_iff i j).0 same ∙ ap (λ (t : ℕ × ℕ × List (List Word) × Option ℕ). t.1) made in
+        (p, ap (λ i. R.deref (R.copy p) (Ty.generic i)) i_is,
+         sp ∙ ap (λ (t : ℕ × ℕ × List (List Word) × Option ℕ). some (t.0, enum_slot t.1 t.2 t.3)) made)
+    by_slot _ _ _ _ _ never = absurd (none-ne-some _ never)
+enum_found c _ s never = absurd (none-ne-some _ never)
+
+-- What `read_slot` takes of a field's place: a struct's, or an enum's of the known variant.
+pub field_cases : (c : Cx) (place : R.Place) (v f k : ℕ) → read_slot c (R.field_of place v f) ≡ some k
+    → ((struct_field c place v f ≡ some k)
+        ⊎ ((s : ℕ × ℕ × Tree) × (o : ℕ) × (w : Word) × (v ≡ 0) × (tree_of c place ≡ some s) × (tree_word s.2 f ≡ some (o, w)) × (k ≡ s.0 + o)))
+      ⊎ ((s : ℕ × ℕ × List (List Word) × Option ℕ) × (ks : List Word) × (w : Word) × (enum_of c place ≡ some s) × (s.3 ≡ some v)
+        × (get_elem? s.2 v ≡ some ks) × (get_elem? ks f ≡ some w) × (k ≡ suc s.0 + f))
+field_cases c place v f k is = elim (none_or_some (enum_of c place)) [
+  | inl free ↦ inl (by_tree (tree_of c place) refl (rw free at is))
+  | inr (s, at) ↦ inr (by_enum s at s.3 refl (rw at at is))
+]
+  where
+    by_word : (s : ℕ × ℕ × Tree) (v : ℕ) → VspaTranslation.Translate.slot_word s v f ≡ some k → (o : ℕ) × (w : Word) × (v ≡ 0) × (tree_word s.2 f ≡ some (o, w)) × (k ≡ s.0 + o)
+    by_word s zero found = let ((o, w), at, made) = bind_found (tree_word s.2 f) _ found in (o, w, refl, at, sym (some-injective _ _ made))
+    by_word s (suc _) never = absurd (none-ne-some _ never)
+    by_tree : (t : Option (ℕ × ℕ × Tree)) → tree_of c place ≡ t → elim t [ | some s ↦ VspaTranslation.Translate.slot_word s v f | none ↦ struct_field c place v f ] ≡ some k
+        → (struct_field c place v f ≡ some k)
+          ⊎ ((s : ℕ × ℕ × Tree) × (o : ℕ) × (w : Word) × (v ≡ 0) × (tree_of c place ≡ some s) × (tree_word s.2 f ≡ some (o, w)) × (k ≡ s.0 + o))
+    by_tree none _ found = inl found
+    by_tree (some s) at found = let (o, w, v_is, w_at, k_is) = by_word s v found in inr (s, o, w, v_is, at, w_at, k_is)
+    by_enum : (s : ℕ × ℕ × List (List Word) × Option ℕ) → enum_of c place ≡ some s → (kn : Option ℕ) → s.3 ≡ kn
+        → cond (is_known kn v) (bind (get_elem? s.2 v) λ ks. bind (get_elem? ks f) λ _. some (suc s.0 + f)) none ≡ some k
+        → (s : ℕ × ℕ × List (List Word) × Option ℕ) × (ks : List Word) × (w : Word) × (enum_of c place ≡ some s) × (s.3 ≡ some v)
+          × (get_elem? s.2 v ≡ some ks) × (get_elem? ks f ≡ some w) × (k ≡ suc s.0 + f)
+    by_enum s at (some j) kn found = by_test (eqb j v)
+      (λ same.
+        let (ks, ks_is, r) = bind_found (get_elem? s.2 v) (λ ks. bind (get_elem? ks f) λ _. some (suc s.0 + f)) (rw same at found) in
+        let (w, w_is, made) = bind_found (get_elem? ks f) (λ _. some (suc s.0 + f)) r in
+        (s, ks, w, at, kn ∙ ap some ((eqb-eq-true_iff j v).0 same), ks_is, w_is, sym (some-injective _ _ made)))
+      (λ other. absurd (none-ne-some _ (rw other at found)))
+    by_enum _ _ none _ never = absurd (none-ne-some _ never)
+
+pub field_found : (c : Cx) (place : R.Place) (v f k : ℕ) → struct_field c place v f ≡ some k
+    → (s : ℕ × ℕ × List Word) × (w : Word) × (v ≡ 0) × (struct_of c place ≡ some s) × (get_elem? s.2 f ≡ some w) × (k ≡ s.0 + f)
+field_found c place zero f k is =
+    let (s, s_is, r) = bind_found (struct_of c place) (λ s. bind (get_elem? s.2 f) λ _. some (s.0 + f)) is in
+    let (w, w_is, made) = bind_found (get_elem? s.2 f) (λ _. some (s.0 + f)) r in
+    (s, w, refl, s_is, w_is, sym (some-injective _ _ made))
+field_found c place (suc _) f k never = absurd (none-ne-some _ never)
+
+-- A word type's layout, wherever a value of it is laid out.
+pub word_layout_found : (context : Context) (w : Word) (F : RattleLanguage.Layout.Layout → Option Action)
+    → bind (RattleDenotation.Context.concrete context (word_type w))
+        (λ own. RattleDenotation.Context.with_layout context own F)
+      ≡ F (word_layout context.declarations.target w)
+word_layout_found _ u32w _ = refl
+word_layout_found _ i32w _ = refl
+word_layout_found _ boolw _ = refl
+word_layout_found _ usizew _ = refl
+word_layout_found _ unitw _ = refl
+word_layout_found _ nnw _ = refl
+word_layout_found _ raww _ = refl
+word_layout_found _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ = refl
+word_layout_found _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ = refl
+word_layout_found _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ = refl
+word_layout_found _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ = refl
+
+-- A word's value has no NaN.
+pub no_nan : (k : Word) (x : Value) (w : ℕ) → IsWord k x w → RattleLanguage.Value.has_nan x ≡ false
+no_nan u32w x w (is, _) = rw is refl
+no_nan i32w x w (is, _) = rw is refl
+no_nan boolw x w (_, is, _) = rw is refl
+no_nan usizew x w (is, _) = rw is refl
+no_nan unitw x w (is, _) = rw is refl
+no_nan nnw x w (_, is, _) = rw is refl
+no_nan raww x w (_, is, _) = rw is refl
+no_nan (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) x w (is, _) = rw is refl
+no_nan (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) x w (is, _) = rw is refl
+no_nan (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) x w (is, _) = rw is refl
+no_nan (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) x w (is, _) = rw is refl
+
+-- A word type's layout has bytes, but for `()`'s.
+pub word_size_pos : (target : RattleLanguage.Target.Target) → target.pointer_size ≡ bits32
+    → (w : Word) → (w ≡ unitw → ⊥) → 0 < (word_layout target w).size
+word_size_pos _ _ u32w _ = omega
+word_size_pos _ _ i32w _ = omega
+word_size_pos _ _ boolw _ = omega
+word_size_pos _ narrow usizew _ = rw narrow omega
+word_size_pos _ _ unitw not_unit = absurd (not_unit refl)
+word_size_pos _ narrow nnw _ = rw narrow omega
+word_size_pos _ narrow raww _ = rw narrow omega
+word_size_pos _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ = omega
+word_size_pos _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ = omega
+word_size_pos _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ = omega
+word_size_pos _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ = omega
+
+-- It is the layout of the type, and sound.
+pub word_layout_sound : (declarations : RattleLanguage.Types.Declarations) (w : Word)
+    → RattleLanguage.Proofs.Layout.Sound declarations.target (word_layout declarations.target w)
+word_layout_sound declarations w =
+    RattleLanguage.Proofs.Layout.layout_sound declarations (word_concrete w)
+      (word_layout declarations.target w) (by_word w)
+  where
+    -- The concrete type of a word type (`usize` resolved).
+    word_concrete : Word → RattleLanguage.Types.Concrete
+    word_concrete usizew =
+        RattleLanguage.Types.scalar (Ty.int (RattleLanguage.Target.unsigned_word declarations.target))
+    word_concrete w = RattleLanguage.Types.scalar (word_type w)
+
+    by_word : (w : Word)
+        → RattleLanguage.Layout.layout_of declarations (word_concrete w)
+          ≡ some (word_layout declarations.target w)
+    by_word u32w = refl
+    by_word i32w = refl
+    by_word boolw = refl
+    by_word usizew = refl
+    by_word unitw = refl
+    by_word nnw = refl
+    by_word raww = refl
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+-- A value that a word type's layout encodes has that type.
+pub encoded_has_type : (context : Context) (w : Word) (x : Value) (bytes : RattleLanguage.Bytes.Bytes)
+    → (word_layout context.declarations.target w).encode 0 x ≡ some bytes
+    → has_type context x (word_type w) ≡ true
+encoded_has_type context w x bytes encoded =
+    rw (VspaTranslation.Relation.layout_of_word context w) (rw encoded refl)
+
+-- A field of a struct's or an enum's value, by its number, and the twin's local of its word.
+pub nth_field : {bm : Map} {memory : Memory} {e : V.Locals} (ws : List (ℕ × Word)) (vals : Values) (i : ℕ) (jk : ℕ × Word) (x : Value)
+    → Fields bm memory e ws vals → get_elem? ws i ≡ some jk → get_elem? (from_values vals) i ≡ some x
+    → FieldIs bm memory jk.1 x (e jk.0)
+nth_field [] _ i jk x _ never _ = absurd (none-ne-some _ never)
+nth_field (_ ∷ _) no_values i jk x never _ _ = absurd never
+nth_field {bm} {memory} {e} (jk0 ∷ ws) (next_value v vs) zero jk x (here, _) at is =
+    let same : jk0 ≡ jk = some-injective _ _ at in
+    subst (λ y. FieldIs bm memory jk.1 y (e jk.0)) (some-injective _ _ is)
+      (subst (λ (q : ℕ × Word). FieldIs bm memory q.1 v (e q.0)) same here)
+nth_field (_ ∷ ws) (next_value _ vs) (suc i) jk x (_, there) at is = nth_field ws vs i jk x there at is
+
+-- Field `f` of a value of variant `v`, as MIR's `extract` reads it, in the twin's local `value_field` gives.
+pub value_field_is : {bm : Map} {memory : Memory} {e : V.Locals} (variants : Option (List (List Word))) (ws : List (ℕ × Word))
+    (v f : ℕ) (jk : ℕ × Word) (own : Concrete) (vals : Values) (x : Value)
+    → WideIs bm memory e variants ws (some (aggregate own v vals)) → value_field ws variants v f ≡ some jk
+    → get_elem? (from_values vals) f ≡ some x → FieldIs bm memory jk.1 x (e jk.0)
+value_field_is none ws zero f jk own vals x it at is = nth_field ws vals f jk x it at is
+value_field_is none ws (suc _) f jk own vals x never _ _ = absurd never
+value_field_is (some vs) ws v f jk own vals x (ks, ks_at, _, fields) at is =
+    let (ks', ks'_at, r) = bind_found (get_elem? vs v) _ at in
+    let same : ks' ≡ ks = some-injective _ _ (sym ks'_at ∙ ks_at) in
+    nth_field (retyped ws (u32w ∷ ks)) (next_value (variant_value v) vals) (suc f) jk x fields
+      (subst (λ l. get_elem? (retyped ws (u32w ∷ l)) (suc f) ≡ some jk) same r) is
+
+-- The twin's operands read below `next`.
+pub operand_stable : {c : Cx} {next : ℕ} (o : R.Operand) (a : V.Operand)
+    → Good c next → operand_of c o ≡ some a
+    → (e e' : V.Locals) → ((i : ℕ) → i < next → e' i ≡ e i)
+    → V.val e' a ≡ V.val e a
+operand_stable {c} {next} (R.copy l) a good is e e' same =
+    let (d, local, made) = bind_found (local_of c l) _ is in
+    let (d_is, k, kind) = local_found c l d local in
+    let at : V.loc d ≡ a = some-injective _ _ made in
+    let below : d < next =
+      omega (d_is, VspaTranslation.Relation.below_of_kind c l k kind, good.locals_below) in
+    subst (λ b. V.val e' b ≡ V.val e b) at (same d below)
+operand_stable {c} (R.constant ty bits) a good is e e' same =
+    let (k, kind, made) = bind_found (const_word ty) _ is in
+    let (w, _, at_w) = bind_found (const_bits k bits) (λ w. some (V.const w)) made in
+    let at : V.const w ≡ a = some-injective _ _ at_w in
+    subst (λ b. V.val e' b ≡ V.val e b) at refl
+
+-- They are no temporary.
+pub operand_low : {c : Cx} {next : ℕ} (o : R.Operand) (a : V.Operand) → Good c next → operand_of c o ≡ some a → VspaTranslation.Rows.Below next a
+operand_low {c} {next} (R.copy l) a good is =
+    let (d, local, made) = bind_found (local_of c l) _ is in
+    let (d_is, k, kind) = local_found c l d local in
+    let below : d < next =
+      omega (d_is, VspaTranslation.Relation.below_of_kind c l k kind, good.locals_below) in
+    subst (VspaTranslation.Rows.Below next) (some-injective _ _ made) below
+operand_low {c} {next} (R.constant ty bits) a good is =
+    let (k, kind, made) = bind_found (const_word ty) _ is in
+    let (w, _, at_w) = bind_found (const_bits k bits) (λ w. some (V.const w)) made in
+    subst (VspaTranslation.Rows.Below next) (some-injective _ _ at_w) tt

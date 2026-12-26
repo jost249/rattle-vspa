@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! It has a verdict on both targets, since nothing says that `main` never panics. It does panic.
+
+#![targets("x86_64-linux", "vspa2")]
+
+#[inline(never)]
+fn pick(n: u32) -> u8 {
+    if n > 3 {
+        core::panicking::abort("too large")
+    }
+    7
+}
+
+fn main() -> u8 {
+    pick(5)
+}

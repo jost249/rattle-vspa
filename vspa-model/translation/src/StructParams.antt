@@ -1,0 +1,70 @@
+-- Struct parameters and arguments (`Translate.fn_params`, `entry_code`, `words_of`, tests/agree/fixtures/structs).
+-- `weigh` takes a struct before a word, so that the entry has to move the word; `weigh_use` calls it with a
+-- struct it builds. `pick_tagged` takes a word and two structs, 8 words with the address of its result, more
+-- than the calling convention's 6 registers; `pick_use` passes it its own struct parameter twice. The type is
+-- `tagged`'s of src/Pairs.antt. Written for the test: their MIR, and FromRattle's `Fn`s for them, as
+-- tests/agree/PrintFn.lean prints them.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Pairs use tagged_defs
+from VspaTranslation.Translate use Decls, Made, Word, made_struct, boolw, fn_arity, no_foreigns, out_of, raww, translate_out, translate_with, u32w
+from native.Bool use eqb
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub names : M.FunctionId → Option String
+names id = pick (eqb id 3) (some "weigh") none
+
+-- The words of the struct.
+abbrev pub tagged_words : List Word
+tagged_words = u32w ∷ boolw ∷ raww ∷ []
+
+abbrev pub types : Decls
+types = record { defs = tagged_defs; outs = λ id. pick (eqb id 5) (some ("pick_tagged", made_struct tagged_words)) none; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+abbrev pub weigh_mir : Function
+weigh_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.generic 1 ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ []; body = M.seq (M.with_storage 2 (M.generic 1) (M.seq (M.store (M.deref (M.copy 2) (M.generic 1)) (M.copy 0)) (M.seq (M.assign 3 (M.load (M.field_of (M.deref (M.copy 2) (M.generic 1)) 0 0))) M.skip))) (M.seq (M.assign 4 (M.binary M.bit_xor (M.int M.u32) (M.copy 3) (M.copy 1))) (M.seq (M.return (M.copy 4)) M.skip))}
+
+abbrev pub weigh_fn : V.Fn
+weigh_fn = record { name = "weigh"; params = 4; locals = 14; body = (V.scons (V.assign 7 (V.copy (V.loc 0))) (V.scons (V.assign 8 (V.copy (V.loc 1))) (V.scons (V.assign 9 (V.copy (V.loc 2))) (V.scons (V.assign 10 (V.copy (V.loc 3))) (V.scons (V.assign 0 (V.copy (V.loc 7))) (V.scons (V.assign 5 (V.copy (V.loc 8))) (V.scons (V.assign 6 (V.copy (V.loc 9))) (V.scons (V.assign 1 (V.copy (V.loc 10))) (V.scons (V.assign 11 (V.copy (V.loc 0))) (V.scons (V.assign 12 (V.copy (V.loc 5))) (V.scons (V.assign 13 (V.copy (V.loc 6))) (V.scons (V.assign 3 (V.copy (V.loc 11))) (V.scons (V.assign 4 (V.binary V.lxor (V.loc 3) (V.loc 1))) (V.scons (V.ret (V.loc 4)) V.snil)))))))))))))) }
+
+abbrev pub weigh_use_mir : Function
+weigh_use_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.int M.u32 ∷ M.raw_pointer ∷ []; result = M.int M.u32; variables = M.generic 1 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 2 (M.construct (M.generic 1) 0 (M.copy 0 ∷ M.constant M.bool 1 ∷ M.copy 1 ∷ []))) (M.seq (M.call 3 (M.function 3 []) (M.copy 2 ∷ M.copy 0 ∷ [])) (M.seq (M.return (M.copy 3)) M.skip))}
+
+abbrev pub weigh_use_fn : V.Fn
+weigh_use_fn = record { name = "weigh_use"; params = 2; locals = 6; body = (V.scons (V.assign 2 (V.copy (V.loc 0))) (V.scons (V.assign 4 (V.copy (V.const 1))) (V.scons (V.assign 5 (V.copy (V.loc 1))) (V.scons (V.call 3 (V.fn "weigh") ((V.loc 2) ∷ (V.loc 4) ∷ (V.loc 5) ∷ (V.loc 0) ∷ [])) (V.scons (V.ret (V.loc 3)) V.snil))))) }
+
+abbrev pub pick_tagged_mir : Function
+pick_tagged_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.int M.u32 ∷ M.generic 1 ∷ M.generic 1 ∷ []; result = M.generic 1; variables = M.generic 1 ∷ []; body = M.seq (M.assign 3 (M.operand (M.copy 2))) (M.seq (M.cond (M.copy 0) (M.seq (M.return (M.copy 1)) M.skip) M.skip) (M.seq (M.return (M.copy 3)) M.skip))}
+
+abbrev pub pick_tagged_fn : V.Fn
+pick_tagged_fn = record { name = "pick_tagged"; params = 8; locals = 20; body = (V.scons (V.assign 17 (V.copy (V.loc 7))) (V.scons (V.assign 10 (V.copy (V.loc 0))) (V.scons (V.assign 11 (V.copy (V.loc 1))) (V.scons (V.assign 12 (V.copy (V.loc 2))) (V.scons (V.assign 13 (V.copy (V.loc 3))) (V.scons (V.assign 14 (V.copy (V.loc 4))) (V.scons (V.assign 15 (V.copy (V.loc 5))) (V.scons (V.assign 16 (V.copy (V.loc 6))) (V.scons (V.assign 0 (V.copy (V.loc 10))) (V.scons (V.assign 1 (V.copy (V.loc 11))) (V.scons (V.assign 4 (V.copy (V.loc 12))) (V.scons (V.assign 5 (V.copy (V.loc 13))) (V.scons (V.assign 2 (V.copy (V.loc 14))) (V.scons (V.assign 6 (V.copy (V.loc 15))) (V.scons (V.assign 7 (V.copy (V.loc 16))) (V.scons (V.assign 3 (V.copy (V.loc 2))) (V.scons (V.assign 8 (V.copy (V.loc 6))) (V.scons (V.assign 9 (V.copy (V.loc 7))) (V.scons (V.cond (V.loc 0) (V.scons (V.assign 18 (V.binary V.add (V.loc 17) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 1)) (V.scons (V.assign 18 (V.binary V.add (V.loc 17) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 4)) (V.scons (V.assign 18 (V.binary V.add (V.loc 17) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 5)) (V.scons (V.ret (V.const 0)) V.snil))))))) V.snil) (V.scons (V.assign 19 (V.binary V.add (V.loc 17) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 19) (V.loc 3)) (V.scons (V.assign 19 (V.binary V.add (V.loc 17) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 19) (V.loc 8)) (V.scons (V.assign 19 (V.binary V.add (V.loc 17) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 19) (V.loc 9)) (V.scons (V.ret (V.const 0)) V.snil)))))))))))))))))))))))))) }
+
+abbrev pub pick_use_mir : Function
+pick_use_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 9001 [] ∷ []}; parameters = M.generic 1 ∷ []; result = M.generic 1; variables = M.generic 1 ∷ []; body = M.seq (M.call 1 (M.function 5 []) (M.constant (M.int M.u32) 7 ∷ M.copy 0 ∷ M.copy 0 ∷ [])) (M.seq (M.return (M.copy 1)) M.skip)}
+
+abbrev pub pick_use_fn : V.Fn
+pick_use_fn = record { name = "pick_use"; params = 4; locals = 17; body = (V.scons (V.assign 9 (V.copy (V.loc 3))) (V.scons (V.assign 6 (V.copy (V.loc 0))) (V.scons (V.assign 7 (V.copy (V.loc 1))) (V.scons (V.assign 8 (V.copy (V.loc 2))) (V.scons (V.assign 0 (V.copy (V.loc 6))) (V.scons (V.assign 2 (V.copy (V.loc 7))) (V.scons (V.assign 3 (V.copy (V.loc 8))) (V.scons (V.assign 13 (V.addr_of 12)) (V.scons (V.call 14 (V.fn "pick_tagged") ((V.const 7) ∷ (V.loc 0) ∷ (V.loc 2) ∷ (V.loc 3) ∷ (V.loc 0) ∷ (V.loc 2) ∷ (V.loc 3) ∷ (V.loc 13) ∷ [])) (V.scons (V.assign 15 (V.binary V.add (V.loc 13) (V.const 0))) (V.scons (V.assign 1 (V.load V.bits32 (V.loc 15))) (V.scons (V.assign 15 (V.binary V.add (V.loc 13) (V.const 4))) (V.scons (V.assign 4 (V.load V.bits32 (V.loc 15))) (V.scons (V.assign 15 (V.binary V.add (V.loc 13) (V.const 8))) (V.scons (V.assign 5 (V.load V.bits32 (V.loc 15))) (V.scons (V.assign 16 (V.binary V.add (V.loc 9) (V.const 0))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 1)) (V.scons (V.assign 16 (V.binary V.add (V.loc 9) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 4)) (V.scons (V.assign 16 (V.binary V.add (V.loc 9) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 5)) (V.scons (V.ret (V.const 0)) V.snil)))))))))))))))))))))) }
+
+-- `types.outs` is what `pick_tagged`'s MIR says.
+pub pick_tagged_out : out_of tagged_defs "pick_tagged" pick_tagged_mir ≡ types.outs 5
+pick_tagged_out = refl
+
+-- The translations are FromRattle's (checked against its literals).
+pub weigh_translates : translate_with types no_foreigns names "weigh" weigh_mir ≡ some weigh_fn
+weigh_translates = refl
+
+pub weigh_use_translates : translate_with types no_foreigns names "weigh_use" weigh_use_mir ≡ some weigh_use_fn
+weigh_use_translates = refl
+
+pub pick_tagged_translates : translate_out types no_foreigns names "pick_tagged" (3, made_struct tagged_words) pick_tagged_mir ≡ some pick_tagged_fn
+pick_tagged_translates = refl
+
+pub pick_use_translates : translate_out types no_foreigns names "pick_use" (3, made_struct tagged_words) pick_use_mir ≡ some pick_use_fn
+pick_use_translates = refl

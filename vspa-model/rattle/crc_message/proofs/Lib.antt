@@ -1,0 +1,31 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, bit_xor, cond, eqb, false, length, refl, inl, inr, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, set
+from Rattle.crc_message.crate.needs use crc32-loop-i-preserved-goal
+from Rattle.crc_message.specs use after, steps
+from native.List use get_elem?-eq-get_or
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+
+pub crc32-loop-i-preserved {𝓁} : crc32-loop-i-preserved-goal {𝓁}
+crc32-loop-i-preserved known =
+    let words : List ℕ = known.args.message.now in
+    let n : ℕ = known.loop-i.i in
+    let below : n < length words = omega (known.loop-i-test.is, known.requires, known.ranges.message-length) in
+    let item : known.element-message.value ≡ get_or words n 0 =
+      grind only (known.element-message.is, get_elem?-eq-get_or words 0 below) in
+    let full : known.loop-bit.bit ≡ 32 = omega (known.loop-bit.invariant.0, known.loop-bit-test.is) in
+    let next : known.i.result ≡ suc n = omega known.i.is in
+    let start : known.mixed.result ≡ bit_xor (after words n) (get_or words n 0) =
+      known.mixed.is ∙ ap (λ c. bit_xor c known.element-message.value) known.loop-i.invariant.1
+        ∙ ap (bit_xor (after words n)) item in
+    rw next (
+      omega known.loop-i-test.is,
+      known.loop-bit.invariant.1 ∙ ap (λ k. steps k known.mixed.result) full ∙ ap (steps 32) start)

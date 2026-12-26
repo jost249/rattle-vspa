@@ -40,6 +40,7 @@ from RattleDenotation.Context use concrete
 from RattleDenotation.Denotation use Flow
 from RattleDenotation.Program use Program
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete
 use RattleSpecializer.Code
 from RattleSpecializer.Code use Reading, Store, by_instance
@@ -64,6 +65,8 @@ pub record Source : Type 0 where
   pub code : Code.Code
   pub f : Mir.Function
   pub is_code : IsCodeOf store reading code program.declarations f
+  -- The code is read only for x86-64, the target that this backend makes code for.
+  pub is_for_x86 : program.declarations.target ≡ x86_64
 
 abbrev pub frame_in : Source → Frame
 frame_in it =

@@ -142,9 +142,8 @@ mod _ (answers : Answers) (context : Context) (Describes : ShapeId → Concrete 
         (ty : Concrete) → concrete context (ty_of written) ≡ some ty → IsPassedAs shape ty
     type_passing ty is_concrete =
         let (own, is_own, describes) = sound.shape written shape has_shape in
-        let found : concrete_type x86_64 context.environment (ty_of written) ≡ some ty =
-          subst (λ target. concrete_type target context.environment (ty_of written) ≡ some ty)
-            is_for_x86 is_concrete in
+        let found : concrete_type context.declarations.target context.environment (ty_of written)
+            ≡ some ty = is_concrete in
         let same : own ≡ ty = cc only (is_own, found) in
         described_passing shape ty (subst (Describes shape) same describes)
 
@@ -153,9 +152,7 @@ mod _ (answers : Answers) (context : Context) (Describes : ShapeId → Concrete 
         → IsPassedAs shape (type_of value)
     value_passing value is_typed =
         let (own, is_own, _) = sound.shape written shape has_shape in
-        let is_concrete : concrete context (ty_of written) ≡ some own =
-          ap (λ target. concrete_type target context.environment (ty_of written)) is_for_x86
-          ∙ is_own in
+        let is_concrete : concrete context (ty_of written) ≡ some own = is_own in
         let alike = passed_as_its_type context value (ty_of written) own is_typed is_concrete in
         let passed = type_passing own is_concrete in
         record {

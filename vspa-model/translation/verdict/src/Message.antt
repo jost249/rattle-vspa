@@ -1,0 +1,125 @@
+-- The message program, from the verdict on `main` to the twin of `run`: at each call of `run` that `main` makes, the twin's guarded run is
+-- never stuck (`verdict_never_stuck`), and it has a result (`verdict_answers`). `VspaTranslation.Message.message_run_sound` says which.
+--
+-- And the twin of the whole `main`, whose answer is a call of any routine that writes only where the run may (`verdict_main_twin`).
+--
+-- Neither needs a claim of termination: that `run` ends is computed from the twin's code (`VspaTranslation.Settles`).
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, int
+from RattleIntegers.Integer use pos
+from RattleMachine.Machine use Starts, State, Steps, halted, returned
+from RattleMachine.World use World
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions
+from RattleSpecializer.Specialized use AreSpecialized
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.MainRuns use Message as IsBytes, answered, received_log
+from VspaTranslation.MainTwin use TwinHas, message_answers, message_never_stuck
+from VspaTranslation.Message use message_run_mir
+from VspaTranslation.MessageAnswers use Alike, Fits, IsMessage, answer_never_stuck, answers, as_message, is_message, its_run, message_main
+from VspaTranslation.MessageIds use main_id, run_id
+use VspaTranslation.Mir as V
+from VspaTranslation.Reached use Calls, Safe
+from VspaTranslation.Settles use Small, plain_ops
+from VspaTranslation.TwinMain use Answers, ImageHas, entering, image, main_never_stuck, main_twin
+from VspaTranslation.Told use Kernels, Told, exec_told, stuck
+from VspaVerdict.Contract use returns_meet
+from VspaVerdict.Verdict use given_out, starts_safe
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use subst, subst⁻¹, ◌≡◌
+
+mod _ {κ μ} {program : Program} {Input : Type 0} {loader : Loader Input}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program main_id claim)
+    (input : Input) (may_give : loader.may_give input ≡ true)
+    (functions : Functions) (specialized : AreSpecialized (loaded loader program main_id input) functions)
+    (ignore_ids : CallsIgnoreIds program.system_calls)
+    (is_it : IsMessage (given_out config correct input may_give functions specialized ignore_ids)) where
+  abbrev out : Program
+  out = given_out config correct input may_give functions specialized ignore_ids
+
+  -- The same program, written out.
+  abbrev pub its_program : Program
+  its_program = as_message out
+
+  pub safe : (first : State) → Starts its_program message_main first → Safe {program = its_program} first
+  safe = subst (λ (p : Program). (first : State) → Starts p message_main first → Safe {program = p} first) (is_message out is_it)
+    (starts_safe config correct input may_give functions specialized ignore_ids)
+
+  mod _ (fits : Fits out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+        out.system_calls out.foreign)
+      (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+      {values : List Value} {result : Concrete} {world : World} (it : Calls its_program message_main run_id message_run_mir values result world)
+      (G : ℕ → Bool) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem)
+      (alike : Alike out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+        out.system_calls out.foreign values world G e xs top m) where
+    abbrev runs : (fuel : ℕ) → Told
+    runs = its_run out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+      out.system_calls out.foreign kernels own G e xs top m
+
+    pub verdict_never_stuck : (n : ℕ) → runs n ≡ inl stuck → ⊥
+    verdict_never_stuck = answer_never_stuck out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals
+      out.functions out.statics out.system_calls out.foreign fits safe kernels own it G e xs top m alike
+
+    -- Some fuel gives a result, whatever the verdict says of termination.
+    pub verdict_answers : Small e m → plain_ops xs ≡ true → (n : ℕ) × (o : V.Out) × (runs n ≡ inr o)
+    verdict_answers = answers out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals
+      out.functions out.statics out.system_calls out.foreign fits safe kernels own it G e xs top m alike
+
+  -- And with no call given: from any start of the program, for each message that the platform may leave in `main`'s buffer, and each state of
+  -- the twin that holds it, `run`'s twin has a result. `main`'s way to the call is walked in `VspaTranslation.MainRuns`.
+  mod _ (fits : Fits out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+        out.system_calls out.foreign)
+      (its_receive : out.system_calls "vspa_receive" ≡ some receive)
+      (first : State) (starts : Starts its_program message_main first) (words : List ℕ) (its_message : IsBytes words)
+      (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) (twin : TwinHas words G e x top m)
+      (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) where
+    abbrev main_runs : (fuel : ℕ) → Told
+    main_runs = its_run out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+      out.system_calls out.foreign kernels own G e (x ∷ []) top m
+
+    pub verdict_message_never_stuck : (n : ℕ) → main_runs n ≡ inl stuck → ⊥
+    verdict_message_never_stuck = message_never_stuck out.declarations.types out.declarations.impls out.declarations.any_trait
+      out.declarations.thread_locals out.functions out.statics out.system_calls out.foreign fits its_receive safe first starts words its_message G e x top m twin
+      kernels own
+
+    pub verdict_message_answers : Small e m → plain_ops (x ∷ []) ≡ true → (n : ℕ) × (o : V.Out) × (main_runs n ≡ inr o)
+    verdict_message_answers = message_answers out.declarations.types out.declarations.impls out.declarations.any_trait
+      out.declarations.thread_locals out.functions out.statics out.system_calls out.foreign fits its_receive safe first starts words its_message G e x top m twin
+      kernels own
+
+  -- And for the twin of `main`, as the image calls it: the message at `at`, the reply at `reply`, and `c` for the routine that answers.
+  mod _ (fits : Fits out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals out.functions out.statics
+        out.system_calls out.foreign)
+      (its_receive : out.system_calls "vspa_receive" ≡ some receive) (its_complete : out.system_calls "vspa_complete" ≡ some complete)
+      (first : State) (starts : Starts its_program message_main first) (words : List ℕ) (its_message : IsBytes words)
+      (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+      (its : ImageHas words at reply c kernels G top m) where
+    pub verdict_main_twin : (e : V.Locals) → Answers out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals
+      out.functions out.statics out.system_calls out.foreign fits its_receive its_complete safe first starts words its_message at reply c kernels own G top m its e
+    verdict_main_twin = main_twin out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals
+      out.functions out.statics out.system_calls out.foreign fits its_receive its_complete safe first starts words its_message at reply c kernels own G top m its
+
+    pub verdict_main_never_stuck : (e : V.Locals) (n : ℕ) → exec_told kernels own (image at reply c) G n top (entering at reply c) e m ≡ inl stuck → ⊥
+    verdict_main_never_stuck = main_never_stuck out.declarations.types out.declarations.impls out.declarations.any_trait out.declarations.thread_locals
+      out.functions out.statics out.system_calls out.foreign fits its_receive its_complete safe first starts words its_message at reply c kernels own G top m its
+
+    -- So `main`'s contract holds of the twin's answer, for some claim on input: of the exit code 0, the message as it came, and the request, the
+    -- status and the bytes that the twin answers with.
+    pub verdict_main_meets : (e : V.Locals) → let it = verdict_main_twin e in
+        ∥ (claim input).ensures 0 (received_log words ++ answered (V.load_value m V.bits32 at) it.status it.sent) ∥₁
+    verdict_main_meets e =
+        let it = verdict_main_twin e in
+        returns_meet config correct input may_give functions specialized ignore_ids first (subst⁻¹ (λ (p : Program). Starts p message_main first) (is_message out is_it) starts) 0
+          (received_log words ++ answered (V.load_value m V.bits32 at) it.status it.sent) (subst⁻¹ (λ (p : Program). Steps p first (halted (returned (int u8 (pos 0))) (received_log words ++ answered (V.load_value m V.bits32 at) it.status it.sent))) (is_message out is_it) it.steps)

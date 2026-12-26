@@ -1,0 +1,227 @@
+-- The message program's `main` and the twin of `run`: whatever message the platform gives, Rattle's `main` calls `run` with it (`MainRuns`),
+-- and from a twin's memory that holds the same message, `run`'s twin has a result (`message_answers`) and is never stuck
+-- (`message_never_stuck`). So nothing is assumed of the call any more: what is left to ask of the image is in `TwinHas`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Platform use SystemCall
+from RattleLanguage.Bytes use Range, end_of, is_inside, range
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId, u32
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Provenance, Value, byte, no_provenance
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use Starts, State
+from RattleMachine.World use World
+from RattleMemory.Memory use Block
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree
+from RattleVspaHost.Messages use receive
+from VspaTranslation.MainRuns use AtCall, Message, Storage, bytes_of, calls_it, letter, main_reaches, p, received_log
+from VspaTranslation.Message use message_run_mir, message_run_need
+from VspaTranslation.MessageAnswers use Alike, Fits, answer_never_stuck, answers, its_program, its_run, message_main
+from VspaTranslation.MessageIds use run_id
+from VspaTranslation.MessageRoom use message_never_faults
+use VspaTranslation.Mir as V
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Reached use Calls, Safe
+from VspaTranslation.Relation use ByteIs, Fits as Placed, Map
+from VspaTranslation.Stores use byte_of_half
+from VspaTranslation.Settles use Small, plain_ops
+from VspaTranslation.Told use Kernels, Told, stuck
+from VspaTranslation.Translate use nnw
+from VspaTranslation.Walk use NeverFaults
+from native.Bool use eqb, ltb
+from native.Nat use add_comm
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The message's byte `i`.
+abbrev pub nth : List ℕ → ℕ → ℕ
+nth [] _ = 0
+nth (n ∷ _) zero = n
+nth (_ ∷ rest) (suc i) = nth rest i
+
+pub nth_there : (message : List ℕ) (i : ℕ) → i < length message → bytes_of message i ≡ letter (nth message i)
+nth_there [] i never = absurd (omega only never)
+nth_there (n ∷ _) zero _ = refl
+nth_there (_ ∷ rest) (suc i) lt = nth_there rest i (omega only lt)
+
+pub nth_small : (message : List ℕ) (i : ℕ) → all is_byte (map letter message) ≡ true → nth message i < 256
+nth_small [] i _ = omega
+nth_small (n ∷ rest) zero ok = by_test (ltb n 256) (λ yes'. grind_qf only yes') (λ no'. absurd (cc only (rw no' at ok)))
+nth_small (n ∷ rest) (suc i) ok = nth_small rest i (by_test (ltb n 256) (λ yes'. rw yes' at ok) (λ no'. absurd (cc only (rw no' at ok))))
+
+-- What the twin has when its `run` is called: one argument, the address `at` of the message, and there the message, two bytes in a half
+-- word. The buffer is one that the guard `G` allows, and lies outside of the part `lo … hi` of the stack that `run` may use.
+pub record TwinHas (message : List ℕ) (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) : Type 0 where
+  pub at : ℕ
+  pub lo : ℕ
+  pub hi : ℕ
+  pub points : V.val e x ≡ at
+  pub whole : at % 4 ≡ 0
+  pub ends : at + 8320 ≤ 4294967296
+  pub holds : (i : ℕ) → i < 4160 → m (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+  pub allowed : (i : ℕ) → i < 4160 → G (at / 2 + i) ≡ true
+  pub clear : (at + 8320 ≤ lo) ⊎ (hi ≤ at)
+  pub above : lo ≤ top + 8
+  pub fits : top + message_run_need "run" ≤ hi
+  pub below : hi ≤ 4294967296
+  pub even : top % 4 ≡ 0
+
+-- The one block that the twin keeps.
+abbrev only_one : (id rs tb te : ℕ) → Map
+only_one id rs tb te i = cond (eqb i id) (some (rs, tb, te)) none
+
+same_id : (id : ℕ) → eqb id id ≡ true
+same_id id = grind_qf
+
+its_entry : (id rs tb te i : ℕ) {rs' tb' te' : ℕ} → only_one id rs tb te i ≡ some (rs', tb', te') → (i ≡ id) × (rs ≡ rs') × (tb ≡ tb') × (te ≡ te')
+its_entry id rs tb te i is = by_test (eqb i id)
+    (λ yes'. let same = some-injective _ _ (sym (ap (λ test. cond test (some (rs, tb, te)) none) yes') ∙ is) in
+      (grind_qf only yes', ap (λ (it : ℕ × ℕ × ℕ). it.0) same, ap (λ (it : ℕ × ℕ × ℕ). it.1) same, ap (λ (it : ℕ × ℕ × ℕ). it.2) same))
+    (λ no'. absurd (none-ne-some _ (sym (ap (λ test. cond test (some (rs, tb, te)) none) no') ∙ is)))
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value)
+    (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign)
+    (its_receive : system_calls "vspa_receive" ≡ some receive)
+    (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first
+      → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first)
+    (first : State) (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first)
+    (message : List ℕ) (its_message : Message message) where
+  pub fine : NeverFaults (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) first
+  fine = message_never_faults more_types impls any_trait thread_locals more_functions statics system_calls foreign fits first starts (safe first starts)
+
+  pub it : AtCall more_types impls any_trait thread_locals more_functions statics system_calls foreign first fine its_receive message
+  it = main_reaches more_types impls any_trait thread_locals more_functions statics system_calls foreign its_receive first starts (safe first starts) fine message its_message
+
+  abbrev pub values : List Value
+  values = p more_types impls any_trait thread_locals more_functions statics system_calls foreign first fine its_receive it.id it.a ∷ []
+
+  abbrev pub its_world : World
+  its_world = it.nine.world
+
+  pub the_call : Calls (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main run_id message_run_mir values (scalar (M.int u32)) its_world
+  the_call = record {
+    first = first; starts = starts; next = _; callers = _; awake = it.nine.holds.0.still; is_there = refl;
+    steps = calls_it more_types impls any_trait thread_locals more_functions statics system_calls foreign first fine its_receive it.id it.a it.nine.v1 it.nine.v2 it.nine.v6 its_world _ _ it.nine.steps
+  }
+
+  mod _ (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) (twin : TwinHas message G e x top m) where
+    pub alike : Alike more_types impls any_trait thread_locals more_functions statics system_calls foreign values its_world G e (x ∷ []) top m
+    alike = record {
+      blocks = blocks; lo = twin.lo; hi = twin.hi;
+      args = plain_args {values = values} ((nnw, (_, refl, small), inr (inl (it.id, suc it.a, twin.at, twin.at + 8320, refl, there, ap (λ n. (n + suc it.a) % 4294967296) twin.points ∙ ap (λ n. n % 4294967296) (add_comm twin.at (suc it.a)))),
+        λ id is gone. absurd (none-ne-some _ (sym gone ∙ ap blocks (sym (some-injective _ _ is)) ∙ there))), tt);
+      kept = block.kept;
+      mirror = (has_place, λ i i' rs tb te rs' tb' te' one two _ _ _ _ _ _ _ _ _ _ _ _ _.
+          (its_entry _ _ _ _ i one).0 ∙ sym (its_entry _ _ _ _ i' two).0,
+        halves);
+      covers = λ id rs tb te is h from to.
+        let (_, _, tb_is, te_is) = its_entry _ _ _ _ id is in
+        subst (λ h. G h ≡ true) (omega (twin.whole, tb_is, from)) (twin.allowed (h - twin.at / 2) (omega (twin.whole, tb_is, te_is, from, to)));
+      clear = λ id rs tb te is.
+        let (_, _, tb_is, te_is) = its_entry _ _ _ _ id is in
+        elim twin.clear [ inl low ↦ inl (omega (low, te_is)) | inr high ↦ inr (omega (high, tb_is)) ];
+      above = twin.above; fits = twin.fits; below = twin.below; even = twin.even
+    }
+      where
+        block : Storage more_types impls any_trait thread_locals more_functions statics system_calls foreign it.id it.a (received_log message) its_world
+        block = it.nine.holds.0
+
+        blocks : Map
+        blocks = only_one it.id (suc it.a) twin.at (twin.at + 8320)
+
+        is_id : eqb it.id it.id ≡ true
+        is_id = grind_qf
+
+        there : blocks it.id ≡ some (suc it.a, twin.at, twin.at + 8320)
+        there = ap (λ test. cond test (some (suc it.a, twin.at, twin.at + 8320)) none) is_id
+
+        small : V.val e x < 4294967296
+        small = omega (twin.points, twin.ends)
+
+        has_place : Placed blocks its_world.memory
+        has_place id rs tb te is =
+            let (id_is, rs_is, tb_is, te_is) = its_entry _ _ _ _ id is in
+            (block.block, ap (get_elem? its_world.memory) id_is ∙ block.there, ap (λ (r : Range). r.start) block.placed ∙ rs_is,
+              omega (twin.whole, it.aligned, rs_is, tb_is), omega (ap end_of block.placed, rs_is, tb_is, te_is), omega (te_is, twin.ends), block.live)
+
+        its_byte : (n n' : ℕ) (p' : Provenance) → byte n no_provenance ≡ byte n' p' → n ≡ n'
+        its_byte n n' p' same = cc only same
+
+        letters : (i : ℕ) → i < 8320 → block.block.contents (suc it.a + i) ≡ letter (nth message i)
+        letters i lt = it.nine.holds.1 i lt ∙ nth_there message i (subst⁻¹ (λ n. i < n) its_message.count lt)
+
+        halves : (id rs tb te : ℕ) → blocks id ≡ some (rs, tb, te) → (b : Block) → get_elem? its_world.memory id ≡ some b → b.live ≡ true
+            → (h k y x0 : ℕ) (p0 : Provenance) → k < 2 → y + tb ≡ 2 * h + k + rs → is_inside (range y 1) b.addresses ≡ true
+            → b.contents y ≡ byte x0 p0 → ByteIs k (m h) x0
+        halves id rs tb te is b has _ h k y x0 p0 two at_h inside c0 =
+            let (id_is, rs_is, tb_is, te_is) = its_entry _ _ _ _ id is in
+            let same : b ≡ block.block = some-injective _ _ (sym has ∙ ap (get_elem? its_world.memory) id_is ∙ block.there) in
+            let in_it : is_inside (range y 1) (range (suc it.a) 8320) ≡ true =
+              ap (is_inside (range y 1)) (sym (ap (λ (b : Block). b.addresses) same ∙ block.placed)) ∙ inside in
+            let from : suc it.a ≤ y = grind_qf only in_it in
+            let to : y + 1 ≤ suc it.a + 8320 = grind_qf only in_it in
+            let j : ℕ = h - twin.at / 2 in
+            let h_is : twin.at / 2 + j ≡ h = omega (at_h, rs_is, tb_is, from, twin.whole, two) in
+            let y_is : suc it.a + (2 * j + k) ≡ y = omega (at_h, rs_is, tb_is, from, twin.whole, two) in
+            let lt : j < 4160 = omega (y_is, to) in
+            let one : nth message (2 * j + k) ≡ x0 = its_byte _ x0 p0
+              (sym (letters (2 * j + k) (omega (lt, two))) ∙ ap block.block.contents y_is ∙ ap (λ (b : Block). b.contents y) (sym same) ∙ c0) in
+            let low = nth_small message (2 * j) its_message.bytes in
+            let high = nth_small message (2 * j + 1) its_message.bytes in
+            let plain : 2 * j + 0 ≡ 2 * j = omega in
+            subst⁻¹ (λ v. ByteIs k v x0) (ap m (sym h_is) ∙ twin.holds j lt)
+              (byte_of_half k (nth message (2 * j) + 256 * nth message (2 * j + 1)) x0 two (omega (low, high))
+                (λ z. let is : nth message (2 * j) ≡ x0 = ap (nth message) (sym plain) ∙ ap (λ i. nth message (2 * j + i)) (sym z) ∙ one in omega (is, low))
+                (λ o. let is : nth message (2 * j + 1) ≡ x0 = ap (λ i. nth message (2 * j + i)) (sym o) ∙ one in omega (is, low, high)))
+
+    -- The twin keeps the block of the storage at the message's address.
+    pub block_kept : alike.blocks it.id ≡ some (suc it.a, twin.at, twin.at + 8320)
+    unfolding alike
+    block_kept = ap (λ test. cond test (some (suc it.a, twin.at, twin.at + 8320)) none) (same_id it.id)
+
+    abbrev pub runs : Kernels → (own : String → (top : ℕ) → ℕ → Bool) → (fuel : ℕ) → Told
+    runs kernels own = its_run more_types impls any_trait thread_locals more_functions statics system_calls foreign kernels own G e (x ∷ []) top m
+
+    pub message_never_stuck : (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (n : ℕ) → runs kernels own n ≡ inl stuck → ⊥
+    message_never_stuck kernels own =
+        answer_never_stuck more_types impls any_trait thread_locals more_functions statics system_calls foreign fits safe kernels own the_call G e (x ∷ []) top m alike
+
+    pub message_answers : (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) → Small e m → plain_ops (x ∷ []) ≡ true
+        → (n : ℕ) × (o : V.Out) × (runs kernels own n ≡ inr o)
+    message_answers kernels own =
+        answers more_types impls any_trait thread_locals more_functions statics system_calls foreign fits safe kernels own the_call G e (x ∷ []) top m alike
+
+-- What is asked of the twin can be had, for every message: here with the buffer at 4096 and the stack where the image has it.
+mod _ (message : List ℕ) (its_message : Message message) where
+  abbrev its_halves : V.Mem
+  its_halves h = nth message (2 * (h - 2048)) + 256 * nth message (2 * (h - 2048) + 1)
+
+  abbrev its_locals : V.Locals
+  its_locals _ = 4096
+
+  pub twin_there : TwinHas message (λ _. true) its_locals (V.loc 0) V.stack_top0 its_halves
+  twin_there = record {
+    at = 4096; lo = V.stack_top0; hi = V.stack_top0 + message_run_need "run";
+    points = refl; whole = refl; ends = omega;
+    holds = λ i _. ap (λ j. nth message (2 * j) + 256 * nth message (2 * j + 1)) omega;
+    allowed = λ _ _. refl;
+    clear = inl omega; above = omega; fits = omega; below = omega; even = refl
+  }
+
+  pub twin_small : Small its_locals its_halves
+  twin_small = record {
+    locals = λ _. omega;
+    halves = λ h. omega (nth_small message (2 * (h - 2048)) its_message.bytes, nth_small message (2 * (h - 2048) + 1) its_message.bytes)
+  }

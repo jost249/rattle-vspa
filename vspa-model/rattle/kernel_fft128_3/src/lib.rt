@@ -1,0 +1,47 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_fft128_3` (kernels/fft128_3), a line kernel that its author proved in Lean, for `line_kernels::apply2`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel2;
+
+unsafe extern "C" {
+    /// Pass 3 of 3 of `n` Fourier transforms of 128 complex samples: stages 6 and 7. It takes what pass 2 has written, and it writes single precision.
+    /// `b` has the factors, the first 18 lines of the table in kernels/fft128_1/fft128_table.h. An author calls `fft128` of rattle/fft128, which does all passes.
+    #[total]
+    #[link_name = "own_fft128_3"]
+    pub fn fft128_3_kernel(y: *mut u32, a: *const u32, b: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        requires { specs.LinesReq y.address a.address b.address n (8 * n) (8 * n) 18 }
+        requires { length into ≡ 32 * (8 * n) }
+        requires { length from_a ≡ 32 * (8 * n) }
+        requires { length from_b ≡ 32 * 18 }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.words_at y (specs.fft128_3 n from_a from_b) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b };
+}
+
+/// Pass 3 of 3 of the Fourier transforms of 128 samples.
+pub struct Fft1283;
+
+impl Kernel2 for Fft1283 {
+    ghost lines = { λ n. 8 * n };
+    ghost first = { λ n. 8 * n };
+    ghost second = { λ _. 18 };
+    ghost made = { specs.fft128_3 };
+    ghost long = { λ n a b _ _. specs.fft128_3_long n a b };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, n: u32) {
+        unsafe { fft128_3_kernel(y, a, b, n) }
+    }
+}

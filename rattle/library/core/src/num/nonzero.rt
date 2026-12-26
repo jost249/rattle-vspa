@@ -136,9 +136,6 @@ macro_rules! inner {
         }
 
         impl $Inner {
-            const MIN: $Inner = $Inner::of(if $T::MIN == 0 { 1 } else { $T::MIN });
-            const MAX: $Inner = $Inner::of($T::MAX);
-
             #[inline]
             const fn of(value: $T) -> $Inner
                 requires { value ≢ $zero }
@@ -228,6 +225,21 @@ macro_rules! integers {
                 Ok(unsafe { NonZero::new_unchecked(value) })
             }
         }
+    )*};
+}
+
+integers!(0; NonZeroU8 u8, NonZeroU16 u16, NonZeroU32 u32, NonZeroU64 u64, NonZeroU128 u128, NonZeroUsize usize);
+integers!(
+    specs::Numbers::Int::signed_zero;
+    NonZeroI8 i8, NonZeroI16 i16, NonZeroI32 i32, NonZeroI64 i64, NonZeroI128 i128, NonZeroIsize isize
+);
+
+macro_rules! limits {
+    ($($Inner:ident $T:ident),*) => {$(
+        impl $Inner {
+            const MIN: $Inner = $Inner::of(if $T::MIN == 0 { 1 } else { $T::MIN });
+            const MAX: $Inner = $Inner::of($T::MAX);
+        }
 
         impl NonZero<$T> {
             // A call here would make a static, whose type keeps `impl Integer` in every program.
@@ -237,8 +249,15 @@ macro_rules! integers {
     )*};
 }
 
-integers!(0; NonZeroU8 u8, NonZeroU16 u16, NonZeroU32 u32, NonZeroU64 u64, NonZeroU128 u128, NonZeroUsize usize);
-integers!(
-    specs::Numbers::Int::signed_zero;
-    NonZeroI8 i8, NonZeroI16 i16, NonZeroI32 i32, NonZeroI64 i64, NonZeroI128 i128, NonZeroIsize isize
+limits!(
+    InnerU8 u8, InnerU16 u16, InnerU32 u32, InnerU64 u64, InnerUsize usize, InnerU128 u128,
+    InnerI8 i8, InnerI16 i16, InnerI32 i32, InnerI64 i64, InnerI128 i128
 );
+
+/// Where a word has 32 bits, no proof can be generated yet for a constant that holds `isize::MIN`. A
+/// build for such a target leaves this module unproved.
+mod word_limits {
+    use super::{InnerIsize, Integer, NonZero};
+
+    limits!(InnerIsize isize);
+}

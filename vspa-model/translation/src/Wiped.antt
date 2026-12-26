@@ -1,0 +1,78 @@
+-- A callee's own arrays are unwritten where it begins (`Mir.wiped`), in a hunt that asks for written words. They lie in its frame, so the memory
+-- still mirrors Rattle's.
+
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleMemory.Memory use Memory
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLists.Cases use both_true, by_test, guarded
+from VspaTranslation.BlockStep use mirror_off
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Touches use OwnsFor
+from VspaTranslation.Translate use Decls, Made, Res, body_code, entry_code, fn_arity, fn_cx, fn_ok, fn_params, fn_start, fn_temps, fn_top, leaves, next_from, split_fn, tag_is, fn_tag, translate_direct, translate_tag, translate_with, whole_out, word_ty
+from std.Bool use cond as pick, false, true, ◌&&◌
+from std.List use length
+from std.Logic use inl, inr
+from std.Option use Option, bind, none, some
+from std.Path use ap, refl, ◌≡◌
+from VspaTranslation.Marks use finish, finished
+from RattleLanguage.Options use is_some
+from VspaTranslation.Mir use ◌⸴◌
+use RattleLanguage.Syntax as R
+use VspaTranslation.Mir as V
+
+pub mirror_wiped : (chk : V.Mode) (prog : V.Program) (name : String) (g : V.Fn) → OwnsFor chk prog → V.find_fn prog name ≡ some g
+    → (bm : Map) (m : V.Mem) (memory : Memory) (lo top k hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → V.callee_top top g.locals k ≤ hi → top % 4 ≡ 0
+    → Mirror bm m memory → Mirror bm (V.wiped chk name (V.callee_top top g.locals k) m) memory
+mirror_wiped V.as_is _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ mirror = mirror
+mirror_wiped V.checked _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ mirror = mirror
+mirror_wiped (V.fenced _ _ _) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ mirror = mirror
+mirror_wiped (V.hunting _ _ _ _ false) _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ mirror = mirror
+mirror_wiped (V.hunting own kernels G left true) prog name g owns found bm m memory lo top k hi clear lo_le below even mirror =
+    let T : ℕ = V.callee_top top g.locals k in
+    mirror_off bm m (V.wiped (V.hunting own kernels G left true) name T m) memory
+      (λ h (id, rs, tb, te, at, from, to). by_test (own name T h)
+        (λ yes.
+          let (up, down) = owns.1 refl name g found top k h even yes in
+          elim (clear id rs tb te at) [
+            | inl before ↦ absurd (omega (before, up, to, lo_le))
+            | inr after ↦ absurd (omega (after, down, from, below))
+          ])
+        (λ no. rw no refl))
+      mirror
+
+-- ## The parameters of a translated function
+
+made_params : (made g : V.Fn) → finish made ≡ some g → made.params ≡ g.params
+made_params made g is = ap (λ (it : V.Fn). it.params) (finished made g is).0
+
+pub direct_params : (types : Decls) (foreigns : R.FunctionId → Option V.Foreign) (names : R.FunctionId → Option String) (name : String) (fd : R.Function)
+    (g : V.Fn) → translate_direct types foreigns names name fd ≡ some g → fn_arity types fd ≡ g.params
+direct_params types foreigns names name fd g tr =
+    let (out, _, r1) = bind_found (body_code (fn_cx types foreigns names none fd) (next_from types (fn_start types none fd) fd) fd.body) _ tr in
+    let (body, _, r2) = bind_found (entry_code (fn_temps types fd) (fn_params types fd) out.0) _ r1 in
+    made_params (record { name = name; params = fn_arity types fd; locals = out.1; body = body }) g r2
+
+pub with_params : (types : Decls) (foreigns : R.FunctionId → Option V.Foreign) (names : R.FunctionId → Option String) (name : String) (fd : R.Function)
+    (g : V.Fn) → translate_with types foreigns names name fd ≡ some g → (fn_ok types (split_fn types fd) ≡ true) × (fn_arity types (split_fn types fd) ≡ g.params)
+with_params types foreigns names name fd g tr =
+    let (fits, tr') = guarded (is_some (word_ty fd.result) && fn_ok types (split_fn types fd)) (translate_direct types foreigns names name (split_fn types fd)) g tr in
+    ((both_true _ _ fits).1, direct_params types foreigns names name (split_fn types fd) g tr')
+
+pub tag_params : (types : Decls) (foreigns : R.FunctionId → Option V.Foreign) (names : R.FunctionId → Option String) (name : String) (made : Made)
+    (fd : R.Function) (g : V.Fn) → translate_tag types foreigns names name made fd ≡ some g
+    → (fn_ok types (split_fn types fd) ≡ true) × (fn_arity types (split_fn types fd) ≡ g.params)
+tag_params types foreigns names name made fd g tr =
+    let (fits, tr') = guarded (tag_is (fn_tag types fd) made && fn_ok types (split_fn types fd)) (translate_direct types foreigns names name (split_fn types fd)) g tr in
+    ((both_true _ _ fits).1, direct_params types foreigns names name (split_fn types fd) g tr')
+
+pub words_params : (types : Decls) (foreigns : R.FunctionId → Option V.Foreign) (names : R.FunctionId → Option String) (name : String) (res : Res)
+    (fd : R.Function) (g : V.Fn) → whole_out types foreigns names name res fd ≡ some g → suc (fn_arity types fd) ≡ g.params
+words_params types foreigns names name res fd g tr =
+    let ol : ℕ = fn_top types fd in
+    let (_, r0) = guarded (fn_ok types fd) _ g tr in
+    let (out, _, r1) = bind_found (body_code (fn_cx types foreigns names (some res) fd) (next_from types (fn_start types (some res) fd) fd) fd.body) _ r0 in
+    let (_, r2) = guarded (leaves ol out.0) _ g r1 in
+    let (body, _, r3) = bind_found (entry_code (fn_temps types fd) (fn_params types fd) out.0) _ r2 in
+    made_params (record { name = name; params = suc (fn_arity types fd); locals = out.1; body = V.assign ol (V.copy (V.loc (fn_arity types fd))) ⸴ body }) g r3

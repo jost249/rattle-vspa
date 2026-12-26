@@ -1,0 +1,136 @@
+-- What a verdict on `main` says of the MIR that the backend reads: no run of it faults (`starts_safe`), and if the claim is total, every
+-- fair run halts (`starts_ending`). `VspaTranslation.Reached` takes both on to each call that `main` makes.
+--
+-- The verdict is about the written MIR, and the backend reads the specialized one. `specialized_is_safe` leads from one to the other:
+-- all that the specialized program shows, the written one may show too. An endless run shows that it is still running.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from RattleBare.Safe use running, specialized_is_safe
+from RattleBehavior.Behavior use
+    Behavior, Explanation, HangingCalls, MayAsk, Shows, Source, Status, as_loaded, at_most, is_deadlocked, is_running, refusals_in, takes_at_most
+from RattleBehavior.Budget use RuntimeConfig, Usage, usage
+from RattleBehavior.Proofs.Behavior use keeps_termination, never_halts
+from RattleDenotation.Platform use Event, Exchange, calls_in, map_refused, spawn_refused
+from RattleDenotation.Program use Program
+from RattleGuarantees.Calls use calls_of, count
+from RattleGuarantees.Guarantee use Assumptions, Claim, main_call, may_block
+from RattleGuarantees.Proofs.Termination use fair_with_more
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleLanguage.Syntax use FunctionId
+from RattleMachine.Fairness use IsFair, NeverHalts, Run, in_calls
+from RattleMachine.Machine use Starts, State, faulted, halted, trace_of
+use RattleMachine.Machine as Machine
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions, with_functions
+from RattleSpecializer.Specialized use AreSpecialized
+from VspaTranslation.Endless use Halts, none_hangs
+from VspaTranslation.Reached use Safe
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.HLevel use ⊥_prop
+from std.Logic use ∥∥₁_elim
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## A run explains itself
+
+pub no_more : (has_size counts : ℕ → Bool) (events : List Event)
+    → refusals_in has_size counts events
+      ≤ refusals_in has_size (λ _. false) events + refusals_in (λ _. false) (λ _. true) events
+no_more _ _ [] = omega
+no_more has_size counts (map_refused size ∷ rest) = let before = no_more has_size counts rest in omega
+no_more has_size counts (spawn_refused asked ∷ rest) =
+    let before = no_more has_size counts rest in by_cases (counts asked) before
+  where
+    by_cases : (counted : Bool) {a b c : ℕ} → a ≤ b + c → a + cond counted 1 0 ≤ (b + 0) + (c + 1)
+    by_cases true le = omega
+    by_cases false le = omega
+no_more has_size counts (_ ∷ rest) = let before = no_more has_size counts rest in omega
+
+none_counted : (test : Exchange → Bool) → ((it : Exchange) → test it ≡ false) → (calls : List Exchange) → count test calls ≡ 0
+none_counted _ _ [] = refl
+none_counted test none_is (first ∷ rest) = let before = none_counted test none_is rest in rw (none_is first) (omega only before)
+
+mod _ (source : Source) (run : Run source.program) where
+  -- What an endless run shows.
+  abbrev seen_at : Behavior
+  seen_at time = record {
+    status = Status.running;
+    trace = calls_in (trace_of (run.state time));
+    ledger = record {
+      asked = usage source.config run time;
+      refused_maps = λ has_size. refusals_in has_size (λ _. false) (trace_of (run.state time));
+      refused_threads = refusals_in (λ _. false) (λ _. true) (trace_of (run.state time));
+    };
+  }
+
+  shows_running : (state : State) → (threads : List Thread) × (world : World) × (state ≡ Machine.running threads world)
+      → Shows state Status.running (calls_in (trace_of state))
+  shows_running state (threads, world, is) = subst (λ it. Shows it Status.running (calls_in (trace_of it))) (sym is) is_running
+
+  explains_itself : {may_hang : HangingCalls} → IsFair (in_calls may_hang) run → NeverHalts run
+      → Starts (as_loaded source.config source.program) source.main (run.state 0) → Explanation source may_hang seen_at
+  explains_itself fair endless starts = record {
+    run = run;
+    starts = starts;
+    is_fair = fair;
+    clock = λ time. time;
+    never_goes_back = λ _. omega;
+    never_stops = λ target. (target, omega);
+    explains = λ time. (
+      shows_running (run.state time) (endless time),
+      may_ask (run.state time) (usage source.config run time),
+      λ _. omega,
+      λ most. no_more (at_most most) (takes_at_most source.config most) (trace_of (run.state time)));
+  }
+    where
+      may_ask : (state : State) (used : Usage) → MayAsk source.config state used used
+      may_ask (Machine.running _ _) _ = λ _. omega
+      may_ask (halted _ _) _ = tt
+
+-- ## The verdict
+
+mod _ {κ μ} {program : Program} {Input : Type 0} {loader : Loader Input} {main : FunctionId}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program main claim)
+    (input : Input) (may_give : loader.may_give input ≡ true)
+    (functions : Functions) (specialized : AreSpecialized (loaded loader program main input) functions)
+    (ignore_ids : CallsIgnoreIds program.system_calls) where
+  -- The MIR that the backend reads.
+  abbrev pub given_out : Program
+  given_out = with_functions (loaded loader program main input) functions
+
+  -- No run of it faults.
+  pub starts_safe : (first : State) → Starts given_out (main_call main) first → Safe {program = given_out} first
+  starts_safe first starts trace steps =
+      ∥∥₁_elim ((specialized_is_safe config correct input may_give functions specialized ignore_ids).0 faulted trace (first, starts, steps))
+        ⊥_prop λ shown. no_fault shown.2
+    where
+      no_fault : {status : Status} {events : List Event} → Shows (halted faulted trace) status events → ⊥
+      no_fault (is_deadlocked stuck) = stuck
+
+  mod _ (assumed : Assumptions) (is_total : (claim input).total ≡ some assumed)
+      (counts_none : (it : Exchange) → assumed.finitely_many it ≡ false) where
+    -- The calls that may block.
+    abbrev may_hang : HangingCalls
+    may_hang name arguments = not (assumed.returns name arguments)
+
+    -- Every fair run of it halts, if the system calls return that the claim names.
+    pub starts_ending : (first : State) → Starts given_out (main_call main) first → Halts given_out first
+    starts_ending first starts run from_first fair _ endless =
+        let source : Source = running config given_out main in
+        let starts_there = subst (Starts given_out (main_call main)) (sym from_first) starts in
+        let excused = fair_with_more none_hangs (may_block assumed) (λ _ never. absurd (cc only never)) run fair in
+        ∥∥₁_elim ((specialized_is_safe config correct input may_give functions specialized ignore_ids).1 may_hang (seen_at source run)
+            ∣ explains_itself source run {may_hang = may_hang} excused endless starts_there ∣₁)
+          ⊥_prop λ it.
+            (correct.given input (record { is_given = may_give; starts = (it.run.state 0, it.starts) })).terminates assumed is_total it.run it.starts
+              (record {
+                is_fair = it.is_fair;
+                since = 0;
+                settles = λ time _. none_counted assumed.finitely_many counts_none (calls_of (trace_of (it.run.state time)))
+                  ∙ sym (none_counted assumed.finitely_many counts_none (calls_of (trace_of (it.run.state 0))));
+              })
+              (never_halts it.run (keeps_termination it λ _. tt))

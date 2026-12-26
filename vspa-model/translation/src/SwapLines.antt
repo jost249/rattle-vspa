@@ -1,0 +1,33 @@
+-- Copies between blocks (tests/agree/fixtures/blocks, written for the test): `swap_lines` takes two
+-- pointers `p` and `q` to four words, loads `a := *p`, moves `b := a`, loads `a := *q`, stores `*q := b`
+-- and `*p := a`, and returns 0. `a` and `b` are blocks (`Cx.blocks`), arrays the twin keeps as frame
+-- words; the two values of `a` get a block each (`split_fn`), and `b` holds the first. Its MIR, and
+-- FromRattle's `Fn` for it, as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use fn_blocks, no_types, split_fn, translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub swap_lines_mir : Function
+swap_lines_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ M.raw_pointer ∷ []; result = M.int M.u32; variables = M.generic 2 ∷ M.generic 2 ∷ []; body = M.seq (M.assign 2 (M.load (M.deref (M.copy 0) (M.generic 2)))) (M.seq (M.assign 3 (M.operand (M.copy 2))) (M.seq (M.assign 2 (M.load (M.deref (M.copy 1) (M.generic 2)))) (M.seq (M.store (M.deref (M.copy 1) (M.generic 2)) (M.copy 3)) (M.seq (M.store (M.deref (M.copy 0) (M.generic 2)) (M.copy 2)) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)))))}
+
+abbrev pub swap_lines_fn : V.Fn
+swap_lines_fn = record { name = "swap_lines"; params = 2; locals = 52; body = (V.scons (V.assign 22 (V.addr_of 16)) (V.scons (V.assign 23 (V.copy (V.loc 0))) (V.scons (V.assign 17 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 18 (V.binary V.is_below (V.loc 17) (V.const 4))) (V.scons (V.cond (V.loc 18) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 19 (V.binary V.shift_left (V.loc 17) (V.const 2))) (V.scons (V.assign 20 (V.binary V.add (V.loc 23) (V.loc 19))) (V.scons (V.assign 21 (V.load V.bits32 (V.loc 20))) (V.scons (V.assign 20 (V.binary V.add (V.loc 22) (V.loc 19))) (V.scons (V.store V.bits32 (V.loc 20) (V.loc 21)) (V.scons (V.assign 17 (V.binary V.add (V.loc 17) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 29 (V.addr_of 12)) (V.scons (V.assign 30 (V.addr_of 16)) (V.scons (V.assign 24 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 25 (V.binary V.is_below (V.loc 24) (V.const 4))) (V.scons (V.cond (V.loc 25) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 26 (V.binary V.shift_left (V.loc 24) (V.const 2))) (V.scons (V.assign 27 (V.binary V.add (V.loc 30) (V.loc 26))) (V.scons (V.assign 28 (V.load V.bits32 (V.loc 27))) (V.scons (V.assign 27 (V.binary V.add (V.loc 29) (V.loc 26))) (V.scons (V.store V.bits32 (V.loc 27) (V.loc 28)) (V.scons (V.assign 24 (V.binary V.add (V.loc 24) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 36 (V.addr_of 8)) (V.scons (V.assign 37 (V.copy (V.loc 1))) (V.scons (V.assign 31 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 32 (V.binary V.is_below (V.loc 31) (V.const 4))) (V.scons (V.cond (V.loc 32) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 33 (V.binary V.shift_left (V.loc 31) (V.const 2))) (V.scons (V.assign 34 (V.binary V.add (V.loc 37) (V.loc 33))) (V.scons (V.assign 35 (V.load V.bits32 (V.loc 34))) (V.scons (V.assign 34 (V.binary V.add (V.loc 36) (V.loc 33))) (V.scons (V.store V.bits32 (V.loc 34) (V.loc 35)) (V.scons (V.assign 31 (V.binary V.add (V.loc 31) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 43 (V.copy (V.loc 1))) (V.scons (V.assign 44 (V.addr_of 12)) (V.scons (V.assign 38 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 39 (V.binary V.is_below (V.loc 38) (V.const 4))) (V.scons (V.cond (V.loc 39) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 40 (V.binary V.shift_left (V.loc 38) (V.const 2))) (V.scons (V.assign 41 (V.binary V.add (V.loc 44) (V.loc 40))) (V.scons (V.assign 42 (V.load V.bits32 (V.loc 41))) (V.scons (V.assign 41 (V.binary V.add (V.loc 43) (V.loc 40))) (V.scons (V.store V.bits32 (V.loc 41) (V.loc 42)) (V.scons (V.assign 38 (V.binary V.add (V.loc 38) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 50 (V.copy (V.loc 0))) (V.scons (V.assign 51 (V.addr_of 8)) (V.scons (V.assign 45 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 46 (V.binary V.is_below (V.loc 45) (V.const 4))) (V.scons (V.cond (V.loc 46) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 47 (V.binary V.shift_left (V.loc 45) (V.const 2))) (V.scons (V.assign 48 (V.binary V.add (V.loc 51) (V.loc 47))) (V.scons (V.assign 49 (V.load V.bits32 (V.loc 48))) (V.scons (V.assign 48 (V.binary V.add (V.loc 50) (V.loc 47))) (V.scons (V.store V.bits32 (V.loc 48) (V.loc 49)) (V.scons (V.assign 45 (V.binary V.add (V.loc 45) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))))))))))))))))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub swap_lines_translates : translate names "swap_lines" swap_lines_mir ≡ some swap_lines_fn
+swap_lines_translates = refl
+
+-- `a` is assigned twice, so the first of its values has a local of its own, 4 (`split_fn`).
+pub swap_lines_blocks : (fn_blocks no_types (split_fn no_types swap_lines_mir) 2 ≡ some (8, 4)) × (fn_blocks no_types (split_fn no_types swap_lines_mir) 3 ≡ some (12, 4))
+    × (fn_blocks no_types (split_fn no_types swap_lines_mir) 4 ≡ some (16, 4))
+swap_lines_blocks = (refl, refl, refl)

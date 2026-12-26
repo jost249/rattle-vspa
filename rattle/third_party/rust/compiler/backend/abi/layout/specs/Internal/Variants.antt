@@ -29,7 +29,7 @@ from RattleLanguage.Layout.Scalars use moved_niche, niche, no_niche, restricted,
 use RattleLanguage.Options
 from RattleLanguage.Options use all, any, only_if, without
 use RattleLanguage.Syntax
-from RattleLanguage.Target use max_type_size, x86_64
+from RattleLanguage.Target use Target, max_type_size, x86_64
 from RattleLanguage.Value use width
 from RattleUsable.Conditions use
     Each, IsProper, are_distinct, is_order, is_supported_repr, range_fits
@@ -278,27 +278,28 @@ narrowest_of fits = smallest (λ size. size) 8 (without (λ size. not (fits size
 abbrev pub end_of_variant : Variant → ℕ
 end_of_variant it = fields_end (map as_slot it.fields)
 
-abbrev pub plan_by_tag : List Case → (tag : maybe.Option Syntax.IntTy) → Rules.Plan
-plan_by_tag cases tag = elim tag [
-  | some ty ↦ with_tag_in_front x86_64 cases (width ty / 8)
-  | none ↦ best_plan x86_64 cases
+abbrev pub plan_by_tag : Target → List Case → (tag : maybe.Option Syntax.IntTy) → Rules.Plan
+plan_by_tag target cases tag = elim tag [
+  | some ty ↦ with_tag_in_front target cases (width ty / 8)
+  | none ↦ best_plan target cases
 ]
 
-abbrev pub HasOwnTags : List Case → (tag : maybe.Option Syntax.IntTy) → Type 0
-HasOwnTags cases (some ty) = are_distinct (tags_in_front (width ty / 8) cases) ≡ true
-HasOwnTags cases none =
-    1 < length (present cases) → are_distinct (tags_in_front (tag_size x86_64 cases) cases) ≡ true
+abbrev pub HasOwnTags : Target → List Case → (tag : maybe.Option Syntax.IntTy) → Type 0
+HasOwnTags _ cases (some ty) = are_distinct (tags_in_front (width ty / 8) cases) ≡ true
+HasOwnTags target cases none =
+    1 < length (present cases) → are_distinct (tags_in_front (tag_size target cases) cases) ≡ true
 
-pub record IsPlanFor (repr : Syntax.Repr) (old new : List Variant) (plan : Plan) : Type 0 where
-  pub supported : is_supported_repr repr ≡ true
+pub record IsPlanFor (target : Target) (repr : Syntax.Repr) (old new : List Variant) (plan : Plan)
+    : Type 0 where
+  pub supported : is_supported_repr target repr ≡ true
   pub arranged : AreArranged plan.tagging (cases_from repr 0 (extents_in old)) old new
-  pub is : as_plan plan ≡ plan_by_tag (cases_from repr 0 (extents_in old)) repr.tag
-  pub tags : HasOwnTags (cases_from repr 0 (extents_in old)) repr.tag
+  pub is : as_plan plan ≡ plan_by_tag target (cases_from repr 0 (extents_in old)) repr.tag
+  pub tags : HasOwnTags target (cases_from repr 0 (extents_in old)) repr.tag
 
-abbrev pub IsTooLarge : Syntax.Repr → List (List Extent) → Type 0
-IsTooLarge repr extents =
+abbrev pub IsTooLarge : Target → Syntax.Repr → List (List Extent) → Type 0
+IsTooLarge target repr extents =
     Each (Each IsProper) extents
-    → max_type_size x86_64 < (arrangement_of x86_64 repr extents).extent.size
+    → max_type_size target < (arrangement_of target repr extents).extent.size
 
 pub record IsRestricted (variants : List Variant) (plain : Layout) (valid : maybe.Option (ℕ × ℕ))
     (gap : Niche) : Type 0 where

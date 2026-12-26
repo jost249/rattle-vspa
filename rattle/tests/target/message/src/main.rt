@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Copies lines within a message, for the processor that sent it.
+//!
+//! The first line of the message is the request: its number, then the lines `y` and `x`, and how many to
+//! copy. The others are the pool. A line has 32 words, and `y` and `x` count from the message's start.
+
+// Its proof holds at both, but only `vspa2` has the two calls, so there is no verdict at x86_64.
+#![targets("x86_64-linux", "vspa2")]
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use vspa_host::message;
+
+const LINES: usize = 65;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+const REFUSED: u32 = 2;
+
+#[total]
+fn copy_lines(y: &mut [u32], x: &[u32], n: usize)
+    requires { length x.now ≡ 32 * n }
+    requires { length y.old ≡ 32 * n }
+    ensures { y.new ≡ x.now }
+{
+    let words = 32 * n;
+    let mut i: usize = 0;
+    while i < words {
+        y[i] = x[i];
+        i += 1;
+    }
+}
+
+/// All that the message asks for is tested here.
+#[total]
+fn run(message: &mut [u32; WORDS]) -> u32
+    ensures { specs.Answers message.old result message.new }
+{
+    let y = message[1] as usize;
+    let x = message[2] as usize;
+    let n = message[3] as usize;
+    if n > LINES || y == 0 || x == 0 || y > LINES - n || x > LINES - n {
+        return REFUSED;
+    }
+    let words = 32 * n;
+    if x + n <= y {
+        let (before, after) = message.split_at_mut(32 * y);
+        copy_lines(&mut after[..words], &before[32 * x..32 * x + words], n);
+    } else if y + n <= x {
+        let (before, after) = message.split_at_mut(32 * x);
+        copy_lines(&mut before[32 * y..32 * y + words], &after[..words], n);
+    } else {
+        return REFUSED;
+    }
+    DONE
+}
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+{
+    let mut room = MaybeUninit::<[u32; WORDS]>::uninit();
+    if !message::receive(&mut room) {
+        return 1;
+    }
+    let words = unsafe { room.assume_init_mut() };
+    let request = words[0];
+    let status = run(words);
+    message::complete(request, status, 0, words);
+    0
+}

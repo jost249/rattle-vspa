@@ -1,0 +1,389 @@
+-- **An operator that is checked panics where Rattle's has no value** (`overflow_panics`): on an overflow, a division by 0, and a shift by 32 or
+-- more. In Rattle that is a fault, and of a run that faults the soundness theorem says nothing, so this is a claim of its own, about the
+-- operator's code (`Translate.binary_code`). The arithmetic is in `Overflows.antt`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌, ◌*◌, ◌%◌
+from RattleIntegers.Integer use neg_ℤ, pos, ◌%ℤ◌, ◌/ℤ◌
+from RattleLanguage.Operators use binary_value, cast_value, int_result, quotient, unary_value
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use IntTy, strict, u32, wrapping
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, fits, from_bits, int
+from RattleLists.Cases use by_test
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.Overflows use add_fits, add_fits_i32, bit_false, mul_fits, mul_fits_i32, mul_zero_fits, sub_fits, sub_fits_i32
+from VspaTranslation.Rows use Arg, Below, Row, after, left, num, right, temp, worth
+use VspaTranslation.Rows as Z
+from VspaTranslation.SignedOps use magnitude_high, magnitude_low
+from VspaTranslation.Translate use Word, binary_code, cast_code, guard_code, i32w, panic_if, panic_unless, u32w, unary_code, usizew
+from VspaTranslation.Twin use exec_assign_cons
+from VspaTranslation.Values use IsWord
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The run has ended in a panic. In a hunt none does.
+abbrev pub PanicsIn : V.Mode → V.Out → Type 0
+PanicsIn chk o = (o.0 ≡ V.aborts) × (V.is_hunting chk ≡ false)
+
+mod _ (chk : V.Mode) (prog : V.Program) (top next : ℕ) (x y : V.Operand) (x_low : Below next x) (y_low : Below next y) (a b : ℕ) (m : V.Mem) where
+  abbrev slot : ℕ → ℕ
+  slot = Z.slot chk prog top next x y x_low y_low a b m
+
+  abbrev codes : Row → V.Stmts → V.Stmts
+  codes = Z.codes chk prog top next x y x_low y_low a b m
+
+  abbrev Runs : ℕ → V.Stmts → V.Locals → V.Out → Type 0
+  Runs = Z.Runs chk prog top next x y x_low y_low a b m
+
+  abbrev Holds : V.Locals → (ℕ → ℕ) → Type 0
+  Holds = Z.Holds chk prog top next x y x_low y_low a b m
+
+  straight : (row : Row) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → Runs n (codes row rest) e o
+      → (g : ℕ) × (e' : V.Locals) × Holds e' (after a b row f) × Runs g rest e' o × ((i : ℕ) → i < next → e' i ≡ e i)
+  straight = Z.straight chk prog top next x y x_low y_low a b m
+
+  -- ## The panics
+
+  abbrev Panics : V.Out → Type 0
+  Panics = PanicsIn chk
+
+  told : (chk : V.Mode) (e : V.Locals) (o : V.Out) → V.panicked chk (V.aborts, e, m) ≡ some o → PanicsIn chk o
+  told V.as_is e o is = (ap (λ (o : V.Out). o.0) (sym (some-injective _ _ is)), refl)
+  told V.checked e o is = (ap (λ (o : V.Out). o.0) (sym (some-injective _ _ is)), refl)
+  told (V.hunting _ _ _ _ _) e o never = absurd (none-ne-some _ never)
+  told (V.fenced _ _ _) e o never = absurd (none-ne-some _ never)
+
+  -- A statement `cond` whose branch only ends in a panic: what follows is not run.
+  branch : (r : Option V.Out) (k : V.Locals → V.Mem → Option V.Out) (o : V.Out)
+      → ((o' : V.Out) → r ≡ some o' → Panics o') → V.after_cond r k ≡ some o → Panics o
+  branch none _ _ _ never = absurd (none-ne-some _ never)
+  branch (some (V.done, _, _)) _ _ each _ = absurd (cc only ((each _ refl).0))
+  branch (some (V.aborts, _, _)) _ _ each is = (ap (λ (o : V.Out). o.0) (sym (some-injective _ _ is)), (each _ refl).1)
+  branch (some (V.exits _, _, _)) _ _ each _ = absurd (cc only ((each _ refl).0))
+  branch (some (V.returns _, _, _)) _ _ each _ = absurd (cc only ((each _ refl).0))
+
+  stops : (n : ℕ) (e : V.Locals) (o : V.Out) → Runs n (V.abort ⸴ V.snil) e o → Panics o
+  stops zero _ _ never = absurd (none-ne-some _ never)
+  stops (suc _) e o run = told chk e o run
+
+  if_panics : (n t : ℕ) (rest : V.Stmts) (e : V.Locals) (o : V.Out) → (e t ≡ 0 → ⊥) → Runs n (panic_if t ⸴ rest) e o → Panics o
+  if_panics zero _ _ _ _ _ never = absurd (none-ne-some _ never)
+  if_panics (suc n) t rest e o set run =
+      let is : eqb (e t) 0 ≡ false = (eqb-eq-false_iff (e t) 0).1 set in
+      branch _ _ o (λ o' its. stops n e o' its) (rw is at run)
+
+  unless_panics : (n t : ℕ) (rest : V.Stmts) (e : V.Locals) (o : V.Out) → e t ≡ 0 → Runs n (panic_unless t ⸴ rest) e o → Panics o
+  unless_panics zero _ _ _ _ _ never = absurd (none-ne-some _ never)
+  unless_panics (suc n) t rest e o zero_t run =
+      let is : eqb (e t) 0 ≡ true = (eqb-eq-true_iff (e t) 0).1 zero_t in
+      branch _ _ o (λ o' its. stops n e o' its) (rw is at run)
+
+  -- ## The rows
+
+  -- After a row, a test on the temporary 1 that is not 0, or is 0.
+  row_if : (row : Row) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → (after a b row f 1 ≡ 0 → ⊥)
+      → Runs n (codes row (panic_if (next + 1) ⸴ rest)) e o → Panics o
+  row_if row rest n e f o it set run =
+      let (g, e', there, run', _) = straight row (panic_if (next + 1) ⸴ rest) n e f o it run in
+      if_panics g (next + 1) rest e' o (λ zero_t. set (sym (there.temps 1) ∙ zero_t)) run'
+
+  pub row_unless : (row : Row) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → after a b row f 1 ≡ 0
+      → Runs n (codes row (panic_unless (next + 1) ⸴ rest)) e o → Panics o
+  row_unless row rest n e f o it unset run =
+      let (g, e', there, run', _) = straight row (panic_unless (next + 1) ⸴ rest) n e f o it run in
+      unless_panics g (next + 1) rest e' o (there.temps 1 ∙ unset) run'
+
+  -- The same for a test on the temporary 0, right after its one operator.
+  pub first_if : (op : V.Binary) (p q : Arg) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → (V.apply op (worth a b f p) (worth a b f q) ≡ 0 → ⊥)
+      → Runs n (codes [ (0, op, p, q) ] (panic_if next ⸴ rest)) e o → Panics o
+  first_if op p q rest n e f o it set run =
+      let (g, e', there, run', _) = straight [ (0, op, p, q) ] (panic_if next ⸴ rest) n e f o it run in
+      if_panics g next rest e' o (λ zero_t. set (sym (there.temps 0) ∙ zero_t)) run'
+
+  pub first_unless : (op : V.Binary) (p q : Arg) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → V.apply op (worth a b f p) (worth a b f q) ≡ 0
+      → Runs n (codes [ (0, op, p, q) ] (panic_unless next ⸴ rest)) e o → Panics o
+  first_unless op p q rest n e f o it unset run =
+      let (g, e', there, run', _) = straight [ (0, op, p, q) ] (panic_unless next ⸴ rest) n e f o it run in
+      unless_panics g next rest e' o (there.temps 0 ∙ unset) run'
+
+  abbrev adding : Row
+  adding = (0, V.add, left, right) ∷ (1, V.is_below, temp 0, left) ∷ []
+
+  abbrev below_row : Arg → Arg → Row
+  below_row p q = [ (1, V.is_below, p, q) ]
+
+  abbrev zero_row : Row
+  zero_row = [ (1, V.is_equal, right, num 0) ]
+
+  abbrev adding_i32 : Row
+  adding_i32 = (0, V.add, left, right) ∷ (2, V.lxor, temp 0, left) ∷ (3, V.lxor, temp 0, right) ∷ (2, V.land, temp 2, temp 3) ∷ (1, V.is_less, temp 2, num 0) ∷ []
+
+  abbrev taking_i32 : Row
+  taking_i32 = (0, V.subtract, left, right) ∷ (2, V.lxor, left, right) ∷ (3, V.lxor, left, temp 0) ∷ (2, V.land, temp 2, temp 3) ∷ (1, V.is_less, temp 2, num 0) ∷ []
+
+  abbrev multiplying_i32 : Row
+  multiplying_i32 =
+      (0, V.shift_right, left, num 31) ∷ (1, V.shift_right, right, num 31) ∷ (2, V.is_equal, temp 0, temp 1) ∷ (2, V.subtract, num 2147483648, temp 2)
+        ∷ (0, V.add, temp 0, temp 0) ∷ (0, V.subtract, num 1, temp 0) ∷ (0, V.multiply, left, temp 0)
+        ∷ (1, V.add, temp 1, temp 1) ∷ (1, V.subtract, num 1, temp 1) ∷ (1, V.multiply, right, temp 1)
+        ∷ (3, V.is_equal, temp 0, num 0) ∷ (0, V.add, temp 0, temp 3) ∷ (2, V.divide, temp 2, temp 0) ∷ (1, V.is_below, temp 2, temp 1) ∷ []
+
+  -- `mul` of `u32`: the second test runs in a branch.
+  mul_panics : (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → (a ≡ 0 → ⊥) → eqb ((a * b) % 4294967296 / a) b ≡ false
+      → Runs n (codes ((0, V.multiply, left, right) ∷ (1, V.is_equal, left, num 0) ∷ [])
+          (V.cond (V.loc (next + 1)) V.snil (codes ((2, V.divide, temp 0, left) ∷ (1, V.is_equal, temp 2, right) ∷ []) (panic_unless (next + 1) ⸴ V.snil)) ⸴ rest)) e o
+      → Panics o
+  mul_panics rest n e f o it nz differs run =
+      let (g, e', there, run', _) = straight ((0, V.multiply, left, right) ∷ (1, V.is_equal, left, num 0) ∷ []) _ n e f o it run in
+      inner g e' there run'
+    where
+      inner : (g : ℕ) (e' : V.Locals) → Holds e' (after a b ((0, V.multiply, left, right) ∷ (1, V.is_equal, left, num 0) ∷ []) f)
+          → Runs g (V.cond (V.loc (next + 1)) V.snil (codes ((2, V.divide, temp 0, left) ∷ (1, V.is_equal, temp 2, right) ∷ []) (panic_unless (next + 1) ⸴ V.snil)) ⸴ rest) e' o
+          → Panics o
+      inner zero _ _ never = absurd (none-ne-some _ never)
+      inner (suc g) e' there run' =
+          let not_zero_a : eqb a 0 ≡ false = (eqb-eq-false_iff a 0).1 nz in
+          let one : e' (next + 1) ≡ 0 = there.temps 1 ∙ ap V.bit not_zero_a in
+          let is : eqb (e' (next + 1)) 0 ≡ true = (eqb-eq-true_iff _ 0).1 one in
+          branch _ _ o
+            (λ o' its. row_unless ((2, V.divide, temp 0, left) ∷ (1, V.is_equal, temp 2, right) ∷ []) V.snil g e' _ o' there (ap V.bit differs) its)
+            (rw is at run')
+
+-- ## The operators
+
+-- The integers.
+pub data Number : Word → Type 0 where
+  is_u32 : Number u32w
+  is_usize : Number usizew
+  is_i32 : Number i32w
+
+pub data Natural : Word → Type 0 where
+  nat_u32 : Natural u32w
+  nat_usize : Natural usizew
+
+-- An operator whose code has a check, on words of the kinds that the compiler lets it have. (`/` and `%` of `i32` are refused.)
+pub data Checked : R.BinaryOp → Word → Word → Type 0 where
+  adds : {k : Word} → Number k → Checked (R.add strict) k k
+  subtracts : {k : Word} → Number k → Checked (R.sub strict) k k
+  multiplies : {k : Word} → Number k → Checked (R.mul strict) k k
+  divides : {k : Word} → Natural k → Checked (R.div strict) k k
+  divides_wrapping : {k : Word} → Natural k → Checked (R.div wrapping) k k
+  remains : {k : Word} → Natural k → Checked (R.rem strict) k k
+  remains_wrapping : {k : Word} → Natural k → Checked (R.rem wrapping) k k
+  shifts_left : {k ky : Word} → Number k → Number ky → Checked (R.shl strict) k ky
+  shifts_right : {k ky : Word} → Number k → Number ky → Checked (R.shr strict) k ky
+
+-- A value that is there.
+pub there_is : {fit : Bool} {v : Value} → fit ≡ true → pick fit (some v) none ≡ none → ⊥
+there_is fit never = absurd (cc only (rw fit at never))
+
+quotient_fits : (a b : ℕ) → a < 4294967296 → fits u32 (pos a /ℤ pos b) ≡ true
+quotient_fits a b la = let le : a / b ≤ a = native.Nat.div-le_self a b in grind
+
+divided : (m : R.Mode) (a b : ℕ) → V.bit (eqb b 0) ≡ 0 → quotient m u32 (pos a) (pos b) ≡ int_result m u32 (pos a /ℤ pos b)
+divided m a b passes =
+    let zero_b : b ≡ 0 → ⊥ = (eqb-eq-false_iff b 0).0 (bit_false _ passes) in
+    let other : eqb (b + 0) (0 + 0) ≡ false = (eqb-eq-false_iff (b + 0) (0 + 0)).1 (λ same. omega (same, zero_b)) in
+    rw other refl
+
+no_divides : (a b : ℕ) → a < 4294967296 → V.bit (eqb b 0) ≡ 0 → quotient strict u32 (pos a) (pos b) ≡ none → ⊥
+no_divides a b la passes never = there_is (quotient_fits a b la) (sym (divided strict a b passes) ∙ never)
+
+no_divides_wrapping : (a b : ℕ) → a < 4294967296 → V.bit (eqb b 0) ≡ 0 → quotient wrapping u32 (pos a) (pos b) ≡ none → ⊥
+no_divides_wrapping a b _ passes never = absurd (cc only (sym (divided wrapping a b passes) ∙ never))
+
+no_remains : (a b : ℕ) → a < 4294967296 → V.bit (eqb b 0) ≡ 0 → bind (quotient strict u32 (pos a) (pos b)) (λ _. some (int u32 (pos a %ℤ pos b))) ≡ none → ⊥
+no_remains a b la passes never =
+    absurd (cc only (rw (divided strict a b passes, quotient_fits a b la) at never))
+
+no_remains_wrapping : (a b : ℕ) → a < 4294967296 → V.bit (eqb b 0) ≡ 0 → bind (quotient wrapping u32 (pos a) (pos b)) (λ _. some (int u32 (pos a %ℤ pos b))) ≡ none → ⊥
+no_remains_wrapping a b _ passes never = absurd (cc only (rw (divided wrapping a b passes) at never))
+
+-- An amount below 32, read as an `i32`.
+pub amount_low : (b : ℕ) → ltb b 32 ≡ true → from_bits R.i32 b ≡ pos b
+amount_low b small = (magnitude_low b (let lt : b < 32 = (ltb-eq-true_iff b 32).0 small in omega lt)).2
+
+pub bit_not_zero : (t : Bool) → (t ≡ true → ⊥) → V.bit t ≡ 0
+bit_not_zero true never = absurd (never refl)
+bit_not_zero false _ = refl
+
+one_not_zero : (t : Bool) → t ≡ true → V.bit t ≡ 0 → ⊥
+one_not_zero t is zero_t = absurd (cc only (rw is at zero_t))
+
+-- **Where Rattle's operator has no value, the code of the check ends in a panic**, whatever it was run with and for as long as its fuel lasts.
+pub overflow_panics : (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (op : R.BinaryOp) (k ky : Word) (x y : V.Operand) (code : V.Stmts)
+    → Checked op k ky → Below next x → Below next y → binary_code d next op k x y ≡ some (code, next')
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (left_value right_value : Value) → IsWord k left_value (V.val e x) → IsWord ky right_value (V.val e y)
+    → binary_value op left_value right_value ≡ none
+    → V.exec_with chk prog n top code e m ≡ some o → PanicsIn chk o
+overflow_panics chk prog n top d next next' op k ky x y code checked x_low y_low made e m o vx vy x_is y_is none_is run =
+    by_op checked made x_is y_is none_is
+  where
+    a : ℕ
+    a = V.val e x
+
+    b : ℕ
+    b = V.val e y
+
+    f : ℕ → ℕ
+    f i = e (slot chk prog top next x y x_low y_low a b m i)
+
+    start : Holds chk prog top next x y x_low y_low a b m e f
+    start = record { x_is = refl; y_is = refl; temps = λ _. refl }
+
+    code_is : {c : V.Stmts} {n : ℕ} → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (c, n)) (some (code, next')) → code ≡ c
+    code_is is = sym (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ is))
+
+    by_op : {op : R.BinaryOp} {k ky : Word} → Checked op k ky → binary_code d next op k x y ≡ some (code, next') → IsWord k vx a → IsWord ky vy b
+        → binary_value op vx vy ≡ none → PanicsIn chk o
+    by_op (adds is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (adding chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. there_is (add_fits a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (subtracts is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m left right) _ n e f o start (λ passes. there_is (sub_fits a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (multiplies is_u32) made (vx_is, la) (vy_is, lb) never =
+        let nz : a ≡ 0 → ⊥ = λ zero_a. there_is (mul_zero_fits a b zero_a) (rw (vx_is, vy_is) at never) in
+        by_test (eqb ((a * b) % 4294967296 / a) b)
+          (λ same. absurd (there_is (mul_fits a b la nz ((eqb-eq-true_iff _ b).0 same)) (rw (vx_is, vy_is) at never)))
+          (λ differs. mul_panics chk prog top next x y x_low y_low a b m _ n e f o start nz differs (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run))
+    by_op (adds is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (adding chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. there_is (add_fits a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (subtracts is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m left right) _ n e f o start (λ passes. there_is (sub_fits a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (multiplies is_usize) made (vx_is, la) (vy_is, lb) never =
+        let nz : a ≡ 0 → ⊥ = λ zero_a. there_is (mul_zero_fits a b zero_a) (rw (vx_is, vy_is) at never) in
+        by_test (eqb ((a * b) % 4294967296 / a) b)
+          (λ same. absurd (there_is (mul_fits a b la nz ((eqb-eq-true_iff _ b).0 same)) (rw (vx_is, vy_is) at never)))
+          (λ differs. mul_panics chk prog top next x y x_low y_low a b m _ n e f o start nz differs (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run))
+    by_op (adds is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (adding_i32 chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. there_is (add_fits_i32 a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (subtracts is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (taking_i32 chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. there_is (sub_fits_i32 a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (multiplies is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (multiplying_i32 chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. there_is (mul_fits_i32 a b la lb passes) (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (divides nat_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_divides a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (divides nat_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_divides a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (divides_wrapping nat_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_divides_wrapping a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (divides_wrapping nat_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_divides_wrapping a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (remains nat_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_remains a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (remains nat_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_remains a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (remains_wrapping nat_u32) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_remains_wrapping a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (remains_wrapping nat_usize) made (vx_is, la) (vy_is, lb) never =
+        row_if chk prog top next x y x_low y_low a b m (zero_row chk prog top next x y x_low y_low a b m) _ n e f o start (λ passes. no_remains_wrapping a b la passes (rw (vx_is, vy_is) at never)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_u32 is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_u32 is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_u32 is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_usize is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_usize is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_usize is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_i32 is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_i32 is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_left is_i32 is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_u32 is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_u32 is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_u32 is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_usize is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_usize is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_usize is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_i32 is_u32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_i32 is_usize) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_op (shifts_right is_i32 is_i32) made (vx_is, la) (vy_is, lb) never =
+        row_unless chk prog top next x y x_low y_low a b m (below_row chk prog top next x y x_low y_low a b m right (num 32)) _ n e f o start (bit_not_zero (ltb b 32) (λ small. there_is small (rw (vx_is, vy_is, amount_low b small) at never))) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+
+-- ## Casts, `neg`, and the check of an index
+
+is_less_zero : (w : ℕ) → w < 4294967296 → V.apply V.is_less w 0 ≡ 0 → w < 2147483648
+is_less_zero w lt passes =
+    let no : 2147483648 ≤ (w + 2147483648) % 4294967296 = omega ((ltb-eq-false_iff _ _).0 (bit_false _ passes)) in
+    omega (no, lt)
+
+pub data Cast : Word → IntTy → Type 0 where
+  to_signed : Cast u32w R.i32
+  usize_to_signed : Cast usizew R.i32
+  to_unsigned : Cast i32w u32
+
+-- A cast that would change the number.
+pub cast_panics : (chk : V.Mode) (prog : V.Program) (n top d next : ℕ) (k : Word) (ty : IntTy) (x : V.Operand) → Cast k ty → Below next x
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (value : Value) → IsWord k value (V.val e x) → cast_value (R.int ty) value ≡ none
+    → V.exec_with chk prog n top (cast_code d next x) e m ≡ some o → PanicsIn chk o
+cast_panics chk prog n top d next k ty x cast x_low e m o value x_is none_is run =
+    first_if chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_less left (num 0) _ n e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+      (λ passes. by_cast cast x_is none_is passes) run
+  where
+    by_cast : {k : Word} {ty : IntTy} → Cast k ty → IsWord k value (V.val e x) → cast_value (R.int ty) value ≡ none → V.apply V.is_less (V.val e x) 0 ≡ 0 → ⊥
+    by_cast to_signed (is, lt) never passes =
+        let low : V.val e x < 2147483648 = is_less_zero _ lt passes in
+        there_is (grind only low) (rw is at never)
+    by_cast usize_to_signed (is, lt) never passes =
+        let low : V.val e x < 2147483648 = is_less_zero _ lt passes in
+        there_is (grind only low) (rw is at never)
+    by_cast to_unsigned (is, lt) never passes =
+        let low : V.val e x < 2147483648 = is_less_zero _ lt passes in
+        there_is (grind only low) (rw (is, (magnitude_low _ low).2) at never)
+
+neg_fits_i32 : (a : ℕ) → a < 4294967296 → (a ≡ 2147483648 → ⊥) → fits R.i32 (neg_ℤ (from_bits R.i32 a)) ≡ true
+neg_fits_i32 a la other = by_test (ltb a 2147483648)
+    (λ low. let lt = (ltb-eq-true_iff a _).0 low in rw ((magnitude_low a lt).2) (grind only lt))
+    (λ high. let ge = (ltb-eq-false_iff a _).0 high in rw ((magnitude_high a (omega ge) la).2) (grind only (ge, la, other)))
+
+-- `-` of a number whose negative its type does not have.
+pub neg_panics : (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (k : Word) (x : V.Operand) (code : V.Stmts) → Number k → Below next x
+    → unary_code d next R.neg k x ≡ some (code, next')
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (value : Value) → IsWord k value (V.val e x) → unary_value R.neg value ≡ none
+    → V.exec_with chk prog n top code e m ≡ some o → PanicsIn chk o
+neg_panics chk prog n top d next next' k x code number x_low made e m o value x_is none_is run = by_number number made x_is
+  where
+    code_is : {c : V.Stmts} {n : ℕ} → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (c, n)) (some (code, next')) → code ≡ c
+    code_is is = sym (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ is))
+
+    natural : value ≡ int u32 (pos (V.val e x)) → (eqb (V.val e x) 0 ≡ true → ⊥)
+    natural is zero_x =
+        let its : V.val e x ≡ 0 = (eqb-eq-true_iff (V.val e x) 0).0 zero_x in
+        absurd (cc only (rw (is, its) at none_is))
+
+    by_number : {k : Word} → Number k → unary_code d next R.neg k x ≡ some (code, next') → IsWord k value (V.val e x) → PanicsIn chk o
+    by_number is_u32 made (is, lt) =
+        first_unless chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 0) _ n e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+          (bit_not_zero (eqb (V.val e x) 0) (natural is)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_number is_usize made (is, lt) =
+        first_unless chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 0) _ n e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+          (bit_not_zero (eqb (V.val e x) 0) (natural is)) (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+    by_number is_i32 made (is, lt) =
+        first_if chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 2147483648) _ n e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+          (λ passes. there_is (neg_fits_i32 _ lt ((eqb-eq-false_iff (V.val e x) 2147483648).0 (bit_false _ passes))) (rw is at none_is))
+          (subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (code_is made) run)
+
+-- An index at the length or beyond it.
+pub index_panics : (chk : V.Mode) (prog : V.Program) (n top f : ℕ) (x : V.Operand) (len : ℕ) (rest : V.Stmts) → Below f x
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) → len ≤ V.val e x
+    → V.exec_with chk prog n top (guard_code false f x len rest) e m ≡ some o → PanicsIn chk o
+index_panics chk prog n top next x len rest x_low e m o far run =
+    first_unless chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_below left (num len) rest n e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+      (bit_not_zero (ltb (V.val e x) len) (λ near. omega (far, (ltb-eq-true_iff _ _).0 near))) run

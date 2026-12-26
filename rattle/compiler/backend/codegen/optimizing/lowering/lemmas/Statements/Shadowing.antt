@@ -149,7 +149,7 @@ hides_storage old laid pointer ty shape _ has_shape lays_out reserves can_hide r
           let (own, is_own, stands) = fits.is_sound.shape ty shape has_shape in
           let (layout, has_layout, measured) = fits.is_sound.layout shape own stands in
           let size = ap (λ (found : Extent). found.size) measured in
-          let is_concrete : concrete it.context (ty_of ty) ≡ some own = rw (is_for_x86 it) is_own in
+          let is_concrete : concrete it.context (ty_of ty) ≡ some own = is_own in
           let (same, is_same, holds) = fits.is_sound.shape can_hide.written _ can_hide.has_shape in
           let (again, has_again, aligned) = fits.is_sound.layout can_hide.shape same holds in
           let is_type : same ≡ own = cc only (can_hide.is_written, is_same, is_own) in

@@ -1,0 +1,9 @@
+// An array type in a body only: no check of the item sees it, and the translation refuses it.
+//= x86_64: valid
+//= vspa2 checks: valid
+//= vspa2: invalid: an array's length doesn't fit usize
+
+pub fn local() -> u8 {
+    let a: [u8; 0x1_0000_0000] = [0; 0x1_0000_0000];
+    a[0]
+}

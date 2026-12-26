@@ -1,0 +1,417 @@
+-- Computations that never abort for want of a layout, and whose stack allocations stay within a room (`Good`), and what Rattle's machine
+-- does with them: none of its runs ends in `aborted type_overflow`, and each allocation finds a place (`never_overflows`, `always_place`).
+--
+-- The room is a number that the live blocks stay below (`Room.taken`). `Good n` looks at the first `n` steps, so that it is no
+-- coinductive notion; a computation is fine if it is good for every `n`. A fault is not excluded here: that is the verdict's part.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleIntegers.Integer use ℤ
+from RattleDenotation.Operations use Call, Op, abort, await_reply, on_world, plain, reserve, system_call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Bytes use Bytes, from_list, overwrite, range
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, find_static, free_stack, free_thread_local, load, store
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
+from RattleLanguage.Target use Target, address_space, signed_word
+from RattleLanguage.Options use all, bind, only_if
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.Value use Pointer, Value, byte, fits, no_provenance
+from RattleTrees.Node use Node, choose, fault, fin, graft, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use again, iterate_unfold, root-bind, root-node
+from RattleTrees.Tree use Tree, iterate, node, pure, root, ◌>>=◌
+from RattleDenotation.Platform use Buffer, Event, Exchange, OpenCall, SystemCall
+from RattleMachine.Machine use
+    faulted, stopped, Outcome, State, Step, StepBy, Steps, aborted, calls_platform, cleans_up, ending, exhausts, first_step, halted, halts,
+    misuses_platform, moves, no_steps, pauses, performs, returned, running, runs_out, schedules, spawn_fails, spawns, violates, wakes_up
+from RattleMachine.Thread use Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleMachine.World use World, fill_buffers, perform, perform_plain, send_buffers, start_call, plain_access
+from RattleMachine.History use Access, History, record_access
+from RattleMemory.Memory use Block, BlockKind, MemoryChoice, load_bytes, pages, pointer_into, stack, static, thread_local, perform_memory
+from RattleMemory.Result use Result, assume, done, require, required
+from RattleMemory.ThreadLocals use cleanup
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Room use also_low, has_place, taken, taken_allocate, taken_find, taken_free, taken_free_local, taken_load, taken_store
+from VspaTranslation.Walk use HasPlace
+from RattleLists.Cases use by_test, none_or_some, not_none, same_some
+from native.List use drop, get_elem?, get_or, length
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use Option, none, some
+from std.List use List, map, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Tame : AbortKind → Type 0
+Tame type_overflow = ⊥
+Tame _ = Unit
+
+abbrev pub Run : Type 0 → Type 0
+Run = Tree (Op ⊕ Call)
+
+-- What holds of a result, and of the room taken then.
+abbrev pub Then : Type 0 → Type 1
+Then A = A → ℕ → Type 0
+
+-- ## What the machine's requests do to the room taken
+
+in_memory : (target : Target) (me : ℕ) (o : MemoryOp) (choice : MemoryChoice o) (world : World) (answer : MemoryAnswer o) (after : World)
+    → perform_plain target me o choice world ≡ done (answer, after)
+    → perform_memory target o choice world.memory ≡ done (answer, after.memory)
+in_memory target me o choice world answer after is =
+    let (result, first, rest) = done_first (perform_memory target o choice world.memory) _ is in
+    let (_, _, last) = done_first (recorded (plain_access o result.0)) _ rest in
+    let same : (result.0, result.1) ≡ (answer, after.memory) = ap (λ (it : MemoryAnswer o × World). (it.0, it.1.memory)) (same_done last) in
+    first ∙ ap done same
+  where
+    recorded : Option Access → Result History
+    recorded found = elim found [ some new ↦ record_access me new world.history | none ↦ done world.history ]
+
+mod _ (slack : ℕ) (target : Target) (me : ℕ) where
+  after_load : (p : Pointer) (size align : ℕ) (world : World) (result : Bytes × World)
+      → perform_plain target me (load p size align) tt world ≡ done result → taken slack result.1.memory ≡ taken slack world.memory
+  after_load p size align world result is =
+      taken_load slack target world.memory result.1.memory p size align result.0 (in_memory target me (load p size align) tt world result.0 result.1 is)
+
+  after_sent : (junk : ℕ → ℕ) (buffers : List Buffer) (world : World) (result : List (List ℕ) × World)
+      → send_buffers target me junk buffers world ≡ done result → taken slack result.1.memory ≡ taken slack world.memory
+  after_sent junk [] world result is = ap (λ (it : List (List ℕ) × World). taken slack it.1.memory) (sym (same_done is))
+  after_sent junk (buffer ∷ rest) world result is =
+      let (loaded, loads, more) = done_first (perform_plain target me (load buffer.start buffer.size 1) tt world) _ is in
+      let (others, sends, last) = done_first (send_buffers target me junk rest loaded.1) _ more in
+      ap (λ (it : List (List ℕ) × World). taken slack it.1.memory) (sym (same_done last))
+      ∙ after_sent junk rest loaded.1 others sends ∙ after_load buffer.start buffer.size 1 world loaded loads
+
+  after_filled : (buffers : List Buffer) (received : List (List ℕ)) (world after : World)
+      → fill_buffers target me buffers received world ≡ done after → taken slack after.memory ≡ taken slack world.memory
+  after_filled [] received world after is =
+      let (_, _, last) = done_first (assume (eqb (length received) 0)) _ is in ap (λ (it : World). taken slack it.memory) (sym (same_done last))
+  after_filled (buffer ∷ rest) received world after is =
+      let new = map (λ n. byte n no_provenance) (get_or received 0 []) in
+      let (_, _, more) = done_first (assume (leb (length new) buffer.size && all is_byte new)) _ is in
+      let (old, _, then) = done_first (load_bytes world.memory buffer.start buffer.size 1) _ more in
+      let bytes = overwrite (range 0 (length new)) (from_list new) old in
+      let (stored, stores, last) = done_first (perform_plain target me (store buffer.start buffer.size 1 bytes) tt world) _ then in
+      after_filled rest (drop 1 received) stored.1 after last
+      ∙ taken_store slack target world.memory stored.1.memory buffer.start buffer.size 1 bytes stored.0 (in_memory target me (store buffer.start buffer.size 1 bytes) tt world stored.0 stored.1 stores)
+
+  after_request : (row : Option SystemCall) (name : String) (operands : List Value) (junk : ℕ → ℕ) (world : World) (call : OpenCall) (after : World)
+      → start_call target me row name operands junk world ≡ done (call, after) → taken slack after.memory ≡ taken slack world.memory
+  after_request (some row) name operands junk world call after is =
+      let load_all = λ (it : Buffer). perform_plain target me (load it.start it.size 1) tt in
+      let (header, loads, more) = done_first (load_all (row.header operands) world) _ is in
+      let (list, loads', then) = done_first (load_all (row.list header.0 operands) header.1) _ more in
+      let (footprint, _, on) = done_first (required (row.footprint header.0 list.0 operands)) _ then in
+      let (sent, sends, rest) = done_first (send_buffers target me junk footprint.sent list.1) _ on in
+      let (_, _, last) = done_first (require (row.accepts sent.0)) _ rest in
+      ap (λ (it : OpenCall × World). taken slack it.1.memory) (sym (same_done last))
+      ∙ after_sent junk footprint.sent list.1 sent sends
+      ∙ after_load (row.list header.0 operands).start (row.list header.0 operands).size 1 header.1 list loads'
+      ∙ after_load (row.header operands).start (row.header operands).size 1 world header loads
+  after_request none name operands junk world call after never = absurd (cc only never)
+
+  after_reply : (call : OpenCall) (choice : List (List ℕ) × ℤ) (answer : ℤ) (world after : World)
+      → perform target me (await_reply call) choice world ≡ done (answer, after) → taken slack after.memory ≡ taken slack world.memory
+  after_reply call (received, result) answer world after is =
+      let (filled, fills, more) = done_first (fill_buffers target me call.filled received world) _ is in
+      let it : Exchange = record { request = call.request; received = received; result = result } in
+      let (_, _, last) = done_first (assume (fits (signed_word target) result && call.row.allows world.trace it)) _ more in
+      ap (λ (it : ℤ × World). taken slack it.1.memory) (sym (same_done last)) ∙ after_filled call.filled received world filled fills
+
+mod _ (program : Program) (slack : ℕ) where
+  -- An allocation fits, wherever it has to lie modulo 4096.
+  abbrev pub Fits : (size align room : ℕ) → Type 0
+  Fits size align room = (0 < align) × (4096 % align ≡ 0) × (size + 4096 ≤ slack) × (room + slack < address_space program.declarations.target)
+
+  abbrev pub Good : ℕ → {A : Type 0} → Then A → Node (Op ⊕ Call) A (Run A) → ℕ → Type 0
+  Good zero _ _ _ = Unit
+  Good (suc n) Post (ret a) room = Post a room
+  Good (suc n) Post fault room = Unit
+  Good (suc n) Post (choose arity next) room = (choice : _) → Good n Post (root (next choice)) room
+  Good (suc n) Post (op (inr invocation) next) room =
+      Good n (λ value later. Good n Post (root (next value)) later) (root (enter program invocation)) room
+  Good (suc n) Post (op (inl (abort kind)) _) room = Tame kind
+  Good (suc n) Post (op (inl (reserve _)) next) room = Good n Post (root (next tt)) room
+  Good (suc n) Post (op (inl (system_call _ _)) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good (suc n) Post (op (inl (on_world (await_reply _))) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good (suc n) Post (op (inl (on_world (plain (allocate_stack size align)))) next) room =
+      Fits size align room × ((answer : _) → Good n Post (root (next answer)) (room + (size + slack)))
+  Good (suc n) Post (op (inl (on_world (plain (free_stack _ size)))) next) room =
+      (answer : _) → Good n Post (root (next answer)) (room - (size + slack))
+  Good (suc n) Post (op (inl (on_world (plain (load _ _ _)))) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good (suc n) Post (op (inl (on_world (plain (store _ _ _ _)))) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good (suc n) Post (op (inl (on_world (plain (find_static _)))) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good (suc n) Post (op (inl (on_world (plain (free_thread_local _ _)))) next) room = (answer : _) → Good n Post (root (next answer)) room
+  Good _ _ _ _ = ⊥
+
+  pub weaker : (m n : ℕ) → m ≤ n → {A : Type 0} {P Q : Then A} → ((a : A) (room : ℕ) → P a room → Q a room)
+      → (t : Node (Op ⊕ Call) A (Run A)) (room : ℕ) → Good n P t room → Good m Q t room
+  weaker zero _ _ _ _ _ _ = tt
+  weaker (suc m) zero never _ _ _ _ = absurd omega
+  weaker (suc m) (suc n) le more (ret a) room it = more a room it
+  weaker (suc m) (suc n) le more fault room it = tt
+  weaker (suc m) (suc n) le more (choose arity next) room it = λ choice. weaker m n omega more (root (next choice)) room (it choice)
+  weaker (suc m) (suc n) le more (op (inr invocation) next) room it =
+      weaker m n omega (λ value later. weaker m n omega more (root (next value)) later) (root (enter program invocation)) room it
+  weaker (suc m) (suc n) le more (op (inl (abort kind)) _) room it = it
+  weaker (suc m) (suc n) le more (op (inl (reserve _)) next) room it = weaker m n omega more (root (next tt)) room it
+  weaker (suc m) (suc n) le more (op (inl (system_call _ _)) next) room it = λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (await_reply _))) next) room it = λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (allocate_stack size align)))) next) room (fits, it) =
+      (fits, λ a. weaker m n omega more (root (next a)) (room + (size + slack)) (it a))
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (free_stack _ size)))) next) room it =
+      λ a. weaker m n omega more (root (next a)) (room - (size + slack)) (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (load _ _ _)))) next) room it = λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (store _ _ _ _)))) next) room it = λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (find_static _)))) next) room it = λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more (op (inl (on_world (plain (free_thread_local _ _)))) next) room it =
+      λ a. weaker m n omega more (root (next a)) room (it a)
+  weaker (suc m) (suc n) le more _ room it = absurd it
+
+  pub less : (n : ℕ) {A : Type 0} {P : Then A} (t : Node (Op ⊕ Call) A (Run A)) (room : ℕ) → Good (suc n) P t room → Good n P t room
+  less n t room it = weaker n (suc n) omega (λ _ _ p. p) t room it
+
+  -- What holds of the trees that an operation goes on with.
+  through : (n : ℕ) {A B : Type 0} {P : Then A} {Q : Then B} (f : Run A → Run B)
+      → ((t : Run A) (room : ℕ) → Good n P (root t) room → Good n Q (root (f t)) room)
+      → (o : (Op ⊕ Call).Operation) (next : (Op ⊕ Call).Answer o → Run A) (room : ℕ)
+      → Good (suc n) P (op o next) room → Good (suc n) Q (op o (λ answer. f (next answer))) room
+  through n f each (inr invocation) next room it =
+      weaker n n omega (λ value later. each (next value) later) (root (enter program invocation)) room it
+  through n f each (inl (abort kind)) next room it = it
+  through n f each (inl (reserve _)) next room it = each (next tt) room it
+  through n f each (inl (system_call _ _)) next room it = λ a. each (next a) room (it a)
+  through n f each (inl (on_world (await_reply _))) next room it = λ a. each (next a) room (it a)
+  through n f each (inl (on_world (plain (allocate_stack size align)))) next room (fits, it) = (fits, λ a. each (next a) (room + (size + slack)) (it a))
+  through n f each (inl (on_world (plain (free_stack _ size)))) next room it = λ a. each (next a) (room - (size + slack)) (it a)
+  through n f each (inl (on_world (plain (load _ _ _)))) next room it = λ a. each (next a) room (it a)
+  through n f each (inl (on_world (plain (store _ _ _ _)))) next room it = λ a. each (next a) room (it a)
+  through n f each (inl (on_world (plain (find_static _)))) next room it = λ a. each (next a) room (it a)
+  through n f each (inl (on_world (plain (free_thread_local _ _)))) next room it = λ a. each (next a) room (it a)
+  through n f each _ _ _ it = absurd it
+
+  -- One computation, then another.
+  mod _ {A B : Type 0} {Q : Then B} (next : A → Run B) where
+    abbrev Goes : ℕ → Then A
+    Goes n a later = Good n Q (root (next a)) later
+
+    -- `bind_node` one step on.
+    later_on : (n : ℕ) → ((t : Node (Op ⊕ Call) A (Run A)) (room : ℕ)
+          → Good n (Goes n) t room → Good n Q (graft (λ a. root (next a)) (λ u. u >>= next) t) room)
+        → (t : Run A) (room : ℕ) → Good n (Goes (suc n)) (root t) room → Good n Q (root (t >>= next)) room
+    later_on n bound t room it = subst⁻¹ (λ at. Good n Q at room) (root-bind t next)
+        (bound (root t) room (weaker n n omega (λ a later. less n (root (next a)) later) (root t) room it))
+
+    bind_node : (n : ℕ) (t : Node (Op ⊕ Call) A (Run A)) (room : ℕ)
+        → Good n (Goes n) t room → Good n Q (graft (λ a. root (next a)) (λ u. u >>= next) t) room
+    bind_node zero _ _ _ = tt
+    bind_node (suc n) (ret a) room it = it
+    bind_node (suc n) fault room it = tt
+    bind_node (suc n) (choose arity more) room it = λ c. later_on n (bind_node n) (more c) room (it c)
+    bind_node (suc n) (op o more) room it = through n (λ u. u >>= next) (later_on n (bind_node n)) o more room it
+
+    pub first_then : (n : ℕ) (t : Run A) (room : ℕ) → Good n (Goes n) (root t) room → Good n Q (root (t >>= next)) room
+    first_then n t room it = subst⁻¹ (λ at. Good n Q at room) (root-bind t next) (bind_node n (root t) room it)
+
+  -- A node of a tree is that node.
+  pub at_node_of : (n : ℕ) {A : Type 0} {Q : Then A} (t : Node (Op ⊕ Call) A (Run A)) (room : ℕ) → Good n Q t room → Good n Q (root (node t)) room
+  at_node_of n {Q} t room it = subst⁻¹ (λ at. Good n Q at room) (root-node t) it
+
+  -- A loop, by what holds before each round, for as many steps as its body is good.
+  pub loops : {A B : Type 0} {Q : Then B} (body : A → Run (A ⊎ B)) (Before : Then A) (steps : ℕ)
+      → ((n : ℕ) → n ≤ steps → (a : A) (room : ℕ) → Before a room
+          → Good n (λ it later. elim it [ inl a' ↦ Before a' later | inr b ↦ Q b later ]) (root (body a)) room)
+      → (n : ℕ) → n ≤ steps → (a : A) (room : ℕ) → Before a room → Good n Q (root (iterate body a)) room
+  loops _ _ _ _ zero _ _ _ _ = tt
+  loops {A} {B} {Q} body Before steps each (suc n) within a room before =
+      subst⁻¹ (λ t. Good (suc n) Q (root t) room) (iterate_unfold body a)
+        (first_then (again body) (suc n) (body a) room
+          (weaker (suc n) (suc n) omega (goes (loops body Before steps each n omega)) (root (body a)) room (each (suc n) within a room before)))
+    where
+      goes : ((a' : A) (later : ℕ) → Before a' later → Good n Q (root (iterate body a')) later)
+          → (it : A ⊎ B) (later : ℕ) → elim it [ inl a' ↦ Before a' later | inr b ↦ Q b later ] → Good (suc n) Q (root (again body it)) later
+      goes round (inl a') later holds = at_node_of (suc n) (choose (fin 0) λ _. iterate body a') later λ _. round a' later holds
+      goes _ (inr b) later holds = at_node_of (suc n) (ret b) later holds
+
+  -- ## The machine
+
+  -- What the callers go on with.
+  abbrev pub Back : ℕ → List Caller → Then Value
+  Back n [] _ _ = Unit
+  Back n (caller ∷ callers) value later = Good n (Back n callers) (root (caller value)) later
+
+  abbrev pub GoodThread : ℕ → Thread → ℕ → Type 0
+  GoodThread n (at_node t callers) room = Good n (Back n callers) t room
+
+  back_less : (n : ℕ) (callers : List Caller) (value : Value) (later : ℕ) → Back (suc n) callers value later → Back n callers value later
+  back_less n [] value later it = it
+  back_less n (caller ∷ callers) value later it =
+      weaker n (suc n) omega (back_less n callers) (root (caller value)) later it
+
+  -- One thread that is good, in a memory with room; or an end that is no want of a layout.
+  abbrev pub GoodState : ℕ → State → Type 0
+  GoodState n (running (thread ∷ []) world) = (room : ℕ) × (taken slack world.memory ≤ room) × GoodThread n thread room
+  GoodState n (running _ _) = ⊥
+  GoodState n (halted (aborted kind) _) = Tame kind
+  GoodState n (halted _ _) = Unit
+
+  fewer_callers : (n : ℕ) (callers : List Caller) (t : Node (Op ⊕ Call) Value Computation) (room : ℕ)
+      → Good n (Back (suc n) callers) t room → Good n (Back n callers) t room
+  fewer_callers n callers t room it = weaker n n omega (back_less n callers) t room it
+
+  after_move : (n : ℕ) {before after : Thread} (room : ℕ) → ThreadStep program before after → GoodThread (suc n) before room → GoodThread n after room
+  after_move n room (chooses arity next callers choice) it = fewer_callers n callers (root (next choice)) room (it choice)
+  after_move n room (reserves _ next callers) it = fewer_callers n callers (root (next tt)) room it
+  after_move n room (calls invocation next callers) it =
+      weaker n n omega (λ value later. fewer_callers n callers (root (next value)) later) (root (enter program invocation)) room it
+  after_move n room (returns value caller callers) it = back_less n (caller ∷ callers) value room it
+
+  after_plain : (n : ℕ) (o : MemoryOp) (next : _ → Computation) (callers : List Caller) (choice : MemoryChoice o) (answer : _) (world after : World)
+      → perform_plain program.declarations.target 0 o choice world ≡ done (answer, after)
+      → GoodState (suc n) (running (at_node (op (inl (on_world (plain o))) next) callers ∷ []) world)
+      → GoodState n (running (at_node (root (next answer)) callers ∷ []) after)
+  after_plain n o next callers choice answer world after is (room, below, it) =
+      by_op o next choice answer (in_memory program.declarations.target 0 o choice world answer after is) it
+    where
+      kept : {next : Computation} → taken slack after.memory ≡ taken slack world.memory → Good n (Back (suc n) callers) (root next) room
+          → GoodState n (running (at_node (root next) callers ∷ []) after)
+      kept {next} same good = (room, omega, fewer_callers n callers (root next) room good)
+
+      by_op : (o : MemoryOp) (next : MemoryAnswer o → Computation) (choice : MemoryChoice o) (answer : MemoryAnswer o)
+          → perform_memory program.declarations.target o choice world.memory ≡ done (answer, after.memory)
+          → Good (suc n) (Back (suc n) callers) (op (inl (on_world (plain o))) next) room
+          → GoodState n (running (at_node (root (next answer)) callers ∷ []) after)
+      by_op (load p size align) next _ answer is good =
+          kept (taken_load slack program.declarations.target world.memory after.memory p size align answer is) (good answer)
+      by_op (store p size align bytes) next _ answer is good =
+          kept (taken_store slack program.declarations.target world.memory after.memory p size align bytes answer is) (good answer)
+      by_op (find_static id) next _ answer is good =
+          kept (taken_find slack program.declarations.target world.memory after.memory id answer is) (good answer)
+      by_op (allocate_stack size align) next address answer is (_, good) =
+          (room + (size + slack), omega (taken_allocate slack program.declarations.target world.memory after.memory size align address answer is, below),
+            fewer_callers n callers (root (next answer)) (room + (size + slack)) (good answer))
+      by_op (free_stack p size) next _ answer is good =
+          (room - (size + slack), omega (taken_free slack program.declarations.target world.memory after.memory p size answer is, below),
+            fewer_callers n callers (root (next answer)) (room - (size + slack)) (good answer))
+      by_op (free_thread_local p size) next _ answer is good =
+          (room, omega (taken_free_local slack program.declarations.target world.memory after.memory p size answer is, below),
+            fewer_callers n callers (root (next answer)) room (good answer))
+      by_op _ _ _ _ _ never = absurd never
+
+  -- The thread runs out of room, or ends.
+  exhausted : (thread : Thread) (kind : AbortKind) → runs_out thread ≡ some kind → Tame kind
+  exhausted thread type_overflow never = absurd (grind only never)
+  exhausted _ user_abort _ = tt
+  exhausted _ stack_overflow _ = tt
+  exhausted _ heap_overflow _ = tt
+  exhausted _ table_overflow _ = tt
+
+  ended : (n : ℕ) (thread : Thread) (room : ℕ) (outcome : Outcome) (trace : List Event) → GoodThread (suc n) thread room
+      → ending 0 thread ≡ some outcome → GoodState n (halted outcome trace)
+  ended n (at_node (ret _) []) _ _ trace _ is = subst (λ o. GoodState n (halted o trace)) (same_some is) tt
+  ended n (at_node fault _) _ _ trace _ is = subst (λ o. GoodState n (halted o trace)) (same_some is) tt
+  ended n (at_node (op (inl (abort kind)) _) _) _ _ trace it is = subst (λ o. GoodState n (halted o trace)) (same_some is) it
+  ended _ _ _ _ _ _ never = absurd (not_none never)
+
+  -- A system call that has been made waits for its reply.
+  waiting : (n : ℕ) (call : OpenCall) (name : String) (operands : List Value) (next : ℤ → Computation) (callers : List Caller) (room : ℕ)
+      → ((answer : ℤ) → Good n (Back (suc n) callers) (root (next answer)) room)
+      → Good n (Back n callers) (op (inl (on_world (await_reply call))) next) room
+  waiting zero _ _ _ _ _ _ _ = tt
+  waiting (suc n) call name operands next callers room it =
+      λ answer. weaker n (suc n) omega (back_less (suc n) callers) (root (next answer)) room (it answer)
+
+  -- `main` has returned, and frees a thread local.
+  done_so : (n : ℕ) (value : Value) (room : ℕ) → Good n (Back (suc n) []) (root (pure value)) room
+  done_so zero _ _ = tt
+  done_so (suc n) value room = at_node_of (suc n) (ret value) room tt
+
+  cleaning : (n : ℕ) (value : Value) {found : Option Block} → (found ≡ none) ⊎ ((block : Block) × (found ≡ some block))
+      → (o : MemoryOp) (id : ℕ) → bind found (cleanup 0 id) ≡ some o → (room : ℕ)
+      → Good n (Back n []) (op (inl (on_world (plain o))) λ _. pure value) room
+  cleaning n value (inl none_there) o id is room = absurd (not_none (subst (λ it. bind it (cleanup 0 id) ≡ some o) none_there is))
+  cleaning n value (inr (block, there)) o id is room =
+      by_kind n block.kind (subst (λ it. bind it (cleanup 0 id) ≡ some o) there is)
+    where
+      freeing : (n : ℕ) (p : Pointer) (size : ℕ) → Good n (Back n []) (op (inl (on_world (plain (free_thread_local p size)))) λ _. pure value) room
+      freeing zero _ _ = tt
+      freeing (suc n) _ _ = λ _. done_so n value room
+
+      by_kind : (n : ℕ) (kind : BlockKind)
+          → elim kind [
+              | thread_local _ owner ↦ only_if (eqb owner 0 && block.live) (free_thread_local (pointer_into id block.addresses.start) block.addresses.size)
+              | _ ↦ none
+            ] ≡ some o
+          → Good n (Back n []) (op (inl (on_world (plain o))) λ _. pure value) room
+      by_kind n (thread_local _ owner) is = by_test (eqb owner 0 && block.live)
+          (λ yes. subst (λ (o : MemoryOp). Good n (Back n []) (op (inl (on_world (plain o))) λ _. pure value) room) (same_some (rw yes at is))
+            (freeing n (pointer_into id block.addresses.start) block.addresses.size))
+          (λ no. absurd (not_none (rw no at is)))
+      by_kind _ stack never = absurd (not_none never)
+      by_kind _ pages never = absurd (not_none never)
+      by_kind _ (static _) never = absurd (not_none never)
+
+  or_stopped : (n : ℕ) (stops : Bool) {trace : List Event} {state : State} → GoodState n state → GoodState n (cond stops (halted stopped trace) state)
+  or_stopped _ true _ = tt
+  or_stopped _ false it = it
+
+  after_step : (n : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State} → only ≡ thread
+      → StepBy program (only ∷ []) world 0 thread after → GoodState (suc n) (running (thread ∷ []) world) → GoodState n after
+  after_step n only world same (moves move) (room, below, it) = (room, below, after_move n room move it)
+  after_step n only world same (halts thread outcome is) (room, _, it) = ended n thread room outcome world.trace it is
+  after_step n only world same (performs (plain o) next callers choice answer after is) it = after_plain n o next callers choice answer world after is it
+  after_step n only world same (performs (await_reply call) next callers choice answer after is) (room, below, it) =
+      (room, omega (after_reply slack program.declarations.target 0 call choice answer world after is, below),
+        fewer_callers n callers (root (next answer)) room (it answer))
+  after_step n only world same (performs _ _ _ _ _ _ _) (_, _, never) = absurd never
+  after_step n only world same (violates _ _ _ _ _) _ = tt
+  after_step n only world same (calls_platform name operands next callers junk call after is) (room, below, it) =
+      or_stopped n call.row.exits
+        (room, omega (after_request slack program.declarations.target 0 (program.system_calls name) name operands junk world call after is, below),
+          waiting n call name operands next callers room it)
+  after_step n only world same (misuses_platform _ _ _ _ _ _) _ = tt
+  after_step n only world same (exhausts {kind} thread is) _ = exhausted thread kind is
+  after_step n only world same (cleans_up value id o is) (room, below, _) = (room, below, cleaning n value (none_or_some (get_elem? world.memory id)) o id is room)
+  after_step n only world same (spawns _ _ _) (_, _, never) = absurd never
+  after_step n only world same (spawn_fails _ _ _) (_, _, never) = absurd never
+
+  less_state : (n : ℕ) (state : State) → GoodState (suc n) state → GoodState n state
+  less_state n (running (at_node t callers ∷ []) world) (room, below, it) = (room, below, weaker n (suc n) omega (back_less n callers) t room it)
+  less_state n (running [] _) never = never
+  less_state n (running (_ ∷ _ ∷ _) _) never = never
+  less_state n (halted (aborted _) _) it = it
+  less_state n (halted (returned _) _) _ = tt
+  less_state n (halted stopped _) _ = tt
+  less_state n (halted faulted _) _ = tt
+
+  one_thread : (only thread : Thread) (me : ℕ) → get_elem? (only ∷ []) me ≡ some thread → (me ≡ 0) × (only ≡ thread)
+  one_thread only thread zero is = (refl, same_some is)
+  one_thread only thread (suc _) never = absurd (not_none never)
+
+  next_state : (n : ℕ) {before after : State} → Step program before after → GoodState (suc n) before → GoodState n after
+  next_state n (schedules (only ∷ []) world me thread there _ step) it =
+      let (first, same) = one_thread only thread me there in
+      after_step n only world same (subst (λ me. StepBy program (only ∷ []) world me thread _) first step) (subst (λ t. GoodState (suc n) (running (t ∷ []) world)) same it)
+  next_state n (schedules [] _ _ _ _ _ _) never = absurd never
+  next_state n (schedules (_ ∷ _ ∷ _) _ _ _ _ _ _) never = absurd never
+  next_state n (wakes_up (only ∷ []) world id _) it = less_state n (running (only ∷ []) world) it
+  next_state n (wakes_up [] _ _ _) never = absurd never
+  next_state n (wakes_up (_ ∷ _ ∷ _) _ _ _) never = absurd never
+  next_state n (pauses state) it = less_state n state it
+
+  -- A state that is good for every number of steps stays so.
+  pub stays_good : {before after : State} → Steps program before after → ((n : ℕ) → GoodState n before) → (n : ℕ) → GoodState n after
+  stays_good (no_steps _) it = it
+  stays_good (first_step step rest) it = stays_good rest λ n. next_state n step (it (suc n))
+
+  -- No run ends for want of a layout,
+  pub never_overflows : {from : State} → ((n : ℕ) → GoodState n from) → (trace : List Event) → Steps program from (halted (aborted type_overflow) trace) → ⊥
+  never_overflows it trace steps = stays_good steps it 0
+
+  -- and each stack allocation finds a place.
+  pub always_place : {from : State} → ((n : ℕ) → GoodState n from) → (later : State) → Steps program from later → HasPlace program later
+  always_place it later steps = by_state later (stays_good steps it 1)
+    where
+      by_state : (state : State) → GoodState 1 state → HasPlace program state
+      by_state (running (at_node (op (inl (on_world (plain (allocate_stack size align)))) _) _ ∷ []) world) (room, below, ((some_align, divides, fits, room_left), _)) = λ r aligned.
+          has_place slack size (r % 4096) (native.Nat.mod-lt r {m = 4096} omega) fits align some_align divides (also_low align r divides aligned) program.declarations.target world.memory omega
+      by_state _ _ = tt

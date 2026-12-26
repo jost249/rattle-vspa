@@ -1,0 +1,377 @@
+-- The exact sum with bounded width (for the Rattle reference `vspa_ref`), and rounding is
+-- invariant under rescaling (Lean `roundEnc_mul_pow`).
+--
+-- `round_enc` depends on an exact value only through its sign, the biased exponent of its
+-- leading one and its 24-bit truncated significand (`round_enc_congr`). So an operand far below
+-- the other one's last place can be replaced by any value that falls into the same truncation
+-- cell: `add_sticky` replaces it by 1 at the exponent 39 places below the larger operand.
+from Prim.Native.Nat use log2, min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use ltb
+from native.Nat use
+    div-eq_of_lt-le, div-one, min-eq_right, mul-div-mul_right, mul-div_left, mul-le-mul_right,
+    mul-one, mul_assoc, pow-add, pow-le-pow_right
+from std.Bool use Bool, beq, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.F32 use
+    Exact, F32, bias, decode, f32_mk, frac_field, round_enc, round_enc_nz, scale_trunc
+from vspa.Vspa.Ops use add_aligned, add_exact, sum_or_zero
+from vspa.Vspa.Theorems use add_exact_comm
+
+-- `log2` from its two bounds.
+pub log2_eq : (n j : ℕ) → 2 ^ j ≤ n → n < 2 ^ suc j → log2 n ≡ j
+log2_eq n j h1 h2 =
+    let pos : 0 < n = omega (two-pow-pos j) in
+    let a : 2 ^ log2 n ≤ n = log2_self-le n pos in
+    let b : n < 2 ^ suc (log2 n) = lt-log2_self n in
+    let c : (log2 n < j) ⊎ (j < log2 n) ⊎ (log2 n ≡ j) = omega in
+    elim c [
+      | inl lt ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc (log2 n)} {j = j} lt))
+      | inr r ↦ elim r [
+        | inl gt ↦ absurd (omega (pow-le-pow_right {n = 2} omega {i = suc j} {j = log2 n} gt))
+        | inr eq ↦ eq
+      ]
+    ]
+
+-- For a leading one at or above place 23 the significand is a plain right shift.
+pub scale_trunc_ge : (m L : ℕ) → 23 ≤ L → scale_trunc m 23 L ≡ m / 2 ^ (L - 23)
+unfolding scale_trunc
+scale_trunc_ge m L h = let z : 23 - L ≡ 0 = omega in rw (z, mul-one) refl
+
+-- `round_enc` of a non-zero value, written with its three ingredients.
+pub round_enc_parts :
+    (x : Exact) → 0 < x.mag → round_enc x ≡ round_enc_nz x.neg x.mag (x.eb + log2 x.mag)
+unfolding round_enc
+round_enc_parts x h = grind
+
+-- What `round_enc_nz` does with the sign, the exponent of the leading one and the significand.
+unfoldable pub round_from : Bool → ℕ → ℕ → ℕ
+round_from n be s =
+    cond (ltb (bias + 127) be) (f32_mk n 255 0)
+      (cond (ltb (be + 126) bias) (f32_mk n 0 0) (f32_mk n (be + 127 - bias) (s - 2 ^ 23)))
+
+pub round_enc_nz-from :
+    (n : Bool) (m be : ℕ) → round_enc_nz n m be ≡ round_from n be (scale_trunc m 23 (log2 m))
+unfolding round_enc_nz round_from
+round_enc_nz-from n m be = refl
+
+-- Two non-zero values with one sign, one exponent of the leading one and one truncated
+-- significand round to the same pattern.
+pub round_enc_congr : (x y : Exact)
+    → 0 < x.mag
+    → 0 < y.mag
+    → x.neg ≡ y.neg
+    → x.eb + log2 x.mag ≡ y.eb + log2 y.mag
+    → scale_trunc x.mag 23 (log2 x.mag) ≡ scale_trunc y.mag 23 (log2 y.mag)
+    → round_enc x ≡ round_enc y
+round_enc_congr x y hx hy hn he hs =
+    rw (round_enc_parts x hx, round_enc_parts y hy,
+        round_enc_nz-from x.neg x.mag (x.eb + log2 x.mag),
+        round_enc_nz-from y.neg y.mag (y.eb + log2 y.mag), hn, he, hs)
+      refl
+
+-- ## The truncation cells
+-- A = mx · 2^(suc E) with a 24-bit mx; t is any value in [1, 2^E].
+
+-- A + t has its leading one at 23 + suc E and the significand mx.
+pub plus_cell : (mx E t : ℕ)
+    → 2 ^ 23 ≤ mx
+    → mx < 2 ^ 24
+    → 1 ≤ t
+    → t ≤ 2 ^ E
+    → (log2 (mx * 2 ^ suc E + t) ≡ 23 + suc E) × ((mx * 2 ^ suc E + t) / 2 ^ suc E ≡ mx)
+plus_cell mx E t h1 h2 h3 h4 =
+    let b1 : 2 ^ 23 * 2 ^ suc E ≤ mx * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) h1 in
+    let b2 : suc mx * 2 ^ suc E ≤ 2 ^ 24 * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) h2 in
+    let e1 : 2 ^ (23 + suc E) ≡ 2 ^ 23 * 2 ^ suc E = pow-add 2 23 (suc E) in
+    let q : suc (23 + suc E) ≡ 24 + suc E = omega in
+    let e2 : 2 ^ suc (23 + suc E) ≡ 2 ^ 24 * 2 ^ suc E = ap (λ k. 2 ^ k) q ∙ pow-add 2 24 (suc E) in
+    (log2_eq (mx * 2 ^ suc E + t) (23 + suc E) omega omega,
+      div-eq_of_lt-le {k = mx} (2 ^ suc E) omega omega)
+
+-- (suc p)·2^(suc E) − t, for suc p above 2^23: leading one at 23 + suc E, significand p.
+pub minus_cell_hi : (p E t : ℕ)
+    → 2 ^ 23 ≤ p
+    → suc p < 2 ^ 24
+    → 1 ≤ t
+    → t ≤ 2 ^ E
+    → (log2 (suc p * 2 ^ suc E - t) ≡ 23 + suc E) × ((suc p * 2 ^ suc E - t) / 2 ^ suc E ≡ p)
+minus_cell_hi p E t h1 h2 h3 h4 =
+    let b1 : 2 ^ 23 * 2 ^ suc E ≤ p * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) h1 in
+    let b2 : suc (suc p) * 2 ^ suc E ≤ 2 ^ 24 * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) h2 in
+    let e1 : 2 ^ (23 + suc E) ≡ 2 ^ 23 * 2 ^ suc E = pow-add 2 23 (suc E) in
+    let q : suc (23 + suc E) ≡ 24 + suc E = omega in
+    let e2 : 2 ^ suc (23 + suc E) ≡ 2 ^ 24 * 2 ^ suc E = ap (λ k. 2 ^ k) q ∙ pow-add 2 24 (suc E) in
+    (log2_eq (suc p * 2 ^ suc E - t) (23 + suc E) omega omega,
+      div-eq_of_lt-le {k = p} (2 ^ suc E) omega omega)
+
+-- 2^23·2^(suc E) − t: the leading one drops to 23 + E, the significand is 2^24 − 1.
+pub minus_cell_lo : (E t : ℕ)
+    → 1 ≤ t
+    → t ≤ 2 ^ E
+    → (log2 (2 ^ 23 * 2 ^ suc E - t) ≡ 23 + E) × ((2 ^ 23 * 2 ^ suc E - t) / 2 ^ E ≡ 2 ^ 24 - 1)
+minus_cell_lo E t h3 h4 =
+    let e1 : 2 ^ (23 + E) ≡ 2 ^ 23 * 2 ^ E = pow-add 2 23 E in
+    let q : suc (23 + E) ≡ 24 + E = omega in
+    let e2 : 2 ^ suc (23 + E) ≡ 2 ^ 24 * 2 ^ E = ap (λ k. 2 ^ k) q ∙ pow-add 2 24 E in
+    (log2_eq (2 ^ 23 * 2 ^ suc E - t) (23 + E) omega omega,
+      div-eq_of_lt-le {k = 2 ^ 24 - 1} (2 ^ E) omega omega)
+
+-- ## Replacing the far operand
+
+-- The truncated significand from the place of the leading one and a division.
+sig_of : (m L D s : ℕ) → log2 m ≡ L → L ≡ 23 + D → m / 2 ^ D ≡ s → scale_trunc m 23 (log2 m) ≡ s
+sig_of m L D s hl hd hs =
+    let ge : 23 ≤ log2 m = omega in
+    let k : log2 m - 23 ≡ D = omega in scale_trunc_ge m (log2 m) ge ∙ ap (λ j. m / 2 ^ j) k ∙ hs
+
+-- Same signs: mx·2^(suc E) + my at ey rounds like mx·2^39 + 1 at ey + suc E − 39.
+same_case : (n : Bool) (mx my ey E : ℕ)
+    → 2 ^ 23 ≤ mx
+    → mx < 2 ^ 24
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 38 < E
+    → round_enc (record { neg = n; mag = mx * 2 ^ suc E + my; eb = ey })
+      ≡ round_enc (record { neg = n; mag = mx * 2 ^ 39 + 1; eb = ey + suc E - 39 })
+same_case n mx my ey E h1 h2 h3 h4 hE =
+    let big : 2 ^ 24 ≤ 2 ^ E = pow-le-pow_right {n = 2} omega {i = 24} {j = E} omega in
+    let cx : (log2 (mx * 2 ^ suc E + my) ≡ 23 + suc E) × ((mx * 2 ^ suc E + my) / 2 ^ suc E ≡ mx) =
+      plus_cell mx E my h1 h2 h3 omega in
+    let cy : (log2 (mx * 2 ^ 39 + 1) ≡ 23 + 39) × ((mx * 2 ^ 39 + 1) / 2 ^ 39 ≡ mx) =
+      plus_cell mx 38 1 h1 h2 omega omega in
+    round_enc_congr (record { neg = n; mag = mx * 2 ^ suc E + my; eb = ey })
+      (record { neg = n; mag = mx * 2 ^ 39 + 1; eb = ey + suc E - 39 }) omega omega refl
+      (rw (cx.0, cy.0) omega)
+      (sig_of _ _ (suc E) mx cx.0 omega cx.1 ∙ sym (sig_of _ _ 39 mx cy.0 omega cy.1))
+
+-- Opposite signs, larger significand above 2^23: it loses one unit in both.
+diff_hi : (n : Bool) (p my ey E : ℕ)
+    → 2 ^ 23 ≤ p
+    → suc p < 2 ^ 24
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 38 < E
+    → round_enc (record { neg = n; mag = suc p * 2 ^ suc E - my; eb = ey })
+      ≡ round_enc (record { neg = n; mag = suc p * 2 ^ 39 - 1; eb = ey + suc E - 39 })
+diff_hi n p my ey E h1 h2 h3 h4 hE =
+    let big : 2 ^ 24 ≤ 2 ^ E = pow-le-pow_right {n = 2} omega {i = 24} {j = E} omega in
+    let b : 2 ^ 23 * 2 ^ suc E ≤ suc p * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) omega in
+    let cx : (log2 (suc p * 2 ^ suc E - my) ≡ 23 + suc E)
+        × ((suc p * 2 ^ suc E - my) / 2 ^ suc E ≡ p) =
+      minus_cell_hi p E my h1 h2 h3 omega in
+    let cy : (log2 (suc p * 2 ^ 39 - 1) ≡ 23 + 39) × ((suc p * 2 ^ 39 - 1) / 2 ^ 39 ≡ p) =
+      minus_cell_hi p 38 1 h1 h2 omega omega in
+    round_enc_congr (record { neg = n; mag = suc p * 2 ^ suc E - my; eb = ey })
+      (record { neg = n; mag = suc p * 2 ^ 39 - 1; eb = ey + suc E - 39 }) omega omega refl
+      (rw (cx.0, cy.0) omega)
+      (sig_of _ _ (suc E) p cx.0 omega cx.1 ∙ sym (sig_of _ _ 39 p cy.0 omega cy.1))
+
+-- Opposite signs, larger significand exactly 2^23: the leading one drops by one place in both.
+diff_lo : (n : Bool) (my ey E : ℕ)
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 38 < E
+    → round_enc (record { neg = n; mag = 2 ^ 23 * 2 ^ suc E - my; eb = ey })
+      ≡ round_enc (record { neg = n; mag = 2 ^ 23 * 2 ^ 39 - 1; eb = ey + suc E - 39 })
+diff_lo n my ey E h3 h4 hE =
+    let big : 2 ^ 24 ≤ 2 ^ E = pow-le-pow_right {n = 2} omega {i = 24} {j = E} omega in
+    let cx : (log2 (2 ^ 23 * 2 ^ suc E - my) ≡ 23 + E)
+        × ((2 ^ 23 * 2 ^ suc E - my) / 2 ^ E ≡ 2 ^ 24 - 1) =
+      minus_cell_lo E my h3 omega in
+    let cy : (log2 (2 ^ 23 * 2 ^ 39 - 1) ≡ 23 + 38)
+        × ((2 ^ 23 * 2 ^ 39 - 1) / 2 ^ 38 ≡ 2 ^ 24 - 1) =
+      minus_cell_lo 38 1 omega omega in
+    round_enc_congr (record { neg = n; mag = 2 ^ 23 * 2 ^ suc E - my; eb = ey })
+      (record { neg = n; mag = 2 ^ 23 * 2 ^ 39 - 1; eb = ey + suc E - 39 }) omega omega refl
+      (rw (cx.0, cy.0) omega)
+      (sig_of _ _ E (2 ^ 24 - 1) cx.0 omega cx.1 ∙ sym (sig_of _ _ 38 (2 ^ 24 - 1) cy.0 omega cy.1))
+
+diff_case : (n : Bool) (mx my ey E : ℕ)
+    → 2 ^ 23 ≤ mx
+    → mx < 2 ^ 24
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 38 < E
+    → round_enc (record { neg = n; mag = mx * 2 ^ suc E - my; eb = ey })
+      ≡ round_enc (record { neg = n; mag = mx * 2 ^ 39 - 1; eb = ey + suc E - 39 })
+diff_case n mx my ey E h1 h2 h3 h4 hE =
+    let c : (mx ≡ 2 ^ 23) ⊎ (2 ^ 23 < mx) = omega in
+    elim c [
+      | inl lo ↦ rw lo (diff_lo n my ey E h3 h4 hE)
+      | inr hi ↦
+          let e : mx ≡ suc (mx - 1) = omega in
+          rw e (diff_hi n (mx - 1) my ey E omega omega h3 h4 hE)
+    ]
+
+-- `add_aligned` when the first magnitude is the larger: the sign is the first operand's.
+pub add_aligned_gt : (sx sy : Bool) (a b e : ℕ)
+    → b < a
+    → add_aligned sx sy a b e ≡ record { neg = sx; mag = cond (beq sx sy) (a + b) (a - b); eb = e }
+unfolding add_aligned sum_or_zero
+add_aligned_gt sx sy a b e h = grind_qf
+
+-- **The sticky alignment.** For a normal x (24-bit mx at exponent ey + d) and a non-zero
+-- y (my < 2^24 at ey) more than 39 places below it, the exact sum rounds like
+-- ±mx·2^39 ± 1 at exponent ey + d − 39: a 64-bit computation.
+add_sticky_suc : (sx sy : Bool) (mx my ey E : ℕ)
+    → 2 ^ 23 ≤ mx
+    → mx < 2 ^ 24
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 38 < E
+    → round_enc (add_aligned sx sy (mx * 2 ^ suc E) my ey)
+      ≡ round_enc (add_aligned sx sy (mx * 2 ^ 39) 1 (ey + suc E - 39))
+add_sticky_suc sx sy mx my ey E h1 h2 h3 h4 hE =
+    let big : 2 ^ 24 ≤ 2 ^ E = pow-le-pow_right {n = 2} omega {i = 24} {j = E} omega in
+    let b : 2 ^ 23 * 2 ^ suc E ≤ mx * 2 ^ suc E = mul-le-mul_right (2 ^ suc E) h1 in
+    rw (add_aligned_gt sx sy (mx * 2 ^ suc E) my ey omega,
+        add_aligned_gt sx sy (mx * 2 ^ 39) 1 (ey + suc E - 39) omega)
+      (go sx sy)
+  where
+    go : (sx sy : Bool)
+        → round_enc (record {
+          neg = sx;
+          mag = cond (beq sx sy) (mx * 2 ^ suc E + my) (mx * 2 ^ suc E - my);
+          eb = ey;
+        })
+          ≡ round_enc (record {
+            neg = sx;
+            mag = cond (beq sx sy) (mx * 2 ^ 39 + 1) (mx * 2 ^ 39 - 1);
+            eb = ey + suc E - 39;
+          })
+    go false false = same_case false mx my ey E h1 h2 h3 h4 hE
+    go false true = diff_case false mx my ey E h1 h2 h3 h4 hE
+    go true false = diff_case true mx my ey E h1 h2 h3 h4 hE
+    go true true = same_case true mx my ey E h1 h2 h3 h4 hE
+
+pub add_sticky : (sx sy : Bool) (mx my ey d : ℕ)
+    → 2 ^ 23 ≤ mx
+    → mx < 2 ^ 24
+    → 1 ≤ my
+    → my < 2 ^ 24
+    → 39 < d
+    → round_enc (add_aligned sx sy (mx * 2 ^ d) my ey)
+      ≡ round_enc (add_aligned sx sy (mx * 2 ^ 39) 1 (ey + d - 39))
+add_sticky sx sy mx my ey d h1 h2 h3 h4 hd =
+    let e : d ≡ suc (d - 1) = omega in
+    rw e (add_sticky_suc sx sy mx my ey (d - 1) h1 h2 h3 h4 omega)
+
+-- ## Rounding is invariant under rescaling (Lean `scaleTrunc_mul_pow`, `roundEnc_mul_pow`)
+
+pub scale_trunc_shift : (m L k : ℕ) → scale_trunc (m * 2 ^ k) 23 (L + k) ≡ scale_trunc m 23 L
+unfolding scale_trunc
+scale_trunc_shift m L k =
+    let c : (23 ≤ L) ⊎ (L + k ≤ 23) ⊎ ((L < 23) × (23 < L + k)) = omega in
+    elim c [
+      | inl hi ↦
+          let z1 : 23 - (L + k) ≡ 0 = omega in
+          let z2 : 23 - L ≡ 0 = omega in
+          let q : L + k - 23 ≡ L - 23 + k = omega in
+          let p : 2 ^ (L + k - 23) ≡ 2 ^ (L - 23) * 2 ^ k =
+            ap (λ j. 2 ^ j) q ∙ pow-add 2 (L - 23) k in
+          rw (z1, z2, mul-one, mul-one, p) (mul-div-mul_right m (2 ^ (L - 23)) (two-pow-pos k))
+      | inr r ↦ elim r [
+        | inl lo ↦
+            let z1 : L + k - 23 ≡ 0 = omega in
+            let z2 : L - 23 ≡ 0 = omega in
+            let q : 23 - L ≡ k + (23 - (L + k)) = omega in
+            let p : 2 ^ (23 - L) ≡ 2 ^ k * 2 ^ (23 - (L + k)) =
+              ap (λ j. 2 ^ j) q ∙ pow-add 2 k (23 - (L + k)) in
+            rw (z1, z2, div-one, div-one, p, mul_assoc) refl
+        | inr mid ↦
+            let z1 : 23 - (L + k) ≡ 0 = omega in
+            let z2 : L - 23 ≡ 0 = omega in
+            let q : k ≡ 23 - L + (L + k - 23) = omega in
+            let p : 2 ^ k ≡ 2 ^ (23 - L) * 2 ^ (L + k - 23) =
+              ap (λ j. 2 ^ j) q ∙ pow-add 2 (23 - L) (L + k - 23) in
+            rw (z1, z2, mul-one, div-one, p, ← mul_assoc)
+              (mul-div_left (m * 2 ^ (23 - L)) (two-pow-pos (L + k - 23)))
+      ]
+    ]
+
+pub log2-mul_pow : (m k : ℕ) → 0 < m → log2 (m * 2 ^ k) ≡ log2 m + k
+log2-mul_pow m k h =
+    let a : 2 ^ log2 m * 2 ^ k ≤ m * 2 ^ k = mul-le-mul_right (2 ^ k) (log2_self-le m h) in
+    let b : suc m * 2 ^ k ≤ 2 ^ suc (log2 m) * 2 ^ k = mul-le-mul_right (2 ^ k) (lt-log2_self m) in
+    let e1 : 2 ^ (log2 m + k) ≡ 2 ^ log2 m * 2 ^ k = pow-add 2 (log2 m) k in
+    let q : suc (log2 m + k) ≡ suc (log2 m) + k = omega in
+    let e2 : 2 ^ suc (log2 m + k) ≡ 2 ^ suc (log2 m) * 2 ^ k =
+      ap (λ j. 2 ^ j) q ∙ pow-add 2 (suc (log2 m)) k in
+    log2_eq (m * 2 ^ k) (log2 m + k) omega omega
+
+-- `round_enc` depends on the exact value only, not on its representation.
+pub round_enc_mul_pow : (n : Bool) (m k eb : ℕ)
+    → 0 < m
+    → k ≤ eb
+    → round_enc (record { neg = n; mag = m * 2 ^ k; eb = eb - k })
+      ≡ round_enc (record { neg = n; mag = m; eb = eb })
+round_enc_mul_pow n m k eb h hk =
+    let l : log2 (m * 2 ^ k) ≡ log2 m + k = log2-mul_pow m k h in
+    let pos : 0 < m * 2 ^ k = omega (mul-le-mul_right (2 ^ k) h, two-pow-pos k) in
+    round_enc_congr (record { neg = n; mag = m * 2 ^ k; eb = eb - k })
+      (record { neg = n; mag = m; eb = eb }) pos h refl (rw l omega)
+      (rw l (scale_trunc_shift m (log2 m) k))
+
+-- ## `sadd` branch by branch, as the Rattle reference computes it
+
+-- A decoded magnitude is 0 or a 24-bit significand.
+pub decode_mag :
+    (a : F32) → ((decode a).mag ≡ 0) ⊎ ((2 ^ 23 ≤ (decode a).mag) × ((decode a).mag < 2 ^ 24))
+unfolding decode frac_field
+decode_mag a = grind
+
+-- Both operands zero: a signed zero, negative only if both are.
+pub add_exact_zero_zero :
+    (x y : Exact) → x.mag ≡ 0 → y.mag ≡ 0 → round_enc (add_exact x y) ≡ f32_mk (x.neg && y.neg) 0 0
+unfolding add_exact add_aligned sum_or_zero round_enc
+add_exact_zero_zero x y hx hy = grind
+
+add_exact_zero_mag : (x y : Exact)
+    → x.mag ≡ 0
+    → 0 < y.mag * 2 ^ (y.eb - min x.eb y.eb)
+    → add_exact x y
+      ≡ record { neg = y.neg; mag = y.mag * 2 ^ (y.eb - min x.eb y.eb); eb = min x.eb y.eb }
+unfolding add_exact add_aligned sum_or_zero
+add_exact_zero_mag x y hx hy = rw hx grind_qf
+
+-- One operand zero: the other one, rounded (it is exact already for decoded operands).
+pub add_exact_zero_left :
+    (x y : Exact) → x.mag ≡ 0 → 0 < y.mag → round_enc (add_exact x y) ≡ round_enc y
+add_exact_zero_left x y hx hy =
+    let mn : ℕ = min x.eb y.eb in
+    let q : y.eb - (y.eb - min x.eb y.eb) ≡ min x.eb y.eb = omega in
+    let pos : 0 < y.mag * 2 ^ (y.eb - min x.eb y.eb) =
+      omega
+        (mul-le-mul_right (2 ^ (y.eb - min x.eb y.eb)) hy, two-pow-pos (y.eb - min x.eb y.eb)) in
+    ap round_enc (add_exact_zero_mag x y hx pos)
+    ∙ ap (λ e. round_enc (record { neg = y.neg; mag = y.mag * 2 ^ (y.eb - min x.eb y.eb); eb = e }))
+        (sym q)
+    ∙ round_enc_mul_pow y.neg y.mag (y.eb - min x.eb y.eb) y.eb hy omega
+
+pub add_exact_zero_right :
+    (x y : Exact) → 0 < x.mag → y.mag ≡ 0 → round_enc (add_exact x y) ≡ round_enc x
+add_exact_zero_right x y hx hy = ap round_enc (add_exact_comm x y) ∙ add_exact_zero_left y x hy hx
+
+-- Operands close together: the model's own alignment, at the smaller exponent.
+pub add_exact_near : (x y : Exact)
+    → y.eb ≤ x.eb
+    → add_exact x y ≡ add_aligned x.neg y.neg (x.mag * 2 ^ (x.eb - y.eb)) y.mag y.eb
+unfolding add_exact
+add_exact_near x y h =
+    let z : y.eb - y.eb ≡ 0 = omega in rw (min-eq_right {n = y.eb} {m = x.eb} h, z, mul-one) refl
+
+-- Operands more than 39 places apart: the sticky alignment.
+pub add_exact_far : (x y : Exact)
+    → 2 ^ 23 ≤ x.mag
+    → x.mag < 2 ^ 24
+    → 0 < y.mag
+    → y.mag < 2 ^ 24
+    → y.eb + 39 < x.eb
+    → round_enc (add_exact x y) ≡ round_enc (add_aligned x.neg y.neg (x.mag * 2 ^ 39) 1 (x.eb - 39))
+add_exact_far x y h1 h2 h3 h4 h5 =
+    let q : y.eb + (x.eb - y.eb) - 39 ≡ x.eb - 39 = omega in
+    rw (add_exact_near x y omega) (
+      add_sticky x.neg y.neg x.mag y.mag y.eb (x.eb - y.eb) h1 h2 h3 h4 omega
+      ∙ ap (λ e. round_enc (add_aligned x.neg y.neg (x.mag * 2 ^ 39) 1 e)) q)

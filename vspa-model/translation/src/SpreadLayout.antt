@@ -1,0 +1,170 @@
+-- A struct whose fields are words and enums without fields, wherever Rattle puts them in memory (`Translate.spread_ref`): each word's place and alignment,
+-- and that the bytes between the words are written as uninitialized ones.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Bytes use Bytes, in_range, range
+from RattleLanguage.Layout use Layout, layout_of, layout_within, shape_by, shape_of
+from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, decode_fields, encode_fields, encode_variant, tag_of_variant, with_tag
+from RattleLanguage.Options use all, bind
+from RattleLanguage.Proofs.Layout use Covered, same_type_found
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Usable.Checks use field_fits, is_usable, variant_fits
+from RattleLanguage.Proofs.Usable.Layouts use instance_is_usable, is_proper_within
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Types use Concrete, Declarations, GenericArgs, instance_of
+from RattleLanguage.Value use Value, Values, aggregate, uninit
+from VspaTranslation.Deep use TreeFields, flat_fields
+from VspaTranslation.MemWords use elem_sized
+from VspaTranslation.MixedPlaces use MixedOK, PlainOK
+from VspaTranslation.RefEnums use padding
+from VspaTranslation.StructLayout use Written, at_depth, instance_layout, instance_room
+from VspaTranslation.Translate use Item, Tree, Word, all_elems, boolw, elem_bytes, flat, i16s, i32w, i8s, is_elem, items_tree, nnw, raww, smallw, tag_item, u16s, u32w, u8s, unitw, usizew, word_item, words_in
+from VspaTranslation.TreeTypes use IsTree, tree_layout_top
+from VspaTranslation.Words use word_layout
+from native.Bool use all_below, eqb, of_all_below
+from native.List use get_elem?, length
+from native.Nat use dvd_of_mod-eq-zero, dvd_trans, mod-eq-zero_of_dvd
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- The words' places in a struct of `size` bytes with alignment `al`.
+abbrev pub Spread : Target → (size al : ℕ) → List ℕ → List Word → List Field → Type 0
+Spread target size al (o ∷ os) (k ∷ ks) (f ∷ fs) =
+    ((f.offset ≡ o) × (f.layout ≡ word_layout target k) × (is_elem k ≡ true) × ((p : ℕ) → p % al ≡ 0 → (p + o) % elem_bytes k ≡ 0) × (o + elem_bytes k ≤ size))
+      × Spread target size al os ks fs
+Spread _ _ _ [] [] [] = Unit
+Spread _ _ _ _ _ _ = ⊥
+
+pub record SpreadLaid (target : Target) (tree : Tree) (os : List ℕ) (L : Layout) : Type 0 where
+  pub fs : List Field
+  pub spread : Spread target L.size L.align os (words_in tree) fs
+  pub decodes : (b : Bytes) (x : Value) → L.decode b ≡ some x
+      → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × (decode_fields fs b ≡ some xs)
+  pub encodes : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+      → ((own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × Written target fs (words_in tree) xs B)
+        × ((i : ℕ) → (Covered target fs i → ⊥) → B i ≡ uninit)
+
+-- An address that the struct's alignment divides, `o` further on, where the word's alignment divides both.
+even_on : (k : Word) → is_elem k ≡ true → (p al o : ℕ) → p % al ≡ 0 → al % elem_bytes k ≡ 0 → o % elem_bytes k ≡ 0 → (p + o) % elem_bytes k ≡ 0
+even_on k elem p al o at whole here =
+    by_word k elem (mod-eq-zero_of_dvd (elem_bytes k) (dvd_trans (elem_bytes k) (dvd_of_mod-eq-zero (elem_bytes k) {n = al} whole) (dvd_of_mod-eq-zero al {n = p} at))) here
+  where
+    by_word : (k : Word) → is_elem k ≡ true → p % elem_bytes k ≡ 0 → o % elem_bytes k ≡ 0 → (p + o) % elem_bytes k ≡ 0
+    by_word u32w _ a b = omega (a, b)
+    by_word i32w _ a b = omega (a, b)
+    by_word usizew _ a b = omega (a, b)
+    by_word boolw _ a b = omega (a, b)
+    by_word (smallw u16s) _ a b = omega (a, b)
+    by_word (smallw i16s) _ a b = omega (a, b)
+    by_word (smallw u8s) _ a b = omega (a, b)
+    by_word (smallw i8s) _ a b = omega (a, b)
+    by_word unitw never _ _ = absurd (cc only never)
+    by_word nnw never _ _ = absurd (cc only never)
+    by_word raww never _ _ = absurd (cc only never)
+
+mod _ (target : Target) (narrow : target.pointer_size ≡ bits32) (little : target.endianness ≡ little_endian) (aligned : 4 ≤ min target.int_max_align target.pointer_align) where
+  spread_fields : (S : Shape) (ms : List (ℕ × Item)) (gs : List Field) (its : TreeFields target false (items_tree ms) gs) → all_elems (words_in (items_tree ms)) ≡ true
+      → ((f : ℕ) (it : ℕ × Item) → get_elem? ms f ≡ some it → (g : Field) × (get_elem? gs f ≡ some g) × (g.offset ≡ it.0))
+      → all (field_fits S) gs ≡ true
+      → Spread target S.size S.align (map (λ (it : ℕ × Item). it.0) ms) (words_in (items_tree ms)) (flat_fields target false (items_tree ms) gs its)
+  spread_fields S [] [] _ _ _ _ = tt
+  spread_fields S ((o, word_item k) ∷ ms) (g ∷ gs) (is, more) are places fit =
+      let (elem, others) = both _ _ are in
+      let (this, rest) = both _ _ fit in
+      let (g', at, off) = places 0 (o, word_item k) refl in
+      let here : g.offset ≡ o = ap (λ (g : Field). g.offset) (some-injective _ _ at) ∙ off in
+      let (size, align, _) = elem_sized target narrow little aligned k elem in
+      let size' : g.layout.size ≡ elem_bytes k = ap (λ (l : Layout). l.size) is ∙ size in
+      let align' : g.layout.align ≡ elem_bytes k = ap (λ (l : Layout). l.align) is ∙ align in
+      let own : (g.offset + g.layout.size ≤ S.size) × (g.offset % g.layout.align ≡ 0) × (S.align % g.layout.align ≡ 0) = grind_qf only this in
+      ((here, is, elem,
+        (λ p at. even_on k elem p S.align o at (subst (λ a. S.align % a ≡ 0) align' own.2) (subst (λ x. x % elem_bytes k ≡ 0) here (subst (λ a. g.offset % a ≡ 0) align' own.1))),
+        omega (own.0, here, size')),
+       spread_fields S ms gs more others (λ f it at. places (suc f) it at) rest)
+  spread_fields S ((o, tag_item vs) ∷ ms) (g ∷ gs) ((size, _, _), more) are places fit =
+      let (this, rest) = both _ _ fit in
+      let (g', at, off) = places 0 (o, tag_item vs) refl in
+      let here : g.offset ≡ o = ap (λ (g : Field). g.offset) (some-injective _ _ at) ∙ off in
+      let own : g.offset + g.layout.size ≤ S.size = grind_qf only this in
+      ((here, refl, refl, (λ p _. omega), omega (own, here, size)),
+       spread_fields S ms gs more are (λ f it at. places (suc f) it at) rest)
+  spread_fields _ [] (_ ∷ _) never _ _ _ = absurd never
+  spread_fields _ ((_, word_item _) ∷ _) [] never _ _ _ = absurd never
+  spread_fields _ ((_, tag_item _) ∷ _) [] never _ _ _ = absurd never
+
+  -- The words cover what the fields do.
+  covered_back : (ms : List (ℕ × Item)) (gs : List Field) (its : TreeFields target false (items_tree ms) gs) (i : ℕ) → Covered target gs i
+      → Covered target (flat_fields target false (items_tree ms) gs its) i
+  covered_back [] [] _ i never = absurd never
+  covered_back ((_, word_item k) ∷ ms) (g ∷ gs) (_, more) i (inl here) = inl here
+  covered_back ((_, word_item k) ∷ ms) (g ∷ gs) (_, more) i (inr at) = inr (covered_back ms gs more i at)
+  covered_back ((_, tag_item vs) ∷ ms) (g ∷ gs) ((size, _, _), more) i (inl here) = inl (subst (λ s. in_range (range g.offset s) i ≡ true) size here)
+  covered_back ((_, tag_item vs) ∷ ms) (g ∷ gs) (_, more) i (inr at) = inr (covered_back ms gs more i at)
+  covered_back [] (_ ∷ _) never _ _ = absurd never
+  covered_back ((_, word_item _) ∷ _) [] never _ _ = absurd never
+  covered_back ((_, tag_item _) ∷ _) [] never _ _ = absurd never
+
+  -- What is written of such a struct: outside of its fields nothing.
+  gaps : (own : Concrete) (S : Shape) (gs : List Field) → S.variants ≡ gs ∷ [] → tag_of_variant S 0 ≡ none → (z : ℕ) (x : Value) (B : Bytes)
+      → (aggregate_layout target own S).encode z x ≡ some B → (i : ℕ) → (Covered target gs i → ⊥) → B i ≡ uninit
+  gaps own S gs one no_tag z (aggregate other index vals) B is i out =
+      let (_, of_index) = same_type_found target other own (encode_variant target own S z index vals) B is in
+      let (fs', at, r1) = bind_found (get_elem? S.variants index) _ of_index in
+      let (at_zero, same_fields) = sole gs fs' index (ap (λ l. get_elem? l index) (sym one) ∙ at) in
+      let (plain, plain_is, tagged) = bind_found (encode_fields z fs' vals) _ r1 in
+      let bare : with_tag target own S index plain none ≡ some B =
+        subst (λ t. with_tag target own S index plain t ≡ some B) (ap (tag_of_variant S) at_zero ∙ no_tag) tagged in
+      ap (λ (b : Bytes). b i) (sym (only_if_found _ _ bare).1)
+        ∙ padding target z gs vals plain (subst⁻¹ (λ l. encode_fields z l vals ≡ some plain) same_fields plain_is) i out
+    where
+      sole : (a b : List Field) (index : ℕ) → get_elem? [ a ] index ≡ some b → (index ≡ 0) × (a ≡ b)
+      sole a b zero same = (refl, some-injective a b same)
+      sole _ b (suc _) never = absurd (none-ne-some b never)
+  gaps _ _ _ _ _ _ _ B never _ _ = absurd (none-ne-some B never)
+
+pub spread_laid : (context : Context) (mixed : Ty → Option (List (ℕ × Item))) → context.declarations.target.pointer_size ≡ bits32 → context.declarations.target.endianness ≡ little_endian
+    → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align → MixedOK context mixed → PlainOK context mixed
+    → (ty : Ty) (ms : List (ℕ × Item)) (own : Concrete) (L : Layout) → mixed ty ≡ some ms → concrete context ty ≡ some own
+    → IsTree context.declarations false (items_tree ms) own → all_elems (words_in (items_tree ms)) ≡ true → layout_of context.declarations own ≡ some L
+    → SpreadLaid context.declarations.target (items_tree ms) (map (λ (it : ℕ × Item). it.0) ms) L
+spread_laid context mixed narrow little aligned places plain ty ms own L ms_is own_is typed elems lay =
+    let declarations : Declarations = context.declarations in
+    let target : Target = declarations.target in
+    let depth : ℕ = declarations.limits.max_type_depth in
+    let (deep, (S, gs, its, S_is, one, fs_is)) = tree_layout_top declarations false (items_tree ms) own L typed lay in
+    let (id, args, inst, _, _) = typed in
+    let lay' : layout_within declarations (suc depth) (instance_of id args) ≡ some L = subst (λ o. layout_of declarations o ≡ some L) inst lay in
+    let S_is' : shape_by declarations (at_depth declarations depth) (instance_of id args) ≡ some S =
+      subst (λ o. shape_by declarations (at_depth declarations depth) o ≡ some S) inst S_is in
+    let (S', S'_is, _, _, writes') = instance_layout declarations depth id args L lay' in
+    let writes : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B → (aggregate_layout target (instance_of id args) S).encode z x ≡ some B =
+      subst (λ (S : Shape). (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B → (aggregate_layout target (instance_of id args) S).encode z x ≡ some B)
+        (some-injective _ _ (sym S'_is ∙ S_is')) writes' in
+    let (size_is, align_is) = instance_room declarations depth id args L lay' S S_is' in
+    let usable = instance_is_usable declarations (at_depth declarations depth) (is_proper_within declarations depth) id args S S_is' in
+    let each : variant_fits S 0 ≡ true = of_all_below (length S.variants) (variant_fits S) (grind_qf only usable) 0 (subst⁻¹ (λ (l : List (List Field)). 0 < length l) one omega) in
+    let fit : all (field_fits S) gs ≡ true =
+      (both _ _ (both _ _ (rw (ap (λ (l : List (List Field)). get_elem? l 0) one) at each)).0).0 in
+    let there : (f : ℕ) (it : ℕ × Item) → get_elem? ms f ≡ some it → (g : Field) × (get_elem? gs f ≡ some g) × (g.offset ≡ it.0) = λ f it at.
+      let (g, g_at, off, _) = places ty ms own S ms_is own_is S_is f it at in
+      (g, subst (λ (l : List (List Field)). bind (get_elem? l 0) (λ fields. get_elem? fields f) ≡ some g) one g_at, off) in
+    let spread = spread_fields target narrow little aligned S ms gs its elems there fit in
+    record {
+      fs = deep.fs;
+      spread = subst⁻¹ (λ s. Spread target s L.align (map (λ (it : ℕ × Item). it.0) ms) (words_in (items_tree ms)) deep.fs) size_is
+        (subst⁻¹ (λ a. Spread target S.size a (map (λ (it : ℕ × Item). it.0) ms) (words_in (items_tree ms)) deep.fs) align_is
+          (subst⁻¹ (λ fs. Spread target S.size S.align (map (λ (it : ℕ × Item). it.0) ms) (words_in (items_tree ms)) fs) fs_is spread));
+      decodes = deep.decodes;
+      encodes = λ z x B is. (deep.encodes z x B is, λ i out.
+        gaps target narrow little aligned (instance_of id args) S gs one (plain ty ms own S ms_is own_is S_is) z x B (writes z x B is) i
+          (λ it. out (subst⁻¹ (λ fs. Covered target fs i) fs_is (covered_back target narrow little aligned ms gs its i it))))
+    }

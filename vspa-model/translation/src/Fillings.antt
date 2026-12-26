@@ -1,0 +1,237 @@
+-- The fill of an array behind a pointer, by words or by narrow integers (`Translate.Filling`): what the twin's loop does, what Rattle's
+-- store of `[x; n]` does, and the two places of it: the pair `a := [x; n]; *q := a`, and the site that `fuseTemps` makes of a temporary.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, gives
+from RattleDenotation.Denotation use Flow, after_block, finish_with, normally, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Program use Program
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Options use repeat, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use BlockId, Pointer, Value, aggregate, ptr, to_values
+from RattleLists.Cases use none_or_some
+from RattleMemory.Memory use Memory, block_id
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure
+from VspaTranslation.Touches use Lies
+from VspaTranslation.ArrayValues use elem_words_found, repeat_no_nan
+from VspaTranslation.FillStep use rel_other
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use no_nan, operand_reads
+from VspaTranslation.Relation use Base, Frame, base_of, NoBlock
+from VspaTranslation.Relation use Good, Map, Rel
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Sane
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Held use Keeps, held_update, keeps_set
+from VspaTranslation.Translate use Cx, operand_of, Word, elem_words, kind_of, local_of
+from VspaTranslation.Trees use Acts, Before, Claim, Gives, Runs, acting, acts_on, at_once, by_action, finishes, in_turn, runs_nothing, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some, some-injective
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+from VspaTranslation.ChainSite use load_temp_val, store_temp_val
+from VspaTranslation.ChainStep use does_repeat
+from VspaTranslation.FillStep use fill_store
+from VspaTranslation.SmallFills use SmallLies, small_mem, small_runs
+from VspaTranslation.SmallArrays use small_run_found
+from VspaTranslation.SmallStore use small_store
+from VspaTranslation.Loops use fill_runs
+from VspaTranslation.Held use WritesKept
+from VspaTranslation.Touches use Touches, lies_open
+from VspaTranslation.Translate use Filling, fill_small, fill_words, filling, filling_loop, small_run
+from VspaTranslation.SiteStep use SlotsBelow, TailBody, slots_below_update
+from RattleLanguage.Value use has_nan
+
+-- The twin's memory with the array at `a` filled with the word `x`, and that the array lies in a block the twin keeps.
+abbrev pub filled_mem : Filling → V.Mem → (a x : ℕ) → V.Mem
+filled_mem (fill_words n) m a x = fill_mem m a x n
+filled_mem (fill_small s n) m a x = small_mem s m a x n
+
+abbrev pub FillingLies : Map → Filling → (w : ℕ) → Type 0
+FillingLies bm (fill_words n) w = Lies bm w n
+FillingLies bm (fill_small s n) w = SmallLies bm s w n
+
+-- Its count.
+abbrev pub filling_count : Filling → ℕ
+filling_count (fill_words n) = n
+filling_count (fill_small _ n) = n
+
+pub filling_small : (terms : List R.Term) (ty : Ty) (f : Filling) → filling terms ty ≡ some f → filling_count f < 1048576
+filling_small terms ty f is = elim (none_or_some (elem_words terms ty)) [
+  | inr (n, words) ↦
+      subst (λ f. filling_count f < 1048576) (some-injective _ _ (rw words at is)) (elem_words_found terms ty n words).4
+  | inl none_is ↦
+      let (r, run, made) = bind_found (small_run terms ty) (λ r. some (fill_small r.0 r.1)) (rw none_is at is) in
+      subst (λ f. filling_count f < 1048576) (some-injective _ _ made) (small_run_found terms ty r.0 r.1 run).4
+]
+
+-- What `filling_loop` does, the locals below `t` kept.
+pub filling_runs : {chk : V.Mode} (prog : V.Program) (bm : Map) → Touches chk bm → (f : Filling) (g top t : ℕ) (x : V.Operand) (e : V.Locals)
+    (m : V.Mem) (o : V.Out) → FillingLies bm f (e (t + 5)) → filling_count f < 1048576
+    → V.exec_with chk prog g top (filling_loop t (t + 5) x f) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', filled_mem f m (e (t + 5)) (V.val e x))) × ((j : ℕ) → j < t → e' j ≡ e j)
+filling_runs prog bm touches (fill_words n) g top t x e m o lies small h =
+    fill_runs prog g top t n x e m o (lies_open {bm = bm} touches lies) lies.0 (omega small) h
+filling_runs prog bm touches (fill_small s n) g top t x e m o lies small h = small_runs prog bm touches s g top t n x e m o lies small h
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- `*q := a` for the array value of `a := [x; n]`.
+  pub filling_store : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty' : Ty) (El : Concrete) (count : ℕ) (X : Value) (kz : Word) (w lq : ℕ) (f : Filling) (m : V.Mem)
+      (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → L1 a ≡ some (aggregate (array_of El count) 0 (to_values (repeat count X))) → IsWord kz X w
+      → local_of c q ≡ some lq → filling c.terms ty' ≡ some f
+      → (FillingLies bm f (e lq) → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (filled_mem f m (e lq) w) later → WritesKept bm m (filled_mem f m (e lq) w)
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty') (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  filling_store {c} {L1} {memory} {e} a q ty' El count X kz w lq f m rest Post rel kept resolves at_a is_x local_q is more =
+      elim (none_or_some (elem_words c.terms ty')) [
+        | inr (n, words) ↦
+            let f_is : fill_words n ≡ f = some-injective _ _ (rw words at is) in
+            fill_store program Returns context frame bm ftop a q ty' El count X kz w lq n m rest Post rel kept resolves at_a is_x local_q words
+              (subst⁻¹ Go f_is more)
+        | inl none_is ↦
+            let (r, run, made) = bind_found (small_run c.terms ty') (λ r. some (fill_small r.0 r.1)) (rw none_is at is) in
+            let f_is : fill_small r.0 r.1 ≡ f = some-injective _ _ made in
+            small_store program Returns context frame bm ftop a q ty' El count X kz w lq r.0 r.1 m rest Post rel kept resolves at_a is_x local_q
+              run (subst⁻¹ Go f_is more)
+      ]
+    where
+      Go : Filling → Type 0
+      Go f = FillingLies bm f (e lq) → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (filled_mem f m (e lq) w) later → WritesKept bm m (filled_mem f m (e lq) w)
+          → Runs W context c.tys rest L1 later Post
+
+  -- `a := [x; n]; *q := a`, then the rest.
+  pub filling_pair : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty ty' : Ty) (x : R.Operand) (xv : V.Operand) (lq : ℕ) (f : Filling) (m : V.Mem)
+      (rest : Body) (Post : Claim Flow)
+      → Good c next → Rel context bm base c locals memory e → Sane' m memory → Resolves context c.terms
+      → c.storage a ≡ none → kind_of c a ≡ none → NoBlock c a
+      → operand_of c x ≡ some xv → local_of c q ≡ some lq → filling c.terms ty' ≡ some f
+      → (FillingLies bm f (e lq) → (L : Locals) (later : Memory) → Rel context bm base c L later e
+          → Sane' (filled_mem f m (e lq) (V.val e xv)) later → Keeps c ftop bm locals m L (filled_mem f m (e lq) (V.val e xv))
+          → Runs W context c.tys rest L later Post)
+      → Runs W context c.tys
+          (R.assign a (R.intrinsic (R.repeat ty) (x ∷ [])) ⨾ (R.store (R.deref (R.copy q) ty') (R.copy a) ⨾ rest))
+          locals memory Post
+  filling_pair {c} {next} {locals} {memory} {e} a q ty ty' x xv lq f m rest Post good rel kept resolves free plain na operand local_q words more =
+      let store_s = R.store (R.deref (R.copy q) ty') (R.copy a) in
+      let Post1 : Claim Value = λ v later.
+        Gives W (finish_with context c.tys locals a v) later (Before W context c.tys (store_s ⨾ rest) Post) in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (traverse (read context locals) (x ∷ [])) (intrinsic_action context (R.repeat ty)) λ Xs fXs.
+            let (X, rX, r1) = bind_found (read context locals x) _ fXs in
+            let Xs_is : X ∷ [] ≡ Xs = some-injective _ _ r1 in
+            let (kz, is_x, _, _) = operand_reads context target x xv operand rel X rX in
+            let post : (El : Concrete) (count : ℕ) → Post1 (aggregate (array_of El count) 0 (to_values (repeat count X))) memory =
+              λ El count.
+                let VAL : Value = aggregate (array_of El count) 0 (to_values (repeat count X)) in
+                finishes W context c.tys locals a VAL λ _.
+                  let aa : eqb a a ≡ true = (eqb-eq-true_iff a a).1 refl in
+                  let at_a : update locals a VAL a ≡ some VAL = rw aa refl in
+                  runs_seq W context c.tys store_s rest
+                    (filling_store a q ty' El count X kz (V.val e xv) lq f m rest Post
+                      (rel_other program Returns context frame bm ftop a VAL free plain na.1 good rel) kept resolves at_a is_x local_q words
+                      (λ room later rel' kept' writes. more room (update locals a VAL) later rel' kept'
+                        (keeps_set c ftop bm locals m (filled_mem f m (e lq) (V.val e xv)) a VAL na.0 writes))) in
+            subst (λ ys. Acts W (intrinsic_action context (R.repeat ty) ys) memory Post1) Xs_is
+              (acting W _ (does_repeat program Returns context frame bm ftop memory ty X Post1 post (intrinsic_action context (R.repeat ty) (X ∷ [])) refl)))))
+
+  -- The site's last three statements: `v := [x; n]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable }`, which end as the twin's
+  -- fill at `D`. The value goes through the temporary's block `tid`, which the twin does not see (`store_temp_val`, `load_temp_val`).
+  pub filling_tail : {c : Cx} {next : ℕ} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (v T D w : Local) (r t : Ty) (x : R.Operand) (xv : V.Operand) (lq : ℕ) (f : Filling) (m : V.Mem) (P : Pointer) (tid : BlockId)
+      (Post : Claim Flow)
+      → Good c next → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → SlotsBelow c L1 tid
+      → c.storage v ≡ none → kind_of c v ≡ none → c.storage w ≡ none → kind_of c w ≡ none
+      → NoBlock c v → NoBlock c w
+      → ¬ (T ≡ v) → ¬ (T ≡ w)
+      → operand_of c x ≡ some xv → local_of c D ≡ some lq → filling c.terms t ≡ some f
+      → L1 T ≡ some (ptr P) → block_id P ≡ some tid → bm tid ≡ none → base.0 ≤ tid
+      → (FillingLies bm f (e lq) → (L : Locals) (later : Memory) → Rel context bm base c L later e
+          → Sane' (filled_mem f m (e lq) (V.val e xv)) later → Keeps c ftop bm L1 m L (filled_mem f m (e lq) (V.val e xv))
+          → Post (normally L) later)
+      → Runs W context c.tys (TailBody v T D w r t t t (x ∷ [])) L1 memory Post
+  filling_tail {c} {next} {L1} {memory} {e} v T D w r t x xv lq f m P tid Post good rel kept resolves below
+      free_v plain_v free_w plain_w nv nw tv tw operand local_D is at_T tid_is free above more =
+      let st = R.store (R.deref (R.copy T) t) (R.copy v) in
+      let B_in = R.assign w (R.load (R.deref (R.copy T) t))
+                     ⨾ (R.store (R.deref (R.copy D) t) (R.copy w) ⨾ (R.exit 1 ⨾ skip)) in
+      let blk = R.block (R.block B_in ⨾ (R.unreachable ⨾ skip)) in
+      let xw : ℕ = V.val e xv in
+      let m' : V.Mem = filled_mem f m (e lq) xw in
+      let Post1 : Claim Value = λ val later.
+        Gives W (finish_with context c.tys L1 v val) later (Before W context c.tys (st ⨾ (blk ⨾ skip)) Post) in
+      let Qo : Claim Flow = λ flow later. Gives W (pure (after_block flow)) later (Before W context c.tys skip Post) in
+      let Qi : Claim Flow = λ flow later.
+        Gives W (pure (after_block flow)) later (Before W context c.tys (R.unreachable ⨾ skip) Qo) in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (traverse (read context L1) (x ∷ [])) (intrinsic_action context (R.repeat r)) λ Xs fXs.
+            let (X, rX, r1) = bind_found (read context L1 x) _ fXs in
+            let Xs_is : X ∷ [] ≡ Xs = some-injective _ _ r1 in
+            let (kz, is_x, _, _) = operand_reads context target x xv operand rel X rX in
+            let post : (El : Concrete) (count : ℕ) → Post1 (aggregate (array_of El count) 0 (to_values (repeat count X))) memory =
+              λ El count.
+                let VAL : Value = aggregate (array_of El count) 0 (to_values (repeat count X)) in
+                let L2 : Locals = update L1 v VAL in
+                let nanless : has_nan VAL ≡ false = repeat_no_nan X (no_nan kz X xw is_x) count in
+                finishes W context c.tys L1 v VAL λ _.
+                  let vv : eqb v v ≡ true = (eqb-eq-true_iff v v).1 refl in
+                  let at_v : L2 v ≡ some VAL = rw vv refl in
+                  let tv' : eqb T v ≡ false = (eqb-eq-false_iff T v).1 tv in
+                  let at_T2 : L2 T ≡ some (ptr P) = rw tv' at_T in
+                  runs_seq W context c.tys st (blk ⨾ skip)
+                    (store_temp_val program Returns context frame bm ftop v T t VAL m P tid (blk ⨾ skip) Post
+                      (rel_other program Returns context frame bm ftop v VAL free_v plain_v nv.1 good rel) kept
+                      (slots_below_update {c = c} {L = L1} {t = tid} v VAL below free_v) at_v nanless at_T2 tid_is free above
+                      (λ own Lt E own_is lay enc later rel3 kept3 holds.
+                        let inner : Runs W context c.tys B_in L2 later Qi =
+                          load_temp_val program Returns context frame bm ftop w T t VAL own Lt E m P tid _ Qi good rel3 kept3 free_w plain_w nw.1
+                            at_T2 tid_is own_is lay enc holds
+                            (λ rel4.
+                              let ww : eqb w w ≡ true = (eqb-eq-true_iff w w).1 refl in
+                              let at_w : update L2 w VAL w ≡ some VAL = rw ww refl in
+                              runs_seq W context c.tys _ _
+                                (filling_store w D t El count X kz xw lq f m (R.exit 1 ⨾ skip) Qi rel4 kept3 resolves at_w is_x local_D is
+                                  (λ room later' rel5 kept5 writes.
+                                    let keeps : Keeps c ftop bm L1 m (update L2 w VAL) m' = λ hd.
+                                      keeps_set c ftop bm L2 m m' w VAL nw.0 writes (held_update c ftop bm L1 m v VAL hd nv.0) in
+                                    runs_seq W context c.tys (R.exit 1) skip
+                                      (at_once W _ (at_once W _ (at_once W _
+                                        (runs_nothing W context c.tys (more room (update L2 w VAL) later' rel5 kept5 keeps)))))))) in
+                        let outer : Runs W context c.tys (R.block B_in ⨾ (R.unreachable ⨾ skip)) L2 later Qo =
+                          runs_seq W context c.tys (R.block B_in) (R.unreachable ⨾ skip) (in_turn W inner.gives) in
+                        runs_seq W context c.tys blk skip (in_turn W outer.gives))) in
+            subst (λ ys. Acts W (intrinsic_action context (R.repeat r) ys) memory Post1) Xs_is
+              (acting W _ (does_repeat program Returns context frame bm ftop memory r X Post1 post (intrinsic_action context (R.repeat r) (X ∷ [])) refl)))))

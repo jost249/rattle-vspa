@@ -14,7 +14,7 @@ ghost { from Rattle.layout.specs.Interpreting use IsMethod };
 ghost { from Rattle.layout.types use concrete-Node as Node };
 ghost { from Rattle.mir.specs.Items use generics_of };
 ghost { from RattleLanguage.Options use traverse };
-ghost { from RattleLanguage.Target use x86_64 };
+ghost { from Rattle.layout.specs.Word use target_of };
 ghost { use RattleLanguage.Types };
 ghost { from RattleLanguage.Types use environment_by, lookup, part_of };
 ghost { from RattleLemmas.Results use IfOk };
@@ -28,6 +28,7 @@ use crate::environment::Environment;
 use crate::error::Error;
 use crate::interner::Interner;
 use crate::lookup::{Lookup, max_type_depth};
+use crate::word::Word;
 use crate::parts::{self, KnownParts};
 use base::ItemId;
 use mir::{Element, Generics, List, Term, TermIndex};
@@ -45,7 +46,7 @@ pub(crate) fn instantiate<'a, S: Lookup<'a>>(
         Step S-Lookup.source items.old items.new nodes.old nodes.new λ m. (values : List Types.Concrete)
           → Agrees m arguments (map some values)
           → Relates result (Agrees m) (
-              environment_by x86_64
+              environment_by m.program.target
                 (part_of m.program m.program.limits.max_type_depth)
                 (generics_of generics.now)
                 values)
@@ -176,10 +177,12 @@ pub(crate) fn build(
     nodes: &mut Interner,
     earlier: &Environment,
     term: &Term<'_>,
+    word: Word,
 ) -> Result<Concrete, Error>
     requires { KnowsAll nodes.old earlier.now }
     ensures step {
         Grows nodes.old nodes.new λ m. (depth : ℕ) (environment : Types.Environment)
+          → m.program.target ≡ target_of word
           → Agrees m earlier.now environment
           → Gives result (value_of m) (term_value m depth environment term.now)
     }
@@ -187,19 +190,25 @@ pub(crate) fn build(
     ensures closed { unknowns_in nodes.new ≡ unknowns_in nodes.old }
 {
     match term {
-        Term::Type(ty) => earlier.resolve(*ty),
+        Term::Type(ty) => earlier.resolve(*ty, word),
         _ => {
-            let node = node_for(nodes, earlier, term)?;
+            let node = node_for(nodes, earlier, term, word)?;
             Ok(nodes.handle(node))
         }
     }
 }
 
 #[inline]
-fn node_for(nodes: &mut Interner, earlier: &Environment, term: &Term<'_>) -> Result<Node, Error>
+fn node_for(
+    nodes: &mut Interner,
+    earlier: &Environment,
+    term: &Term<'_>,
+    word: Word,
+) -> Result<Node, Error>
     requires { KnowsAll nodes.old earlier.now }
     ensures step {
         Grows nodes.old nodes.new λ m. (depth : ℕ) (environment : Types.Environment)
+          → m.program.target ≡ target_of word
           → Agrees m earlier.now environment
           → Relates result
               (λ node value. node_value m node ≡ some value)
@@ -209,10 +218,16 @@ fn node_for(nodes: &mut Interner, earlier: &Environment, term: &Term<'_>) -> Res
     ensures parts { IfOk result (IsValue nodes.new) }
 {
     match term {
-        Term::FixedArray(element, length) => Ok(Node::Array(earlier.resolve(*element)?, *length)),
-        Term::FixedSimd(lane, count) => Ok(Node::Simd(earlier.resolve(*lane)?, *count as u64)),
-        Term::MaybeUninit(inner) => Ok(Node::MaybeUninit(earlier.resolve(*inner)?)),
-        Term::Const(number) => Ok(Node::Const(*number)),
+        Term::FixedArray(element, length) => Ok(Node::Array(earlier.resolve(*element, word)?, *length)),
+        Term::FixedSimd(lane, count) => Ok(Node::Simd(earlier.resolve(*lane, word)?, *count as u64)),
+        Term::MaybeUninit(inner) => Ok(Node::MaybeUninit(earlier.resolve(*inner, word)?)),
+        Term::Const(number) => {
+            // A `usize` holds it, at the target.
+            if *number > word.max_usize() {
+                return Err(Error::TooLarge);
+            }
+            Ok(Node::Const(*number))
+        }
         Term::Array(element, length) => Ok(Node::Array(
             earlier.lookup(*element)?,
             nodes.as_const(earlier.lookup(*length)?)?,

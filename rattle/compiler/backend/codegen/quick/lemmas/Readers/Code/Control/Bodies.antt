@@ -363,7 +363,7 @@ pub skips_one : (old : State) (middle new : Handle) (from start here : ℕ)
 skips_one old middle new from _ here so_far is_kept row =
     let step : Reads (both old.r middle) (both old.r new) (λ _. Fact Unit) = record {
       is_kept = is_kept;
-      follows = λ program ready.
+      follows = λ program ready _.
           still_follows old.r.own (specializer_in middle) (specializer_in new) program ready
             (is_kept.each program ready).1.grows;
       same = (refl, refl);

@@ -23,6 +23,7 @@ parts-impl-Terms-b-advance = record {
         → LeadTo m now.args.self.old values
         → LeadTo m now.self.old values;
     depth : now.self.old.depth ≡ now.args.self.old.depth;
+    word : now.self.old.word ≡ now.args.self.old.word;
     known : KnowsAll now.nodes.old now.self.old.environment;
     closed : unknowns_in now.nodes.old ≡ unknowns_in now.args.nodes.old;
   };
@@ -42,6 +43,7 @@ parts-instantiate generics = record {
             → LeadTo m now.terms-initial values
             → LeadTo m now.terms values;
     depth : now.terms.depth ≡ now.depth;
+    word : now.terms.word ≡ now.terms-initial.word;
     parts : KnowsParts now.nodes.old now.known.old;
     known : KnowsAll now.nodes.old now.terms.environment;
     closed : unknowns_in now.nodes.old ≡ unknowns_in now.args.nodes.old;

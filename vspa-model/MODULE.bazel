@@ -1,0 +1,8 @@
+"""vspa-model as a Bazel module that uses Rattle's rules (as rattle/tests/outside does)."""
+
+bazel_dep(name = "rattle")
+bazel_dep(name = "rules_cc", version = "0.2.18")  # the message crates link C stand-ins
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle",
+)

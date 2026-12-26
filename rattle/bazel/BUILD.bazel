@@ -105,11 +105,14 @@ logic(
     visibility = ["//visibility:public"],
 )
 
-# A program's verdict also needs the proofs about its platform.
+# A program's verdict also needs the proofs about its platform: Linux, or the bare VSPA2.
 logic(
     name = "linux_logic",
     base = ":logic",
-    libraries = {"//logic/linux/host": "RattleLinuxHost"},
+    libraries = {
+        "//logic/linux/host": "RattleLinuxHost",
+        "//logic/vspa/host": "RattleVspaHost",
+    },
     visibility = ["//visibility:public"],
 )
 

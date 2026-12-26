@@ -6,11 +6,13 @@
 ghost { from Rattle.layout.specs.Internal.Memos use Has };
 ghost { from Rattle.layout.specs.Internal.Unshared use unshared_source };
 ghost { from Rattle.layout.specs.Sources use Source };
+ghost { from Rattle.layout.specs.Word use target_of };
 ghost { from RattleLanguage.Types use Declarations };
 ghost { from RattleLemmas.Options use IfSome };
 
 use crate::item::{Item, ItemMap, Items};
 use base::ItemId;
+use crate::word::Word;
 use limits::CompilationConfig;
 
 pub(crate) trait Lookup<'a> {
@@ -33,6 +35,11 @@ pub(crate) trait Lookup<'a> {
             (program : Declarations) → source.is_in self.now program → program.limits ≡ result
         };
 
+    fn word(&self) -> Word
+        ensures {
+            (program : Declarations) → source.is_in self.now program → program.target ≡ target_of result
+        };
+
     /// How many parts one lookup may visit.
     fn max_parts(&self) -> u32;
 }
@@ -50,6 +57,11 @@ impl<'a, S: Items<'a>> Lookup<'a> for S {
     #[inline]
     fn limits(&self) -> CompilationConfig {
         Items::limits(self)
+    }
+
+    #[inline]
+    fn word(&self) -> Word {
+        Items::word(self)
     }
 
     /// The terms of one item are as they were written, so they are never given up on.
@@ -91,6 +103,11 @@ impl<'a> Lookup<'a> for Unshared<'a> {
     #[inline]
     fn limits(&self) -> CompilationConfig {
         self.map.limits()
+    }
+
+    #[inline]
+    fn word(&self) -> Word {
+        self.map.word()
     }
 
     /// A run can build a witness whose parts lead to exponentially many others.

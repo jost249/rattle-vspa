@@ -1,0 +1,39 @@
+--- a/compiler/antt-facade/src/check.rs
++++ b/compiler/antt-facade/src/check.rs
+@@ -167,6 +167,7 @@
+     if let Some(name) = project.find_shadowing_folder() {
+         return Err(fail(format!("a library can't be named `{name}`")));
+     }
++    add_beside(&mut project).map_err(fail)?;
+     project.share_roots();
+     if let Some((file, name)) = project.find_shadowing_file() {
+         let message = format!("`{name}` begins a library's path, so a module can't have that name");
+@@ -648,3 +649,28 @@
+         unread: Vec::new(),
+     }
+ }
++
++/// For a trial alone: with `ANTT_BESIDE` a folder, a check of the module `Program` also checks that folder's `Applied.antt`,
++/// which may import the folders that `folders` lists, each as `NAME=PATH`, and have the folder's other `.antt` files as its children.
++fn add_beside(project: &mut Project) -> Result<(), String> {
++    let Some(beside) = std::env::var_os("ANTT_BESIDE").map(PathBuf::from) else { return Ok(()) };
++    if !project.libraries.iter().any(|it| it.name == "Program") { return Ok(()) }
++    let read = |name: &str| std::fs::read_to_string(beside.join(name)).map_err(|error| format!("{name}: {error}"));
++    for line in read("folders")?.lines() {
++        let (name, path) = line.split_once('=').ok_or("folders has a line with no `=`")?;
++        project.add_folder(name, path);
++    }
++    let mut files = crate::library::Files::default();
++    files.add("Lib.antt", &read("Applied.antt")?, NO_LOCATION);
++    let listed = std::fs::read_dir(&beside).map_err(|error| error.to_string())?;
++    let mut names: Vec<String> = listed.flatten().filter_map(|it| it.file_name().into_string().ok()).collect();
++    names.retain(|it| it.ends_with(".antt") && it != "Applied.antt");
++    names.sort();
++    for name in names {
++        files.add(&name, &read(&name)?, NO_LOCATION);
++    }
++    let mut path = crate::project::Path::default();
++    path.push("Applied");
++    project.add_files(&path, files);
++    Ok(())
++}

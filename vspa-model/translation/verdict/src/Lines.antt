@@ -1,0 +1,124 @@
+-- A `LineProgram`, from the verdict on `main` to the twin of the whole `main` (`verdict_lines_twin`): it ends with 0, its answer is a call of any routine that
+-- writes only where the run may, and what it answers with meets the contract of `main` (`verdict_lines_meets`). On the way it calls a hand-written kernel.
+--
+-- A kernel has no MIR, so the verdict is about any code in its place that keeps the kernel's contract (`RattleForeign.Verified`). Here it is the one in `p.kernels`, the code that
+-- the Lean proof of the kernel gives (`IsLines.code`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌<◌
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use int
+from RattleMachine.Machine use Starts, State, Steps, halted, returned
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions
+from RattleSpecializer.Specialized use AreSpecialized
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.MainWalk use Message as IsBytes, answered, on_chip, received_log
+use VspaTranslation.Mir as V
+use VspaTranslation.KernelList as KL
+use VspaTranslation.LinesCallee as C
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesRuns as R
+from VspaTranslation.LinesRuns use done_status
+use VspaTranslation.LinesTwin as T
+use VspaTranslation.LinesWords as W
+from VspaTranslation.Marks use takes_addr
+from VspaTranslation.Own use own_of
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Sent use IsSent
+from VspaTranslation.TableList use PlacedAs
+from VspaTranslation.Told use Kernels, exec_told, stuck
+from VspaTranslation.Walk use NeverFaults
+from VspaVerdict.Contract use returns_meet
+from VspaVerdict.Verdict use given_out, starts_safe
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use subst, subst⁻¹, ◌≡◌
+
+-- What the theorems ask of the program beside its data: of the kernels, that they make words; the rest is shown by `refl` (tests/lines/instance.py).
+pub record Shown (p : LineProgram) : Type 0 where
+  pub works : KL.AllWork p.kernels
+  pub translated : C.Translated p
+  pub sizes : T.Sizes p
+  pub checks : (rest : Program) → L.Checks p rest
+  pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program p rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+      → R.Facts p sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program p rest) first fine at even
+
+mod _ {κ μ} (p : LineProgram) (shown : Shown p) {program : Program} {Input : Type 0} {loader : Loader Input}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program p.main_id claim)
+    (input : Input) (may_give : loader.may_give input ≡ true)
+    (functions : Functions) (specialized : AreSpecialized (loaded loader program p.main_id input) functions)
+    (ignore_ids : CallsIgnoreIds program.system_calls)
+    (is_it : L.IsLines p (given_out config correct input may_give functions specialized ignore_ids)) where
+  abbrev pub out : Program
+  out = given_out config correct input may_give functions specialized ignore_ids
+
+  -- The same program, written out.
+  abbrev pub its_program : Program
+  its_program = L.line_program p out
+
+  pub safe : (first : State) → Starts its_program (L.main_call p) first → Safe {program = its_program} first
+  safe = subst (λ (q : Program). (first : State) → Starts q (L.main_call p) first → Safe {program = q} first) (L.is_lines p out is_it)
+    (starts_safe config correct input may_give functions specialized ignore_ids)
+
+  -- The verdict's program has the constant tables, and this run has them where the image has them, up to a multiple of 4096.
+  pub placed : (first : State) (starts : Starts its_program (L.main_call p) first) → PlacedAs starts.0.of_static p.tables → L.Placed p out starts
+  placed first starts near = record { among = is_it.tables; near = near }
+
+  -- The message at `at`, the reply at `reply`, and `c` for the routine that answers.
+  mod _ (fits : L.Fits p out) (its_receive : out.system_calls "vspa_receive" ≡ some receive) (its_complete : out.system_calls "vspa_complete" ≡ some complete)
+      (first : State) (starts : Starts its_program (L.main_call p) first) (near : PlacedAs starts.0.of_static p.tables) (words : List ℕ) (its_message : IsBytes (L.size p) words)
+      (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+      (its : T.ImageHas p words at reply c kernels G top m) where
+    pub verdict_lines_twin : (e : V.Locals) → T.Answers p shown.sizes shown.works shown.translated out (shown.checks out) (shown.shows out) fits its_receive its_complete first starts (placed first starts near) (safe first starts) words its_message at reply c kernels G top m its e
+    verdict_lines_twin = T.main_twin p shown.sizes shown.works shown.translated out (shown.checks out) (shown.shows out) fits its_receive its_complete first starts (placed first starts near) (safe first starts) words its_message at reply c kernels G top m its
+
+    pub verdict_lines_never_stuck : (e : V.Locals) (n : ℕ) → exec_told kernels (own_of (C.line_prog p)) (T.image p at reply c) G n top (T.entering p at reply c) e m ≡ inl stuck → ⊥
+    verdict_lines_never_stuck = T.main_never_stuck p shown.sizes shown.works shown.translated out (shown.checks out) (shown.shows out) fits its_receive its_complete first starts (placed first starts near) (safe first starts) words its_message at reply c kernels G top m its
+
+    -- So `main`'s contract holds of the twin's answer: of the exit code 0, the message as it came, and the request, the status and the bytes that the twin answers with.
+    pub verdict_lines_meets : (e : V.Locals) → let it = verdict_lines_twin e in
+        ∥ (claim input).ensures 0 (received_log (L.size p) words ++ answered (L.size p) (V.load_value m V.bits32 at) done_status it.sent) ∥₁
+    verdict_lines_meets e =
+        let it = verdict_lines_twin e in
+        let trace = received_log (L.size p) words ++ answered (L.size p) (V.load_value m V.bits32 at) done_status it.sent in
+        returns_meet config correct input may_give functions specialized ignore_ids first (subst⁻¹ (λ (q : Program). Starts q (L.main_call p) first) (L.is_lines p out is_it) starts) 0
+          trace (subst⁻¹ (λ (q : Program). Steps q first (halted (returned (int u8 (pos 0))) trace)) (L.is_lines p out is_it) it.steps)
+
+  -- The same in the form of Lean's premise `SourceGives` (docs/MESSAGE_CLOSED.md): from a memory with the message as Lean's `ImageHas` has it, the image's run ends, with result 0 and with what the
+  -- routine `c` itself leaves, and the contract of `main` holds of the message, the request, the status and the bytes that lie where the message was. `named` gives the routine a name of its own.
+  pub record Gives (words : List ℕ) (at reply : ℕ) (c : V.Foreign) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) (e : V.Locals) : Type μ where
+    -- For a function without memory in its frame a call is its run, in `execG` as in `exec_told`.
+    pub no_array : takes_addr p.callee_stmts ≡ false
+    pub fuel : ℕ
+    pub status : ℕ
+    pub status_word : status < 4294967296
+    pub after : V.Mem
+    pub halves : (h : ℕ) → after h < 65536
+    pub sent : List ℕ
+    pub is_sent : IsSent p.count after (at / 2) sent
+    pub meets : ∥ (claim input).ensures 0 (received_log (L.size p) words ++ answered (L.size p) (V.load_value m V.bits32 at) status sent) ∥₁
+    pub ends : exec_told (W.kernels p) (own_of (C.line_prog p)) (T.image p at reply (W.named c)) G fuel top (T.entering p at reply (W.named c)) e m
+      ≡ inr (V.done, V.set_l e 0 0, V.apply_writes after (c.sem (reply ∷ V.load_value m V.bits32 at ∷ status ∷ 0 ∷ []) after).1)
+
+  pub verdict_lines_gives : KL.InTable (W.kernels p) p.kernels
+      → L.Fits p out → out.system_calls "vspa_receive" ≡ some receive → out.system_calls "vspa_complete" ≡ some complete
+      → (first : State) (starts : Starts its_program (L.main_call p) first) → PlacedAs starts.0.of_static p.tables → (words : List ℕ) → IsBytes (L.size p) words
+      → (at reply : ℕ) (c : V.Foreign) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) → W.WordImageHas p words at reply c G top m → (e : V.Locals) → Gives words at reply c G top m e
+  unfolding verdict_lines_twin
+  verdict_lines_gives names fits its_receive its_complete first starts near words its_message at reply c G top m its e =
+      let has = W.cut_image p names words at reply c G top m its in
+      let it = verdict_lines_twin fits its_receive its_complete first starts near words its_message at reply (W.named c) (W.kernels p) G top m has e in
+      record {
+        no_array = shown.translated.no_array; fuel = it.fuel; status = done_status; status_word = omega; after = it.after_callee; halves = it.halves; sent = it.sent; is_sent = it.is_sent;
+        meets = verdict_lines_meets fits its_receive its_complete first starts near words its_message at reply (W.named c) (W.kernels p) G top m has e;
+        ends = W.words_twin p shown.sizes shown.works shown.translated out (shown.checks out) (shown.shows out) names fits its_receive its_complete first starts (placed first starts near) (safe first starts) words its_message at reply c G top m its e
+      }

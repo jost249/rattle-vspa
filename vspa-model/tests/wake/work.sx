@@ -1,0 +1,15 @@
+// notes sp, calls the C body, and leaves sp 64 half-words higher than it was, as no C routine would
+    .section .text
+    .global _work
+    .type _work, @function
+_work:
+    mv g0, sp;
+    st _g_b+20, g0;
+    jsr _body;
+    nop;
+    nop;
+    add sp, 64;
+    rts;
+    nop;
+    nop;
+    .size _work, .-_work

@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Copies within a list, down and up.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.message.specs use copied
+from native.List use
+    drop, drop-drop, drop-take, get_elem?, get_or, length, length-set, set, set-eq-take-append-cons-drop, take,
+    take-append-drop, take-set_of_le, take-suc, take-take, get_or-set_same
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- An element that code has read.
+pub read_is : (list : List ℕ) (i value : ℕ) → get_elem? list i ≡ some value → get_or list i 0 ≡ value
+read_is [] _ _ e = absurd (cc only e)
+read_is (_ ∷ _) zero _ e = cc only e
+read_is (_ ∷ rest) (suc i) value e = read_is rest i value e
+
+one_more : (n : ℕ) → n + 1 ≡ suc n
+one_more _ = omega
+
+pub next_copied : (to from : List ℕ) (i value : ℕ)
+    → i < length to
+    → i < length from
+    → get_or from i 0 ≡ value
+    → take i to ≡ take i from
+    → take (i + 1) (set to i value) ≡ take (i + 1) from
+next_copied to from i value in_to in_from is same =
+    let new = set to i value in
+    ap (λ n. take n new) (one_more i)
+    ∙ take-suc new i 0 (omega only (in_to, length-set to i value))
+    ∙ (λ j. (take-set_of_le i to i value omega ∙ same) j
+        ++ [ (get_or-set_same to i value 0 in_to ∙ sym is) j ])
+    ∙ sym (take-suc from i 0 in_from)
+    ∙ ap (λ n. take n from) (sym (one_more i))
+
+-- A part of the front, as a part of the whole.
+pub part_of_front : (list : List ℕ) (start size front : ℕ)
+    → start + size ≤ front
+    → drop start (take (start + size) (take front list)) ≡ take size (drop start list)
+part_of_front list start size front inside =
+    ap (drop start) (take-take (start + size) front list)
+    ∙ ap (λ n. drop start (take n list)) omega
+    ∙ drop-take start (start + size) list
+    ∙ ap (λ n. take n (drop start list)) omega
+
+rejoined : (list : List ℕ) (start front : ℕ)
+    → start ≤ front
+    → drop start (take front list) ++ drop front list ≡ drop start list
+rejoined list start front inside =
+    (λ i. drop-take start front list i ++ drops i)
+    ∙ take-append-drop (front - start) (drop start list)
+  where
+  front_is : front ≡ start + (front - start)
+  front_is = omega
+  drops : drop front list ≡ drop (front - start) (drop start list)
+  drops = ap (λ n. drop n list) front_is ∙ sym (drop-drop (front - start) start list)
+
+pub copied_up : (y x n : ℕ) (list new : List ℕ)
+    → x + n ≤ y
+    → new ≡ drop (32 * x) (take (32 * x + 32 * n) (take (32 * y) list))
+    → take (32 * y) list ++ (new ++ drop (32 * n) (drop (32 * y) list)) ≡ copied y x n list
+copied_up y x n list new inside is =
+    let end : 32 * y + 32 * n ≡ 32 * (y + n) = omega in
+    let rest : drop (32 * n) (drop (32 * y) list) ≡ drop (32 * (y + n)) list =
+      drop-drop (32 * n) (32 * y) list ∙ ap (λ k. drop k list) end in
+    let part = is ∙ part_of_front list (32 * x) (32 * n) (32 * y) (omega only inside) in
+    λ i. take (32 * y) list ++ (part i ++ rest i)
+
+pub copied_down : (y x n : ℕ) (list new : List ℕ)
+    → y + n ≤ x
+    → new ≡ take (32 * n) (drop (32 * x) list)
+    → let front = take (32 * x) list in
+      ((take (32 * y) (take (32 * y + 32 * n) front) ++ new) ++ drop (32 * y + 32 * n) front)
+        ++ drop (32 * x) list
+      ≡ copied y x n list
+copied_down y x n list new inside is =
+    let front = take (32 * x) list in
+    let end = 32 * y + 32 * n in
+    let first : take (32 * y) (take end front) ≡ take (32 * y) list =
+      take-take (32 * y) end front ∙ take-take _ (32 * x) list ∙ ap (λ k. take k list) omega in
+    let last : drop end front ++ drop (32 * x) list ≡ drop (32 * (y + n)) list =
+      rejoined list end (32 * x) (omega only inside) ∙ ap (λ k. drop k list) omega in
+    append_assoc (take (32 * y) (take end front) ++ new) (drop end front) (drop (32 * x) list)
+    ∙ append_assoc (take (32 * y) (take end front)) new (drop end front ++ drop (32 * x) list)
+    ∙ λ i. first i ++ (is i ++ last i)

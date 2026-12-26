@@ -1,0 +1,142 @@
+-- Whole structs loaded and stored through references (`RefStructs.antt`, tests/agree/fixtures/wholes). `swap` (milestone crate with
+-- structs) exchanges two structs behind references. Written for the test: `trade`, on a struct of four words of three types, which
+-- also copies a single field. Dumped by the backend: their MIR, and FromRattle's `Fn`s for them, as tests/agree/PrintFn.lean prints them.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.Callees use Callee, Each, Has, Right, caller_aborts, caller_sound, names_of, types_of
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use TypeDefs, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- The definitions of `trade`'s struct and of `swap`'s.
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id 9004) (some record {generics = record {parameter_count = 0; terms = []}; variants = (M.int M.i32 ∷ M.usize ∷ M.int M.i32 ∷ M.int M.u32 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 4; valid = none}; hides_niche = false})
+    (pick (eqb id 18060) (some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.type_term (M.int M.i32) ∷ []}; variants = (M.int M.u32 ∷ M.int M.i32 ∷ M.int M.u32 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none)
+
+abbrev pub trade_mir : Function
+trade_mir = record {generics = record {parameter_count = 0; terms = M.named_term 9004 [] ∷ []}; parameters = M.non_null ∷ M.non_null ∷ []; result = M.int M.u32; variables = M.generic 0 ∷ M.generic 0 ∷ M.int M.i32 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 2 (M.load (M.deref (M.copy 0) (M.generic 0)))) (M.seq (M.assign 3 (M.load (M.deref (M.copy 1) (M.generic 0)))) (M.seq (M.store (M.deref (M.copy 1) (M.generic 0)) (M.copy 2)) (M.seq (M.store (M.deref (M.copy 0) (M.generic 0)) (M.copy 3)) (M.seq (M.assign 4 (M.load (M.field_of (M.deref (M.copy 1) (M.generic 0)) 0 0))) (M.seq (M.store (M.field_of (M.deref (M.copy 0) (M.generic 0)) 0 0) (M.copy 4)) (M.seq (M.assign 5 (M.load (M.field_of (M.deref (M.copy 0) (M.generic 0)) 0 3))) (M.seq (M.return (M.copy 5)) M.skip)))))))}
+
+abbrev pub trade_fn : V.Fn
+trade_fn = record { name = "trade"; params = 2; locals = 33; body = (V.scons (V.assign 2 (V.load V.bits32 (V.loc 0))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.assign 6 (V.load V.bits32 (V.loc 12))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.const 8))) (V.scons (V.assign 7 (V.load V.bits32 (V.loc 12))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.const 12))) (V.scons (V.assign 8 (V.load V.bits32 (V.loc 12))) (V.scons (V.assign 3 (V.load V.bits32 (V.loc 1))) (V.scons (V.assign 15 (V.binary V.add (V.loc 1) (V.const 4))) (V.scons (V.assign 9 (V.load V.bits32 (V.loc 15))) (V.scons (V.assign 15 (V.binary V.add (V.loc 1) (V.const 8))) (V.scons (V.assign 10 (V.load V.bits32 (V.loc 15))) (V.scons (V.assign 15 (V.binary V.add (V.loc 1) (V.const 12))) (V.scons (V.assign 11 (V.load V.bits32 (V.loc 15))) (V.scons (V.store V.bits32 (V.loc 1) (V.loc 2)) (V.scons (V.assign 18 (V.binary V.add (V.loc 1) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 6)) (V.scons (V.assign 18 (V.binary V.add (V.loc 1) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 7)) (V.scons (V.assign 18 (V.binary V.add (V.loc 1) (V.const 12))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 8)) (V.scons (V.store V.bits32 (V.loc 0) (V.loc 3)) (V.scons (V.assign 21 (V.binary V.add (V.loc 0) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 21) (V.loc 9)) (V.scons (V.assign 21 (V.binary V.add (V.loc 0) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 21) (V.loc 10)) (V.scons (V.assign 21 (V.binary V.add (V.loc 0) (V.const 12))) (V.scons (V.store V.bits32 (V.loc 21) (V.loc 11)) (V.scons (V.assign 4 (V.load V.bits32 (V.loc 1))) (V.scons (V.store V.bits32 (V.loc 0) (V.loc 4)) (V.scons (V.assign 30 (V.binary V.add (V.loc 0) (V.const 12))) (V.scons (V.assign 5 (V.load V.bits32 (V.loc 30))) (V.scons (V.ret (V.loc 5)) V.snil))))))))))))))))))))))))))))))))) }
+
+abbrev pub swap_mir : Function
+swap_mir = record {generics = record {parameter_count = 0; terms = M.named_term 18060 [] ∷ M.type_term M.unit ∷ M.type_term M.non_null ∷ []}; parameters = M.non_null ∷ M.non_null ∷ []; result = M.unit; variables = M.unit ∷ M.non_null ∷ M.non_null ∷ M.non_null ∷ M.generic 0 ∷ M.generic 0 ∷ M.non_null ∷ M.generic 0 ∷ M.unit ∷ M.non_null ∷ M.generic 0 ∷ M.non_null ∷ M.generic 0 ∷ M.unit ∷ M.non_null ∷ M.unit ∷ M.non_null ∷ M.non_null ∷ M.usize ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.non_null ∷ M.non_null ∷ []; body = M.seq (M.block (M.seq (M.with_storage 4 M.non_null (M.seq (M.with_storage 3 M.non_null (M.seq (M.store (M.deref (M.copy 3) M.non_null) (M.copy 0)) (M.seq (M.store (M.deref (M.copy 4) M.non_null) (M.copy 1)) (M.seq (M.with_storage 5 (M.generic 0) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 18 (M.load (M.deref (M.copy 3) M.non_null))) (M.seq (M.assign 6 (M.load (M.deref (M.copy 18) (M.generic 0)))) (M.seq (M.store (M.deref (M.copy 5) (M.generic 0)) (M.copy 6)) (M.seq (M.exit 1) M.skip))))) (M.seq M.unreachable M.skip))) (M.seq (M.with_storage 11 M.unit (M.seq (M.with_storage 8 (M.generic 0) (M.seq (M.assign 18 (M.load (M.deref (M.copy 4) M.non_null))) (M.seq (M.assign 7 (M.load (M.deref (M.copy 18) (M.generic 0)))) (M.seq (M.store (M.deref (M.copy 8) (M.generic 0)) (M.copy 7)) (M.seq (M.assign 9 (M.load (M.deref (M.copy 8) (M.generic 0)))) (M.seq (M.assign 18 (M.load (M.deref (M.copy 3) M.non_null))) (M.seq (M.store (M.deref (M.copy 18) (M.generic 0)) (M.copy 9)) (M.seq (M.assign 10 (M.operand (M.constant M.unit 0))) M.skip)))))))) (M.seq (M.store (M.deref (M.copy 11) M.unit) (M.copy 10)) M.skip))) (M.seq (M.with_storage 16 M.unit (M.seq (M.with_storage 13 (M.generic 0) (M.seq (M.assign 12 (M.load (M.deref (M.copy 5) (M.generic 0)))) (M.seq (M.store (M.deref (M.copy 13) (M.generic 0)) (M.copy 12)) (M.seq (M.assign 14 (M.load (M.deref (M.copy 13) (M.generic 0)))) (M.seq (M.assign 18 (M.load (M.deref (M.copy 4) M.non_null))) (M.seq (M.store (M.deref (M.copy 18) (M.generic 0)) (M.copy 14)) (M.seq (M.assign 15 (M.operand (M.constant M.unit 0))) M.skip))))))) (M.seq (M.store (M.deref (M.copy 16) M.unit) (M.copy 15)) M.skip))) (M.seq (M.assign 17 (M.operand (M.constant M.unit 0))) M.skip))))) M.skip)))) M.skip)) (M.seq (M.assign 2 (M.operand (M.copy 17))) M.skip))) (M.seq (M.return (M.copy 2)) M.skip)}
+
+abbrev pub swap_fn : V.Fn
+swap_fn = record { name = "swap"; params = 2; locals = 61; body = (V.scons (V.block (V.scons (V.assign 37 (V.copy (V.loc 0))) (V.scons (V.assign 36 (V.copy (V.loc 1))) (V.scons (V.block (V.scons (V.block (V.scons (V.assign 18 (V.copy (V.loc 37))) (V.scons (V.assign 6 (V.load V.bits32 (V.loc 18))) (V.scons (V.assign 41 (V.binary V.add (V.loc 18) (V.const 4))) (V.scons (V.assign 26 (V.load V.bits32 (V.loc 41))) (V.scons (V.assign 41 (V.binary V.add (V.loc 18) (V.const 8))) (V.scons (V.assign 27 (V.load V.bits32 (V.loc 41))) (V.scons (V.assign 38 (V.copy (V.loc 6))) (V.scons (V.assign 39 (V.copy (V.loc 26))) (V.scons (V.assign 40 (V.copy (V.loc 27))) (V.scons (V.exit 1) V.snil))))))))))) V.snil)) (V.scons (V.assign 18 (V.copy (V.loc 36))) (V.scons (V.assign 7 (V.load V.bits32 (V.loc 18))) (V.scons (V.assign 48 (V.binary V.add (V.loc 18) (V.const 4))) (V.scons (V.assign 28 (V.load V.bits32 (V.loc 48))) (V.scons (V.assign 48 (V.binary V.add (V.loc 18) (V.const 8))) (V.scons (V.assign 29 (V.load V.bits32 (V.loc 48))) (V.scons (V.assign 45 (V.copy (V.loc 7))) (V.scons (V.assign 46 (V.copy (V.loc 28))) (V.scons (V.assign 47 (V.copy (V.loc 29))) (V.scons (V.assign 9 (V.copy (V.loc 45))) (V.scons (V.assign 30 (V.copy (V.loc 46))) (V.scons (V.assign 31 (V.copy (V.loc 47))) (V.scons (V.assign 18 (V.copy (V.loc 37))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 9)) (V.scons (V.assign 51 (V.binary V.add (V.loc 18) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 51) (V.loc 30)) (V.scons (V.assign 51 (V.binary V.add (V.loc 18) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 51) (V.loc 31)) (V.scons (V.assign 10 (V.copy (V.const 0))) (V.scons (V.assign 44 (V.copy (V.loc 10))) (V.scons (V.assign 12 (V.copy (V.loc 38))) (V.scons (V.assign 32 (V.copy (V.loc 39))) (V.scons (V.assign 33 (V.copy (V.loc 40))) (V.scons (V.assign 55 (V.copy (V.loc 12))) (V.scons (V.assign 56 (V.copy (V.loc 32))) (V.scons (V.assign 57 (V.copy (V.loc 33))) (V.scons (V.assign 14 (V.copy (V.loc 55))) (V.scons (V.assign 34 (V.copy (V.loc 56))) (V.scons (V.assign 35 (V.copy (V.loc 57))) (V.scons (V.assign 18 (V.copy (V.loc 36))) (V.scons (V.store V.bits32 (V.loc 18) (V.loc 14)) (V.scons (V.assign 58 (V.binary V.add (V.loc 18) (V.const 4))) (V.scons (V.store V.bits32 (V.loc 58) (V.loc 34)) (V.scons (V.assign 58 (V.binary V.add (V.loc 18) (V.const 8))) (V.scons (V.store V.bits32 (V.loc 58) (V.loc 35)) (V.scons (V.assign 15 (V.copy (V.const 0))) (V.scons (V.assign 54 (V.copy (V.loc 15))) (V.scons (V.assign 17 (V.copy (V.const 0))) (V.scons (V.assign 2 (V.copy (V.loc 17))) V.snil))))))))))))))))))))))))))))))))))))))))))) (V.scons (V.ret (V.loc 2)) V.snil)) }
+
+-- The stack each takes above its caller's frame.
+abbrev pub stack_need : String → ℕ
+stack_need nm = pick (V.same_name nm "trade") (4 * (trade_fn.locals + 3))
+    ((4 * (swap_fn.locals + 3)))
+
+-- `trade`: two loads and two stores of a whole struct, then a field.
+abbrev pub trade_calls : List Callee
+trade_calls = []
+
+pub trade_translates : translate_with (types_of defs trade_calls) no_foreigns (names_of trade_calls) "trade" trade_mir ≡ some trade_fn
+trade_translates = refl
+
+abbrev pub trade_prog : V.Program
+trade_prog = trade_fn ∷ map (λ (c : Callee). c.fn) trade_calls
+
+trade_right : Each (Right defs trade_calls trade_prog stack_need) trade_calls
+trade_right = tt
+
+pub trade_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) trade_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "trade" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec trade_prog n (V.callee_top top trade_fn.locals (length xs - 6)) trade_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations trade_mir [] values result)
+        memory (Returned bm v m' memory)
+trade_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs trade_calls trade_prog stack_need
+      defs_ok has trade_right "trade" trade_mir trade_fn trade_translates (need_at_of stack_need "trade" trade_fn refl)
+
+pub trade_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) trade_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "trade" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec trade_prog n (V.callee_top top trade_fn.locals (length xs - 6)) trade_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations trade_mir [] values result)
+        memory (λ _ _. ⊥)
+trade_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs trade_calls trade_prog stack_need
+      defs_ok has trade_right "trade" trade_mir trade_fn trade_translates (need_at_of stack_need "trade" trade_fn refl)
+
+-- `swap`: the same by way of `with_storage` memory.
+abbrev pub swap_calls : List Callee
+swap_calls = []
+
+pub swap_translates : translate_with (types_of defs swap_calls) no_foreigns (names_of swap_calls) "swap" swap_mir ≡ some swap_fn
+swap_translates = refl
+
+abbrev pub swap_prog : V.Program
+swap_prog = swap_fn ∷ map (λ (c : Callee). c.fn) swap_calls
+
+swap_right : Each (Right defs swap_calls swap_prog stack_need) swap_calls
+swap_right = tt
+
+pub swap_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) swap_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "swap" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec swap_prog n (V.callee_top top swap_fn.locals (length xs - 6)) swap_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations swap_mir [] values result)
+        memory (Returned bm v m' memory)
+swap_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs swap_calls swap_prog stack_need
+      defs_ok has swap_right "swap" swap_mir swap_fn swap_translates (need_at_of stack_need "swap" swap_fn refl)
+
+pub swap_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) swap_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + stack_need "swap" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec swap_prog n (V.callee_top top swap_fn.locals (length xs - 6)) swap_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations swap_mir [] values result)
+        memory (λ _ _. ⊥)
+swap_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs swap_calls swap_prog stack_need
+      defs_ok has swap_right "swap" swap_mir swap_fn swap_translates (need_at_of stack_need "swap" swap_fn refl)

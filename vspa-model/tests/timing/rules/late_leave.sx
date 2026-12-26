@@ -1,0 +1,161 @@
+// Rule tests for T17-late-leave (docs/RULES.md): a late result is still on its way when the function is left. The first bundle behind
+// an `rts`, a `jsr` or a `jmp` is the third one after it.
+    .section .text
+    .global _t
+    .global _u
+    .global _v
+    .global _w
+    .global _x
+_t:
+    rts;
+    nop;
+    ld g0, [a0];               // expect T17-late-leave:warning
+_u:
+    rts;
+    ld g0, [a0];               // expect T17-late-leave
+    nop;
+_v:
+    div g1, g2, g3;               // expect T17-late-leave
+    nop;
+    nop;
+    rts;
+    mpy g0, g4, g5;               // expect T17-late-leave
+    nop;
+_w:
+    // in time: the first bundle behind the rts sees them
+    div g1, g2, g3;
+    nop;
+    nop;
+    nop;
+    ld g0, [a0];
+    rts;
+    nop;
+    nop;
+_x:
+    // the callee is in this file: its own bundles decide
+    jsr _reads0;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:error
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _reads2;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:error
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _reads3;
+    nop;
+    ld g3, [a0];
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _writes1;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:error
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _writes2;
+    nop;
+    ld g3, [a0];
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _clean;
+    nop;
+    ld g3, [a0];
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _jumps;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:warning
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _other;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:warning
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    jsr _target;
+    nop;
+    ldm g8, g9, g10, g11, [sp+0];               // expect T17-late-leave:error
+    nop;
+    nop;
+    nop;
+    nop;
+    nop;
+    // out of the file
+    jmp _other;
+    nop;
+    ld g3, [a0];               // expect T17-late-leave:warning
+_reads0:
+    mv g4, g3;
+    rts;
+    nop;
+    nop;
+_reads2:
+    nop;
+    nop;
+    mv g4, g3;
+    rts;
+    nop;
+    nop;
+_reads3:
+    nop;
+    nop;
+    nop;
+    mv g4, g3;
+    rts;
+    nop;
+    nop;
+_writes1:
+    nop;
+    mv g3, 1;
+    rts;
+    nop;
+    nop;
+_writes2:
+    nop;
+    nop;
+    mv g3, 1;
+    rts;
+    nop;
+    nop;
+_clean:
+    mv g4, 1;
+    nop;
+    nop;
+    rts;
+    nop;
+    nop;
+_target:
+    nop;
+    sub g10, 1;
+    rts;
+    nop;
+    nop;
+_jumps:
+    rts;
+    nop;
+    nop;

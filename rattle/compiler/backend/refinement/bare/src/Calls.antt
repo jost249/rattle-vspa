@@ -1,0 +1,211 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/compiler/backend/passes/common/theory/src/BlockIds.antt, changed.
+
+-- The bare platform's system calls move with the ids of its operands' blocks.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Platform use Footprint, SystemCall
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use is_report
+from RattleLanguage.Value use
+    BlockId, Pointer, Value, aggregate, any_bytes, bool, float, int, maybe_nan, ptr, unit
+from RattleGuarantees.Calls use is_named
+from RattleGuarantees.Guarantee use main_call
+from RattleLanguage.Options use bind
+from RattleMirOptimizer.BlockIds use
+    CallsIgnoreIds, HasNoIds, in_buffer, in_byte, in_footprint, in_pointer, in_value, map_some
+from RattleStatements.Linking.Bare {0} use bare_calls, its_text, silent_report
+from RattleVspaHost.Inputs use vspa2_calls
+from RattleVspaHost.Messages use
+    complete, its_answer, its_room, number_in, receive, start_in
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, ◌∙◌, ◌≡◌
+
+-- `main` has no arguments.
+pub main_has_no_ids : (main : FunctionId) → HasNoIds (main_call main)
+main_has_no_ids _ _ = refl
+
+mod _ (f : BlockId → BlockId) where
+  text_moves : (operands : List Value)
+      → its_text (map (in_value f) operands) ≡ map_some (in_footprint f) (its_text operands)
+  text_moves [] = refl
+  text_moves [ ptr _ ] = refl
+  text_moves (ptr _ ∷ int _ (pos _) ∷ []) = refl
+  text_moves (ptr _ ∷ int _ (negsuc _) ∷ []) = refl
+  text_moves (ptr _ ∷ unit ∷ []) = refl
+  text_moves (ptr _ ∷ bool _ ∷ []) = refl
+  text_moves (ptr _ ∷ float _ _ ∷ []) = refl
+  text_moves (ptr _ ∷ maybe_nan _ _ ∷ []) = refl
+  text_moves (ptr _ ∷ ptr _ ∷ []) = refl
+  text_moves (ptr _ ∷ any_bytes _ _ ∷ []) = refl
+  text_moves (ptr _ ∷ aggregate _ _ _ ∷ []) = refl
+  text_moves (ptr _ ∷ int _ (pos _) ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ int _ (negsuc _) ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ unit ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ bool _ ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ float _ _ ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ maybe_nan _ _ ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ ptr _ ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ any_bytes _ _ ∷ (_ ∷ _)) = refl
+  text_moves (ptr _ ∷ aggregate _ _ _ ∷ (_ ∷ _)) = refl
+  text_moves (int _ _ ∷ _) = refl
+  text_moves (unit ∷ _) = refl
+  text_moves (bool _ ∷ _) = refl
+  text_moves (float _ _ ∷ _) = refl
+  text_moves (maybe_nan _ _ ∷ _) = refl
+  text_moves (any_bytes _ _ ∷ _) = refl
+  text_moves (aggregate _ _ _ ∷ _) = refl
+
+  pub report_moves : (row : SystemCall) (operands : List Value)
+      → silent_report ≡ row
+      → let moved = map (in_value f) operands in
+        let in_bytes = λ (bytes : Bytes) (i : ℕ). in_byte f (bytes i) in
+        (row.header moved ≡ in_buffer f (row.header operands))
+        × ((header : Bytes)
+            → row.list (in_bytes header) moved ≡ in_buffer f (row.list header operands))
+        × ((header list : Bytes)
+            → row.footprint (in_bytes header) (in_bytes list) moved
+              ≡ map_some (in_footprint f) (row.footprint header list operands))
+  report_moves _ operands same =
+      subst
+        (λ (row : SystemCall).
+          let moved = map (in_value f) operands in
+          let in_bytes = λ (bytes : Bytes) (i : ℕ). in_byte f (bytes i) in
+          (row.header moved ≡ in_buffer f (row.header operands))
+          × ((header : Bytes)
+              → row.list (in_bytes header) moved ≡ in_buffer f (row.list header operands))
+          × ((header list : Bytes)
+              → row.footprint (in_bytes header) (in_bytes list) moved
+                ≡ map_some (in_footprint f) (row.footprint header list operands)))
+        same (refl, λ _. refl, λ _ _. text_moves operands)
+
+is_the_report : (is : Bool) (row : SystemCall)
+    → cond is (some silent_report) none ≡ some row
+    → silent_report ≡ row
+is_the_report true row same = some-injective silent_report row same
+is_the_report false row never = absurd (none-ne-some row never)
+
+pub bare_calls_ignore_ids : CallsIgnoreIds bare_calls
+bare_calls_ignore_ids f _ name row operands found =
+    report_moves f row operands (is_the_report (is_report name) row found)
+
+-- What `CallsIgnoreIds` asks of one row.
+abbrev RowMoves : (f : BlockId → BlockId) (row : SystemCall) (operands : List Value) → Type 0
+RowMoves f row operands =
+    let moved = map (in_value f) operands in
+    let in_bytes = λ (bytes : Bytes) (i : ℕ). in_byte f (bytes i) in
+    (row.header moved ≡ in_buffer f (row.header operands))
+    × ((header : Bytes)
+        → row.list (in_bytes header) moved ≡ in_buffer f (row.list header operands))
+    × ((header list : Bytes)
+        → row.footprint (in_bytes header) (in_bytes list) moved
+          ≡ map_some (in_footprint f) (row.footprint header list operands))
+
+mod _ (f : BlockId → BlockId) where
+  number_stays : (v : Value) → number_in (in_value f v) ≡ number_in v
+  number_stays (int _ (pos _)) = refl
+  number_stays (int _ (negsuc _)) = refl
+  number_stays unit = refl
+  number_stays (bool _) = refl
+  number_stays (float _ _) = refl
+  number_stays (maybe_nan _ _) = refl
+  number_stays (ptr _) = refl
+  number_stays (any_bytes _ _) = refl
+  number_stays (aggregate _ _ _) = refl
+
+  start_moves : (v : Value)
+      → start_in (in_value f v) ≡ map_some (in_pointer f) (start_in v)
+  start_moves (int _ _) = refl
+  start_moves unit = refl
+  start_moves (bool _) = refl
+  start_moves (float _ _) = refl
+  start_moves (maybe_nan _ _) = refl
+  start_moves (ptr _) = refl
+  start_moves (any_bytes _ _) = refl
+  start_moves (aggregate _ _ _) = refl
+
+  abbrev room_from : Option Pointer → Option ℕ → Option Footprint
+  room_from start size =
+      bind start λ start. bind size λ size.
+      some (record {
+        arguments = [ size ];
+        sent = [];
+        filled = [ record { start = start; size = size } ];
+      })
+
+  room_of : (start : Option Pointer) (size : Option ℕ)
+      → room_from (map_some (in_pointer f) start) size
+        ≡ map_some (in_footprint f) (room_from start size)
+  room_of none _ = refl
+  room_of (some _) none = refl
+  room_of (some _) (some _) = refl
+
+  room_moves : (operands : List Value)
+      → its_room (map (in_value f) operands) ≡ map_some (in_footprint f) (its_room operands)
+  room_moves [] = refl
+  room_moves [ _ ] = refl
+  room_moves [ a, b ] =
+      (λ i. room_from (start_moves a i) (number_stays b i)) ∙ room_of (start_in a) (number_in b)
+  room_moves (_ ∷ _ ∷ _ ∷ _) = refl
+
+  abbrev answer_from : (request status result : Option ℕ) → Option Pointer → Option ℕ → Option Footprint
+  answer_from request status result start size =
+      bind request λ request. bind status λ status. bind result λ result.
+      bind start λ start. bind size λ size.
+      some (record {
+        arguments = [ request, status, result, size ];
+        sent = [ record { start = start; size = size } ];
+        filled = [];
+      })
+
+  answer_of : (request status result : Option ℕ) (start : Option Pointer) (size : Option ℕ)
+      → answer_from request status result (map_some (in_pointer f) start) size
+        ≡ map_some (in_footprint f) (answer_from request status result start size)
+  answer_of none _ _ _ _ = refl
+  answer_of (some _) none _ _ _ = refl
+  answer_of (some _) (some _) none _ _ = refl
+  answer_of (some _) (some _) (some _) none _ = refl
+  answer_of (some _) (some _) (some _) (some _) none = refl
+  answer_of (some _) (some _) (some _) (some _) (some _) = refl
+
+  answer_moves : (operands : List Value)
+      → its_answer (map (in_value f) operands) ≡ map_some (in_footprint f) (its_answer operands)
+  answer_moves [] = refl
+  answer_moves [ _ ] = refl
+  answer_moves [ _, _ ] = refl
+  answer_moves [ _, _, _ ] = refl
+  answer_moves [ _, _, _, _ ] = refl
+  answer_moves [ a, b, c, d, e ] =
+      (λ i. answer_from (number_stays a i) (number_stays b i) (number_stays c i) (start_moves d i)
+        (number_stays e i))
+      ∙ answer_of (number_in a) (number_in b) (number_in c) (start_in d) (number_in e)
+  answer_moves (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) = refl
+
+-- One of the three rows, as the table picks it.
+picked : (f : BlockId → BlockId) (is_text gets answers : Bool) (row : SystemCall)
+    (operands : List Value)
+    → elim (cond is_text (some silent_report) none) as (λ _. Option SystemCall) [
+        | some it ↦ some it
+        | none ↦ cond gets (some receive) (cond answers (some complete) none)
+      ] ≡ some row
+    → RowMoves f row operands
+picked f true _ _ row operands is =
+    subst (λ it. RowMoves f it operands) (some-injective _ _ is)
+      (refl, λ _. refl, λ _ _. text_moves f operands)
+picked f false true _ row operands is =
+    subst (λ it. RowMoves f it operands) (some-injective _ _ is)
+      (refl, λ _. refl, λ _ _. room_moves f operands)
+picked f false false true row operands is =
+    subst (λ it. RowMoves f it operands) (some-injective _ _ is)
+      (refl, λ _. refl, λ _ _. answer_moves f operands)
+picked _ false false false row _ never = absurd (none-ne-some row never)
+
+pub vspa2_calls_ignore_ids : CallsIgnoreIds vspa2_calls
+vspa2_calls_ignore_ids f _ name row operands found =
+    picked f (is_report name) (is_named "vspa_receive" name) (is_named "vspa_complete" name) row
+      operands found

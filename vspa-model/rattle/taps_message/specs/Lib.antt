@@ -1,0 +1,52 @@
+-- What the program does with a message of 37 lines: the request, 19 lines of samples, one with the taps, and 16 for the result.
+from Prim.Native.Nat use ℕ, ◌*◌
+from Rattle.kernel_fir_any.specs use fir_any
+pub from Rattle.line_kernels.specs use words_of
+from RattleGenerated.Prelude use Option, Some
+pub from Rattle.vspa_host.specs.Message use Own
+from Rattle.vspa_host.specs.Message use Exchange, for_room, is_message, with_answer, words_in
+from RattleDescriptions.Io.Sessions use Log, own_calls
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The result is there, and the request and the inputs are as they were.
+-- `unfoldable`, or each goal of `main` would write out the 512 words of `fir_any 8 25`.
+unfoldable pub Filtered : (before after : List ℕ) → Type 0
+Filtered before after =
+    (take 512 (drop 672 after) ≡ fir_any 8 25 (take 608 (drop 32 before)) (take 32 (drop 640 before)))
+    × (take 672 after ≡ take 672 before)
+
+-- The room had a message, and has the answer now.
+abbrev pub Answers : (before : Option (List ℕ)) (request : ℕ) (after : Option (List ℕ)) → Type 0
+Answers before request after =
+    (old : List ℕ) × (new : List ℕ) × (before ≡ Some old) × (after ≡ Some new)
+    × (request ≡ get_or old 0 0) × Filtered old new
+
+-- It asks for a message once, and answers it at most once. It makes no other call.
+abbrev pub Asked : List Exchange → Type 0
+Asked log = (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1184)
+
+abbrev pub Declines : List Exchange → Type 0
+Declines log =
+    (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1184)
+    × (is_message 1184 asked.result ≡ false)
+
+abbrev pub Serves : List Exchange → Type 0
+Serves log =
+    (asked : Exchange) × (answer : Exchange) × (after : List ℕ)
+    × (log ≡ [ asked, answer ])
+    × (asked.request ≡ for_room 1184)
+    × (length (get_or asked.received 0 []) ≡ 4 * 1184)
+    × Filtered (words_in 1184 (get_or asked.received 0 [])) after
+    × (answer.request ≡ with_answer (get_or (words_in 1184 (get_or asked.received 0 [])) 0 0) 1 0 after)
+
+abbrev pub InOrder : List Exchange → Type 0
+InOrder log = Asked log ⊎ Serves log
+
+-- By the clause before, its own calls are all that it makes.
+abbrev pub Ends : (code : ℕ) → Log → Type 0
+Ends code log = cond (eqb code 0) (Serves (own_calls log)) (Declines (own_calls log))

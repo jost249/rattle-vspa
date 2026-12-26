@@ -1,0 +1,255 @@
+-- A match on an enum in `with_storage` memory (`Translate.match_code`): `t := variant_at *p; switch t { k => {}, _ => exit d }`.
+-- Rattle reads the tag's bytes, and the twin its local of the variant's number. What comes after the match runs only where the
+-- variant is `k`, and there the slot's fields are those of that variant.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from RattleDenotation.Context use Action, Context, as_bits, as_pointer, concrete, performs
+from RattleDenotation.Denotation use Flow, exiting, finish_with, normally, returning, run_body, run_statement
+from RattleDenotation.Expressions use Locals, needed_align, offset_by, read, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Layout.Shapes use Shape, read_variant
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Bytes use same_number
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, int_align
+from RattleLanguage.Value use Value, int, ptr
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Blocks use Stores, loads_stored
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.EnumLayout use EnumLaid
+from VspaTranslation.Held use Held
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.MirFacts use IsEnd, Split, exec_append
+from VspaTranslation.Operands use dest_found
+from VspaTranslation.Relation use
+    Frame, Good, Map, Rel, base_of, enum_contents, framed, good_known, known_found, known_lost, reach_word, variant_in, variant_value
+from VspaTranslation.Steps use Ends, Sane, word_fits
+from VspaTranslation.Translate use Cx, Word, bin, dest_of, enum_slot, u32w, with_slot
+from VspaTranslation.Trees use Before, Claim, Gives, acting, acts_on, acts_with_layout, after_found, at_once, by_action, finishes, in_turn, runs_nothing, runs_seq, weaker
+from VspaTranslation.Twin use exec_assign, exec_assign_cons, exec_cond, exec_exit, exec_nil
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- What `t := variant_at *p` ends with: `t` and the twin's local hold the variant's number, and the slot is known to hold it.
+  abbrev Read : Cx → (p : Local) (k0 j : ℕ) (vs : List (List Word)) (t : Local) → Locals → V.Locals → V.Mem → Claim Flow
+  Read c p k0 j vs t locals e m flow later =
+      (v : ℕ) × (flow ≡ normally (update locals t (variant_value v))) × (e k0 ≡ v) × (v < 4294967296)
+        × Rel context bm (base_of frame) (with_slot c p (k0, enum_slot j vs (some v))) (update locals t (variant_value v)) later (V.set_l e t (e k0))
+        × Sane program Returns context frame bm ftop m later × Held c ftop bm (update locals t (variant_value v)) m
+
+  variant_read : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p k0 j : ℕ) (vs : List (List Word)) (t dt : Local) (m : V.Mem)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.storage p ≡ some (k0, enum_slot j vs none) → dest_of c t ≡ some dt
+      → Gives W (run_statement context c.tys (R.assign t (R.variant_at (R.deref (R.copy p) (Ty.generic j)))) locals) memory (Read c p k0 j vs t locals e m)
+  variant_read {c} {next} {locals} {memory} {e} p k0 j vs t dt m good rel sane held sp local =
+      let (_, k, kind, free) = dest_found c t dt local in
+      let sl = rel.slots p (k0, enum_slot j vs none) sp in
+      let ty = Ty.generic j in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals t value) later (Read c p k0 j vs t locals e m) in
+      in_turn W (by_action W (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+        let (v0, at_p, as_p) = bind_found (locals p) as_pointer found in
+        let held_p : some (ptr sl.pointer) ≡ some v0 = sym sl.is_pointer ∙ at_p in
+        let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+        acts_on W (concrete context ty) _ λ own own_is.
+        acts_with_layout W context own _ λ L L_is.
+        let (S, laid, size_is, holds, _) = enum_contents {context = context} {vs = vs} {kn = none} own L own_is L_is sl.holds in
+        acts_on W (RattleLanguage.Layout.shape_of context.declarations own) _ λ S' S'_is.
+        let S_is : S ≡ S' = some-injective _ _ (sym laid.is_shape ∙ S'_is) in
+        subst (λ (S : Shape). VspaTranslation.Trees.Acts W (performs (on_memory (load (offset_by P S.tag.start) S.tag.size
+              (needed_align (R.deref (R.copy p) ty) (max 1 (min (int_align target S.tag.size) target.pointer_align)))))
+            λ bytes. bind (read_variant S target bytes) λ variant. some (int R.u32 (pos variant))) memory Post) S_is
+          (acting W _ (tt, λ choice answer later performed.
+            let (bytes, loaded, back) = done_first (load_bytes memory (offset_by P S.tag.start) S.tag.size
+                (needed_align (R.deref (R.copy p) ty) (max 1 (min (int_align target S.tag.size) target.pointer_align))))
+              (λ bytes. done (bytes, memory)) performed in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            let part_stores : Stores memory (offset_by P S.tag.start) S.tag.size (from_offset S.tag.start sl.bytes) =
+              subst (λ q. Stores memory (offset_by q S.tag.start) S.tag.size (from_offset S.tag.start sl.bytes)) P_is
+                (λ id block at n lt. ap block.contents omega ∙ sl.stores id block at (S.tag.start + n) (omega (laid.tag_inside, size_is, lt))) in
+            let agree = loads_stored memory (offset_by P S.tag.start) S.tag.size _ bytes (from_offset S.tag.start sl.bytes) loaded part_stores in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               let decoded' = subst⁻¹ (λ b. bind (read_variant S target b) (λ variant. some (int R.u32 (pos variant))) ≡ some value) at_answer decoded in
+               let (v, v_is, made) = bind_found (read_variant S target bytes) (λ variant. some (int R.u32 (pos variant))) decoded' in
+               let value_is : variant_value v ≡ value = some-injective _ _ made in
+               let reads : variant_in target S sl.bytes ≡ some v =
+                 sym (ap (λ n. bind n (RattleLanguage.Layout.Shapes.variant_of_tag S)) (same_number target.endianness S.tag.size bytes (from_offset S.tag.start sl.bytes) agree)) ∙ v_is in
+               let (is_v, low, _) = (holds v reads).0 in
+               let num : e k0 ≡ v = number_is v (e k0) is_v.0 in
+               let good' = good_known c next p k0 j vs none (some v) good sp in
+               let rel' = known_found context p k0 j vs v sp rel
+                 (λ own' L' S1 laid1 _.
+                   let same_own : own' ≡ own = some-injective _ _ (sym laid1.is_own ∙ own_is) in
+                   let same_S : S1 ≡ S = some-injective _ _
+                     (sym (subst (λ o. RattleLanguage.Layout.shape_of context.declarations o ≡ some S1) same_own laid1.is_shape) ∙ laid.is_shape) in
+                   subst⁻¹ (λ S. variant_in target S sl.bytes ≡ some v) same_S reads) in
+               subst (λ it. Post value it) at_later (subst (λ y. Post y memory) value_is
+                 (finishes W context c.tys locals t (variant_value v) λ fits.
+                   let (rel1, sane1, held1) = word_fits program Returns context frame bm ftop {c = with_slot c p (k0, enum_slot j vs (some v))} t k u32w
+                     (variant_value v) (e k0) m good' rel' sane held kind free is_v low (reach_word {bm = bm} {memory = memory} u32w refl is_v) fits in
+                   (v, refl, num, omega (is_v.1, num), rel1, sane1, held1))))))))
+    where
+      number_is : (v w : ℕ) → variant_value v ≡ variant_value w → w ≡ v
+      number_is v w same = sym (ap number same)
+        where
+          number : Value → ℕ
+          number (int _ (pos n)) = n
+          number _ = 0
+
+  -- What a statement ends with where the slot is known, it ends with where that is forgotten.
+  known_ends : {c : Cx} (p k0 j : ℕ) (vs : List (List Word)) (v : ℕ) → c.storage p ≡ some (k0, enum_slot j vs none) → (o : V.Out) (flow : Flow) (later : Memory)
+      → Post' (with_slot c p (k0, enum_slot j vs (some v))) o flow later → Post' c o flow later
+  known_ends p k0 j vs v sp (V.done, e, m) (normally L) later (rel, sane, held) = (known_lost context p k0 j vs v sp rel, sane, held)
+  known_ends p k0 j vs v sp (V.exits d, e, m) (exiting d' L) later (same, rel, sane, held) = (same, known_lost context p k0 j vs v sp rel, sane, held)
+  known_ends p k0 j vs v sp (V.returns w, e, m) (returning x) later it = it
+  known_ends _ _ _ _ _ _ (V.aborts, _, _) _ _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.done, _, _) (exiting _ _) _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.done, _, _) (returning _) _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.exits _, _, _) (normally _) _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.exits _, _, _) (returning _) _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.returns _, _, _) (normally _) _ never = absurd never
+  known_ends _ _ _ _ _ _ (V.returns _, _, _) (exiting _ _) _ never = absurd never
+
+  -- `t := variant_at *p` by itself.
+  pub tag_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (p k0 j : ℕ) (vs : List (List Word)) (t dt : Local) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.storage p ≡ some (k0, enum_slot j vs none) → dest_of c t ≡ some dt
+      → V.exec_with chk prog n ftop (V.assign dt (V.copy (V.loc k0)) ⸴ V.snil) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign t (R.variant_at (R.deref (R.copy p) (Ty.generic j)))) locals) memory (Post' c o)
+  tag_step {c} {next} {locals} {memory} {e} {chk} prog n p k0 j vs t dt m o good rel sane held sp local h =
+      let (w, ev, o_is) = exec_assign {chk = chk} prog n ftop dt (V.copy (V.loc k0)) e m o h in
+      let o_as : o ≡ (V.done, V.set_l e t (e k0), m) =
+        o_is ∙ ap₂ (λ i u. (V.done, V.set_l e i u, m)) (dest_found c t dt local).0 (sym (some-injective _ _ ev)) in
+      weaker W (variant_read p k0 j vs t dt m good rel sane held sp local)
+        λ flow later (v, flow_is, _, _, rel1, sane1, held1).
+          subst⁻¹ (λ fl. Post' c o fl later) flow_is (subst⁻¹ (λ oo. Post' c oo (normally (update locals t (variant_value v))) later) o_as
+            (known_lost context p k0 j vs v sp rel1, sane1, held1))
+
+  -- The match, then the rest.
+  pub match_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (p k0 j : ℕ) (vs : List (List Word)) (t dt : Local) (k d : ℕ) (rest : Body) (code_b : V.Stmts) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.storage p ≡ some (k0, enum_slot j vs none) → dest_of c t ≡ some dt → k < 4294967296
+      → V.exec_with chk prog n ftop (V.sappend (V.assign dt (V.copy (V.loc k0)) ⸴ bin next V.is_equal (V.loc dt) (V.const k)
+          ⸴ V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil) code_b) e m ≡ some o
+      → ((e1 : V.Locals) (m1 : V.Mem) → V.exec_with chk prog n ftop code_b e1 m1 ≡ some o → (L : Locals) (later : Memory)
+          → Rel context bm (base_of frame) (with_slot c p (k0, enum_slot j vs (some k))) L later e1
+          → Sane program Returns context frame bm ftop m1 later → Held c ftop bm L m1
+          → Gives W (run_body context c.tys rest L) later (Post' (with_slot c p (k0, enum_slot j vs (some k))) o))
+      → Gives W (run_body context c.tys (R.assign t (R.variant_at (R.deref (R.copy p) (Ty.generic j)))
+            ⨾ (R.switch (R.copy t) (R.arm (k ∷ []) skip (R.otherwise (R.exit d ⨾ skip))) ⨾ rest)) locals) memory (Post' c o)
+  match_step {c} {next} {locals} {memory} {e} {chk} prog n p k0 j vs t dt k d rest code_b m o good rel sane held sp local small h more =
+      let S1 : R.Statement = R.assign t (R.variant_at (R.deref (R.copy p) (Ty.generic j))) in
+      let arms : R.Arms = R.arm (k ∷ []) skip (R.otherwise (R.exit d ⨾ skip)) in
+      let S2 : R.Statement = R.switch (R.copy t) arms in
+      let same_t : dt ≡ t = (dest_found c t dt local).0 in
+      let e1 : V.Locals = V.set_l e dt (e k0) in
+      let split = exec_append {chk = chk} prog n ftop C1 code_b e m o h in
+      let bit_is : e2 next ≡ V.bit (eqb (e k0) k) = set_same e1 next _ ∙ ap (λ x. V.bit (eqb x k)) (set_same e dt (e k0)) in
+      (runs_seq W context c.tys S1 (S2 ⨾ rest) (weaker W (variant_read p k0 j vs t dt m good rel sane held sp local)
+        λ flow later (v, flow_is, num, v_small, rel1, sane1, held1).
+          let L : Locals = update locals t (variant_value v) in
+          let C : ℕ → Cx = λ v. with_slot c p (k0, enum_slot j vs (some v)) in
+          let e1_is : (i : ℕ) → V.set_l e t (e k0) i ≡ e1 i = λ i. ap (λ q. V.set_l e q (e k0) i) (sym same_t) in
+          let rel2 : Rel context bm (base_of frame) (C v) L later e2 =
+            framed context (good_known c next p k0 j vs none (some v) good sp) rel1
+              (λ i lt. set_other e1 next _ i (λ is. omega (is, lt)) ∙ sym (e1_is i)) in
+          subst⁻¹ (λ fl. Before W context c.tys (S2 ⨾ rest) (Post' c o) fl later) flow_is
+            (runs_seq W context c.tys S2 rest
+              (after_found W (bind (read context L (R.copy t)) as_bits) λ bits found.
+                let read_t : read context L (R.copy t) ≡ some (variant_value v) = rw ((eqb-eq-true_iff t t).1 refl) refl in
+                let bits_is : bits ≡ v = some-injective _ _ (sym found ∙ rw read_t refl) ∙ native.Nat.mod-eq_of_lt v_small in
+                subst⁻¹ (λ b. Gives W (RattleDenotation.Denotation.run_arms context c.tys arms b L) later (Before W context c.tys rest (Post' c o))) bits_is
+                  (by_test (eqb v k)
+                    (λ yes.
+                      let v_is : v ≡ k = (eqb-eq-true_iff v k).0 yes in
+                      let one : e2 next ≡ 1 = bit_is ∙ ap (λ x. V.bit (eqb x k)) num ∙ rw yes refl in
+                      let ran = goes_on one split in
+                      rw yes (runs_nothing W context c.tys (record { gives =
+                        weaker W (more e2 m ran L later (subst (λ i. Rel context bm (base_of frame) (C i) L later e2) v_is rel2) sane1 held1)
+                          (λ fl la it. known_ends p k0 j vs k sp o fl la it) })).gives)
+                    (λ no.
+                      let zero_is : e2 next ≡ 0 = bit_is ∙ ap (λ x. V.bit (eqb x k)) num ∙ rw no refl in
+                      let o_is : o ≡ (V.exits d, e2, m) = goes_out zero_is split in
+                      rw no (runs_seq W context c.tys (R.exit d) skip
+                        (at_once W _ (subst⁻¹ (λ oo. Post' c oo (exiting d L) later) o_is
+                          (refl, known_lost context p k0 j vs v sp rel2, sane1, held1)))).gives)))))).gives
+    where
+      C1 : V.Stmts
+      C1 = V.assign dt (V.copy (V.loc k0)) ⸴ bin next V.is_equal (V.loc dt) (V.const k) ⸴ V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil
+
+      e2 : V.Locals
+      e2 = V.set_l (V.set_l e dt (e k0)) next (V.bit (eqb (V.set_l e dt (e k0) dt) k))
+
+      cond_ran : (o1 : V.Out) → V.exec_with chk prog n ftop C1 e m ≡ some o1
+          → (f : ℕ) × (V.exec_with chk prog f ftop (cond (eqb (e2 next) 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some o1)
+      cond_ran o1 ran =
+          let (g1, w0, ev0, h1) = exec_assign_cons {chk = chk} prog n ftop dt (V.copy (V.loc k0)) _ e m o1 ran in
+          let w0_is : e k0 ≡ w0 = some-injective _ _ ev0 in
+          let h1' = subst⁻¹ (λ w. V.exec_with chk prog g1 ftop (bin next V.is_equal (V.loc dt) (V.const k)
+            ⸴ V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil) (V.set_l e dt w) m ≡ some o1) w0_is h1 in
+          let (g2, w1, ev1, h2) = exec_assign_cons {chk = chk} prog g1 ftop next (V.binary V.is_equal (V.loc dt) (V.const k)) _ (V.set_l e dt (e k0)) m o1 h1' in
+          let w1_is : V.bit (eqb (V.set_l e dt (e k0) dt) k) ≡ w1 = some-injective _ _ ev1 in
+          of_fuel g2 (subst⁻¹ (λ w. V.exec_with chk prog g2 ftop (V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil)
+            (V.set_l (V.set_l e dt (e k0)) next w) m ≡ some o1) w1_is h2)
+        where
+          of_fuel : (g : ℕ) → V.exec_with chk prog g ftop (V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil) e2 m ≡ some o1
+              → (f : ℕ) × (V.exec_with chk prog f ftop (cond (eqb (e2 next) 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some o1)
+          of_fuel zero never = absurd (none-ne-some o1 never)
+          of_fuel (suc f) it = (f, exec_cond {chk = chk} prog f ftop (V.loc next) V.snil (V.exit d ⸴ V.snil) e2 m o1 it)
+
+      goes_on : e2 next ≡ 1 → Split {chk = chk} prog n ftop C1 code_b e m o → V.exec_with chk prog n ftop code_b e2 m ≡ some o
+      goes_on one (inl (e3, m3, ran, ran_b)) =
+          let (f, ran') = cond_ran (V.done, e3, m3) ran in
+          let done_is : (V.done, e3, m3) ≡ (V.done, e2, m) = exec_nil {chk = chk} prog f ftop e2 m (V.done, e3, m3)
+            (subst (λ x. V.exec_with chk prog f ftop (cond (eqb x 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some (V.done, e3, m3)) one ran') in
+          subst (λ (out : V.Out). V.exec_with chk prog n ftop code_b out.1 out.2 ≡ some o) done_is ran_b
+      goes_on one (inr (ran, end)) =
+          let (f, ran') = cond_ran o ran in
+          let done_is : o ≡ (V.done, e2, m) = exec_nil {chk = chk} prog f ftop e2 m o
+            (subst (λ x. V.exec_with chk prog f ftop (cond (eqb x 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some o) one ran') in
+          absurd (subst (λ (out : V.Out). IsEnd out.0) done_is end)
+
+      goes_out : e2 next ≡ 0 → Split {chk = chk} prog n ftop C1 code_b e m o → o ≡ (V.exits d, e2, m)
+      goes_out zero_is (inl (e3, m3, ran, _)) =
+          let (f, ran') = cond_ran (V.done, e3, m3) ran in
+          let never : (V.done, e3, m3) ≡ (V.exits d, e2, m) = exec_exit {chk = chk} prog f ftop d e2 m (V.done, e3, m3)
+            (subst (λ x. V.exec_with chk prog f ftop (cond (eqb x 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some (V.done, e3, m3)) zero_is ran') in
+          absurd (cc only (ap (λ (out : V.Out). out.0) never))
+      goes_out zero_is (inr (ran, _)) =
+          let (f, ran') = cond_ran o ran in
+          exec_exit {chk = chk} prog f ftop d e2 m o
+            (subst (λ x. V.exec_with chk prog f ftop (cond (eqb x 0) (V.exit d ⸴ V.snil) V.snil) e2 m ≡ some o) zero_is ran')

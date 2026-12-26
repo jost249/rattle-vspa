@@ -1,0 +1,20 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
+from native.List use get_or, length
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+-- Word `g` of the output.
+unfoldable pub cmul_conj_sf_word : (n : ℕ) (h f : List ℕ) (g : ℕ) → ℕ
+cmul_conj_sf_word n h f g =
+    K.hfx (K.cmad_lane (get_or h (2 * g) 0) (get_or f (2 * g) 0) (get_or h (2 * g + 1) 0) (get_or f (2 * g + 1) 0) 0)
+    + K.hfx (K.cmad_lane (O.fneg (get_or h (2 * g + 1) 0)) (get_or f (2 * g) 0) (get_or h (2 * g) 0) (get_or f (2 * g + 1) 0) 0) * 2 ^ 16
+
+abbrev pub cmul_conj_sf : (n : ℕ) (h f : List ℕ) → List ℕ
+cmul_conj_sf n h f = F.words (cmul_conj_sf_word n h f) (32 * n)
+
+pub cmul_conj_sf_long : (n : ℕ) (h f : List ℕ) → length (cmul_conj_sf n h f) ≡ 32 * n
+cmul_conj_sf_long n h f = F.words_long _ _

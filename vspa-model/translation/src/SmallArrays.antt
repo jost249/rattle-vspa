@@ -1,0 +1,88 @@
+-- Arrays of narrow integers: what `Translate.small_run` finds, and their layout.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Shape
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Term, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete, array_of
+from VspaTranslation.Places use one_aligned, two_aligned
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Translate use Small, half_of, i16s, i8s, resolve, small_bytes, small_run, smallw, u16s, u8s
+from VspaTranslation.Words use word_layout
+from native.Bool use ltb
+from std.Bool use ◌&&◌
+from std.List use List
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub small_run_found : (terms : List Term) (ty : Ty) (s : Small) (n : ℕ) → small_run terms ty ≡ some (s, n)
+    → (el : Ty) × (resolve terms 8 ty ≡ Ty.array el n) × (half_of (resolve terms 8 el) ≡ some s) × (0 < n) × (n < 1048576)
+small_run_found terms ty s n found = by_resolved (resolve terms 8 ty) refl found
+  where
+    by_resolved : (r : Ty) → resolve terms 8 ty ≡ r → small_run terms ty ≡ some (s, n)
+        → (el : Ty) × (resolve terms 8 ty ≡ Ty.array el n) × (half_of (resolve terms 8 el) ≡ some s) × (0 < n) × (n < 1048576)
+    by_resolved (Ty.array el cnt) at found' =
+        let (s', s_is, r1) = bind_found (half_of (resolve terms 8 el)) (λ s. only_if (ltb 0 cnt && ltb cnt 1048576) (s, cnt)) (rw at at found') in
+        let (ok, made) = only_if_found _ _ r1 in
+        let pos : 0 < cnt = grind_qf only ok in
+        let small : cnt < 1048576 = grind_qf only ok in
+        let same_s : s' ≡ s = ap (λ (r : Small × ℕ). r.0) made in
+        let same_n : cnt ≡ n = ap (λ (r : Small × ℕ). r.1) made in
+        (el, at ∙ ap (Ty.array el) same_n, s_is ∙ ap (λ (s : Small). some s) same_s, omega (pos, same_n), omega (small, same_n))
+    by_resolved _ at found' = absurd (none-ne-some _ (rw at at found'))
+
+-- A narrow integer's layout, at any depth.
+pub small_layout : (context : Context) (ty : Ty) (s : Small) → half_of ty ≡ some s → (C : Concrete) → concrete context ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L → L ≡ word_layout context.declarations.target (smallw s)
+small_layout _ _ _ _ _ _ zero _ never = absurd (none-ne-some _ never)
+small_layout context (Ty.int R.u16) s is C C_is (suc d) L lay =
+    sym (some-injective _ _ (subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ C_is)) lay))
+      ∙ ap (λ s. word_layout context.declarations.target (smallw s)) (some-injective _ _ is)
+small_layout context (Ty.int R.i16) s is C C_is (suc d) L lay =
+    sym (some-injective _ _ (subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ C_is)) lay))
+      ∙ ap (λ s. word_layout context.declarations.target (smallw s)) (some-injective _ _ is)
+small_layout context (Ty.int R.u8) s is C C_is (suc d) L lay =
+    sym (some-injective _ _ (subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ C_is)) lay))
+      ∙ ap (λ s. word_layout context.declarations.target (smallw s)) (some-injective _ _ is)
+small_layout context (Ty.int R.i8) s is C C_is (suc d) L lay =
+    sym (some-injective _ _ (subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ C_is)) lay))
+      ∙ ap (λ s. word_layout context.declarations.target (smallw s)) (some-injective _ _ is)
+small_layout _ _ _ never _ _ _ _ _ = absurd (none-ne-some _ never)
+
+-- Its size and its alignment.
+pub small_size : (context : Context) → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → (s : Small) → ((word_layout context.declarations.target (smallw s)).size ≡ small_bytes s)
+      × ((word_layout context.declarations.target (smallw s)).align ≡ small_bytes s)
+small_size context aligned u16s = (refl, two_aligned context.declarations.target aligned)
+small_size context aligned i16s = (refl, two_aligned context.declarations.target aligned)
+small_size context aligned u8s = (refl, one_aligned context.declarations.target aligned)
+small_size context aligned i8s = (refl, one_aligned context.declarations.target aligned)
+
+-- The array's: `n` elements, one after the other.
+pub small_array_layout : (context : Context) → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → (terms : List Term) → Resolves context terms → (ty : Ty) (s : Small) (n : ℕ) → small_run terms ty ≡ some (s, n)
+    → (C : Concrete) → concrete context ty ≡ some C → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L
+    → (L.size ≡ n * small_bytes s) × (L.align ≡ small_bytes s)
+small_array_layout _ _ _ _ _ _ _ _ _ _ zero _ never = absurd (none-ne-some _ never)
+small_array_layout context aligned terms resolves ty s n run C C_is (suc d') L lay =
+    let (el, r_is, half, _, _) = small_run_found terms ty s n run in
+    let own_r : concrete context (Ty.array el n) ≡ some C = subst (λ t. concrete context t ≡ some C) r_is (resolves.0 8 ty C C_is) in
+    let (T, T_is, own_made) = bind_found (concrete context el) _ own_r in
+    let lay2 : layout_within context.declarations (suc d') (array_of T n) ≡ some L =
+      subst (λ x. layout_within context.declarations (suc d') x ≡ some L) (sym (some-injective _ _ own_made)) lay in
+    let (shape, shaped, made) = bind_found _ _ lay2 in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is = sym (some-injective _ _ made) in
+    let sh0_eq = some-injective _ _ arr in
+    let LT_is = small_layout context (resolve terms 8 el) s half T (resolves.0 8 el T T_is) d' LT lt_is in
+    let (size_s, align_s) = small_size context aligned s in
+    (ap (λ (x : Layout). x.size) L_is ∙ ap (λ (x : Shape). x.size) (sym sh_is) ∙ ap (λ (x : Shape). x.size) (sym sh0_eq)
+       ∙ ap (λ x. n * x) (ap (λ (x : Layout). x.size) LT_is ∙ size_s),
+     ap (λ (x : Layout). x.align) L_is ∙ ap (λ (x : Shape). x.align) (sym sh_is) ∙ ap (λ (x : Shape). x.align) (sym sh0_eq)
+       ∙ ap (λ (x : Layout). x.align) LT_is ∙ align_s)

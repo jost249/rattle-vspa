@@ -15,7 +15,7 @@ from Rattle.layout.specs.Handles use Agrees, value_of
 from Rattle.layout.specs.Internal.Steps use term_value
 from Rattle.layout.specs.Lemmas.Lists use Traverses-step, bind_fails, each_with_last
 from Rattle.layout.specs.Lemmas.Meanings use
-    Grows-so, Grows-then, Step-knowing, Step-read, Step-so, Step-then
+    Grows-so, Grows-stay, Grows-then, Step-knowing, Step-read, Step-so, Step-then
 from Rattle.layout.specs.Lemmas.Parts use Parts-fresh
 from Rattle.layout.specs.Lemmas.Ranges use one_more, still_knows_all
 from Rattle.layout.specs.Lemmas.Terms use
@@ -24,9 +24,9 @@ from Rattle.layout.specs.Types.MemoEntry use view_fields as entry_fields
 from Rattle.mir.contracts {𝓁} use bytes-Writer-read-Hidden, packed-PackedDeclaration-read-Hidden
 from Rattle.mir.specs.Items use generics_of, impl_of
 from RattleLanguage.Options use bind
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use environment_by, part_of
 from RattleLemmas.Proofs.Rules use bounds, common_steps
+from RattleLemmas.Proofs.Tests use not-leb_of_lt
 from RattleLists.Ends use map_next
 from native.Bool use eqb
 from native.List use get_elem?
@@ -99,7 +99,7 @@ evaluate-instantiate-returns-clause-step generics known =
       λ m _ (limit, relates) values agrees.
         subst
           (λ depth. Relates known.instantiate.result (Agrees m) (
-            environment_by x86_64 (part_of m.program depth) (generics_of known.args.generics.now)
+            environment_by m.program.target (part_of m.program depth) (generics_of known.args.generics.now)
               values))
           (sym limit) (relates values agrees)
 
@@ -157,7 +157,7 @@ evaluate-method-returns-else-nth-clause-step generics known =
                 has))
             known.args.trait_id known.args.index
           ∙ bind_fails
-              (environment_by x86_64 (part_of m.program m.program.limits.max_type_depth)
+              (environment_by m.program.target (part_of m.program m.program.limits.max_type_depth)
                 (generics_of known.in_ok-declaration.field-0.generics)
                 (m.lists known.in_ok-id.field-0.1))
               (method_in (impl_of known.in_ok-declaration.field-0) known.args.trait_id
@@ -344,7 +344,7 @@ evaluate-node_for-returns-clause-step known = elim known.match-term.branch [
   | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ search (bounds, entry_fields)
   | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ rw way.value-is (
       Grows-so (rw way.in_ok-append-3.is at way.append-in-Apply.ensures).step
-        λ m explains appends depth environment agrees.
+        λ m explains appends depth environment _ agrees.
           let (more, found, list) = appends environment agrees in
           rw (way.in-Apply.is, found,
               (rw way.in_ok-lookup-5.is at way.lookup-in-Apply.ensures).agrees m environment agrees,
@@ -424,3 +424,12 @@ evaluate-part-returns-clause-step generics known =
       (Step-knowing known.max_type_depth-depth.ensures.value
         (Parts-fresh known.part.ensures.step known.new-known.ensures.value))
       λ _ _ (limit, gives). rw limit gives
+
+-- A number past the target's `usize` has no value there.
+pub evaluate-node_for-returns-then-number-max_usize-clause-step :
+    goal.evaluate-node_for-returns-then-number-max_usize-clause-step-goal
+evaluate-node_for-returns-then-number-max_usize-clause-step known =
+    rw known.end-nodes (Grows-stay λ m _ _ _ on _ _.
+      let fits = known.max_usize.ensures.value known.in-Const.field-0 in
+      let wide = not-leb_of_lt _ _ known.if-number-max_usize.is in
+      rw (known.in-Const.is, on, fits, wide) refl)

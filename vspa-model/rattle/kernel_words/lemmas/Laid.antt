@@ -1,0 +1,99 @@
+-- A struct with one field and an alignment of its own.
+mod Laid {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleLanguage.Layout use Layout, extent_of, layout_within
+from RattleLanguage.Layout.Rules use Plan, best_plan, case_of, round_up
+from RattleLanguage.Layout.Shapes use Shape
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Usable.Layouts use is_proper_within
+from RattleLanguage.Syntax use Repr, TypeDefinition, default_repr
+from RattleLanguage.Types use Concrete, Declarations, GenericArgs, instance_of
+from RattleLanguage.Value use Pointer
+from RattleOwnership.Values use
+    HasLayout, HasVariants, field_pointer, layout_for, offset_in, or_else, shape_for, type_align, type_size
+from RattleSep.Places.Aggregates use arranged
+from RattleSep.Places.Laws {𝓁} use field_layout_is_own
+from RattleSep.Places.Layouts use is_arranged
+from RattleSep.Places.Plans use one_case
+from RattleSep.Places.Runs {𝓁} use ap_at
+from RattleSep.Places.Shapes use IfAny, if_found
+from RattleSep.Places.Typing use layout_is, structure_of
+from RattleTriples.Locations use offset_by
+from native.List use get_elem?
+from Prim.Native.Nat use max
+from std.Bool use Bool
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub aligned_to : ℕ → Repr
+aligned_to least = record default_repr { align = least }
+
+-- Where the field starts, and the struct's size and alignment.
+abbrev pub laid : (least size align : ℕ) → ℕ × ℕ × ℕ
+laid least size align =
+    let start = round_up 0 align in
+    let own = max (max 1 least) (max align 0) in
+    let one = round_up (max (start + size) 0) own in
+    let most = max 1 (max own 0) in
+    (start, round_up (max one 0) most, most)
+
+mod _ ⦃D : Declarations⦄ where
+  -- The last argument is `refl`.
+  pub one_field :
+      {id : ℕ} {arguments : GenericArgs} {definition : TypeDefinition} {T : Concrete} {hides : Bool}
+      (least size align most : ℕ)
+      → HasLayout (instance_of id arguments)
+      → HasVariants (instance_of id arguments) hides [ [ T ] ]
+      → D.types id ≡ some definition
+      → definition.repr ≡ aligned_to least
+      → type_size T ≡ size
+      → type_align T ≡ align
+      → laid least size align ≡ (0, size, most)
+      → ((p : Pointer) → field_pointer (instance_of id arguments) 0 0 p ≡ p)
+        × (type_size (instance_of id arguments) ≡ size)
+        × (type_align (instance_of id arguments) ≡ most)
+  unfolding field_pointer
+  one_field {id} {arguments} {definition} {T} least size align most h declared defined is_repr sized aligned fits =
+      let c = instance_of id arguments in
+      let f = layout_within D D.limits.max_type_depth in
+      let structure = structure_of h declared in
+      let it =
+        is_arranged f (is_proper_within D D.limits.max_type_depth) id arguments definition
+          (shape_for c) defined structure.has_shape in
+      let Lies = λ (shape : Shape).
+        ◌≡◌ {A = ℕ × ℕ × ℕ} (offset_in (or_else [] (get_elem? shape.variants 0)) 0, shape.size, shape.align) (0, size, most) in
+      let P = λ (layouts : List (List Layout)). Lies (arranged (aligned_to least) layouts) in
+      let known : (o : Option Layout)
+          → f T ≡ o
+          → IfAny P (bind (bind o λ layout. some [ layout ]) λ head. some [ head ]) =
+        λ o. elim o as (λ o. f T ≡ o → IfAny P (bind (bind o λ layout. some [ layout ]) λ head. some [ head ])) [
+          | none ↦ λ _. tt
+          | some layout ↦ λ found.
+              let own = layout_is T layout (field_layout_is_own T layout found) in
+              let case = case_of (aligned_to least) 0 [ extent_of layout ] in
+              let plan : ◌≡◌ {A = ℕ × ℕ × ℕ}
+                  (offset_in (or_else [] (get_elem? (arranged (aligned_to least) [ [ layout ] ]).variants 0)) 0,
+                    (arranged (aligned_to least) [ [ layout ] ]).size,
+                    (arranged (aligned_to least) [ [ layout ] ]).align)
+                  (laid least layout.size layout.align) =
+                λ i. (round_up ((sym (one_case D.target case) i).start case) layout.align,
+                  (sym (one_case D.target case) i).size,
+                  (sym (one_case D.target case) i).align) in
+              plan
+              ∙ (λ i. laid least (sym own i).size (sym own i).align)
+              ∙ (λ i. laid least (sized i) (aligned i))
+              ∙ fits
+        ] in
+      let lies : Lies (shape_for c) =
+        subst Lies (ap (λ repr. arranged repr it.layouts) (sym is_repr) ∙ it.is)
+          (if_found P
+            (ap (traverse (traverse f))
+                (some-injective [ [ T ] ] it.types (sym declared.variants_are ∙ it.are_types))
+              ∙ it.laid_out)
+            (known (f T) refl)) in
+      ((λ p.
+          ap (offset_by p) (ap (λ (n : ℕ × ℕ × ℕ). n.0) lies)
+          ∙ ap_at {x = p.address + 0} {y = p.address} (λ a. record p { address = a }) omega),
+        sym (ap (λ (l : Layout). l.size) structure.is) ∙ ap (λ (n : ℕ × ℕ × ℕ). n.1) lies,
+        sym (ap (λ (l : Layout). l.align) structure.is) ∙ ap (λ (n : ℕ × ℕ × ℕ). n.2) lies)

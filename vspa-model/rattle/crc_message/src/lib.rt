@@ -1,0 +1,34 @@
+#![targets("x86_64-linux", "vspa2")]
+
+// The second example of docs/FROM_RATTLE.md: a checksum over a message. `program/` is its program for stage 0, and
+// tests/crc_message runs the generated code against zlib.
+
+/// One bit of the register.
+#[total]
+pub fn crc_step(reg: u32) -> u32
+    ensures { result ≡ specs.step reg }
+{
+    if reg & 1 == 1 { (reg >> 1) ^ 0xEDB8_8320 } else { reg >> 1 }
+}
+
+/// CRC-32 of the first `n` words of a message, each word's lowest byte first.
+#[total]
+pub fn crc32(message: &[u32; 64], n: usize) -> u32
+    requires { n ≤ 64 }
+    ensures { result ≡ specs.crc32 message.now n }
+{
+    let mut crc: u32 = 0xFFFF_FFFF;
+    let mut i: usize = 0;
+    while i < n {
+        let mixed = crc ^ message[i];
+        let mut reg = mixed;
+        let mut bit: u32 = 0;
+        while bit < 32 {
+            reg = crc_step(reg);
+            bit += 1;
+        }
+        crc = reg;
+        i += 1;
+    }
+    crc ^ 0xFFFF_FFFF
+}

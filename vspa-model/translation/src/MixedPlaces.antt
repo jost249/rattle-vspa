@@ -1,0 +1,419 @@
+-- Where the fields of a struct lie of which some are enums without fields (`Translate.mixed_places`). Such an enum is one byte in memory, the
+-- variant's number (`ByteEnum`): what Rattle's layout of it reads and writes.
+
+from Prim.Native.Nat use max, min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Bytes use Bytes, in_range, number_bytes, overwrite, read_number
+from RattleLanguage.Layout use arrange, extent_of, layout_of, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use Arrangement, Extent, arrangement_of, case_of, fields_end, has_no_values, place_in_order, round_up, takes_no_room
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, encode_fields, encode_variant, read_variant, tag_of_variant, with_tag
+from RattleLanguage.Options use all, bind, pair_up, traverse
+from RattleLanguage.Proofs.Layout use same_type_found
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function, Repr, Term, Ty, TypeDefinition, named_term
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use
+    Concrete, Declarations, Environment, GenericArgs, add_terms, concrete_type, instance_of, instantiate, lookup, part_of, to_args, variants_of
+from RattleLanguage.Value use Value, Values, aggregate, no_provenance
+from RattleLists.Cases use by_test, none_or_some
+from VspaTranslation.EnumLayout use EnumDeclared, Kinds, enum_declared
+from VspaTranslation.EnumPlaces use enum_shape, tag_word
+from VspaTranslation.EnumWholes use tag_at
+from VspaTranslation.Offsets use SameRoom, SameRooms, arranged, env, instance_found, offsets, offsets_length, order_same, room_same, untagged_found
+from VspaTranslation.PlanRooms use aligns_same, end_same, plan_room
+from VspaTranslation.Resolve use resolve_sound, term_at0
+from VspaTranslation.StructLayout use TypesOK, at_depth, concrete_word, instance_layout, instance_room, made_field, named_found, word_at_depth, word_concrete
+from VspaTranslation.Translate use
+    Item, TypeDefs, Word, tag_item, word_item, byte_enum, enum_arranged, enum_tagged, enum_words, is_none, is_pointer, item_extent, mixed_item, mixed_places, mixed_room, named_def, plan_align, no_words,
+    number_tags, only_variant, resolve, word_ty
+from VspaTranslation.Words use word_layout, word_ty_found, word_type
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+none_left : {A : Type 0} (xs : List A) → eqb (length xs) 0 ≡ true → xs ≡ []
+none_left [] _ = refl
+none_left (_ ∷ xs) is = absurd (omega ((eqb-eq-true_iff _ _).0 is))
+
+guard : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+guard true x is = (refl, is)
+guard false x never = absurd (none-ne-some _ never)
+
+then : {A B : Type 0} (x : Option A) (f : A → Option B) {a : A} {b : B} → x ≡ some a → f a ≡ some b → bind x f ≡ some b
+then x f is made = ap (λ y. bind y f) is ∙ made
+
+-- An enum that is one byte: how its tag is read, and what its layout writes.
+abbrev pub ByteEnum : Declarations → Concrete → Type 0
+ByteEnum declarations C =
+    ((S : Shape) → shape_of declarations C ≡ some S → (S.tag.start ≡ 0) × (S.tag.size ≡ 1)
+      × ((b : Bytes) (v : ℕ) → read_variant S declarations.target b ≡ some v → read_number declarations.target.endianness 1 b ≡ some v))
+    × ((L : Layout) → layout_of declarations C ≡ some L → (L.size ≡ 1) × (L.align ≡ 1)
+      × ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+          → (own : Concrete) × (v : ℕ) × (vals : Values) × (x ≡ aggregate own v vals) × (B 0 ≡ number_bytes declarations.target.endianness 1 v no_provenance 0)))
+
+-- What the type of such a field is: its word's, or an enum's of one byte with these variants.
+abbrev pub FieldItem : Declarations → Item → Concrete → Type 0
+FieldItem declarations (word_item k) C = C ≡ word_concrete declarations.target k
+FieldItem declarations (tag_item vs) C = ByteEnum declarations C × EnumDeclared declarations vs C
+
+-- What a body's context knows of the structs with such fields.
+abbrev pub MixedOK : Context → (Ty → Option (List (ℕ × Item))) → Type 0
+MixedOK context mixed =
+    (ty : Ty) (ms : List (ℕ × Item)) (own : Concrete) (S : Shape) → mixed ty ≡ some ms → concrete context ty ≡ some own
+    → shape_of context.declarations own ≡ some S → (f : ℕ) (it : ℕ × Item) → get_elem? ms f ≡ some it
+    → (fld : Field) × (bind (get_elem? S.variants 0) (λ fields. get_elem? fields f) ≡ some fld) × (fld.offset ≡ it.0)
+      × ((vs : List (List Concrete)) → variants_of context.declarations own ≡ some vs
+          → (C : Concrete) × (bind (get_elem? vs 0) (λ types. get_elem? types f) ≡ some C) × FieldItem context.declarations it.1 C)
+
+-- ... and that no number of a variant stands in their memory.
+abbrev pub PlainOK : Context → (Ty → Option (List (ℕ × Item))) → Type 0
+PlainOK context mixed =
+    (ty : Ty) (ms : List (ℕ × Item)) (own : Concrete) (S : Shape) → mixed ty ≡ some ms → concrete context ty ≡ some own
+    → shape_of context.declarations own ≡ some S → tag_of_variant S 0 ≡ none
+
+-- ... what room it takes (`Cx.rooms`).
+abbrev pub RoomsOK : Context → (Ty → Option ℕ) → Type 0
+RoomsOK context rooms =
+    (ty : Ty) (n : ℕ) (own : Concrete) (L : Layout) → rooms ty ≡ some n → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L
+    → (L.size ≡ 4 * n) × (L.align ≡ 4)
+
+-- ... and of the enums of one byte (`Cx.bytes`).
+abbrev pub BytesOK : Context → (Ty → Bool) → Type 0
+BytesOK context bytes = (ty : Ty) (own : Concrete) → bytes ty ≡ true → concrete context ty ≡ some own → ByteEnum context.declarations own
+
+-- Without fields the layouts of the fields say nothing.
+pub no_fields_at : (target : Target) (f g : Concrete → Option Layout) (vs : List (List Word)) → no_words vs ≡ true
+    → traverse (traverse f) (Kinds target vs) ≡ traverse (traverse g) (Kinds target vs)
+no_fields_at target f g [] _ = refl
+no_fields_at target f g ([] ∷ vs) is = ap (λ r. bind r λ rest. some ([] ∷ rest)) (no_fields_at target f g vs is)
+no_fields_at target f g ((_ ∷ _) ∷ _) never = absurd (cc only never)
+
+mod _ (declarations : Declarations) (terms : List Term) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  abbrev deepest : ℕ
+  deepest = declarations.limits.max_type_depth
+
+  no_other : (u : Option ℕ) → is_none u ≡ true → u ≡ none
+  no_other none _ = refl
+  no_other (some _) never = absurd (cc only never)
+
+  -- What `byte_enum` says.
+  pub byte_found : (types : TypeDefs) (ty : Ty) → byte_enum types terms ty ≡ true
+      → (a : List (List Word) × Arrangement) × (enum_arranged types terms ty ≡ some a) × (no_words a.0 ≡ true) × (a.1.extent.size ≡ 1) × (a.1.extent.align ≡ 1)
+        × (enum_tagged types terms 1 ty ≡ true) × (is_none a.1.untagged ≡ true) × (number_tags 0 a.1.tags ≡ true)
+  byte_found types ty is = elim (none_or_some (enum_arranged types terms ty)) [
+    | inl nowhere ↦ absurd (cc only (rw nowhere at is))
+    | inr (a, at) ↦
+        let (t1, tagged) = both _ _ is in
+        let (empty, room) = both _ _ (rw at at t1) in
+        let (size, align) = both _ _ room in
+        let (_, t2) = both _ _ (rw at at tagged) in
+        let (none_is, numbered) = both _ _ t2 in
+        (a, at, empty, (eqb-eq-true_iff _ _).0 size, (eqb-eq-true_iff _ _).0 align, tagged, none_is, numbered)
+  ]
+
+  -- Its shape is the same at any depth.
+  any_depth : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (a : List (List Word) × Arrangement) (own : Concrete) (id : ℕ) (args : GenericArgs)
+      → enum_arranged types terms ty ≡ some a → no_words a.0 ≡ true → concrete_type target (env declarations terms narrow aligned) ty ≡ some own → own ≡ instance_of id args
+      → (d : ℕ) (S : Shape) → shape_by declarations (at_depth declarations d) (instance_of id args) ≡ some S → shape_of declarations own ≡ some S
+  any_depth types ok ty a own id args a_is empty found own_is d S S_is =
+      let (da, named, r1) = bind_found (named_def types terms ty) _ a_is in
+      let (vs, words, r2) = bind_found (enum_words types terms ty) _ r1 in
+      let vs_is : vs ≡ a.0 = ap (λ (a : List (List Word) × Arrangement). a.0) (only_if_found _ _ r2).1 in
+      let (_, _, _, _, typed) = enum_declared declarations terms types ok ty vs own words found in
+      let (d0, d_is, s1) = bind_found (declarations.types id) _ S_is in
+      let (Vs, Vs_is, s2) = bind_found (variants_of declarations (instance_of id args)) _ s1 in
+      let kinds : Vs ≡ Kinds target a.0 = typed Vs (subst⁻¹ (λ o. variants_of declarations o ≡ some Vs) own_is Vs_is) ∙ ap (Kinds target) vs_is in
+      let same : traverse (traverse (at_depth declarations d)) Vs ≡ traverse (traverse (at_depth declarations deepest)) Vs =
+        subst⁻¹ (λ V. traverse (traverse (at_depth declarations d)) V ≡ traverse (traverse (at_depth declarations deepest)) V) kinds
+          (no_fields_at target (at_depth declarations d) (at_depth declarations deepest) a.0 empty) in
+      subst⁻¹ (λ o. shape_of declarations o ≡ some S) own_is
+        (then (declarations.types id) (λ d. bind (variants_of declarations (instance_of id args)) λ Vs.
+              bind (traverse (traverse (at_depth declarations deepest)) Vs) (arrange declarations d.repr Vs)) d_is
+          (then (variants_of declarations (instance_of id args)) (λ Vs. bind (traverse (traverse (at_depth declarations deepest)) Vs) (arrange declarations d0.repr Vs)) Vs_is
+            (subst (λ r. bind r (arrange declarations d0.repr Vs) ≡ some S) same s2)))
+
+  byte_room : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (own : Concrete) → byte_enum types terms ty ≡ true
+      → concrete_type target (env declarations terms narrow aligned) ty ≡ some own → (d : ℕ) (L : Layout) → layout_within declarations d own ≡ some L
+      → (L.size ≡ 1) × (L.align ≡ 1)
+  byte_room types ok ty own is found zero L never = absurd (none-ne-some _ never)
+  byte_room types ok ty own is found (suc d) L lay =
+      let (a, a_is, empty, size1, align1, _, _, _) = byte_found types ty is in
+      let (da, named, _) = bind_found (named_def types terms ty) _ a_is in
+      let (id, args, own_is, _) = instance_found declarations terms narrow aligned types ok ty da own named found in
+      let lay' : layout_within declarations (suc d) (instance_of id args) ≡ some L = subst (λ o. layout_within declarations (suc d) o ≡ some L) own_is lay in
+      let (S, S_at, _, _, _) = instance_layout declarations d id args L lay' in
+      let (size_is, align_is) = instance_room declarations d id args L lay' S S_at in
+      let (S_is, _) = enum_shape declarations terms narrow aligned types ok ty a own S a_is found
+        (any_depth types ok ty a own id args a_is empty found own_is d S S_at) in
+      (size_is ∙ ap (λ (s : Shape). s.size) (sym S_is) ∙ size1, align_is ∙ ap (λ (s : Shape). s.align) (sym S_is) ∙ align1)
+
+  pub byte_in : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (own : Concrete) → byte_enum types terms ty ≡ true
+      → concrete_type target (env declarations terms narrow aligned) ty ≡ some own → ByteEnum declarations own
+  byte_in types ok ty own is found =
+      let (a, a_is, _, _, _, tagged, none_is, numbered) = byte_found types ty is in
+      let (da, named, _) = bind_found (named_def types terms ty) _ a_is in
+      let (id, args, own_is, _) = instance_found declarations terms narrow aligned types ok ty da own named found in
+      ((λ S shaped. tag_word declarations terms narrow aligned types ok 1 ty own S tagged found shaped),
+       λ L lay.
+         let (size_is, align_is) = byte_room types ok ty own is found (suc deepest) L lay in
+         let lay' : layout_within declarations (suc deepest) (instance_of id args) ≡ some L = subst (λ o. layout_of declarations o ≡ some L) own_is lay in
+         let (S, S_at, _, _, writes) = instance_layout declarations deepest id args L lay' in
+         let shaped : shape_of declarations own ≡ some S = subst⁻¹ (λ o. shape_of declarations o ≡ some S) own_is S_at in
+         let (S_is, _) = enum_shape declarations terms narrow aligned types ok ty a own S a_is found shaped in
+         let (start0, size1, _) = tag_word declarations terms narrow aligned types ok 1 ty own S tagged found shaped in
+         let no_host : S.untagged ≡ none = ap (λ (s : Shape). s.untagged) (sym S_is) ∙ no_other a.1.untagged none_is in
+         let numbers : number_tags 0 S.tags ≡ true = subst (λ (s : Shape). number_tags 0 s.tags ≡ true) S_is numbered in
+         (size_is, align_is, λ z x B enc. by_value S id args no_host numbers start0 size1 z B x (writes z x B enc)))
+    where
+      by_value : (S : Shape) (id : ℕ) (args : GenericArgs) → S.untagged ≡ none → number_tags 0 S.tags ≡ true → S.tag.start ≡ 0 → S.tag.size ≡ 1
+          → (z : ℕ) (B : Bytes) (x : Value) → (aggregate_layout target (instance_of id args) S).encode z x ≡ some B
+          → (own : Concrete) × (v : ℕ) × (vals : Values) × (x ≡ aggregate own v vals) × (B 0 ≡ number_bytes target.endianness 1 v no_provenance 0)
+      by_value S id args no_host numbers start0 size1 z B (aggregate own v vals) enc =
+          let (_, of_variant) = same_type_found target own (instance_of id args) (encode_variant target (instance_of id args) S z v vals) B enc in
+          let (fs, _, r1) = bind_found (get_elem? S.variants v) _ of_variant in
+          let (plain, _, tagged) = bind_found (encode_fields z fs vals) _ r1 in
+          let (n, n_is, B_is) = has_tag v plain (tag_of_variant S v) refl tagged in
+          let n_v : n ≡ v = tag_at target 0 S.tags v n numbers n_is ∙ omega in
+          let inside : in_range S.tag 0 ≡ true = rw (start0, size1) refl in
+          let at0 : 0 - S.tag.start ≡ 0 = omega in
+          (own, v, vals, refl,
+           ap (λ (b : Bytes). b 0) B_is ∙ rw inside refl ∙ ap₂ (λ s k. number_bytes target.endianness s n no_provenance k) size1 at0
+             ∙ ap (λ n. number_bytes target.endianness 1 n no_provenance 0) n_v)
+        where
+          has_tag : (v : ℕ) (plain : Bytes) (tag : Option ℕ) → tag_of_variant S v ≡ tag → with_tag target (instance_of id args) S v plain tag ≡ some B
+              → (n : ℕ) × (tag_of_variant S v ≡ some n) × (B ≡ overwrite S.tag (number_bytes target.endianness S.tag.size n no_provenance) plain)
+          has_tag v plain (some n) at is = (n, at, sym (some-injective _ _ is))
+          has_tag v plain none at is = absurd (none-ne-some _ (rw no_host at is))
+      by_value _ _ _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+  -- ## The fields of a struct
+
+  -- One field: its type, and the room of its layout.
+  item_in : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (it : Item) (C : Concrete) (l : Layout) → mixed_item types terms ty ≡ some it
+      → concrete_type target (env declarations terms narrow aligned) ty ≡ some C → at_depth declarations deepest C ≡ some l
+      → FieldItem declarations it C × SameRoom (extent_of l) (item_extent it)
+  item_in types ok ty it C l is found lay = elim (none_or_some (word_ty (resolve terms 8 ty))) [
+    | inr (k, word) ↦
+        let (plain, it_is) = only_if_found _ _ (rw word at is) in
+        let no : is_pointer k ≡ false = by_test (is_pointer k) (λ yes. absurd (cc only (rw yes at plain))) (λ no. no) in
+        let C_is : word_concrete target k ≡ C = some-injective _ _
+          (sym (concrete_word target (env declarations terms narrow aligned) k)
+            ∙ subst (λ t. concrete_type target (env declarations terms narrow aligned) t ≡ some C) (word_ty_found _ k word)
+                (resolve_sound target (part_of declarations deepest) terms 8 ty C found)) in
+        let l_is : l ≡ word_layout target k = word_at_depth declarations deepest k l (subst⁻¹ (λ c. at_depth declarations deepest c ≡ some l) C_is lay) in
+        subst (λ it. FieldItem declarations it C × SameRoom (extent_of l) (item_extent it)) it_is
+          (sym C_is, subst⁻¹ (λ (l : Layout). SameRoom (extent_of l) (item_extent (word_item k))) l_is (room_same target narrow aligned k no))
+    | inl other ↦
+        let (vs, vs_is, r) = bind_found (enum_words types terms ty) _ (rw other at is) in
+        let (byte, it_is) = only_if_found _ _ r in
+        subst (λ it. FieldItem declarations it C × SameRoom (extent_of l) (item_extent it)) it_is
+          ((byte_in types ok ty C byte found, enum_declared declarations terms types ok ty vs C vs_is found), byte_room types ok ty C byte found deepest l lay)
+  ]
+
+  abbrev pub Items : List Concrete → List Layout → List Item → Type 0
+  Items [] [] [] = Unit
+  Items (C ∷ Cs) (l ∷ ls) (it ∷ its) = (FieldItem declarations it C × SameRoom (extent_of l) (item_extent it)) × Items Cs ls its
+  Items _ _ _ = ⊥
+
+  pub items_in : (types : TypeDefs) → TypesOK types declarations → (tys : List Ty) (its : List Item) (Cs : List Concrete) (ls : List Layout)
+      → traverse (mixed_item types terms) tys ≡ some its → traverse (concrete_type target (env declarations terms narrow aligned)) tys ≡ some Cs
+      → traverse (at_depth declarations deepest) Cs ≡ some ls → Items Cs ls its
+  items_in types ok [] its Cs ls is found lay =
+      let Cs_is : [] ≡ Cs = some-injective _ _ found in
+      let ls_is : [] ≡ ls = some-injective _ _ (subst⁻¹ (λ C. traverse (at_depth declarations deepest) C ≡ some ls) Cs_is lay) in
+      subst (λ C. Items C ls its) Cs_is (subst (λ l. Items [] l its) ls_is (subst (λ i. Items [] [] i) (some-injective _ _ is) tt))
+  items_in types ok (ty ∷ tys) its Cs ls is found lay =
+      let (it, it_is, r1) = bind_found (mixed_item types terms ty) _ is in
+      let (its', its_is, made) = bind_found (traverse (mixed_item types terms) tys) _ r1 in
+      let (C, C_is, r2) = bind_found (concrete_type target (env declarations terms narrow aligned) ty) _ found in
+      let (Cs', Cs_is, made') = bind_found (traverse (concrete_type target (env declarations terms narrow aligned)) tys) _ r2 in
+      let same : C ∷ Cs' ≡ Cs = some-injective _ _ made' in
+      let lay' : traverse (at_depth declarations deepest) (C ∷ Cs') ≡ some ls = subst⁻¹ (λ C. traverse (at_depth declarations deepest) C ≡ some ls) same lay in
+      let (l, l_is, r3) = bind_found (at_depth declarations deepest C) _ lay' in
+      let (ls', ls_is, made'') = bind_found (traverse (at_depth declarations deepest) Cs') _ r3 in
+      subst (λ C. Items C ls its) same (subst (λ l. Items (C ∷ Cs') l its) (some-injective _ _ made'')
+        (subst (λ i. Items (C ∷ Cs') (l ∷ ls') i) (some-injective _ _ made)
+          (item_in types ok ty it C l it_is C_is l_is, items_in types ok tys its' Cs' ls' its_is Cs_is ls_is)))
+
+  pub rooms_in : (Cs : List Concrete) (ls : List Layout) (its : List Item) → Items Cs ls its → SameRooms (map extent_of ls) (map item_extent its)
+  rooms_in [] [] [] _ = tt
+  rooms_in (_ ∷ Cs) (_ ∷ ls) (_ ∷ its) ((_, room), rest) = (room, rooms_in Cs ls its rest)
+  rooms_in [] [] (_ ∷ _) never = absurd never
+  rooms_in [] (_ ∷ _) _ never = absurd never
+  rooms_in (_ ∷ _) [] _ never = absurd never
+  rooms_in (_ ∷ _) (_ ∷ _) [] never = absurd never
+
+  pub item_at : (Cs : List Concrete) (ls : List Layout) (its : List Item) → Items Cs ls its → (os : List ℕ) (f : ℕ) (it : ℕ × Item)
+      → get_elem? (pair_up {C = ℕ × Item} (λ o k. (o, k)) os its) f ≡ some it
+      → ((fld : Field) × (get_elem? (pair_up made_field os ls) f ≡ some fld) × (fld.offset ≡ it.0))
+        × ((C : Concrete) × (get_elem? Cs f ≡ some C) × FieldItem declarations it.1 C)
+  item_at (C ∷ Cs) (l ∷ ls) (i ∷ its) ((its_type, _), rest) (o ∷ os) zero it at =
+      subst (λ (it : ℕ × Item). ((fld : Field) × (get_elem? (pair_up made_field (o ∷ os) (l ∷ ls)) 0 ≡ some fld) × (fld.offset ≡ it.0))
+          × ((D : Concrete) × (get_elem? (C ∷ Cs) 0 ≡ some D) × FieldItem declarations it.1 D))
+        (some-injective _ _ at) ((made_field o l, refl, refl), (C, refl, its_type))
+  item_at (_ ∷ Cs) (_ ∷ ls) (_ ∷ its) (_, rest) (_ ∷ os) (suc f) it at = item_at Cs ls its rest os f it at
+  item_at _ _ _ _ [] _ _ never = absurd (none-ne-some _ never)
+  item_at [] [] [] _ (_ ∷ _) _ _ never = absurd (none-ne-some _ never)
+  item_at [] [] (_ ∷ _) never _ _ _ _ = absurd never
+  item_at [] (_ ∷ _) _ never _ _ _ _ = absurd never
+  item_at (_ ∷ _) [] _ never _ _ _ _ = absurd never
+  item_at (_ ∷ _) (_ ∷ _) [] never _ _ _ _ = absurd never
+
+no_tags : (target : Target) (repr : Repr) (es : List Extent) → repr.tag ≡ none → (arrangement_of target repr [ es ]).tags ≡ [ none ]
+no_tags target repr es untagged = by_test (has_no_values (case_of repr 0 es) && all takes_no_room es)
+    (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl)
+
+only_one : (variants : List (List Ty)) (fields : List Ty) → only_variant variants ≡ some fields → variants ≡ [ fields ]
+only_one (tys ∷ []) fields is = ap (λ t. [ t ]) (some-injective _ _ is)
+only_one [] _ never = absurd (none-ne-some _ never)
+only_one (_ ∷ (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+
+mod _ (declarations : Declarations) (terms : List Term) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  mixed_in : (types : TypeDefs) → TypesOK types declarations
+      → (ty : Ty) (ms : List (ℕ × Item)) (own : Concrete) (S : Shape) → mixed_places types terms ty ≡ some ms
+      → concrete_type declarations.target (env declarations terms narrow aligned) ty ≡ some own → shape_of declarations own ≡ some S
+      → ((f : ℕ) (it : ℕ × Item) → get_elem? ms f ≡ some it
+          → (fld : Field) × (bind (get_elem? S.variants 0) (λ fields. get_elem? fields f) ≡ some fld) × (fld.offset ≡ it.0)
+            × ((vs : List (List Concrete)) → variants_of declarations own ≡ some vs
+                → (C : Concrete) × (bind (get_elem? vs 0) (λ types. get_elem? types f) ≡ some C) × FieldItem declarations it.1 C))
+        × (tag_of_variant S 0 ≡ none)
+        × ((n : ℕ) → mixed_room types terms ty ≡ some n → (S.size ≡ 4 * n) × (S.align ≡ 4))
+  mixed_in types ok ty ms own S is found shaped =
+      let target : Target = declarations.target in
+      let depth : ℕ = declarations.limits.max_type_depth in
+      let part = part_of declarations depth in
+      let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+      let (tests, r2) = guard _ _ r1 in
+      let (t1, no_tag) = both _ _ tests in
+      let (_, no_args) = both _ _ t1 in
+      let (fields, one, r3) = bind_found (only_variant da.0.variants) _ r2 in
+      let (its, its_is, made) = bind_found (traverse (mixed_item types da.0.generics.terms) fields) _ r3 in
+      let (j, id, resolved, term, defined) = named_found declarations terms types ty da.0 da.1 named in
+      let at_j : lookup (env declarations terms narrow aligned) j ≡ some own =
+        subst (λ t. concrete_type target (env declarations terms narrow aligned) t ≡ some own) resolved (resolve_sound target part terms 8 ty own found) in
+      let (front, back, whole, at) = term_at0 target part terms j (named_term id da.1) term in
+      let (As, args, made_own) = bind_found (traverse (lookup front) da.1) (λ arguments. some (instance_of id (to_args arguments))) (sym at ∙ at_j) in
+      let As_is : [] ≡ As = some-injective _ _ (subst (λ l. traverse (lookup front) l ≡ some As) (none_left da.1 no_args) args) in
+      let own_is : instance_of id (to_args []) ≡ own = ap (λ l. instance_of id (to_args l)) As_is ∙ some-injective _ _ made_own in
+      let there : declarations.types id ≡ some da.0 = ok id da.0 defined in
+      let shaped' : shape_by declarations (at_depth declarations depth) (instance_of id (to_args [])) ≡ some S =
+        subst⁻¹ (λ o. shape_of declarations o ≡ some S) own_is shaped in
+      let (d, d_is, s1) = bind_found (declarations.types id) _ shaped' in
+      let d_same : d ≡ da.0 = some-injective _ _ (sym d_is ∙ there) in
+      let (Vs, Vs_is, s2) = bind_found (variants_of declarations (instance_of id (to_args []))) _ s1 in
+      let (Ls, Ls_is, s3) = bind_found (traverse (traverse (at_depth declarations depth)) Vs) _ s2 in
+      let (_, S_is) = only_if_found _ _ s3 in
+      let (Cs, Cs_is, V_is) = its_types da.0 id fields there (only_one da.0.variants fields one) Vs Vs_is in
+      let Ls_is' = subst⁻¹ (λ V. traverse (traverse (at_depth declarations depth)) V ≡ some Ls) (sym V_is) Ls_is in
+      let (ls, ls_is, made_l) = bind_found (traverse (at_depth declarations depth) Cs) _ Ls_is' in
+      let one_l : [ ls ] ≡ Ls = some-injective _ _ made_l in
+      let items = items_in declarations da.0.generics.terms narrow aligned types ok fields its Cs ls its_is Cs_is ls_is in
+      let order : List ℕ = get_or da.0.repr.orders 0 [] in
+      let S_one : shape_from (arrangement_of target da.0.repr (map (map extent_of) [ ls ])) [ ls ] ≡ S =
+        ap₂ (λ (e : TypeDefinition) x. shape_from (arrangement_of target e.repr (map (map extent_of) x)) x) (sym d_same) one_l ∙ S_is in
+      let os : List ℕ = offsets (place_in_order order 0 (map item_extent its)) in
+      let os_is : offsets (place_in_order order 0 (map extent_of ls)) ≡ os =
+        order_same order (map extent_of ls) (map item_extent its) (rooms_in declarations da.0.generics.terms narrow aligned Cs ls its items) in
+      let variants_is : S.variants ≡ [ pair_up made_field os ls ] =
+        ap (λ (s : Shape). s.variants) (sym S_one)
+          ∙ ap (λ x. pair_up (pair_up made_field) x [ ls ])
+              (arranged declarations terms narrow aligned da.0.repr (map extent_of ls) (untagged_found declarations terms narrow aligned da.0.repr.tag no_tag))
+          ∙ ap (λ o. [ pair_up made_field o ls ]) os_is in
+      let tags_is : S.tags ≡ [ none ] = ap (λ (s : Shape). s.tags) (sym S_one)
+        ∙ no_tags target da.0.repr (map extent_of ls) (untagged_found declarations terms narrow aligned da.0.repr.tag no_tag) in
+      (λ f it it_is.
+       let ((fld, fld_is, off), (C, C_is, its_type)) = item_at declarations da.0.generics.terms narrow aligned Cs ls its items os f it
+        (subst⁻¹ (λ l. get_elem? l f ≡ some it) (some-injective _ _ made) it_is) in
+      (fld, ap (λ (V : List (List Field)). bind (get_elem? V 0) (λ fields. get_elem? fields f)) variants_is ∙ fld_is, off, λ Us Us_is.
+        let same : Us ≡ Vs = some-injective _ _ (sym (subst⁻¹ (λ o. variants_of declarations o ≡ some Us) own_is Us_is) ∙ Vs_is) in
+        (C, subst⁻¹ (λ V. bind (get_elem? V 0) (λ types. get_elem? types f) ≡ some C) (same ∙ V_is) C_is, its_type)),
+       ap (λ (l : List (Option ℕ)). bind (get_elem? l 0) λ tag. tag) tags_is,
+       λ n n_is.
+         let same_rooms = rooms_in declarations da.0.generics.terms narrow aligned Cs ls its items in
+         let (four, made_n) = only_if_found _ _ (rw (is, named, one, its_is) at n_is) in
+         let four' : plan_align da.0.repr (map extent_of ls) ≡ 4 =
+           ap (max (max 1 da.0.repr.align)) (aligns_same (map extent_of ls) (map item_extent its) same_rooms) ∙ (eqb-eq-true_iff _ _).0 four in
+         let (size_is, align_is) = plan_room target da.0.repr (map extent_of ls) (untagged_found declarations terms narrow aligned da.0.repr.tag no_tag) four' in
+         let E : ℕ = fields_end (place_in_order order 0 (map item_extent its)) in
+         let whole : round_up E 4 ≡ 4 * (round_up E 4 / 4) = omega in
+         (ap (λ (s : Shape). s.size) (sym S_one) ∙ size_is ∙ ap (λ e. round_up e 4) (end_same order (map extent_of ls) (map item_extent its) same_rooms)
+            ∙ whole ∙ ap (λ n. 4 * n) made_n,
+          ap (λ (s : Shape). s.align) (sym S_one) ∙ align_is))
+    where
+      its_types : (d0 : TypeDefinition) (id : ℕ) (fields : List Ty) → declarations.types id ≡ some d0 → d0.variants ≡ [ fields ]
+          → (Vs : List (List Concrete)) → variants_of declarations (instance_of id (to_args [])) ≡ some Vs
+          → (Cs : List Concrete) × (traverse (concrete_type declarations.target (env declarations d0.generics.terms narrow aligned)) fields ≡ some Cs) × (Vs ≡ [ Cs ])
+      its_types d0 id fields there one Vs Vs_is =
+          let target : Target = declarations.target in
+          let part = part_of declarations declarations.limits.max_type_depth in
+          let (d', d_is, s1) = bind_found (declarations.types id) _ Vs_is in
+          let d_same : d' ≡ d0 = some-injective _ _ (sym d_is ∙ there) in
+          let (env', inst, s2) = bind_found (instantiate declarations d'.generics []) _ s1 in
+          let env_is : add_terms target part d0.generics.terms [] ≡ env' =
+            ap (λ (d : TypeDefinition). add_terms target part d.generics.terms []) (sym d_same) ∙ (only_if_found _ _ inst).1 in
+          let s3 : traverse (traverse (concrete_type target (add_terms target part d0.generics.terms []))) [ fields ] ≡ some Vs =
+            subst⁻¹ (λ (e : Environment). traverse (traverse (concrete_type target e)) [ fields ] ≡ some Vs) env_is
+              (subst (λ l. traverse (traverse (concrete_type target env')) l ≡ some Vs) (ap (λ (d : TypeDefinition). d.variants) d_same ∙ one) s2) in
+          let (Cs, Cs_is, made) = bind_found (traverse (concrete_type target (add_terms target part d0.generics.terms [])) fields) _ s3 in
+          (Cs, Cs_is, sym (some-injective _ _ made))
+
+  pub room_in : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (n : ℕ) (own : Concrete) (L : Layout) → mixed_room types terms ty ≡ some n
+      → concrete_type declarations.target (env declarations terms narrow aligned) ty ≡ some own → layout_of declarations own ≡ some L → (L.size ≡ 4 * n) × (L.align ≡ 4)
+  room_in types ok ty n own L is found laid =
+      let depth : ℕ = declarations.limits.max_type_depth in
+      let (ms, ms_is, _) = bind_found (mixed_places types terms ty) _ is in
+      let (id, own_is) = instance_in types ty ms own ms_is found in
+      let laid' : layout_within declarations (suc depth) (instance_of id (to_args [])) ≡ some L = subst (λ o. layout_of declarations o ≡ some L) own_is laid in
+      let (S, S_is, _, _, _) = instance_layout declarations depth id (to_args []) L laid' in
+      let (size_is, align_is) = instance_room declarations depth id (to_args []) L laid' S S_is in
+      let (size4, align4) = (mixed_in types ok ty ms own S ms_is found (subst⁻¹ (λ o. shape_of declarations o ≡ some S) own_is S_is)).2 n is in
+      (size_is ∙ size4, align_is ∙ align4)
+    where
+      instance_in : (types : TypeDefs) (ty : Ty) (ms : List (ℕ × Item)) (own : Concrete) → mixed_places types terms ty ≡ some ms
+          → concrete_type declarations.target (env declarations terms narrow aligned) ty ≡ some own → (id : ℕ) × (own ≡ instance_of id (to_args []))
+      instance_in types ty ms own is found =
+          let target : Target = declarations.target in
+          let part = part_of declarations declarations.limits.max_type_depth in
+          let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+          let (tests, _) = guard _ _ r1 in
+          let (_, no_args) = both _ _ (both _ _ tests).0 in
+          let (j, id, resolved, term, _) = named_found declarations terms types ty da.0 da.1 named in
+          let at_j : lookup (env declarations terms narrow aligned) j ≡ some own =
+            subst (λ t. concrete_type target (env declarations terms narrow aligned) t ≡ some own) resolved (resolve_sound target part terms 8 ty own found) in
+          let (front, _, _, at) = term_at0 target part terms j (named_term id da.1) term in
+          let (As, args, made_own) = bind_found (traverse (lookup front) da.1) (λ arguments. some (instance_of id (to_args arguments))) (sym at ∙ at_j) in
+          let As_is : [] ≡ As = some-injective _ _ (subst (λ l. traverse (lookup front) l ≡ some As) (none_left da.1 no_args) args) in
+          (id, sym (ap (λ l. instance_of id (to_args l)) As_is ∙ some-injective _ _ made_own))
+
+pub context_mixed : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → MixedOK ctx (mixed_places types fd.generics.terms) × BytesOK ctx (byte_enum types fd.generics.terms) × PlainOK ctx (mixed_places types fd.generics.terms)
+      × RoomsOK ctx (mixed_room types fd.generics.terms)
+context_mixed declarations types fd ctx ok narrow aligned found =
+    let (en, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = en }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). MixedOK it (mixed_places types fd.generics.terms) × BytesOK it (byte_enum types fd.generics.terms) × PlainOK it (mixed_places types fd.generics.terms)
+        × RoomsOK it (mixed_room types fd.generics.terms)) same
+      (subst (λ e. MixedOK (record { declarations = declarations; environment = e }) (mixed_places types fd.generics.terms)
+          × BytesOK (record { declarations = declarations; environment = e }) (byte_enum types fd.generics.terms)
+          × PlainOK (record { declarations = declarations; environment = e }) (mixed_places types fd.generics.terms)
+          × RoomsOK (record { declarations = declarations; environment = e }) (mixed_room types fd.generics.terms)) env_is
+        ((λ ty ms own S is found shaped. (mixed_in declarations fd.generics.terms narrow aligned types ok ty ms own S is found shaped).0), λ ty own is found. byte_in declarations fd.generics.terms narrow aligned types ok ty own is found,
+         λ ty ms own S is found shaped. (mixed_in declarations fd.generics.terms narrow aligned types ok ty ms own S is found shaped).1,
+         λ ty n own L is found laid. room_in declarations fd.generics.terms narrow aligned types ok ty n own L is found laid))

@@ -1,0 +1,57 @@
+#![targets("x86_64-linux", "vspa2")]
+//! Equalizes an OFDM symbol for the processor that sent it: takes the scrambling off and corrects the channel, `y = conj(h) * (conj(s) * x)`.
+//!
+//! The message is lines of 32 words. The first holds the request's number. Then come the received values `x`, the scrambling `s`, the channel `h`,
+//! room for the values in between, and room for the result.
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use kernel_cmul_conj::CmulConj;
+use line_kernels::{Line, Room, apply2};
+use vspa_host::message;
+
+/// Lines of a symbol with 256 subcarriers, and with those that the kernel loads past them.
+const SYMBOL: usize = 8;
+const ROOM: usize = SYMBOL + 4;
+const LINES: usize = 1 + 4 * ROOM + SYMBOL;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+
+#[total]
+fn equalize(message: &mut [Line; LINES])
+    ensures { specs.Equalized (specs.words_of message.old) (specs.words_of message.new) }
+{
+    let (inputs, rest) = message.split_at_mut(1 + 3 * ROOM);
+    let (clear, y) = rest.split_at_mut(ROOM);
+    let x = &inputs[1..1 + ROOM];
+    let s = &inputs[1 + ROOM..1 + 2 * ROOM];
+    let h = &inputs[1 + 2 * ROOM..];
+    apply2::<CmulConj>(&mut clear[..SYMBOL], s, x, SYMBOL as u32);
+    apply2::<CmulConj>(y, h, clear, SYMBOL as u32);
+}
+
+/// The kernels need the message as lines. It gives the request's number.
+#[total]
+fn answer(room: &mut Room<WORDS>) -> u32
+    requires { (words : List ℕ) × (room.old.words ≡ Some words) }
+    ensures { specs.Answers room.old.words result room.new.words }
+{
+    let lines = room.lines::<LINES>();
+    let request = lines[0].words[0];
+    equalize(lines);
+    request
+}
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+{
+    let mut room = Room::<WORDS> { words: MaybeUninit::uninit(), lines: [] };
+    if !message::receive(&mut room.words) {
+        return 1;
+    }
+    let request = answer(&mut room);
+    message::complete(request, DONE, 0, unsafe { room.words.assume_init_mut() });
+    0
+}

@@ -1,0 +1,547 @@
+-- `cast` between word types, and of `bool` to a word (`Translate.cast_same`, `cast_checked`): when Rattle gives a value it
+-- is the same word's, at the type cast to; for `cast_checked`, a word with its top bit set gives
+-- none.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals, cast_by, read_as
+from RattleIntegers.Integer use pos
+from RattleLanguage.Operators use cast_value
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use IntTy, Operand, i32, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use bits32
+from RattleLists.Cases use by_test
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits
+from VspaTranslation.Relation use word_type
+from VspaTranslation.Translate use Range, Small, Word, around, boolw, cast_checked, cast_plain, cast_range, cast_same, cast_takes, i16s, i8s, small_int, smallw, u16s, u8s, under, is_pointer, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Overflows use bit_false
+from VspaTranslation.SmallOps use strict_word
+from VspaTranslation.Values use IsWord, i32_round
+from native.Bool use ltb, ltb-eq-false_iff
+from VspaTranslation.Checks use is_less_top
+use VspaTranslation.Mir as V
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A cast that is a copy is one that `cast_word` knows; one that is not may fail.
+pub plain_takes : (bare : Bool) (kf kt : Word) → cast_plain bare kf kt ≡ true → cast_takes kf kt ≡ true
+plain_takes bare kf kt is = by_test (cast_same kf kt)
+    (λ same. rw same refl)
+    (λ other. by_test bare
+      (λ on. rw other (rw (other, on) at is))
+      (λ off. absurd (cc only (rw (other, off) at is))))
+
+-- Without the guard no cast that may fail is a copy.
+pub cast_tested : (kf kt : Word) → cast_same kf kt ≡ false → cast_plain false kf kt ≡ false
+cast_tested kf kt may_fail = rw may_fail refl
+
+pub not_plain : (bare : Bool) (kf kt : Word) → cast_plain bare kf kt ≡ false → cast_same kf kt ≡ false
+not_plain bare kf kt is = by_test (cast_same kf kt)
+    (λ same. absurd (cc only (rw same at is)))
+    (λ other. other)
+
+-- A word whose `i32` reading fits `u32` is its own number.
+unsigned_bits : (w : ℕ) → w < 4294967296 → fits u32 (from_bits i32 w) ≡ true → from_bits i32 w ≡ pos w
+unsigned_bits w lt fit = grind only (fit, lt)
+
+-- A `bool`'s number, 0 or 1, is its word.
+bool_word : (ty : IntTy) (b : Bool) (w : ℕ) (z : Value) → w ≡ V.bit b → int ty (pos (cond b 1 0)) ≡ z
+    → (z ≡ int ty (pos w)) × (w < 4294967296)
+bool_word ty true w z w_is made = (sym made ∙ ap (λ t. int ty (pos t)) (sym w_is), omega w_is)
+bool_word ty false w z w_is made = (sym made ∙ ap (λ t. int ty (pos t)) (sym w_is), omega w_is)
+
+bool_i32 : (b : Bool) (w : ℕ) (z : Value) → w ≡ V.bit b → int i32 (pos (cond b 1 0)) ≡ z
+    → (z ≡ int i32 (from_bits i32 w)) × (w < 4294967296)
+bool_i32 true w z w_is made = (sym made ∙ ap (λ t. int i32 (from_bits i32 t)) (sym w_is), omega w_is)
+bool_i32 false w z w_is made = (sym made ∙ ap (λ t. int i32 (from_bits i32 t)) (sym w_is), omega w_is)
+
+bool_small : (s : Small) (b : Bool) (w : ℕ) (z : Value) → w ≡ V.bit b → int (small_int s) (pos (cond b 1 0)) ≡ z → IsWord (smallw s) z w
+bool_small u16s true w z w_is made = subst⁻¹ (IsWord (smallw u16s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small u8s true w z w_is made = subst⁻¹ (IsWord (smallw u8s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small u16s false w z w_is made = subst⁻¹ (IsWord (smallw u16s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small u8s false w z w_is made = subst⁻¹ (IsWord (smallw u8s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small i16s true w z w_is made = subst⁻¹ (IsWord (smallw i16s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small i8s true w z w_is made = subst⁻¹ (IsWord (smallw i8s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small i16s false w z w_is made = subst⁻¹ (IsWord (smallw i16s) z) w_is (sym made, record { below = omega; fit = refl })
+bool_small i8s false w z w_is made = subst⁻¹ (IsWord (smallw i8s) z) w_is (sym made, record { below = omega; fit = refl })
+
+unsigned_word_of : (w : ℕ) → w < 4294967296 → to_bits i32 (pos w) ≡ w
+unsigned_word_of w lt = omega lt
+
+signed_word_of : (w : ℕ) → w < 4294967296 → to_bits i32 (from_bits i32 w) ≡ w
+signed_word_of w lt = i32_round w lt
+
+pub cast_word : (context : Context) (locals : Locals) → context.declarations.target.pointer_size ≡ bits32
+    → (kf kt : Word) → cast_takes kf kt ≡ true → (src : Operand) (v z : Value) (w : ℕ)
+    → read_as context locals (word_type kf) src ≡ some v → IsWord kf v w
+    → cast_by context locals cast_value (word_type kf) (word_type kt) src ≡ some z → IsWord kt z w
+cast_word context locals narrow u32w u32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, lt)
+cast_word context locals narrow u32w usizew _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is, narrow) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, lt)
+cast_word context locals narrow usizew u32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, lt)
+cast_word context locals narrow usizew usizew _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is, narrow) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, lt)
+cast_word context locals narrow i32w i32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits i32 (from_bits i32 w)) (int i32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, lt)
+cast_word context locals narrow boolw u32w _ src v z w read (b, is, w_is) h =
+    let h1 : some (int u32 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_word u32 b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow boolw usizew _ src v z w read (b, is, w_is) h =
+    let h1 : some (int u32 (pos (cond b 1 0))) ≡ some z = rw (read, is, narrow) at h in
+    bool_word u32 b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow boolw i32w _ src v z w read (b, is, w_is) h =
+    let h1 : some (int i32 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_i32 b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow u32w i32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let fb : from_bits i32 w ≡ pos w = rw fit refl in
+    (sym made ∙ ap (λ t. int i32 t) (sym fb), lt)
+cast_word context locals narrow usizew i32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let fb : from_bits i32 w ≡ pos w = rw fit refl in
+    (sym made ∙ ap (λ t. int i32 t) (sym fb), lt)
+cast_word context locals narrow i32w u32w _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w lt fit), lt)
+cast_word context locals narrow i32w usizew _ src v z w read (is, lt) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w lt fit), lt)
+cast_word context locals narrow u32w (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow u32w (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow usizew (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow usizew (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow i32w (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (from_bits i32 w) w z (signed_word_of w held) h1
+cast_word context locals narrow i32w (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (from_bits i32 w) w z (signed_word_of w held) h1
+cast_word context locals narrow (smallw u16s) (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u8s) (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u16s) (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u8s) (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw i16s) (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i16s) (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i8s) (smallw u16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u16s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i8s) (smallw u8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word u8s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow boolw (smallw u16s) _ src v z w read (b, is, w_is) h =
+    let h1 : some (int R.u16 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_small u16s b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow boolw (smallw u8s) _ src v z w read (b, is, w_is) h =
+    let h1 : some (int R.u8 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_small u8s b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow u32w (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow u32w (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow usizew (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow usizew (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (pos w) w z (unsigned_word_of w held) h1
+cast_word context locals narrow i32w (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (from_bits i32 w)) (int R.i16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (from_bits i32 w) w z (signed_word_of w held) h1
+cast_word context locals narrow i32w (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (from_bits i32 w)) (int R.i8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (from_bits i32 w) w z (signed_word_of w held) h1
+cast_word context locals narrow (smallw u16s) (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u16s) (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u8s) (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw u8s) (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (pos w) w z (unsigned_word_of w held.below) h1
+cast_word context locals narrow (smallw i16s) (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (from_bits i32 w)) (int R.i16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i8s) (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (from_bits i32 w)) (int R.i8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i16s) (smallw i8s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i8 (from_bits i32 w)) (int R.i8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i8s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow (smallw i8s) (smallw i16s) _ src v z w read (is, held) h =
+    let h1 : only_if (fits R.i16 (from_bits i32 w)) (int R.i16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    strict_word i16s (from_bits i32 w) w z (signed_word_of w held.below) h1
+cast_word context locals narrow boolw (smallw i16s) _ src v z w read (b, is, w_is) h =
+    let h1 : some (int R.i16 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_small i16s b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow boolw (smallw i8s) _ src v z w read (b, is, w_is) h =
+    let h1 : some (int R.i8 (pos (cond b 1 0))) ≡ some z = rw (read, is) at h in
+    bool_small i8s b w z w_is (some-injective _ _ h1)
+cast_word context locals narrow (smallw u16s) u32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw u8s) u32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw u16s) usizew _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is, narrow) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw u8s) usizew _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (pos w)) (int u32 (pos w)) ≡ some z = rw (read, is, narrow) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw u16s) i32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let fb : from_bits i32 w ≡ pos w = rw fit refl in
+    (sym made ∙ ap (λ t. int i32 t) (sym fb), held.below)
+cast_word context locals narrow (smallw u8s) i32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let fb : from_bits i32 w ≡ pos w = rw fit refl in
+    (sym made ∙ ap (λ t. int i32 t) (sym fb), held.below)
+cast_word context locals narrow (smallw i16s) i32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits i32 (from_bits i32 w)) (int i32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw i8s) i32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits i32 (from_bits i32 w)) (int i32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (_, made) = only_if_found _ _ h1 in
+    (sym made, held.below)
+cast_word context locals narrow (smallw i16s) u32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w held.below fit), held.below)
+cast_word context locals narrow (smallw i8s) u32w _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w held.below fit), held.below)
+cast_word context locals narrow (smallw i16s) usizew _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w held.below fit), held.below)
+cast_word context locals narrow (smallw i8s) usizew _ src v z w read (is, held) h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (λ t. int u32 t) (unsigned_bits w held.below fit), held.below)
+cast_word _ _ _ _ _ never _ _ _ _ _ _ _ = absurd (cc only never)
+
+pub cast_no_pointer : (kf kt : Word) → cast_takes kf kt ≡ true → is_pointer kt ≡ false
+cast_no_pointer u32w u32w _ = refl
+cast_no_pointer u32w usizew _ = refl
+cast_no_pointer usizew u32w _ = refl
+cast_no_pointer usizew usizew _ = refl
+cast_no_pointer i32w i32w _ = refl
+cast_no_pointer boolw u32w _ = refl
+cast_no_pointer boolw usizew _ = refl
+cast_no_pointer boolw i32w _ = refl
+cast_no_pointer u32w i32w _ = refl
+cast_no_pointer usizew i32w _ = refl
+cast_no_pointer i32w u32w _ = refl
+cast_no_pointer i32w usizew _ = refl
+cast_no_pointer u32w (smallw u16s) _ = refl
+cast_no_pointer u32w (smallw u8s) _ = refl
+cast_no_pointer u32w (smallw i16s) _ = refl
+cast_no_pointer u32w (smallw i8s) _ = refl
+cast_no_pointer usizew (smallw u16s) _ = refl
+cast_no_pointer usizew (smallw u8s) _ = refl
+cast_no_pointer usizew (smallw i16s) _ = refl
+cast_no_pointer usizew (smallw i8s) _ = refl
+cast_no_pointer i32w (smallw u16s) _ = refl
+cast_no_pointer i32w (smallw u8s) _ = refl
+cast_no_pointer i32w (smallw i16s) _ = refl
+cast_no_pointer i32w (smallw i8s) _ = refl
+cast_no_pointer boolw (smallw u16s) _ = refl
+cast_no_pointer boolw (smallw u8s) _ = refl
+cast_no_pointer boolw (smallw i16s) _ = refl
+cast_no_pointer boolw (smallw i8s) _ = refl
+cast_no_pointer (smallw u16s) u32w _ = refl
+cast_no_pointer (smallw u8s) u32w _ = refl
+cast_no_pointer (smallw u16s) usizew _ = refl
+cast_no_pointer (smallw u8s) usizew _ = refl
+cast_no_pointer (smallw u16s) i32w _ = refl
+cast_no_pointer (smallw u8s) i32w _ = refl
+cast_no_pointer (smallw u16s) (smallw u16s) _ = refl
+cast_no_pointer (smallw u8s) (smallw u8s) _ = refl
+cast_no_pointer (smallw u16s) (smallw u8s) _ = refl
+cast_no_pointer (smallw u8s) (smallw u16s) _ = refl
+cast_no_pointer (smallw u16s) (smallw i16s) _ = refl
+cast_no_pointer (smallw u16s) (smallw i8s) _ = refl
+cast_no_pointer (smallw u8s) (smallw i16s) _ = refl
+cast_no_pointer (smallw u8s) (smallw i8s) _ = refl
+cast_no_pointer (smallw i16s) u32w _ = refl
+cast_no_pointer (smallw i8s) u32w _ = refl
+cast_no_pointer (smallw i16s) usizew _ = refl
+cast_no_pointer (smallw i8s) usizew _ = refl
+cast_no_pointer (smallw i16s) i32w _ = refl
+cast_no_pointer (smallw i8s) i32w _ = refl
+cast_no_pointer (smallw i16s) (smallw u16s) _ = refl
+cast_no_pointer (smallw i16s) (smallw u8s) _ = refl
+cast_no_pointer (smallw i8s) (smallw u16s) _ = refl
+cast_no_pointer (smallw i8s) (smallw u8s) _ = refl
+cast_no_pointer (smallw i16s) (smallw i16s) _ = refl
+cast_no_pointer (smallw i8s) (smallw i8s) _ = refl
+cast_no_pointer (smallw i16s) (smallw i8s) _ = refl
+cast_no_pointer (smallw i8s) (smallw i16s) _ = refl
+cast_no_pointer _ _ never = absurd (cc only never)
+
+-- A checked cast of a word with its top bit set (the twin's `w < 0`): Rattle gives no value.
+pub cast_fails : (context : Context) (locals : Locals) → context.declarations.target.pointer_size ≡ bits32
+    → (kf kt : Word) → cast_checked kf kt ≡ true → (src : Operand) (v z : Value) (w : ℕ)
+    → read_as context locals (word_type kf) src ≡ some v → IsWord kf v w
+    → (V.apply V.is_less w 0 ≡ 0 → ⊥)
+    → cast_by context locals cast_value (word_type kf) (word_type kt) src ≡ some z → ⊥
+cast_fails context locals narrow u32w i32w _ src v z w read (is, lt) nz h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : w < 2147483648 = grind only fit in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow usizew i32w _ src v z w read (is, lt) nz h =
+    let h1 : only_if (fits i32 (pos w)) (int i32 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : w < 2147483648 = grind only fit in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow i32w u32w _ src v z w read (is, lt) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow i32w usizew _ src v z w read (is, lt) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow (smallw i16s) u32w _ src v z w read (is, held) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow (smallw i8s) u32w _ src v z w read (is, held) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow (smallw i16s) usizew _ src v z w read (is, held) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails context locals narrow (smallw i8s) usizew _ src v z w read (is, held) nz h =
+    let h1 : only_if (fits u32 (from_bits i32 w)) (int u32 (from_bits i32 w)) ≡ some z = rw (read, is, narrow) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let small : w < 2147483648 = grind only (fit, lt) in
+    absurd (omega (small, is_less_top w lt nz))
+cast_fails _ _ _ _ _ never _ _ _ _ _ _ _ _ = absurd (cc only never)
+
+-- What the check of a cast to a narrow integer computes from the word.
+abbrev pub in_range : Range → ℕ → ℕ
+in_range (under n) w = V.apply V.is_below w n
+in_range (around up limit) w = V.apply V.is_below (V.apply V.add w up) limit
+
+-- Where it is 0, Rattle gives no value.
+pub range_fails : (context : Context) (locals : Locals) → (kf kt : Word) (range : Range) → cast_range kf kt ≡ some range
+    → (src : Operand) (v z : Value) (w : ℕ)
+    → read_as context locals (word_type kf) src ≡ some v → IsWord kf v w → in_range range w ≡ 0
+    → cast_by context locals cast_value (word_type kf) (word_type kt) src ≡ some z → ⊥
+range_fails context locals u32w (smallw u16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 65536 ≤ w = omega ((ltb-eq-false_iff w 65536).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals usizew (smallw u16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u16 (pos w)) (int R.u16 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 65536 ≤ w = omega ((ltb-eq-false_iff w 65536).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals i32w (smallw u16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 65536 ≤ w = omega ((ltb-eq-false_iff w 65536).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw i16s) (smallw u16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 65536 ≤ w = omega ((ltb-eq-false_iff w 65536).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw i8s) (smallw u16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u16 (from_bits i32 w)) (int R.u16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 65536 ≤ w = omega ((ltb-eq-false_iff w 65536).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals u32w (smallw i16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 32768) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 32768 ≤ w = omega ((ltb-eq-false_iff w 32768).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals usizew (smallw i16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 32768) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 32768 ≤ w = omega ((ltb-eq-false_iff w 32768).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals i32w (smallw i16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i16 (from_bits i32 w)) (int R.i16 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (around 32768 65536) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let far = ltb-eq-false_iff ((w + 32768) % 4294967296) 65536 in
+    let no : 65536 ≤ (w + 32768) % 4294967296 = omega (far.0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw u16s) (smallw i16s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i16 (pos w)) (int R.i16 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 32768) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 32768 ≤ w = omega ((ltb-eq-false_iff w 32768).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals u32w (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals usizew (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals i32w (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw u16s) (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (pos w)) (int R.u8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw i16s) (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw i8s) (smallw u8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.u8 (from_bits i32 w)) (int R.u8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 256 ≤ w = omega ((ltb-eq-false_iff w 256).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals u32w (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 128) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 128 ≤ w = omega ((ltb-eq-false_iff w 128).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals usizew (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (under 128) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 128 ≤ w = omega ((ltb-eq-false_iff w 128).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals i32w (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (from_bits i32 w)) (int R.i8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held in
+    let out : in_range (around 128 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let far = ltb-eq-false_iff ((w + 128) % 4294967296) 256 in
+    let no : 256 ≤ (w + 128) % 4294967296 = omega (far.0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw u16s) (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 128) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 128 ≤ w = omega ((ltb-eq-false_iff w 128).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw i16s) (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (from_bits i32 w)) (int R.i8 (from_bits i32 w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (around 128 256) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let far = ltb-eq-false_iff ((w + 128) % 4294967296) 256 in
+    let no : 256 ≤ (w + 128) % 4294967296 = omega (far.0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails context locals (smallw u8s) (smallw i8s) range is_range src v z w read (is, held) zero_t h =
+    let h1 : only_if (fits R.i8 (pos w)) (int R.i8 (pos w)) ≡ some z = rw (read, is) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let lt = held.below in
+    let out : in_range (under 128) w ≡ 0 = subst⁻¹ (λ r. in_range r w ≡ 0) (some-injective _ _ is_range) zero_t in
+    let no : 128 ≤ w = omega ((ltb-eq-false_iff w 128).0 (bit_false _ out)) in
+    absurd (grind only (fit, lt, no))
+range_fails _ _ _ _ _ never _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)

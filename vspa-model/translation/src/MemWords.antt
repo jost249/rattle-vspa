@@ -1,0 +1,327 @@
+-- The words that a load or a store through a pointer takes: numbers of 32 bits, whole words of the twin's memory, and narrow integers, half
+-- words or bytes of it. What `Places`, `Stores`, `Touches` (for the first) and `HalfWords` (for the second) say, as one.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleDenotation.Intrinsics use as_word
+from RattleIntegers.Integer use modulo, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Types use Concrete, Declarations, Environment, concrete_type
+from RattleLanguage.Options use is_some
+from RattleLanguage.Bytes use Bytes, digits, is_inside, overwrite, range, read_number
+from RattleLanguage.Syntax use Ty, i32, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Value use BlockId, Pointer, Value, from_bits, no_provenance, ptr
+from RattleMemory.Memory use Block, Memory, block_id, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.HalfWords use MetHalf, load_half_is, loaded_byte, met_half, mirror_byte, mirror_half, ran_half, ran_load_half, seen, stored_half, writes_half
+from VspaTranslation.Held use WritesKept, writes_word
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use bit, ◌⸴◌
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from VspaTranslation.Places use count_any, count_half, count_is, element_word, four_aligned, load_is, load_word_found, one_aligned, twin_at, twin_range, two_aligned
+from VspaTranslation.Relation use Fits, Low, Map, Mirror, Reach, number_small, word_layout, word_type
+from VspaTranslation.Stores use mirror_stored, stored_bytes
+from VspaTranslation.Touches use Met, Touches, met_word, ran_on
+use VspaTranslation.Touches as T
+from VspaTranslation.Translate use Small, small_access, small_bytes, Word, boolw, elem_bytes, elem_shift, elem_width, elem_word, half_of, i16s, i8s, i32w, is_elem, is_bool, is_pointer, place_word, load_elem, load_word, mem_word, nnw, raww, smallw, u16s, u8s, u32w, unitw, usizew
+from VspaTranslation.Twin use Off, exec_assign, exec_load, exec_load_cons
+from VspaTranslation.Values use IsWord
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, true
+from RattleLists.Cases use by_test, none_or_some
+from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-true_iff
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The twin's word after a load of the word of type `k` at `w`.
+abbrev pub got : Word → V.Mem → ℕ → ℕ
+got (smallw s) m w = seen s (V.load_value m (small_access s) w)
+got boolw m w = V.load_value m V.bits8 w
+got _ m w = V.load_value m V.bits32 w
+
+-- The word is one of a block that the twin keeps.
+abbrev pub MetElem : Word → Map → ℕ → Type 0
+MetElem (smallw _) bm w = MetHalf bm w
+MetElem boolw bm w = MetHalf bm w
+MetElem _ bm w = Met bm w
+
+-- And what is there was written.
+abbrev pub KnownElem : Word → V.Mem → ℕ → Type 0
+KnownElem (smallw _) m w = m (w / 2) < 4294967296
+KnownElem boolw m w = m (w / 2) < 4294967296
+KnownElem _ m w = V.load_value m V.bits32 w < 4294967296
+
+abbrev pub ReadElem : Word → Map → V.Mem → ℕ → Type 0
+ReadElem k bm m w = MetElem k bm w × KnownElem k m w
+
+pub elem_found : (ty : Ty) (k : Word) → elem_word ty ≡ some k → (ty ≡ word_type k) × (is_elem k ≡ true)
+elem_found ty k is = by_half ty refl is
+  where
+    number : (ty : Ty) (k : Word) → load_word ty ≡ some k → (ty ≡ word_type k) × (is_elem k ≡ true)
+    number ty k is =
+        let (ty_is, which) = load_word_found ty k is in
+        (ty_is, elim which [
+          | inl u ↦ subst⁻¹ (λ j. is_elem j ≡ true) u refl
+          | inr (inl i) ↦ subst⁻¹ (λ j. is_elem j ≡ true) i refl
+          | inr (inr s) ↦ subst⁻¹ (λ j. is_elem j ≡ true) s refl
+        ])
+
+    by_half : (t : Ty) → t ≡ ty → elem_word t ≡ some k → (t ≡ word_type k) × (is_elem k ≡ true)
+    by_half (Ty.int R.u16) _ is = subst (λ j. (Ty.int R.u16 ≡ word_type j) × (is_elem j ≡ true)) (some-injective _ _ is) (refl, refl)
+    by_half (Ty.int R.i16) _ is = subst (λ j. (Ty.int R.i16 ≡ word_type j) × (is_elem j ≡ true)) (some-injective _ _ is) (refl, refl)
+    by_half (Ty.int R.u8) _ is = subst (λ j. (Ty.int R.u8 ≡ word_type j) × (is_elem j ≡ true)) (some-injective _ _ is) (refl, refl)
+    by_half (Ty.int R.i8) _ is = subst (λ j. (Ty.int R.i8 ≡ word_type j) × (is_elem j ≡ true)) (some-injective _ _ is) (refl, refl)
+    by_half t _ is = number t k is
+
+-- A place that `place_word` takes.
+pub place_found : (ty : Ty) (k : Word × ℕ) → place_word ty ≡ some k → (ty ≡ word_type k.0) × (is_elem k.0 ≡ true)
+place_found ty k is = elim (none_or_some (elem_word ty)) [
+  | inr (j, found) ↦ subst (λ (k : Word × ℕ). (ty ≡ word_type k.0) × (is_elem k.0 ≡ true)) (some-injective _ _ (rw found at is)) (elem_found ty j found)
+  | inl other ↦ by_type ty (rw other at is)
+]
+  where
+    by_type : (t : Ty) → cond (is_bool t) (some (boolw, 3)) none ≡ some k → (t ≡ word_type k.0) × (is_elem k.0 ≡ true)
+    by_type Ty.bool is = subst (λ (k : Word × ℕ). (Ty.bool ≡ word_type k.0) × (is_elem k.0 ≡ true)) (some-injective _ _ is) (refl, refl)
+    by_type _ never = absurd (cc only never)
+
+pub number_elem : (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew) → (elem_shift k ≡ 2) × (elem_bytes k ≡ 4)
+number_elem k (inl is) = subst⁻¹ (λ j. (elem_shift j ≡ 2) × (elem_bytes j ≡ 4)) is (refl, refl)
+number_elem k (inr (inl is)) = subst⁻¹ (λ j. (elem_shift j ≡ 2) × (elem_bytes j ≡ 4)) is (refl, refl)
+number_elem k (inr (inr is)) = subst⁻¹ (λ j. (elem_shift j ≡ 2) × (elem_bytes j ≡ 4)) is (refl, refl)
+
+pub elem_plain : (k : Word) → is_elem k ≡ true → is_pointer k ≡ false
+elem_plain u32w _ = refl
+elem_plain i32w _ = refl
+elem_plain usizew _ = refl
+elem_plain (smallw _) _ = refl
+elem_plain boolw _ = refl
+elem_plain _ never = absurd (cc only never)
+
+pub elem_element : (k : Word) (a i : ℕ) → V.apply V.add a (V.apply V.shift_left i (elem_shift k)) ≡ (a + i * elem_bytes k) % 4294967296
+elem_element (smallw u16s) a i = omega
+elem_element (smallw i16s) a i = omega
+elem_element (smallw u8s) a i = omega
+elem_element (smallw i8s) a i = omega
+elem_element u32w a i = element_word a i
+elem_element i32w a i = element_word a i
+elem_element boolw a i = omega
+elem_element usizew a i = element_word a i
+elem_element unitw a i = element_word a i
+elem_element nnw a i = element_word a i
+elem_element raww a i = element_word a i
+
+-- The narrow integers have their bytes.
+pub half_size : (declarations : Declarations) → (env : Environment) (ty : Ty) (s : Small) → half_of ty ≡ some s
+    → (C : Concrete) → concrete_type declarations.target env ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within declarations d C ≡ some L → L.size ≡ small_bytes s
+half_size _ _ _ _ _ _ _ zero _ never = absurd (cc only never)
+half_size declarations env (Ty.int R.u16) s half C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)) ∙ ap small_bytes (some-injective _ _ half)
+half_size declarations env (Ty.int R.i16) s half C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)) ∙ ap small_bytes (some-injective _ _ half)
+half_size declarations env (Ty.int R.u8) s half C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)) ∙ ap small_bytes (some-injective _ _ half)
+half_size declarations env (Ty.int R.i8) s half C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)) ∙ ap small_bytes (some-injective _ _ half)
+half_size _ _ _ _ never _ _ _ _ _ = absurd (cc only never)
+
+-- The narrow integer that `half_of` finds.
+pub half_there : (h : Option Small) → is_some h ≡ true → (s : Small) × (h ≡ some s)
+half_there (some s) _ = (s, refl)
+half_there none never = absurd (cc only never)
+
+-- The address `a` moved on by a count of elements.
+pub elem_count : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (kl k : Word) (v : Value) (w : ℕ) (n : ℤ) → IsWord k v w → as_word context v ≡ some n
+    → (a : ℕ) → modulo (pos a +ℤ (n *ℤ pos (elem_bytes kl))) 4294967296 ≡ (a + w * elem_bytes kl) % 4294967296
+elem_count context narrow (smallw u16s) k v w n is found a = count_half context narrow k v w n is found a
+elem_count context narrow (smallw i16s) k v w n is found a = count_half context narrow k v w n is found a
+elem_count context narrow (smallw u8s) k v w n is found a = count_any context 1 narrow k v w n is found a
+elem_count context narrow (smallw i8s) k v w n is found a = count_any context 1 narrow k v w n is found a
+elem_count context narrow u32w k v w n is found a = count_is context narrow k v w n is found a
+elem_count context narrow i32w k v w n is found a = count_is context narrow k v w n is found a
+elem_count context narrow usizew k v w n is found a = count_is context narrow k v w n is found a
+elem_count context narrow boolw k v w n is found a = count_any context 1 narrow k v w n is found a
+elem_count context narrow unitw k v w n is found a = count_is context narrow k v w n is found a
+elem_count context narrow nnw k v w n is found a = count_is context narrow k v w n is found a
+elem_count context narrow raww k v w n is found a = count_is context narrow k v w n is found a
+
+mod _ (target : Target) (narrow : target.pointer_size ≡ bits32) (little : target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min target.int_max_align target.pointer_align) where
+  pub elem_sized : (k : Word) → is_elem k ≡ true
+      → ((word_layout target k).size ≡ elem_bytes k) × ((word_layout target k).align ≡ elem_bytes k) × (0 < elem_bytes k)
+  elem_sized u32w _ = (refl, four_aligned target aligned, omega)
+  elem_sized i32w _ = (refl, four_aligned target aligned, omega)
+  elem_sized usizew _ = (rw narrow refl, rw narrow (four_aligned target aligned), omega)
+  elem_sized boolw _ = (refl, refl, omega)
+  elem_sized (smallw u16s) _ = (refl, two_aligned target aligned, omega)
+  elem_sized (smallw u8s) _ = (refl, one_aligned target aligned, omega)
+  elem_sized (smallw i16s) _ = (refl, two_aligned target aligned, omega)
+  elem_sized (smallw i8s) _ = (refl, one_aligned target aligned, omega)
+  elem_sized _ never = absurd (cc only never)
+
+  pub got_is : (k : Word) → is_elem k ≡ true
+      → (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (value : Value)
+      → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+      → load_bytes memory P (word_layout target k).size (word_layout target k).align ≡ done bytes
+      → (word_layout target k).decode bytes ≡ some value → IsWord k value (got k m w) × KnownElem k m w
+  got_is u32w _ bm m memory P w bytes value mirror low reach small loaded decoded =
+      let is = load_is target narrow little aligned u32w bm m memory P w bytes value mirror low reach small loaded decoded (inl refl) in
+      (is, number_small u32w value (got u32w m w) refl is)
+  got_is i32w _ bm m memory P w bytes value mirror low reach small loaded decoded =
+      let is = load_is target narrow little aligned i32w bm m memory P w bytes value mirror low reach small loaded decoded (inr (inl refl)) in
+      (is, number_small i32w value (got i32w m w) refl is)
+  got_is usizew _ bm m memory P w bytes value mirror low reach small loaded decoded =
+      let is = load_is target narrow little aligned usizew bm m memory P w bytes value mirror low reach small loaded decoded (inr (inr refl)) in
+      (is, number_small usizew value (got usizew m w) refl is)
+  got_is (smallw s) _ bm m memory P w bytes value mirror low reach small loaded decoded =
+      load_half_is target narrow little aligned s bm m memory P w bytes value mirror low reach small loaded decoded
+  got_is boolw _ bm m memory P w bytes value mirror low reach small loaded decoded =
+      let (n, read, rest) = bind_found (read_number target.endianness 1 bytes) _ decoded in
+      let (two, made) = only_if_found _ _ rest in
+      let (_, is, half) = loaded_byte bm m memory P w bytes n mirror low reach small loaded (rw little at read) in
+      let below : n < 2 = (ltb-eq-true_iff n 2).0 two in
+      ((eqb n 1, sym made, is ∙ bit_of n below), half)
+    where
+      bit_of : (n : ℕ) → n < 2 → n ≡ bit (eqb n 1)
+      bit_of zero _ = refl
+      bit_of (suc zero) _ = refl
+      bit_of (suc (suc _)) never = absurd (omega never)
+  got_is _ never _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+
+  -- What a store of the word `n` does to the twin's memory, and to `Mirror`.
+  pub elem_mirror : (k : Word) → is_elem k ≡ true → (x : Value) (n : ℕ) (bytes : Bytes) → IsWord k x n → (word_layout target k).encode 0 x ≡ some bytes
+      → (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (id : BlockId) (old : Block)
+      → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+      → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+      → P.address % elem_bytes k ≡ 0 → is_inside (range P.address (elem_bytes k)) old.addresses ≡ true
+      → Mirror bm (V.store_effect m (elem_width k) w n) (set memory id (record old { contents = overwrite (range P.address (elem_bytes k)) bytes old.contents }))
+  elem_mirror u32w _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let (_, _, small_n, digit) = stored_bytes target narrow little aligned u32w x n bytes is encoded (inl refl) in
+      mirror_stored bm m memory P w n no_provenance bytes id old mirror low reach small has_id has live even inside small_n digit
+  elem_mirror i32w _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let (_, _, small_n, digit) = stored_bytes target narrow little aligned i32w x n bytes is encoded (inr (inl refl)) in
+      mirror_stored bm m memory P w n no_provenance bytes id old mirror low reach small has_id has live even inside small_n digit
+  elem_mirror usizew _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let (_, _, small_n, digit) = stored_bytes target narrow little aligned usizew x n bytes is encoded (inr (inr refl)) in
+      mirror_stored bm m memory P w n no_provenance bytes id old mirror low reach small has_id has live even inside small_n digit
+  elem_mirror (smallw u16s) _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let digit = stored_half target little aligned u16s x n bytes is encoded in
+      let once : n % 65536 % 65536 ≡ n % 65536 = omega in
+      subst (λ v. Mirror bm (V.upd_mem m (w / 2) v) (set memory id (record old { contents = overwrite (range P.address 2) bytes old.contents }))) once
+        (mirror_half bm m memory P w (n % 65536) no_provenance bytes id old mirror low reach small has_id has live even inside omega digit)
+  elem_mirror (smallw i16s) _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let digit = stored_half target little aligned i16s x n bytes is encoded in
+      let once : n % 65536 % 65536 ≡ n % 65536 = omega in
+      subst (λ v. Mirror bm (V.upd_mem m (w / 2) v) (set memory id (record old { contents = overwrite (range P.address 2) bytes old.contents }))) once
+        (mirror_half bm m memory P w (n % 65536) no_provenance bytes id old mirror low reach small has_id has live even inside omega digit)
+  elem_mirror (smallw u8s) _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      mirror_byte bm m memory P w n (n % 256) no_provenance bytes id old mirror low reach small has_id has live inside omega
+        (stored_half target little aligned u8s x n bytes is encoded)
+  elem_mirror (smallw i8s) _ x n bytes is encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      mirror_byte bm m memory P w n (n % 256) no_provenance bytes id old mirror low reach small has_id has live inside omega
+        (stored_half target little aligned i8s x n bytes is encoded)
+  elem_mirror boolw _ x n bytes (b, x_is, n_is) encoded bm m memory P w id old mirror low reach small has_id has live even inside =
+      let made : some (digits (cond b 1 0) no_provenance) ≡ some bytes = rw little at (rw x_is at encoded) in
+      let low_byte : n % 256 ≡ cond b 1 0 = ap (λ v. v % 256) n_is ∙ bit_low b in
+      mirror_byte bm m memory P w n (n % 256) no_provenance bytes id old mirror low reach small has_id has live inside omega
+        (λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made)) ∙ ap (λ v. digits v no_provenance i) (sym low_byte))
+    where
+      bit_low : (b : Bool) → bit b % 256 ≡ cond b 1 0
+      bit_low true = refl
+      bit_low false = refl
+  elem_mirror _ never _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = absurd (cc only never)
+
+mod _ (bm : Map) (memory : Memory) (P : Pointer) (w : ℕ) (id : BlockId) (b : Block)
+    (fits : Fits bm memory) (low : Low bm (ptr P) w) (reach : Reach bm memory (ptr P)) (small : w < 4294967296)
+    (has_id : block_id P ≡ some id) (has_b : get_elem? memory id ≡ some b) (live : b.live ≡ true) where
+  pub met_elem : (k : Word) → is_elem k ≡ true → is_inside (range P.address (elem_bytes k)) b.addresses ≡ true → P.address % elem_bytes k ≡ 0 → MetElem k bm w
+  met_elem (smallw s) _ inside _ = met_half s bm memory P w id b fits low reach small has_id has_b live inside
+  met_elem boolw _ inside _ = met_half u8s bm memory P w id b fits low reach small has_id has_b live inside
+  met_elem u32w _ inside even = met_word bm memory P w id b fits low reach small has_id has_b live inside even
+  met_elem i32w _ inside even = met_word bm memory P w id b fits low reach small has_id has_b live inside even
+  met_elem usizew _ inside even = met_word bm memory P w id b fits low reach small has_id has_b live inside even
+  met_elem _ never _ _ = absurd (cc only never)
+
+  pub elem_writes : (k : Word) → is_elem k ≡ true → is_inside (range P.address (elem_bytes k)) b.addresses ≡ true → P.address % elem_bytes k ≡ 0
+      → (m : V.Mem) (v : ℕ) → WritesKept bm m (V.store_effect m (elem_width k) w v)
+  elem_writes k elem inside even m v = by_word k (met_elem k elem inside even)
+    where
+      whole : Met bm w → WritesKept bm m (V.write_word m (w / 2) v)
+      whole (id, rs, tb, te, at, lo, hi, even) = writes_word bm m (w / 2) v id rs tb te at (omega (lo, even)) (omega (hi, even))
+
+      by_word : (k : Word) → MetElem k bm w → WritesKept bm m (V.store_effect m (elem_width k) w v)
+      by_word (smallw u16s) (id, rs, tb, te, at, lo, hi) = writes_half bm m (w / 2) _ id rs tb te at lo hi
+      by_word (smallw i16s) (id, rs, tb, te, at, lo, hi) = writes_half bm m (w / 2) _ id rs tb te at lo hi
+      by_word (smallw u8s) (id, rs, tb, te, at, lo, hi) = writes_half bm m (w / 2) _ id rs tb te at lo hi
+      by_word (smallw i8s) (id, rs, tb, te, at, lo, hi) = writes_half bm m (w / 2) _ id rs tb te at lo hi
+      by_word u32w met = whole met
+      by_word i32w met = whole met
+      by_word usizew met = whole met
+      by_word boolw (id, rs, tb, te, at, lo, hi) = writes_half bm m (w / 2) _ id rs tb te at lo hi
+      by_word unitw met = whole met
+      by_word nnw met = whole met
+      by_word raww met = whole met
+
+-- An access there does not end a hunt.
+pub ran_elem : {chk : V.Mode} {bm : Map} {w : ℕ} {e : V.Locals} {m : V.Mem} {o : V.Out} {A : Type 0} (k : Word)
+    → Touches chk bm → Off chk (elem_width k) w e m o ⊎ A → MetElem k bm w → A
+ran_elem {bm = bm} (smallw s) touches ran met = ran_half {bm = bm} s touches ran met
+ran_elem {bm = bm} u32w touches ran met = ran_on {bm = bm} touches ran met
+ran_elem {bm = bm} i32w touches ran met = ran_on {bm = bm} touches ran met
+ran_elem {bm = bm} usizew touches ran met = ran_on {bm = bm} touches ran met
+ran_elem {bm = bm} boolw touches ran met = ran_half {bm = bm} u8s touches ran met
+ran_elem {bm = bm} unitw touches ran met = ran_on {bm = bm} touches ran met
+ran_elem {bm = bm} nnw touches ran met = ran_on {bm = bm} touches ran met
+ran_elem {bm = bm} raww touches ran met = ran_on {bm = bm} touches ran met
+
+self_set : (e : V.Locals) (d v : ℕ) → V.set_l e d v d ≡ v
+self_set e d v = rw ((eqb-eq-true_iff d d).1 refl) refl
+
+-- What the code of a load leaves: the word in `d`.
+pub ran_load : {chk : V.Mode} {bm : Map} (prog : V.Program) (k : Word) (n top d a : ℕ) (e : V.Locals) (m : V.Mem) (o : V.Out) → Touches chk bm
+    → V.exec_with chk prog n top (load_elem k d a) e m ≡ some o → ReadElem k bm m (e a)
+    → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((i : ℕ) → e' i ≡ V.set_l e d (got k m (e a)) i)
+ran_load {bm = bm} prog (smallw i16s) n top d a e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} i16s touches (exec_load_cons prog n top d V.bits16 (V.loc a) _ e m o run) met in
+    let h : ℕ = V.load_value m V.bits16 (e a) in
+    let e1 = V.set_l e d h in
+    let (v, ev, o_is) = exec_assign prog f top d (V.unary (V.sign_extend_from V.bits16) (V.loc d)) e1 m o run' in
+    let v_is : got (smallw i16s) m (e a) ≡ v = ap (λ u. V.apply_unary (V.sign_extend_from V.bits16) u) (sym (self_set e d h)) ∙ some-injective _ _ ev in
+    (V.set_l e1 d v, o_is, λ i. by_test (native.Bool.eqb i d)
+      (λ yes. rw (yes, v_is) refl)
+      (λ no. rw no refl))
+ran_load {bm = bm} prog (smallw i8s) n top d a e m o touches run met =
+    let (f, run') = ran_load_half {bm = bm} i8s touches (exec_load_cons prog n top d V.bits8 (V.loc a) _ e m o run) met in
+    let h : ℕ = V.load_value m V.bits8 (e a) in
+    let e1 = V.set_l e d h in
+    let (v, ev, o_is) = exec_assign prog f top d (V.unary (V.sign_extend_from V.bits8) (V.loc d)) e1 m o run' in
+    let v_is : got (smallw i8s) m (e a) ≡ v = ap (λ u. V.apply_unary (V.sign_extend_from V.bits8) u) (sym (self_set e d h)) ∙ some-injective _ _ ev in
+    (V.set_l e1 d v, o_is, λ i. by_test (native.Bool.eqb i d)
+      (λ yes. rw (yes, v_is) refl)
+      (λ no. rw no refl))
+ran_load {bm = bm} prog (smallw u16s) n top d a e m o touches run met =
+    (_, ran_load_half {bm = bm} u16s touches (exec_load prog n top d V.bits16 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog (smallw u8s) n top d a e m o touches run met =
+    (_, ran_load_half {bm = bm} u8s touches (exec_load prog n top d V.bits8 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog u32w n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog i32w n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog usizew n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog boolw n top d a e m o touches run met =
+    (_, ran_load_half {bm = bm} u8s touches (exec_load prog n top d V.bits8 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog unitw n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog nnw n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)
+ran_load {bm = bm} prog raww n top d a e m o touches run met =
+    (_, T.ran_load {bm = bm} touches (exec_load prog n top d V.bits32 (V.loc a) e m o run) met, λ _. refl)

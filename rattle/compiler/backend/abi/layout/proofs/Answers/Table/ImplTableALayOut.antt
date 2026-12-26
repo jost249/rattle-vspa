@@ -15,7 +15,7 @@ pub table-impl-Table-a-lay_out-returns-in-Some :
     → goal.table-impl-Table-a-lay_out-returns-in-Some-goal
 table-impl-Table-a-lay_out-returns-in-Some generics known =
     rw (known.end-items, known.end-self)
-      (recalled _
+      (recalled _ known.requires.shallow
         (rw known.memo.ensures.value at (rw known.in-Some.is at known.recall.ensures.value)))
 
 pub table-impl-Table-a-lay_out-returns :

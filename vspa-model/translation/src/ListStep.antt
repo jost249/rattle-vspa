@@ -1,0 +1,193 @@
+-- `a := [x, y, …]` for a block `a` (an array local the twin keeps as frame words, `Held`): the twin stores the elements one by one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use normally, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local, Ty, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, int, next_value, no_values, to_values
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from RattleTrees.Node use ret
+from VspaTranslation.BlockStep use held_block, mirror_off, write_off
+from VspaTranslation.Copies use write_mem
+from VspaTranslation.Decoded use held_words, value_word, value_words, values_list
+from VspaTranslation.FillStep use rel_other
+from VspaTranslation.Held use Held
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Mir use add, ◌⸴◌
+from VspaTranslation.Operands use operand_low
+from VspaTranslation.Relation use Frame, Good, Map, Mirror, Rel, base_of, block_not_wide, framed
+from VspaTranslation.Rows use Below
+from VspaTranslation.Steps use Ends, Sane
+from VspaTranslation.Structs use Sources, built_sources
+from VspaTranslation.Touches use Spans, ran_at
+from VspaTranslation.Translate use Cx, Word, field_operands, kind_of, operand_kind, operand_of, put_words, fits_word, u32_row, u32w
+from VspaTranslation.Trees use Gives, acting, acts_on, by_action, finishes, in_turn
+from VspaTranslation.Twin use exec_assign_cons, exec_store_cons
+use VspaTranslation.Mir as V
+from native.List use length
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use upto
+
+-- The `j`-th of the numbers.
+abbrev pub nth_word : Values → ℕ → ℕ
+nth_word no_values _ = 0
+nth_word (next_value v _) zero = value_word v
+nth_word (next_value _ vs) (suc j) = nth_word vs j
+
+-- The operands read no temporary.
+abbrev pub AllBelow : ℕ → List V.Operand → Type 0
+AllBelow _ [] = Unit
+AllBelow next (x ∷ xs) = Below next x × AllBelow next xs
+
+pub fields_below : {c : Cx} {next : ℕ} → Good c next → (ws : List (ℕ × Word)) (os : List R.Operand) (xs : List V.Operand)
+    → field_operands c ws os ≡ some xs → AllBelow next xs
+fields_below {next = next} good [] [] xs is = subst (AllBelow next) (some-injective _ _ is) tt
+fields_below {c} {next} good (jk ∷ ws) (o ∷ os) xs is =
+    let (x, x_is, r1) = bind_found (operand_of c o) _ is in
+    let (k, k_is, r2) = bind_found (operand_kind c o) _ r1 in
+    let (rest, rest_is, r3) = bind_found (field_operands c ws os) _ r2 in
+    by_test (fits_word k jk.1)
+      (λ same. subst (AllBelow next) (some-injective _ _ (rw same at r3)) (operand_low o x good x_is, fields_below good ws os rest rest_is))
+      (λ other. absurd (none-ne-some _ (rw other at r3)))
+fields_below _ [] (_ ∷ _) _ never = absurd (none-ne-some _ never)
+fields_below _ (_ ∷ _) [] _ never = absurd (none-ne-some _ never)
+
+below_set : (next t v : ℕ) (e : V.Locals) (x : V.Operand) → next ≤ t → Below next x → V.val (V.set_l e t v) x ≡ V.val e x
+below_set next t v e (V.loc l) le low = set_other e t v l (omega (le, low))
+below_set next t v e (V.const _) _ _ = refl
+
+sources_above : (bm : Map) (memory : Memory) (next t v : ℕ) (e : V.Locals) (ws : List (ℕ × Word)) (xs : List V.Operand) (vals : Values)
+    → next ≤ t → AllBelow next xs → Sources bm memory e ws xs vals → Sources bm memory (V.set_l e t v) ws xs vals
+sources_above bm memory next t v e [] [] no_values _ _ _ = tt
+sources_above bm memory next t v e (jk ∷ ws) (x ∷ xs) (next_value y ys) le (low, lows) (is, rest) =
+    (subst⁻¹ (VspaTranslation.Relation.FieldIs bm memory jk.1 y) (below_set next t v e x le low) is, sources_above bm memory next t v e ws xs ys le lows rest)
+sources_above _ _ _ _ _ _ [] [] (next_value _ _) _ _ never = absurd never
+sources_above _ _ _ _ _ _ [] (_ ∷ _) no_values _ _ never = absurd never
+sources_above _ _ _ _ _ _ [] (_ ∷ _) (next_value _ _) _ _ never = absurd never
+sources_above _ _ _ _ _ _ (_ ∷ _) [] no_values _ _ never = absurd never
+sources_above _ _ _ _ _ _ (_ ∷ _) [] (next_value _ _) _ _ never = absurd never
+sources_above _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) no_values _ _ never = absurd never
+
+-- The code: the words at the address in `d`, where they lie below 2^32.
+pub puts_run : {chk : V.Mode} (prog : V.Program) (bm : Map) (memory : Memory) (next t d r : ℕ) (m0 : V.Mem) (F : ℕ → ℕ) → next ≤ t → (d ≡ t → ⊥)
+    → (w : ℕ) (xs : List V.Operand) (vals : Values) (n top i : ℕ) → AllBelow next xs
+    → ((j : ℕ) → j < w → F (i + j) ≡ nth_word vals j)
+    → ((j : ℕ) → j < i + w → V.is_off chk V.bits32 (r + 4 * j) ≡ true → ⊥) → r + 4 * (i + w) ≤ 4294967296
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) → e d ≡ r → Sources bm memory e (u32_row w) xs vals → m ≡ write_mem m0 r F i
+    → V.exec_with chk prog n top (put_words t d i xs) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', write_mem m0 r F (i + w))) × ((j : ℕ) → (j ≡ t → ⊥) → e' j ≡ e j)
+puts_run prog bm memory next t d r m0 F _ _ zero [] no_values zero top i _ _ _ _ e m o _ _ _ h = absurd (none-ne-some o h)
+puts_run prog bm memory next t d r m0 F _ _ zero [] no_values (suc n) top i _ _ _ _ e m o _ _ m_is h =
+    (e, sym (some-injective _ _ h) ∙ ap (λ (mm : V.Mem). (V.done, e, mm)) (m_is ∙ ap (write_mem m0 r F) (omega refl)), λ _ _. refl)
+puts_run {chk} prog bm memory next t d r m0 F le d_t (suc w) (x ∷ xs) (next_value y ys) n top i (low, lows) F_is passes room e m o at (is, rest) m_is h =
+    let (g, v, ev, h1) = exec_assign_cons {chk = chk} prog n top t (V.binary add (V.loc d) (V.const (4 * i))) _ e m o h in
+    let v_is : (e d + 4 * i) % 4294967296 ≡ v = some-injective _ _ ev in
+    let e1 : V.Locals = V.set_l e t v in
+    let addr : e1 t ≡ r + 4 * i = set_same e t v ∙ sym v_is ∙ omega (at, room) in
+    let m1 : V.Mem = V.write_word m (e1 t / 2) (V.val e1 x) in
+    let (g1, h2) = ran_at chk (r + 4 * i) addr (exec_store_cons prog g top V.bits32 (V.loc t) x _ e1 m o h1) (passes i omega) in
+    let word : V.val e1 x ≡ F i =
+      below_set next t v e x le low ∙ sym (ap value_word is.0.0) ∙ sym (F_is 0 omega) ∙ ap F omega in
+    let m1_is : m1 ≡ write_mem m0 r F (suc i) = rw (addr, word, m_is) refl in
+    let (e', o_is, keep) = puts_run {chk = chk} prog bm memory next t d r m0 F le d_t w xs ys g1 top (suc i) lows
+      (λ j lt. ap F omega ∙ F_is (suc j) (omega lt)) (λ j lt. passes j (omega lt)) (omega room) e1 m1 o
+      (set_other e t v d d_t ∙ at) (sources_above bm memory next t v e (u32_row w) xs ys le lows rest) m1_is h2 in
+    (e', o_is ∙ ap (λ (k : ℕ). (V.done, e', write_mem m0 r F k)) (omega refl),
+     λ j other. keep j other ∙ set_other e t v j other)
+puts_run _ _ _ _ _ _ _ _ _ _ _ zero [] (next_value _ _) _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+puts_run _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) no_values _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+puts_run _ _ _ _ _ _ _ _ _ _ _ zero (_ ∷ _) (next_value _ _) _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+puts_run _ _ _ _ _ _ _ _ _ _ _ (suc _) [] no_values _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+puts_run _ _ _ _ _ _ _ _ _ _ _ (suc _) [] (next_value _ _) _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+puts_run _ _ _ _ _ _ _ _ _ _ _ (suc _) (_ ∷ _) no_values _ _ _ _ _ _ _ _ _ _ _ never _ _ = absurd never
+
+-- The value's numbers.
+listed : (bm : Map) (memory : Memory) (e : V.Locals) (w k : ℕ) (xs : List V.Operand) (vals : Values) (G : ℕ → ℕ)
+    → Sources bm memory e (u32_row w) xs vals → ((j : ℕ) → j < w → G (k + j) ≡ nth_word vals j % 4294967296)
+    → values_list value_word vals ≡ map G (upto k w)
+unfolding upto
+listed bm memory e zero k [] no_values G _ _ = refl
+listed bm memory e (suc w) k (x ∷ xs) (next_value y ys) G (is, rest) G_is =
+    let small : value_word y < 4294967296 = subst⁻¹ (λ v. value_word v < 4294967296) is.0.0 is.0.1 in
+    let head : value_word y ≡ G k = sym (ap G omega ∙ G_is 0 omega ∙ omega small) in
+    let tail : values_list value_word ys ≡ map G (upto (suc k) w) = listed bm memory e w (suc k) xs ys G rest (λ j lt. ap G omega ∙ G_is (suc j) (omega lt)) in
+    std.Path.ap₂ (λ (h : ℕ) (hs : List ℕ). h ∷ hs) head tail
+listed _ _ _ zero _ [] (next_value _ _) _ never _ = absurd never
+listed _ _ _ zero _ (_ ∷ _) no_values _ never _ = absurd never
+listed _ _ _ zero _ (_ ∷ _) (next_value _ _) _ never _ = absurd never
+listed _ _ _ (suc _) _ [] no_values _ never _ = absurd never
+listed _ _ _ (suc _) _ [] (next_value _ _) _ never _ = absurd never
+listed _ _ _ (suc _) _ (_ ∷ _) no_values _ never _ = absurd never
+
+-- An array of numbers is not a struct around an array.
+plain_words : (bm : Map) (memory : Memory) (e : V.Locals) (w : ℕ) (xs : List V.Operand) (vals : Values) (own : Concrete)
+    → Sources bm memory e (u32_row w) xs vals → held_words (aggregate own 0 vals) ≡ values_list value_word vals
+plain_words bm memory e zero [] no_values own _ = refl
+plain_words bm memory e (suc w) (x ∷ xs) (next_value y ys) own (is, _) =
+    subst⁻¹ (λ v. held_words (aggregate own 0 (next_value v ys)) ≡ values_list value_word (next_value v ys)) is.0.0 refl
+plain_words _ _ _ zero [] (next_value _ _) _ never = absurd never
+plain_words _ _ _ zero (_ ∷ _) no_values _ never = absurd never
+plain_words _ _ _ zero (_ ∷ _) (next_value _ _) _ never = absurd never
+plain_words _ _ _ (suc _) [] no_values _ never = absurd never
+plain_words _ _ _ (suc _) [] (next_value _ _) _ never = absurd never
+plain_words _ _ _ (suc _) (_ ∷ _) no_values _ never = absurd never
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  pub list_block : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : V.Mode} (prog : V.Program)
+      (n0 : ℕ) (a : Local) (b w : ℕ) (ty : Ty) (os : List R.Operand) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m → 4 * (next + 1) ≤ ftop → ftop ≤ 4294967296
+      → c.storage a ≡ none → c.blocks a ≡ some (b, w) → field_operands c (u32_row w) os ≡ some xs
+      → Spans chk (V.frame_addr ftop b) w
+      → V.exec_with chk prog n0 ftop (V.assign (next + 5) (V.block_at b w) ⸴ put_words (next + 2) (next + 5) 0 xs) e m ≡ some o
+      → Gives (watch_of program Returns) (run_statement context c.tys (R.assign a (R.construct ty 0 os)) locals) memory (Ends program Returns context frame bm ftop c o)
+  list_block {c} {next} {locals} {memory} {e} {chk} prog n0 a b w ty os xs m o good rel sane held top_room top_small free at_a xs_is passes h =
+      let W = watch_of program Returns in
+      in_turn W (by_action W
+        (acts_on W (concrete context ty) _ λ own _.
+          acts_on W (traverse (read context locals) os) _ λ vs found.
+            acting W (some (ret (aggregate own 0 (to_values vs))))
+              (finishes W context c.tys locals a (aggregate own 0 (to_values vs)) λ _.
+                let vals : Values = to_values vs in
+                let VAL : Value = aggregate own 0 vals in
+                let F : ℕ → ℕ = nth_word vals in
+                let from : Sources bm memory e (u32_row w) xs vals = built_sources context (u32_row w) os xs vs xs_is rel found in
+                let fa : ℕ = V.frame_addr ftop b in
+                let (al, clear, _) = held a b w at_a in
+                let (b_lt, n_le) = good.block_below a b w at_a in
+                let fa_def : fa ≡ (ftop - 4 * (b + 2)) % 4294967296 = refl in
+                let room : fa + 4 * w ≤ 4294967296 = omega (fa_def, top_small, b_lt, n_le, top_room) in
+                let (g1, w0, ev0, h1) = exec_assign_cons {chk = chk} prog n0 ftop (next + 5) (V.block_at b w) _ e m _ h in
+                let ea : V.Locals = V.set_l e (next + 5) w0 in
+                let ea_d : ea (next + 5) ≡ fa = set_same e (next + 5) w0 ∙ sym (some-injective _ _ ev0) in
+                let lows = fields_below good (u32_row w) os xs xs_is in
+                let (e', o_is, keep) = puts_run {chk = chk} prog bm memory next (next + 2) (next + 5) fa m F omega omega w xs vals g1 ftop 0 lows
+                  (λ j _. ap F omega) (λ j lt. passes j (omega lt)) (omega room) ea m o ea_d
+                  (sources_above bm memory next (next + 5) w0 e (u32_row w) xs vals omega lows from) refl h1 in
+                let o_is' = o_is ∙ ap (λ (k : ℕ). (V.done, e', write_mem m fa F k)) (omega refl) in
+                let words : held_words VAL ≡ map (λ i. F i % 4294967296) (upto 0 w) =
+                  plain_words bm memory e w xs vals own from ∙ listed bm memory e w 0 xs vals (λ i. F i % 4294967296) from (λ j _. ap (λ i. F i % 4294967296) omega) in
+                let mirror' : Mirror bm (write_mem m fa F w) memory =
+                  mirror_off bm m (write_mem m fa F w) memory (λ h (id', rs', tb', te', at', t_lo, t_hi).
+                    write_off m fa F w h al (elim (clear id' rs' tb' te' at') [
+                      | inl below ↦ inl (omega (below, t_hi))
+                      | inr above ↦ inr (omega (above, t_lo)) ])) sane.2 in
+                subst⁻¹ (λ oo. Ends program Returns context frame bm ftop c oo (normally (update locals a VAL)) memory) o_is'
+                  (framed context good
+                     (rel_other program Returns context frame bm ftop a VAL free (good.block_kind a (b, w) at_a).0 (block_not_wide good a at_a) good rel)
+                     (λ j lt. keep j (omega lt) ∙ set_other e (next + 5) w0 j (omega lt)),
+                   (sane.0, sane.1, mirror'),
+                   held_block c ftop bm locals m a b w F VAL good top_room top_small held at_a words))))

@@ -32,7 +32,7 @@ impl<'a> Walker<'a> {
     };
     ghost { from RattleLemmas.Options use IfSome, MatchOption };
     ghost { from RattleDenotation.Program use Program };
-    ghost { from RattleLanguage.Target use x86_64 };
+    ghost { from Rattle.layout.specs.Word use target_of };
 
     pub(crate) fn new<level l>(
         crate_id: ItemId,
@@ -45,7 +45,7 @@ impl<'a> Walker<'a> {
         logic l
         ensures {
             (program : Program)
-            → program.declarations.target ≡ x86_64
+            → program.declarations.target ≡ target_of library.now.word
             → program.declarations.limits ≡ library.now.limits
             → IsLibrary library.now
             → IsWalking result program

@@ -1,0 +1,447 @@
+-- Facts about the twin interpreter `exec`: more fuel changes no result (`exec_mono`), and a run of
+-- two statement lists in a row splits into runs of each (`exec_append`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌, ◌-◌
+from Prim.Native.String use String
+from RattleLanguage.Options use bind
+from VspaTranslation.Mir use
+    fenced, Fn, Locals, Mem, Out, Program, Res, Stmt, Stmts, abort, after_block, after_call, after_cond,
+    apply_writes, callee_top, entry_locals, eval_rvalue, find_fn, put, set_l, store_effect, val,
+    Kernels, hunting, Mode, Rvalue, Width, bits8, bits16, bits32, bars, charged, enter_with, no_more, round_with, counted, is_due, is_late, addr_of, block_at, as_is, aborts, assign, binary, checked, copy, grown, hunting, is_checked, is_hunting, misses, wiped, load, may_touch, panicked, strays, unary, block, call, cond, done, exec, exec_with, exit, exits, fn, foreign, loop, ret, returns, sappend,
+    snil, store, ◌⸴◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Logic use inl, inr, ◌⊎◌
+from std.Bool use Bool, false, true, cond as pick
+from native.Bool use eqb
+from RattleLists.Cases use by_test
+from std.List use map
+from native.List use length
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {o : Out} where
+  pub bind_mono : {A : Type 0} (x : Option A) (g g' : A → Option Out)
+      → ((a : A) → g a ≡ some o → g' a ≡ some o)
+      → bind x g ≡ some o
+      → bind x g' ≡ some o
+  bind_mono (some a) _ _ more h = more a h
+  bind_mono none _ _ _ h = absurd (none-ne-some o h)
+
+  -- What a continuation of a block, a branch or a call is told.
+  abbrev pub Then : (Locals → Mem → Option Out) → (Locals → Mem → Option Out) → Type 0
+  Then k k' = (e : Locals) (m : Mem) → k e m ≡ some o → k' e m ≡ some o
+
+  abbrev pub Same : Option Out → Option Out → Type 0
+  Same x x' = (r : Out) → x ≡ some r → x' ≡ some r
+
+  pub after_block_mono : (x x' : Option Out) (k k' : Locals → Mem → Option Out)
+      → Same x x' → Then k k' → after_block x k ≡ some o → after_block x' k' ≡ some o
+  after_block_mono (some (done, e, m)) x' k k' same more h =
+      rw (same (done, e, m) refl) (more e m h)
+  after_block_mono (some (exits zero, e, m)) x' k k' same more h =
+      rw (same (exits zero, e, m) refl) (more e m h)
+  after_block_mono (some (exits (suc d), e, m)) x' k k' same _ h =
+      rw (same (exits (suc d), e, m) refl) h
+  after_block_mono (some (returns v, e, m)) x' k k' same _ h = rw (same (returns v, e, m) refl) h
+  after_block_mono (some (aborts, e, m)) x' k k' same _ h = rw (same (aborts, e, m) refl) h
+  after_block_mono none _ _ _ _ _ h = absurd (none-ne-some o h)
+
+  pub after_cond_mono : (x x' : Option Out) (k k' : Locals → Mem → Option Out)
+      → Same x x' → Then k k' → after_cond x k ≡ some o → after_cond x' k' ≡ some o
+  after_cond_mono (some (done, e, m)) x' k k' same more h = rw (same (done, e, m) refl) (more e m h)
+  after_cond_mono (some (exits d, e, m)) x' k k' same _ h = rw (same (exits d, e, m) refl) h
+  after_cond_mono (some (returns v, e, m)) x' k k' same _ h = rw (same (returns v, e, m) refl) h
+  after_cond_mono (some (aborts, e, m)) x' k k' same _ h = rw (same (aborts, e, m) refl) h
+  after_cond_mono none _ _ _ _ _ h = absurd (none-ne-some o h)
+
+  pub after_call_mono : (chk : Mode) (x x' : Option Out) (e : Locals) (k k' : ℕ → Mem → Option Out)
+      → Same x x' → ((v : ℕ) (m : Mem) → k v m ≡ some o → k' v m ≡ some o)
+      → after_call chk x e k ≡ some o → after_call chk x' e k' ≡ some o
+  after_call_mono chk (some (returns v, e1, m)) x' e k k' same more h =
+      rw (same (returns v, e1, m) refl) (more v m h)
+  after_call_mono chk (some (aborts, e1, m)) x' e k k' same _ h = rw (same (aborts, e1, m) refl) h
+  after_call_mono chk (some (done, e1, m)) x' e k k' same _ h = rw (same (done, e1, m) refl) h
+  after_call_mono chk (some (exits d, e1, m)) x' e k k' same _ h = rw (same (exits d, e1, m) refl) h
+  after_call_mono _ none _ _ _ _ _ _ h = absurd (none-ne-some o h)
+
+-- ## A call of a routine outside Rattle, under `exec_with chk`: when `chk`, it runs only where the
+-- routine's `pre` holds.
+
+pub guard_some : {A : Type 0} (chk p : Bool) (x : Option A) (o : A) → pick chk (pick p x none) x ≡ some o
+    → (x ≡ some o) × (chk ≡ true → p ≡ true)
+guard_some true true x o h = (h, λ _. refl)
+guard_some true false x o h = absurd (none-ne-some o h)
+guard_some false p x o h = (h, λ never. absurd (cc only never))
+
+pub guard_lift : {A : Type 0} (chk p : Bool) (x y : Option A) (o : A) → pick chk (pick p x none) x ≡ some o
+    → (x ≡ some o → y ≡ some o) → pick chk (pick p y none) y ≡ some o
+guard_lift true true x y o h f = f h
+guard_lift true false x y o h f = absurd (none-ne-some o h)
+guard_lift false p x y o h f = f h
+
+pub guard_eq : {A : Type 0} (chk p : Bool) → (chk ≡ true → p ≡ true) → (x : Option A) → pick chk (pick p x none) x ≡ x
+guard_eq true true met x = refl
+guard_eq true false met x = absurd (cc only (met refl))
+guard_eq false p met x = refl
+
+-- What ends a run of its own accord, or lets it go on.
+pub pick_mono : (test : Bool) (x y y' : Option Out) {o : Out} → (y ≡ some o → y' ≡ some o) → pick test x y ≡ some o → pick test x y' ≡ some o
+pick_mono true _ _ _ _ h = h
+pick_mono false _ _ _ more h = more h
+
+mod _ (prog : Program) where
+  abbrev pub Mono : (n k : ℕ) → Type 0
+  Mono n k =
+      (chk : Mode) (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top ss e m ≡ some o → exec_with chk prog (n + k) top ss e m ≡ some o
+
+  -- One step: from fuel `suc f` to `suc (f + k)`, given the claim at `f`.
+  mono_step : (f k : ℕ) → Mono f k
+      → (chk : Mode) (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog (suc f) top ss e m ≡ some o → exec_with chk prog (suc (f + k)) top ss e m ≡ some o
+  mono_step f k ih chk top snil e m o h = h
+  mono_step f k ih chk top (assign l rv ⸴ rest) e m o h =
+      pick_mono (strays chk e m rv) _ _ _ (bind_mono _ _ _ (λ v. ih chk top rest _ m o)) h
+  mono_step f k ih chk top (store w p v ⸴ rest) e m o h = pick_mono (misses chk m w (val e p)) _ _ _ (ih chk top rest e _ o) h
+  mono_step f k ih chk top (call l (fn name) args ⸴ rest) e m o h =
+      bind_mono {A = Fn} _ _ _
+        (λ g. after_call_mono chk _ _ e _ _ (λ r. pick_mono (is_late chk) _ _ _ (ih _ _ g.body _ _ r)) (λ v m'. ih chk top rest _ m' o)) h
+  mono_step f k ih chk top (call l (foreign g) args ⸴ rest) e m o h =
+      let r = g.sem (map (val e) args) m in
+      pick_mono (bars chk g (map (val e) args) m) _ _ _
+        (λ h1. guard_lift (is_checked chk) (g.pre (map (val e) args)) _ _ o h1 (ih chk top rest (put g e l r.0) (apply_writes m r.1) o)) h
+  mono_step f k ih chk top (cond c a b ⸴ rest) e m o h =
+      after_cond_mono _ _ _ _ (λ r. ih chk top _ e m r) (λ e' m'. ih chk top rest e' m' o) h
+  mono_step f k ih chk top (block b ⸴ rest) e m o h =
+      after_block_mono _ _ _ _ (λ r. ih chk top b e m r) (λ e' m'. ih chk top rest e' m' o) h
+  mono_step f k ih chk top (loop b ⸴ rest) e m o h =
+      after_block_mono _ _ _ _ (λ r. ih chk top b e m r)
+        (λ e' m'. pick_mono (is_due chk b) _ _ _ (ih (charged chk b) top (loop b ⸴ rest) e' m' o)) h
+  mono_step f k ih chk top (exit d ⸴ rest) e m o h = h
+  mono_step f k ih chk top (ret v ⸴ rest) e m o h = h
+  mono_step f k ih chk top (abort ⸴ rest) e m o h = h
+
+  pub exec_mono : (n k : ℕ) → Mono n k
+  exec_mono zero _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_mono (suc f) k chk top ss e m o h =
+      let same : suc f + k ≡ suc (f + k) = omega in
+      subst⁻¹ (λ n. exec_with chk prog n top ss e m ≡ some o) same
+        (mono_step f k (exec_mono f k) chk top ss e m o h)
+
+  pub exec_le : {chk : Mode} (n n' : ℕ) → n ≤ n' → (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top ss e m ≡ some o → exec_with chk prog n' top ss e m ≡ some o
+  exec_le {chk} n n' le top ss e m o h =
+      let same : n + (n' - n) ≡ n' = omega in
+      subst (λ x. exec_with chk prog x top ss e m ≡ some o) same (exec_mono n (n' - n) chk top ss e m o h)
+
+  pub enter_le : {chk : Mode} (n n' : ℕ) → n ≤ n' → (name : String) (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → enter_with chk prog n name top ss e m ≡ some o → enter_with chk prog n' name top ss e m ≡ some o
+  enter_le {chk} n n' le name top ss e m o = pick_mono (is_late chk) _ _ _ (exec_le n n' le top ss e (wiped chk name top m) o)
+
+-- A loop of the twin's own (`Mir.counted`) goes on as it began.
+pub counted_round : (chk : Mode) (prog : Program) (n top : ℕ) (b code : Stmts) (e : Locals) (m : Mem) → counted b ≡ true
+    → round_with chk prog n top b code e m ≡ exec_with chk prog n top code e m
+counted_round as_is _ _ _ _ _ _ _ _ = refl
+counted_round checked _ _ _ _ _ _ _ _ = refl
+counted_round (fenced _ _ _) _ _ _ _ _ _ _ _ = refl
+counted_round (hunting own kernels G left fresh) prog n top b code e m is = by_test (no_more left)
+    (λ yes. rw (yes, is) refl)
+    (λ no. rw (no, is) refl)
+
+-- ## A checked run is a run
+
+-- Only a hunt strays.
+pub calm_strays : (chk : Mode) (e : Locals) (m : Mem) (rv : Rvalue) → is_hunting chk ≡ false → strays chk e m rv ≡ false
+calm_strays as_is e m (load w p) _ = refl
+calm_strays checked e m (load w p) _ = refl
+calm_strays (hunting _ _ _ _ _) e m _ never = absurd (cc only never)
+calm_strays (fenced _ _ _) e m _ never = absurd (cc only never)
+calm_strays _ e m (addr_of _) _ = refl
+calm_strays _ e m (block_at _ _) _ = refl
+calm_strays _ e m (copy _) _ = refl
+calm_strays _ e m (unary _ _) _ = refl
+calm_strays _ e m (binary _ _ _) _ = refl
+
+mod _ {o : Out} where
+  after_call_unchecked : (x x' : Option Out) (e : Locals) (k k' : ℕ → Mem → Option Out)
+      → Same {o = o} x x' → ((v : ℕ) (m : Mem) → k v m ≡ some o → k' v m ≡ some o)
+      → after_call checked x e k ≡ some o → after_call as_is x' e k' ≡ some o
+  after_call_unchecked (some (returns v, e1, m)) x' e k k' same more h =
+      rw (same (returns v, e1, m) refl) (more v m h)
+  after_call_unchecked (some (aborts, e1, m)) x' e k k' same _ h = rw (same (aborts, e1, m) refl) h
+  after_call_unchecked (some (done, e1, m)) _ _ _ _ _ _ h = absurd (none-ne-some o h)
+  after_call_unchecked (some (exits _, e1, m)) _ _ _ _ _ _ h = absurd (none-ne-some o h)
+  after_call_unchecked none _ _ _ _ _ _ h = absurd (none-ne-some o h)
+
+pub calm_store : (chk : Mode) (m : Mem) (w : Width) (p : ℕ) → is_hunting chk ≡ false → misses chk m w p ≡ false
+calm_store as_is _ _ _ _ = refl
+calm_store checked _ _ _ _ = refl
+calm_store (hunting _ _ _ _ _) _ _ _ never = absurd (cc only never)
+calm_store (fenced _ _ _) _ _ _ never = absurd (cc only never)
+
+-- What `exec_checked` gives, `exec` gives: the check only stops runs.
+mod _ (prog : Program) where
+  abbrev pub Unchecks : ℕ → Type 0
+  Unchecks f =
+      (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with checked prog f top ss e m ≡ some o → exec_with as_is prog f top ss e m ≡ some o
+
+  uncheck_step : (f : ℕ) → Unchecks f
+      → (top : ℕ) (ss : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with checked prog (suc f) top ss e m ≡ some o → exec_with as_is prog (suc f) top ss e m ≡ some o
+  uncheck_step f ih top snil e m o h = h
+  uncheck_step f ih top (assign l rv ⸴ rest) e m o h =
+      let h1 : bind (eval_rvalue e m top rv) (λ v. exec_with checked prog f top rest (set_l e l v) m) ≡ some o =
+        subst (λ (t : Bool). pick t (some (aborts, e, m)) (bind (eval_rvalue e m top rv) λ v. exec_with checked prog f top rest (set_l e l v) m) ≡ some o)
+          (calm_strays checked e m rv refl) h in
+      subst⁻¹ (λ (t : Bool). pick t (some (aborts, e, m)) (bind (eval_rvalue e m top rv) λ v. exec_with as_is prog f top rest (set_l e l v) m) ≡ some o) (calm_strays as_is e m rv refl)
+        (bind_mono (eval_rvalue e m top rv) _ _ (λ v. ih top rest _ m o) h1)
+  uncheck_step f ih top (store w p v ⸴ rest) e m o h =
+      ih top rest e _ o h
+  uncheck_step f ih top (call l (fn name) args ⸴ rest) e m o h =
+      bind_mono {A = Fn} _ _ _
+        (λ g. after_call_unchecked _ _ e _ _ (λ r. ih _ g.body _ m r) (λ v m'. ih top rest _ m' o)) h
+  uncheck_step f ih top (call l (foreign g) args ⸴ rest) e m o h =
+      let r = g.sem (map (val e) args) m in
+      ih top rest (put g e l r.0) (apply_writes m r.1) o (guard_some true (g.pre (map (val e) args)) _ o h).0
+  uncheck_step f ih top (cond c a b ⸴ rest) e m o h =
+      after_cond_mono _ _ _ _ (λ r. ih top _ e m r) (λ e' m'. ih top rest e' m' o) h
+  uncheck_step f ih top (block b ⸴ rest) e m o h =
+      after_block_mono _ _ _ _ (λ r. ih top b e m r) (λ e' m'. ih top rest e' m' o) h
+  uncheck_step f ih top (loop b ⸴ rest) e m o h =
+      after_block_mono _ _ _ _ (λ r. ih top b e m r) (λ e' m'. ih top (loop b ⸴ rest) e' m' o) h
+  uncheck_step f ih top (exit d ⸴ rest) e m o h = h
+  uncheck_step f ih top (ret v ⸴ rest) e m o h = h
+  uncheck_step f ih top (abort ⸴ rest) e m o h = h
+
+  pub exec_unchecked : (n : ℕ) → Unchecks n
+  exec_unchecked zero _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_unchecked (suc f) top ss e m o h = uncheck_step f (exec_unchecked f) top ss e m o h
+
+-- ## A run of two lists in a row
+
+-- A run that ends otherwise than by running off the end of its list.
+abbrev pub IsEnd : Res → Type 0
+IsEnd done = ⊥
+IsEnd _ = Unit {0}
+
+abbrev pub Ctx : Type 0
+Ctx = (Locals → Mem → Option Out) → Option Out
+
+-- A context either hands control to its continuation once, at some locals and memory, or ends by
+-- itself.
+abbrev pub Decides : Ctx → (Locals → Mem → Option Out) → Out → Type 0
+Decides c k o =
+    ((e : Locals) × (m : Mem) × (k e m ≡ some o)
+      × ((k' : Locals → Mem → Option Out) → c k' ≡ k' e m))
+    ⊎ (((k' : Locals → Mem → Option Out) → c k' ≡ some o) × IsEnd o.0)
+
+pub end_of : (r o : Out) → some r ≡ some o → IsEnd r.0 → IsEnd o.0
+end_of r o h end = subst (λ (x : Out). IsEnd x.0) (some-injective r o h) end
+
+mod _ {o : Out} where
+  pub bind_decides : {A : Type 0} (x : Option A) (f : A → Locals) (g : A → Mem)
+      (k : Locals → Mem → Option Out)
+      → bind x (λ a. k (f a) (g a)) ≡ some o
+      → Decides (λ k'. bind x (λ a. k' (f a) (g a))) k o
+  bind_decides (some a) f g k h = inl (f a, g a, h, λ _. refl)
+  bind_decides none _ _ _ h = absurd (none-ne-some o h)
+
+  pub block_decides : (x : Option Out) (k : Locals → Mem → Option Out)
+      → after_block x k ≡ some o → Decides (after_block x) k o
+  block_decides (some (done, e, m)) k h = inl (e, m, h, λ _. refl)
+  block_decides (some (exits zero, e, m)) k h = inl (e, m, h, λ _. refl)
+  block_decides (some (exits (suc d), e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  block_decides (some (returns v, e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  block_decides (some (aborts, e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  block_decides none _ h = absurd (none-ne-some o h)
+
+  pub cond_decides : (x : Option Out) (k : Locals → Mem → Option Out)
+      → after_cond x k ≡ some o → Decides (after_cond x) k o
+  cond_decides (some (done, e, m)) k h = inl (e, m, h, λ _. refl)
+  cond_decides (some (exits d, e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  cond_decides (some (returns v, e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  cond_decides (some (aborts, e, m)) k h = inr (λ _. h, end_of _ o h tt)
+  cond_decides none _ h = absurd (none-ne-some o h)
+
+  -- What may end a run of its own accord (`stop`, no plain end), or lets it go on.
+  pub stop_decides : (test : Bool) (stop : Out) (c : Ctx) (k : Locals → Mem → Option Out) → IsEnd stop.0
+      → (c k ≡ some o → Decides c k o)
+      → pick test (some stop) (c k) ≡ some o → Decides (λ k'. pick test (some stop) (c k')) k o
+  stop_decides true stop c k end _ h = inr (λ _. h, end_of _ o h end)
+  stop_decides false stop c k _ rest h = rest h
+
+  pub panic_decides : (chk : Mode) (e : Locals) (m : Mem) (k : Locals → Mem → Option Out)
+      → panicked chk (aborts, e, m) ≡ some o → Decides (λ _. panicked chk (aborts, e, m)) k o
+  panic_decides as_is e m k h = inr (λ _. h, end_of _ o h tt)
+  panic_decides checked e m k h = inr (λ _. h, end_of _ o h tt)
+  panic_decides (hunting _ _ _ _ _) e m k h = absurd (none-ne-some o h)
+  panic_decides (fenced _ _ _) e m k h = absurd (none-ne-some o h)
+
+  callee_decides : (hunts : Bool) (e : Locals) (m : Mem) (k : Locals → Mem → Option Out)
+      → pick hunts (some (aborts, e, m)) none ≡ some o → Decides (λ _. pick hunts (some (aborts, e, m)) none) k o
+  callee_decides true e m k h = inr (λ _. h, end_of _ o h tt)
+  callee_decides false e m k h = absurd (none-ne-some o h)
+
+  pub call_decides : (chk : Mode) (x : Option Out) (e : Locals) (l : ℕ) (k : Locals → Mem → Option Out)
+      → after_call chk x e (λ v m'. k (set_l e l v) m') ≡ some o
+      → Decides (λ k'. after_call chk x e (λ v m'. k' (set_l e l v) m')) k o
+  call_decides chk (some (returns v, e1, m)) e l k h = inl (set_l e l v, m, h, λ _. refl)
+  call_decides chk (some (aborts, e1, m)) e l k h =
+      inr (λ _. h, end_of _ o h tt)
+  call_decides chk (some (done, e1, m)) e l k h = callee_decides (is_hunting chk) e m k h
+  call_decides chk (some (exits _, e1, m)) e l k h = callee_decides (is_hunting chk) e m k h
+  call_decides _ none _ _ _ h = absurd (none-ne-some o h)
+
+  pub ends_decides : (r : Out) → IsEnd r.0 → (k : Locals → Mem → Option Out)
+      → some r ≡ some o → Decides (λ _. some r) k o
+  ends_decides r end k h = inr (λ _. h, end_of r o h end)
+
+-- ## A loop ends its list
+
+-- What follows a loop never runs.
+pub loop_alone : (prog : Program) (n : ℕ) (chk : Mode) (top : ℕ) (b x y : Stmts) (e : Locals) (m : Mem)
+    → exec_with chk prog n top (loop b ⸴ x) e m ≡ exec_with chk prog n top (loop b ⸴ y) e m
+loop_alone prog zero _ _ _ _ _ _ _ = refl
+loop_alone prog (suc f) chk top b x y e m =
+    ap (after_block (exec_with chk prog f top b e m))
+      (fun_ext λ e'. fun_ext λ m'. ap (pick (is_due chk b) (some (aborts, e', m'))) (loop_alone prog f (charged chk b) top b x y e' m'))
+
+pub loop_ends : (prog : Program) (n : ℕ) (chk : Mode) (top : ℕ) (b x : Stmts) (e : Locals) (m : Mem) (o : Out)
+    → exec_with chk prog n top (loop b ⸴ x) e m ≡ some o → IsEnd o.0
+loop_ends prog zero _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+loop_ends prog (suc f) chk top b x e m o h = by_round (λ e' m'. loop_ends prog f (charged chk b) top b x e' m' o) (exec_with chk prog f top b e m) h
+  where
+    again : Locals → Mem → Option Out
+    again e' m' = pick (is_due chk b) (some (aborts, e', m')) (exec_with (charged chk b) prog f top (loop b ⸴ x) e' m')
+
+    Later : Type 0
+    Later = (e' : Locals) (m' : Mem) → exec_with (charged chk b) prog f top (loop b ⸴ x) e' m' ≡ some o → IsEnd o.0
+
+    by_again : Later → (e' : Locals) (m' : Mem) → again e' m' ≡ some o → IsEnd o.0
+    by_again later e' m' h = by_test (is_due chk b)
+      (λ yes. end_of (aborts, e', m') o (rw yes at h) tt)
+      (λ no. later e' m' (rw no at h))
+
+    by_round : Later → (r : Option Out) → after_block r again ≡ some o → IsEnd o.0
+    by_round later (some (done, e', m')) h = by_again later e' m' h
+    by_round later (some (exits zero, e', m')) h = by_again later e' m' h
+    by_round _ (some (exits (suc d), e', m')) h = end_of _ o h tt
+    by_round _ (some (returns v, e', m')) h = end_of _ o h tt
+    by_round _ (some (aborts, e', m')) h = end_of _ o h tt
+    by_round _ none h = absurd (none-ne-some o h)
+
+mod _ {chk : Mode} (prog : Program) where
+  -- What a list's first statement does before its continuation, and what the continuation runs.
+  abbrev pub head_ctx : (f top : ℕ) → Stmt → Locals → Mem → Ctx
+  head_ctx f top (assign l rv) e m k = pick (strays chk e m rv) (some (aborts, e, m)) (bind (eval_rvalue e m top rv) λ v. k (set_l e l v) m)
+  head_ctx f top (store w p v) e m k = pick (misses chk m w (val e p)) (some (aborts, e, m)) (k e (store_effect m w (val e p) (val e v)))
+  head_ctx f top (call l (fn name) args) e m k = bind (find_fn prog name) λ g.
+      after_call chk (pick (is_late chk) (some (aborts, entry_locals e args, wiped chk name (callee_top top g.locals (length args - 6)) m)) (exec_with (grown chk name (callee_top top g.locals (length args - 6))) prog f (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) (wiped chk name (callee_top top g.locals (length args - 6)) m))) e
+        λ v m'. k (set_l e l v) m'
+  head_ctx f top (call l (foreign g) args) e m k =
+      let r = g.sem (map (val e) args) m in
+      pick (bars chk g (map (val e) args) m) (some (aborts, e, m))
+        (pick (is_checked chk) (pick (g.pre (map (val e) args)) (k (put g e l r.0) (apply_writes m r.1)) none)
+          (k (put g e l r.0) (apply_writes m r.1)))
+  head_ctx f top (cond c a b) e m k = after_cond (exec_with chk prog f top (pick (eqb (val e c) 0) b a) e m) k
+  head_ctx f top (block b) e m k = after_block (exec_with chk prog f top b e m) k
+  head_ctx f top (loop b) e m k = after_block (exec_with chk prog f top b e m) k
+  head_ctx f top (exit d) e m k = some (exits d, e, m)
+  head_ctx f top (ret v) e m k = some (returns (val e v), e, m)
+  head_ctx f top abort e m k = panicked chk (aborts, e, m)
+
+  -- A loop does not hand control on: it ends by leaving, or not at all (`loop_alone`).
+  abbrev pub is_loop : Stmt → Bool
+  is_loop (loop _) = true
+  is_loop _ = false
+
+  pub unfold_head : (f top : ℕ) (s : Stmt) (rest : Stmts) (e : Locals) (m : Mem) → is_loop s ≡ false
+      → exec_with chk prog (suc f) top (s ⸴ rest) e m
+        ≡ head_ctx f top s e m (λ e' m'. exec_with chk prog f top rest e' m')
+  unfold_head f top (assign l rv) rest e m _ = refl
+  unfold_head f top (store w p v) rest e m _ = refl
+  unfold_head f top (call l (fn name) args) rest e m _ = refl
+  unfold_head f top (call l (foreign g) args) rest e m _ = refl
+  unfold_head f top (cond c a b) rest e m _ = refl
+  unfold_head f top (block b) rest e m _ = refl
+  unfold_head f top (loop b) rest e m never = absurd (cc only never)
+  unfold_head f top (exit d) rest e m _ = refl
+  unfold_head f top (ret v) rest e m _ = refl
+  unfold_head f top abort rest e m _ = refl
+
+  pub head_decides : (f top : ℕ) (s : Stmt) (e : Locals) (m : Mem)
+      (k : Locals → Mem → Option Out) (o : Out)
+      → head_ctx f top s e m k ≡ some o → Decides (head_ctx f top s e m) k o
+  head_decides f top (assign l rv) e m k o h =
+      stop_decides (strays chk e m rv) (aborts, e, m) (λ k'. bind (eval_rvalue e m top rv) λ v. k' (set_l e l v) m) k tt
+        (bind_decides (eval_rvalue e m top rv) (λ v. set_l e l v) (λ _. m) k) h
+  head_decides f top (store w p v) e m k o h =
+      stop_decides (misses chk m w (val e p)) (aborts, e, m) (λ k'. k' e (store_effect m w (val e p) (val e v))) k tt (λ h1. inl (e, _, h1, λ _. refl)) h
+  head_decides f top (call l (fn name) args) e m k o h =
+      elim (find_fn prog name) as (λ x.
+        bind x (λ g. after_call chk (pick (is_late chk) (some (aborts, entry_locals e args, wiped chk name (callee_top top g.locals (length args - 6)) m)) (exec_with (grown chk name (callee_top top g.locals (length args - 6))) prog f (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) (wiped chk name (callee_top top g.locals (length args - 6)) m))) e
+          λ v m'. k (set_l e l v) m') ≡ some o
+        → Decides (λ k'. bind x λ g.
+            after_call chk (pick (is_late chk) (some (aborts, entry_locals e args, wiped chk name (callee_top top g.locals (length args - 6)) m)) (exec_with (grown chk name (callee_top top g.locals (length args - 6))) prog f (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) (wiped chk name (callee_top top g.locals (length args - 6)) m))) e
+              λ v m'. k' (set_l e l v) m') k o) [
+        | some g ↦ λ h'. call_decides chk _ e l k h'
+        | none ↦ λ h'. absurd (none-ne-some o h')
+      ] h
+  head_decides f top (call l (foreign g) args) e m k o h =
+      let r = g.sem (map (val e) args) m in
+      let e1 : Locals = put g e l r.0 in
+      let m1 : Mem = apply_writes m r.1 in
+      stop_decides (bars chk g (map (val e) args) m) (aborts, e, m)
+        (λ k'. pick (is_checked chk) (pick (g.pre (map (val e) args)) (k' e1 m1) none) (k' e1 m1)) k tt
+        (λ h1.
+          let (ran, met) = guard_some (is_checked chk) (g.pre (map (val e) args)) (k e1 m1) o h1 in
+          inl (e1, m1, ran, λ k'. guard_eq (is_checked chk) (g.pre (map (val e) args)) met (k' e1 m1))) h
+  head_decides f top (cond c a b) e m k o h = cond_decides _ k h
+  head_decides f top (block b) e m k o h = block_decides _ k h
+  head_decides f top (loop b) e m k o h = block_decides _ k h
+  head_decides f top (exit d) e m k o h = ends_decides _ tt k h
+  head_decides f top (ret v) e m k o h = ends_decides _ tt k h
+  head_decides f top abort e m k o h = panic_decides chk e m k h
+
+  abbrev pub Split : (n top : ℕ) → (a b : Stmts) → Locals → Mem → Out → Type 0
+  Split n top a b e m o =
+      ((e1 : Locals) × (m1 : Mem) × (exec_with chk prog n top a e m ≡ some (done, e1, m1))
+        × (exec_with chk prog n top b e1 m1 ≡ some o))
+      ⊎ ((exec_with chk prog n top a e m ≡ some o) × IsEnd o.0)
+
+  pub exec_append : (n top : ℕ) (a b : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (sappend a b) e m ≡ some o → Split n top a b e m o
+  exec_append zero _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_append (suc f) top snil b e m o h = inl (e, m, refl, h)
+  exec_append (suc f) top (s ⸴ rest) b e m o h = by_test (is_loop s)
+      (λ yes. inr (by_loop s yes h))
+      (λ no.
+        let k : Locals → Mem → Option Out = λ e' m'. exec_with chk prog f top (sappend rest b) e' m' in
+        let h1 : head_ctx f top s e m k ≡ some o = sym (unfold_head f top s (sappend rest b) e m no) ∙ h in
+        let mono : (x : Stmts) (e' : Locals) (m' : Mem) (r : Out)
+            → exec_with chk prog f top x e' m' ≡ some r → exec_with chk prog (suc f) top x e' m' ≡ some r =
+          λ x e' m' r. exec_le prog f (suc f) omega top x e' m' r in
+        elim (head_decides f top s e m k o h1) [
+          | inl (e', m', ran, then) ↦
+              elim (exec_append f top rest b e' m' o ran) [
+                | inl (e1, m1, first, second) ↦
+                    inl (e1, m1,
+                      unfold_head f top s rest e m no ∙ then _ ∙ first,
+                      mono b e1 m1 o second)
+                | inr (first, end) ↦ inr (unfold_head f top s rest e m no ∙ then _ ∙ first, end)
+              ]
+          | inr (ends, end) ↦ inr (unfold_head f top s rest e m no ∙ ends _, end)
+        ])
+    where
+      by_loop : (s : Stmt) → is_loop s ≡ true → exec_with chk prog (suc f) top (s ⸴ sappend rest b) e m ≡ some o
+          → (exec_with chk prog (suc f) top (s ⸴ rest) e m ≡ some o) × IsEnd o.0
+      by_loop (loop c) _ is =
+          (loop_alone prog (suc f) chk top c rest (sappend rest b) e m ∙ is, loop_ends prog (suc f) chk top c (sappend rest b) e m o is)
+      by_loop (assign _ _) never _ = absurd (cc only never)
+      by_loop (store _ _ _) never _ = absurd (cc only never)
+      by_loop (call _ _ _) never _ = absurd (cc only never)
+      by_loop (cond _ _ _) never _ = absurd (cc only never)
+      by_loop (block _) never _ = absurd (cc only never)
+      by_loop (exit _) never _ = absurd (cc only never)
+      by_loop (ret _) never _ = absurd (cc only never)
+      by_loop abort never _ = absurd (cc only never)

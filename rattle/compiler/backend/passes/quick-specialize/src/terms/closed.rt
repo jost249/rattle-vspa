@@ -7,6 +7,7 @@ ghost { from Rattle.specializer.specs.Internal.Ids use HoldsTerms, IsQuestion, S
 ghost { from Rattle.specializer.specs.Internal.Results use IsInstance };
 ghost { from Rattle.specializer.specs.Internal.Terms.Ids use AreBelow, CanHead };
 ghost { from Rattle.specializer.specs.Internal.Terms.Steps use HasTable, Steps };
+ghost { from Rattle.specializer.types use terms-Kind as Kind };
 ghost { from RattleLemmas.Options use IfSome };
 
 use crate::policy::exposed::{Head, Members, Question, Shopper};
@@ -61,6 +62,7 @@ fn term_for(terms: &mut Terms<'_>, question: &Question) -> TermId
 #[never_panics]
 fn applied(terms: &mut Terms<'_>, kind: Kind, payload: u32, arguments: &[TermId]) -> TermId
     requires head { CanHead kind payload terms.old.items }
+    requires alone { ¬ (kind ≡ Kind.Const) }
     requires terms { AreBelow arguments.now (length terms.old.nodes) }
     ensures is_term { result < length terms.new.nodes }
     ensures steps { Steps terms.old terms.new λ _. ⊤ }

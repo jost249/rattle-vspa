@@ -1,0 +1,42 @@
+// T9-loop-size: a written loop size is 1 to 1024, can be evaluated, and agrees with the markers. T9-loop-no-size: none without a size, even where the one before has the same.
+
+    .section    .text.vcpu
+    .global     _loop_size
+_loop_size:
+    set.loop    4, 2
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    set.loop    4;                              // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    set.loop    4, 3                            // no loop_end marker: the size says it
+    nop
+    fnop;                                       loop_begin
+    fnop
+    fnop
+    set.loop    4, 0
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    set.loop    4, 1025
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    set.loop    4, SIZE
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    set.loop    4, NOWHERE, NOWHERE2
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    set.loop    4, 2
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop

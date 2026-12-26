@@ -1,0 +1,49 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_fir_any` (kernels/fir_any), a line kernel that its author proved in Lean, for `line_kernels::apply2`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel2;
+
+unsafe extern "C" {
+    /// The first `t` real taps of `b` for the `64 n` complex samples from `a` on, each two signed fixed-point halves of a word: sample `j` of `y` is the sum of `b[k] * a[j + k]`.
+    /// The taps are two in a word, 13 to 33 of them. The kernel always loads three lines of samples after the `2 n` that have an output.
+    #[total]
+    #[link_name = "own_fir_any"]
+    pub fn fir_any_kernel(y: *mut u32, a: *const u32, b: *const u32, n: u32, t: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        requires { specs.LinesReq y.address a.address b.address n (2 * n) (2 * n + 3) 1 }
+        requires { length into ≡ 32 * (2 * n) }
+        requires { length from_a ≡ 32 * (2 * n + 3) }
+        requires { length from_b ≡ 32 * 1 }
+        requires { 13 ≤ t × t ≤ 33 }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.words_at y (specs.fir_any n t from_a from_b) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b };
+}
+
+/// The first `T` real taps of `b`, two in a word, over the samples of `a`.
+pub struct FirAny<const T: u32>;
+
+impl<const T: u32> Kernel2 for FirAny<T> {
+    ghost allowed = { λ _. 13 ≤ T × T ≤ 33 };
+    ghost lines = { λ n. 2 * n };
+    ghost first = { λ n. 2 * n + 3 };
+    ghost second = { λ _. 1 };
+    ghost made = { λ n. specs.fir_any n T };
+    ghost long = { λ n a b _ _. specs.fir_any_long n T a b };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, n: u32) {
+        unsafe { fir_any_kernel(y, a, b, n, T) }
+    }
+}

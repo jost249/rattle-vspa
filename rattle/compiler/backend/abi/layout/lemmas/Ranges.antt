@@ -12,6 +12,7 @@ from Rattle.layout.specs.Internal.Ranges use
 from Rattle.layout.specs.Internal.Steps use last_part_of
 from Rattle.layout.specs.Lemmas.Lists use
     each_of_none, each_with_last, get_elem?-slice_get, get_with_last, in_by_get, split_found
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, concrete-Node as Node, error-Error as Error,
     parts-KnownPart as KnownPart
@@ -217,11 +218,15 @@ is_plain_value {node} _ known it (inr (_, _, is)) = cc (rw is at (known.value no
 
 -- ---- Environments
 
-scalar_is_first : (ty : Ty) → scalar_index ty < first_node
-scalar_is_first (Ty.Float Format.Binary32) = omega
-scalar_is_first (Ty.MaybeNan Format.Binary32) = omega
-scalar_is_first (Ty.Int IntTy.U8) = omega
-scalar_is_first _ = omega
+scalar_is_first : (word : Word) (ty : Ty) → scalar_index word ty < first_node
+scalar_is_first _ (Ty.Float Format.Binary32) = omega
+scalar_is_first _ (Ty.MaybeNan Format.Binary32) = omega
+scalar_is_first _ (Ty.Int IntTy.U8) = omega
+scalar_is_first Word.Bits32 Ty.Usize = omega
+scalar_is_first Word.Bits32 Ty.Isize = omega
+scalar_is_first Word.Bits64 Ty.Usize = omega
+scalar_is_first Word.Bits64 Ty.Isize = omega
+scalar_is_first _ _ = omega
 
 pub one_more_value : (values : List (Result Concrete Error)) (last : Concrete)
     → list_all is_ok values ≡ true
@@ -263,11 +268,11 @@ mod _ (nodes : List Node) where
     | inr (value, found) ↦ rw found (it.each value (in_by_get values index value found))
   ]
 
-  pub knows_handle_for : (values : List (Result Concrete Error)) (ty : Ty)
+  pub knows_handle_for : (word : Word) (values : List (Result Concrete Error)) (ty : Ty)
       → KnowsAll nodes values
-      → IfOk (handle_for values ty) (Knows nodes)
-  knows_handle_for values (Ty.Term index) it = knows_value_at values index it
-  knows_handle_for _ ty _ = knows_scalar nodes _ (scalar_is_first ty)
+      → IfOk (handle_for word values ty) (Knows nodes)
+  knows_handle_for _ values (Ty.Term index) it = knows_value_at values index it
+  knows_handle_for word _ ty _ = knows_scalar nodes _ (scalar_is_first word ty)
 
   pub knows_no_parts : KnowsParts nodes []
   knows_no_parts = record { values = knows_none }

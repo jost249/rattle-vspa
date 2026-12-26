@@ -1,0 +1,145 @@
+-- The message program (its MIR: vspa-model/tests/entry/mir), at each call of `run` that `main` makes: the twin's guarded run of `run` is
+-- never stuck (`answer_never_stuck`), and has a result (`answers`). What the result is, `Message.message_run_sound` says.
+--
+-- Of Rattle's program one thing is asked, of its start: no run of it faults. That is what a verdict claims (verdict/src/Verdict.antt).
+-- That `run` ends is computed from the twin's code (`Settles`), that no type lacks a layout and that each stack slot finds a place is computed (`MessageRoom`).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Call, Invocation, Op, call
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId, u8
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use address_space
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use Starts, State
+from RattleMachine.World use World
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree, pure
+from RattleVspaHost.Target use vspa2
+from VspaTranslation.Calm use statics_room
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Fuel use Ended
+from VspaTranslation.Kept use NoOwn
+from VspaTranslation.Message use defs, message_prog, message_run_fn, message_run_mir, message_run_need, message_run_never_stuck
+from VspaTranslation.MessageIds use main_id, run_id
+from VspaTranslation.MessageRoom use depth, message_main_mir, message_never_faults, message_program, rooms, slack
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use Covers
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Reached use Calls, Safe, entered, entry, never_faults_on
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Settles use AllPlain, Small, plain_ops, settles, small_at, trusts_from
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Told use Kernels, Told, exec_told, out_of_fuel, stuck
+from VspaTranslation.Walk use NeverFaults
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond as pick, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- `fn main() -> u8`
+abbrev pub message_main : Invocation
+message_main = call (record { id = main_id; generic_args = [] }) [] (scalar (M.int u8))
+
+-- A program that has the two functions, their types, and the chip as its target.
+pub record IsMessage (program : Program) : Type 0 where
+  pub target : program.declarations.target ≡ vspa2
+  pub limits : program.declarations.limits.max_type_depth ≡ depth
+  pub types : TypesOK defs program.declarations
+  pub main : program.functions main_id ≡ some message_main_mir
+  pub run : program.functions run_id ≡ some message_run_mir
+
+abbrev pub as_message : Program → Program
+as_message program = message_program program.declarations.types program.declarations.impls program.declarations.any_trait
+    program.declarations.thread_locals program.functions program.statics program.system_calls program.foreign
+
+pub is_message : (program : Program) → IsMessage program → program ≡ as_message program
+is_message program it = λ i. record {
+    declarations = record {
+      target = it.target i; limits = record { max_type_depth = it.limits i }; types = λ id. same_types id (defs id) refl i;
+      impls = program.declarations.impls; any_trait = program.declarations.any_trait; thread_locals = program.declarations.thread_locals
+    };
+    functions = λ id. same_functions id (eqb id main_id) refl (eqb id run_id) refl i;
+    statics = program.statics; system_calls = program.system_calls; foreign = program.foreign
+  }
+  where
+    same_types : (id : ℕ) (found : Option TypeDefinition) → defs id ≡ found
+        → program.declarations.types id ≡ elim found [ some definition ↦ some definition | none ↦ program.declarations.types id ]
+    same_types id (some d) is = it.types id d is
+    same_types id none _ = refl
+
+    same_functions : (id : ℕ) (first : Bool) → eqb id main_id ≡ first → (second : Bool) → eqb id run_id ≡ second
+        → program.functions id ≡ pick first (some message_main_mir) (pick second (some message_run_mir) (program.functions id))
+    same_functions id true is _ _ = ap program.functions (grind_qf only is) ∙ it.main
+    same_functions id false _ true is = ap program.functions (grind_qf only is) ∙ it.run
+    same_functions id false _ false _ = refl
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value) where
+  abbrev pub its_program : Program
+  its_program = message_program more_types impls any_trait thread_locals more_functions statics system_calls foreign
+
+  -- The program's statics leave room for its stack slots.
+  abbrev pub Fits : Type 0
+  Fits = statics_room its_program (slack more_types impls any_trait thread_locals more_functions statics system_calls foreign) (rooms more_types impls any_trait thread_locals more_functions statics system_calls foreign) [] statics
+      + 131072 + slack more_types impls any_trait thread_locals more_functions statics system_calls foreign < address_space vspa2
+
+  defs_there : TypesOK defs its_program.declarations
+  defs_there id d is = rw is refl
+
+  -- What the twin runs, from the arguments and the memory at the call.
+  abbrev pub its_run : Kernels → (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) → (fuel : ℕ) → Told
+  its_run kernels own G e xs top m n =
+      let its : ℕ = V.callee_top top message_run_fn.locals (length xs - 6) in
+      exec_told kernels own message_prog (λ h. G h || own "run" its h) n its message_run_fn.body (V.entry_locals e xs) m
+
+  -- The arguments and the memory at the call, on both sides.
+  pub record Alike (values : List Value) (world : World) (G : ℕ → Bool) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) : Type 0 where
+    pub blocks : Map
+    pub lo : ℕ
+    pub hi : ℕ
+    pub args : ArgWords blocks world.memory e values xs
+    pub kept : NoOwn world.memory
+    pub mirror : Mirror blocks m world.memory
+    pub covers : Covers G blocks
+    pub clear : Clear blocks lo hi
+    pub above : lo ≤ top + 8
+    pub fits : top + message_run_need "run" ≤ hi
+    pub below : hi ≤ 4294967296
+    pub even : top % 4 ≡ 0
+
+  mod _ (fits : Fits)
+      (safe : (first : State) → Starts its_program message_main first → Safe {program = its_program} first)
+      (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+      {values : List Value} {result : Concrete} {world : World} (it : Calls its_program message_main run_id message_run_mir values result world)
+      (G : ℕ → Bool) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (alike : Alike values world G e xs top m) where
+    fine : NeverFaults its_program (entry it)
+    fine = never_faults_on (entered it)
+      (message_never_faults more_types impls any_trait thread_locals more_functions statics system_calls foreign fits it.first it.starts (safe it.first it.starts))
+
+    pub answer_never_stuck : (n : ℕ) → its_run kernels own G e xs top m n ≡ inl stuck → ⊥
+    answer_never_stuck n =
+        message_run_never_stuck its_program refl refl omega defs_there kernels own n G alike.blocks alike.lo alike.hi values result e xs top m world
+          alike.args alike.kept alike.mirror alike.covers alike.clear alike.above alike.fits alike.below alike.even pure (it.next ∷ it.callers) it.awake fine
+
+    -- `run`'s loops count up to a bound and it calls nothing (`Settles.ends`), so this asks no claim of termination: only that the twin's
+    -- registers and memory hold words, which in Lean their types say.
+    pub answers : Small e m → plain_ops xs ≡ true → (n : ℕ) × (o : V.Out) × (its_run kernels own G e xs top m n ≡ inr o)
+    answers small args =
+        let its_words : AllPlain message_prog = ((refl, trusts_from message_run_fn.body tt), tt) in
+        let its : ℕ = V.callee_top top message_run_fn.locals (length xs - 6) in
+        let (n, ended) = settles kernels own message_prog its_words 0 message_run_fn.body refl its_words.0 (λ h. G h || own "run" its h) its (V.entry_locals e xs) m (small_at xs small args) in
+        by_end n (its_run kernels own G e xs top m n) refl ended
+      where
+        by_end : (n : ℕ) (t : Told) → its_run kernels own G e xs top m n ≡ t → Ended (its_run kernels own G e xs top m n)
+            → (n : ℕ) × (o : V.Out) × (its_run kernels own G e xs top m n ≡ inr o)
+        by_end n (inl out_of_fuel) is ended = absurd (ended is)
+        by_end n (inl stuck) is _ = absurd (answer_never_stuck n is)
+        by_end n (inr o) is _ = (n, o, is)

@@ -207,7 +207,7 @@ mod _ (declarations : Declarations) (word : ℕ → Option ℕ) (table : ℕ) (i
       }
 
   has_members : (shape : shapes.Shape)
-      → is_valid_repr it.repr (map length it.variants) ≡ true
+      → is_valid_repr x86_64 it.repr (map length it.variants) ≡ true
       → Matches own shape
       → HasMembers declarations word table info it shape
   has_members shape is_valid matches = record {
@@ -236,7 +236,7 @@ mod _ (declarations : Declarations) (word : ℕ → Option ℕ) (table : ℕ) (i
       → let ty = instance_of id no_args in
         declarations.target ≡ x86_64
         → declarations.types id ≡ some it
-        → is_valid_repr it.repr (map length it.variants) ≡ true
+        → is_valid_repr x86_64 it.repr (map length it.variants) ≡ true
         → layout_of declarations ty ≡ some layout
         → shape_of declarations ty ≡ some shape
         → Matches own shape

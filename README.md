@@ -1,111 +1,121 @@
-# Rattle
+# Rattle for the NXP VSPA2
 
-Research preview. Not maintained and not accepting contributions.
+This is a fork of [Rattle](https://github.com/anthropics/rattle), a Rust-like language whose programs carry machine-checked proofs. It adds a second target:
+the VSPA2, the vector signal processor in NXP's LA9310.
+
+You write a program in Rattle and say in its contract what it computes. Rattle checks the proof with AnTT, its own proof assistant. A backend written in Lean turns the program into VSPA2 code, and Lean checks a theorem about that
+code. Vector kernels, such as filters and FFTs, are written in assembly and have proofs of their own.
 
 > [!WARNING]
-> Rattle is not security audited, so it should not be used for deployment or verification of untrusted or malicious code.
+> Research preview. The theorems end at a model of the processor, not at the chip, and some links in the chain are tested, not proved.
+> Don't rely on it for anything that matters. This is not a product of NXP or Anthropic, and neither supports it.
 
-Rattle is a Rust-like, dependently-typed language with the following goals:
+## What is here
 
-- **Correctness**: Rattle enables end-to-end verification of general-purpose programs, all the way down to their executable's bytes running on the target processor. It includes memory safety by default but scales up to functional correctness proofs of large systems, and it clearly states its assumptions on its environment.
-- **Fast compilation**: Rattle aims for 10x faster debug builds than Rust and fast incremental builds, with less than 100ms from an edit to a binary in incremental mode.
-- **Fast binaries**: Rattle is as expressive as Rust and is suitable for low-level systems programming, from OS kernels and drivers to language runtimes to distributed systems. It has a fully verified, self-hosted O3 backend that is competitive with LLVM O3.
-
-We built Rattle to enable the development of high-performance, general-purpose programs with strong correctness guarantees and a relatively small trusted codebase. Our design of Rattle is intended to scale to large codebases and with increasing model intelligence, where smarter models can assist with mechanizing the proofs for increasingly complex implementations. We believe formal verification of programs is a critical technology for enabling the correct and secure development of software when LLMs write most code.
-
-This repository contains several major artifacts:
-
-| Folder | Contents |
+| Folder | Content |
 |---|---|
-| [`rattle/`](rattle/README.md) | The Rattle language: its compiler, program logic, standard library and examples |
-| [`antt/`](antt/README.md) | AnTT, the dependent type theory and proof assistant in which contracts and proofs are written |
-| [`x86-model/`](x86-model/README.md) | A formal model of x86 processors and Linux processes, in both Lean and AnTT |
+| [`vspa-model/VspaModel`](vspa-model/VspaModel) | in Lean: a model of the VSPA2, an assembler, a timing checker, the backend and its proofs |
+| [`vspa-model/kernels`](vspa-model/kernels/README.md) | vector kernels in assembly, each with a contract and a proof |
+| [`vspa-model/rattle`](vspa-model/rattle) | example programs in Rattle that call these kernels |
+| [`vspa-model/translation`](vspa-model/translation) | the proof, in AnTT, that the first step of the backend keeps the meaning of the program |
+| [`vspa-model/fastsim`](vspa-model/fastsim) | a fast simulator |
+| [`rattle`](rattle/README.md), [`antt`](antt/README.md), [`x86-model`](x86-model/README.md) | Rattle itself. [CHANGED_FILES.md](CHANGED_FILES.md) lists what differs from upstream, and [README-rattle.md](README-rattle.md) is upstream's README |
 
-## Overview
+If you only want the assembler and the timing checker, take [vspa-tools](https://github.com/jost249/vspa-tools). It is much smaller.
 
-Rattle functions are annotated with `requires` and `ensures` contracts, which are expressed in AnTT. For example, this accessor of [a `Vec`](rattle/tests/programs/vec/vec/src/lib.rt) has no bounds check, since each caller proves that the index is in bounds.
+## An example
 
-```rattle
-#[total]
-pub fn at(&self, index: usize) -> &T
-    requires { index < length self.now }
-    ensures { specs.IsAt self.now index result.now }
+[`rattle/fir_message`](vspa-model/rattle/fir_message) gets 512 complex samples and 16 taps from another processor, filters them, and answers. This is its core:
+
+```rust
+fn filter(message: &mut [Line; LINES])
+    ensures { specs.Filtered (specs.words_of message.old) (specs.words_of message.new) }
 {
-    unsafe { &*self.buffer.as_ptr().add(index) }
+    let (inputs, y) = message.split_at_mut(INPUTS);
+    apply2::<Fir16>(y, &inputs[1..1 + SAMPLES], &inputs[1 + SAMPLES..], RESULT as u32);
 }
 ```
 
-Rattle has fully defined formal semantics on its MIR, the compiler's intermediate representation, and a function's contracts are lifted into proof obligations over its MIR. The compiler then lowers MIR into an x86 Linux executable via its verified backends, and each backend has to prove that it preserves the original program's semantics. Because the surface language does not currently have defined semantics, the frontend's compilation of Rattle source to MIR is trusted. 
+`Filtered` says that the last 512 words of the message are `fir16` of the samples and the taps, bit for bit, and that the rest of the message is as it was. `fir16` is a formula. That the assembly computes it, on the
+model of the machine, is a theorem in Lean ([`kernels/fir16`](vspa-model/kernels/fir16/README.md)).
 
-The compiler itself is [bootstrapped directly from AnTT](rattle/README.md#bootstrapping). See [the threat model](rattle/docs/THREAT_MODEL.md) for more details.
+## What is proved, and what isn't
 
-## Demos
+| Step | How sure |
+|---|---|
+| The Rattle program keeps its contract | proved (AnTT) |
+| The backend's first step keeps the program's meaning | proved (AnTT), for the part of the language that it takes |
+| The program that AnTT speaks of is the one that Lean speaks of | compared by a program, term by term |
+| "Run" means the same in both systems | tested on random programs |
+| What AnTT proves about the run is what Lean's theorem assumes | read and compared by an AI model (Claude), not yet by a person |
+| The machine code does what the program says, from wake-up to sleep, with the kernels running instruction by instruction | proved (Lean) |
+| The linked file has these instructions | checked word by word |
+| The model of the machine is the chip | tested against NXP's simulator and in part on boards |
 
-### Rattle
+**The step from the source to the machine code is complete only for the example programs.** The theorem that joins the two has premises. They are proved for eight programs of this repository ([list](vspa-model/docs/MESSAGE_CLOSED.md#the-line-programs)); for a new one
+the build leaves some of them open and says `NOT SHOWN`. Then you still have a proof about your source and a proof about your machine code, but nothing proved that joins them.
 
-- [A verified compiler](rattle/examples/exprc/README.md) from a small expression language to x86 executables. Its specification is just an interpreter, and its theorem is one line: when Linux loads and runs the bytes it emits, they print what the interpreter returns.
-- [A verified zlib](rattle/examples/zlib/README.md) that decompresses whole files about 1.5x as fast as libdeflate, the fastest unverified library in our preliminary benchmark. Three implementations meet the same 500-line specification, and even the inline AVX-512 assembly is proved.
-- [A verified ray tracer](rattle/examples/ray_tracer/README.md), proved from the physics over real numbers down to floating point, SIMD and threads. Its specification is proven to converge to the rendering equation, and the implementation is competitive with industry ray tracers on millions of shapes (preliminary).
+The backend's first step turns Rattle's intermediate form (MIR) into the form that the backend works on.
 
-### AnTT
+Also assumed: that the compiled tools do what their source says, that the other processor sends its messages and waits for the answers as [STARTUP.md](vspa-model/docs/STARTUP.md) says, and what upstream lists in its [threat model](rattle/docs/THREAT_MODEL.md).
+Nothing is proved about time, or about signal quality: the theorem says which formula is computed, not that it is the right one for your radio. [MESSAGE_CLOSED.md](vspa-model/docs/MESSAGE_CLOSED.md) goes through each step.
 
-- [Nearly all of Lean's Mathlib](antt/mathlib/README.md), as an AnTT library: over 230,000 theorems, translated and checked.
-- [An existing Lean proof of the Generalized Riemann Hypothesis](antt/mathlib/README.md), based on Levent Alpöge's proof with Claude, and translated into 1.4 GB of AnTT proof terms and checked. The same checker that verifies your Rattle programs scales to research mathematics. Note that this proof has not been peer-reviewed yet.
+## Quick start
 
-### The formal x86 processor model
+You need Linux, [elan](https://github.com/leanprover/elan) (it fetches the right Lean), `make` and Python 3.
 
-- [Linux boots on the model](x86-model/x86-examples/README.md), from reset to a shell on four processors. It can also boot a second Linux inside a virtual machine. The model is executable (in Lean) and complete enough to run a real kernel.
-- [Full user-space applications](x86-model/x86-examples/README.md), such as GCC, Python, Java with its JIT, nginx and Doom run. Even Lean runs on the model, where it checks a proof about the model while running on the model.
-- [A verified compiler for a small expression language in Lean](x86-model/x86-demo/README.md), the counterpart of the Rattle one, shows how to prove programs against the model.
+> [!IMPORTANT]
+> The proofs need memory: the largest process of `lake build` takes 10 GB, and all processes together took up to 17 GB with two threads (`export LEAN_NUM_THREADS=2`) and 26 GB with four.
+> With 32 GB set two threads. With 16 GB set one: that took 40 minutes, under a limit of 14 GB. Without the setting Lean uses all cores.
+> The assembler, the timing checker and the model need little: `lake build vspa-as vspa-check vspa-run` in `vspa-model` takes 0.9 GB in its largest process, and a minute or two.
 
-## Getting Started
+This takes a program in Rattle's intermediate form (MIR), which is in the repository, to code for the VSPA2,
+without Rattle's compiler and without NXP's tools:
 
-- To write Rattle programs, [build the compiler](rattle/README.md#building-from-source) and read [the guide](rattle/docs/GUIDE.md).
-- To learn AnTT, read [the primer](antt/docs/primer.md).
-- To work with an AI model, give it [the two skills](skills). They follow the Agent Skills format, so you can copy them into your tool's folder of skills.
-- To run binaries on the x86 processor model, follow [its build instructions](x86-model/README.md#building) and look at [the demo applications](x86-model/x86-examples/README.md).
+```sh
+cd vspa-model
+lake build
+make -C tests/program PROGRAM=symbol_message MIR=$PWD/tests/symbol_message/mir UNPROVED=1
+```
 
-## Security considerations
+`lake build` makes the Lean library with its proofs and shows its progress. Its warnings are normal. With four threads on a server with 64 cores and 256 GB all the commands together took 21 minutes, and the result takes 3.8 GB on the disk. The next command checks the proofs of the kernels, for some minutes without a word. Then the backend compiles the program, our assembler and linker make `tests/program/build/symbol_message/image.elf`, and
+Lean checks the theorem in `Image.lean` beside it and compares the image with it, word by word.
 
-[The threat model](rattle/docs/THREAT_MODEL.md) enumerates the trusted base, and lists known holes. [AnTT's README](antt/README.md#trusted-base) describes the proof checker's trusted base.
+`UNPROVED=1` is there because this run does not look at the Rattle source: the theorem is about the machine code and the MIR as Lean reads it, not about the contract in the source.
 
-- AnTT and Rattle both have known holes, and there may be more. Please do not use either for production use cases.
-- Bootstrapping the Rattle toolchain depends on AnTT, which is currently unverified, which then uses the Rust toolchain. Theorems about Rattle's compiler do not strictly carry over to the `rattle` executable since it statically links AnTT and musl.
-- Our proofs end at a model of x86 and Linux, whose match with the real ones is tested, not proved. It makes assumptions about its environment, and nothing checks them at run time. For example, it assumes the processor and kernel have no bugs, no debugger is attached, and nobody (including the program itself) writes to its memory through `/proc`. See [the threat model summary](rattle/docs/THREAT_MODEL.md#the-machine) and the full lists of assumptions for [Linux](x86-model/x86-user/docs/CLAIM.md) and [the processor](x86-model/x86/docs/CLAIM.md).
-- A check does not defend against hostile build files or forged caches. Do not share AnTT's or Bazel's cache with people or jobs that you do not trust.
-- Rattle makes no guarantees for a program that's built without proofs.
-- The scripts under `tools` and `tests` folders are for trusted input only.
+```sh
+make -C tests/symbol_message
+```
 
-## Open questions
+sends 60 messages to the image on the simulator in `fastsim` and compares the answers with a second computation in Python (needs numpy). It also changes one constant of the kernel and four places of the compiled program, and shows that each is refused. The whole test took 38 minutes on our server, which had other work too, most of it for the refusals.
 
-- **Effects**: Contracts can say which system calls a function makes and whether it may panic or fail to terminate, but each statement has its own mechanism. Can we unify these with an effect system in the surface language?
-- **Contract legibility**: How can we make contracts legible to human readers that aren't familiar with AnTT? And how can we design the "pit of success" for adopting formal methods?
-- **Proving abort-freedom with stack and heap overflows**: Rattle's semantics model stack and heap overflows but currently don't provide a mechanism to rule them out. How should resource bounds look in contracts and get passed to the optimizing backend?
-- **Proving liveness and constant time**: We can prove termination but can't show liveness or security properties around timing or side channels.
-- **Proving FFI**: Calls to C take their declared contract as an axiom, and no theorem covers the resulting executable. Is there a way we can easily compose theorems across languages?
-- **Rattle for kernel development**: Rattle is ideal for high assurance kernel development but needs a freestanding target, model of the hardware, and assembly stubs that don't conform to the calling convention.
-- **More targets**: How should library crates be proven across multiple target architectures and operating systems? We currently only support x86-64 Linux with no glibc.
-- **Scaling verification**: Rattle currently verifies a single userspace Linux process. How can it scale up to theorems for large distributed systems?
-- **Incremental adoption**: How can we make it easy to incrementally adopt Rattle within an existing Rust crate graph as well as from other language ecosystems, like JavaScript, the JVM, and .NET?
-- **Toolchain and package management**: Rattle currently assumes a monorepo-like setup driven by Bazel and doesn't provide any package registry.
+The simulator needs gcc and an x86-64 processor with AVX2; on another one the tests say `skipped`. It uses AVX-512 if the processor has it, which is faster. Its results were compared with those of NXP's simulator, not with a chip, and with AVX2 less widely than with AVX-512. It ends a run at an instruction
+that it has no compared rule for, rather than guess, and the test then says `skipped` too. More in [FASTSIM.md](vspa-model/docs/FASTSIM.md).
 
-## Acknowledgments
+Next: [check and assemble a kernel of your own](vspa-model/docs/GUIDE.md), [write a program from the kernels that are here](vspa-model/docs/RECEIVER_STEP.md), or [go from a Rattle function to an image](vspa-model/docs/FROM_RATTLE.md).
+The last two need the Rattle compiler, which you [build from source](rattle/README.md#building-from-source) in some hours.
 
-Rattle builds on decades of work from the programming languages community. We owe the most to:
+## Speed
 
-- **Rust**: Rattle's syntax, type system, MIR, and standard library all follow Rust's, and our borrow checker follows Polonius. Our design for pinning comes from withoutboats's articles, especially Pinned Places (withoutboats, 2024).
-- **RustBelt and its successors**: Our program logic builds on Iris (Jung et al., JFP 2018), RustBelt (Jung et al., POPL 2018), RustBelt Meets Relaxed Memory (Dang et al., POPL 2020), RustHornBelt (Matsushita et al., PLDI 2022), RefinedRust (Gäher et al., PLDI 2024) and its follow-up (Gäher et al., OOPSLA 2026), and Nola (Matsushita et al., PLDI 2025).
-- **Semantics**: MIR's semantics draw on MiniRust, Miri (Jung et al., POPL 2026), Interaction Trees (Xia et al., POPL 2020), Choice Trees (Chappe et al., POPL 2023), and VIP (Lepigre et al., POPL 2022).
-- **Termination and deadlock freedom**: We follow Deadlock-Free Channels and Locks (Leino et al., ESOP 2010), Modular Termination Verification (Jacobs et al., ECOOP 2015), and Ghost Signals (Reinhard et al., CAV 2021).
-- **Verified compilation**: Our backend's proofs follow the papers on CompCert (Leroy, CACM 2009) and Concurrent CompCert (Cuellar et al., Princeton TR 2020), along with Sequential Reasoning for Optimizing Compilers under Weak Memory Concurrency (Cho et al., PLDI 2022).
-- **Compilers and runtimes**: We take our approach to generics from Swift, many optimizations from LLVM, our compiler's data-oriented design from Zig, and our allocator's design from Mimalloc (Leijen et al., APLAS 2019).
-- **Type theory**: AnTT implements Cartesian cubical type theory (Angiuli et al., MSCS 2021) with higher inductive types (Cavallo et al., POPL 2019). It draws on cooltt, redtt, Agda, and András Kovács's cctt and smalltt, and its libraries follow Lean and Mathlib.
-- **Processor and memory modeling**: We implement a standard non-deterministic operational semantics that describe x86 processors. The instruction semantics are based on the Intel and AMD manuals, as well as on synthesis of observed experimental data, similar to Stratified Synthesis (Heule et al., PLDI 2016). We implement an x86-TSO memory model (Sewell et al., CACM 2010).
+Two whole programs were measured on one LA9310 at 512 MHz, and the simulator gives the same numbers: `ofdm_message`, which transforms and corrects four OFDM symbols, takes 427 cycles (0.83 µs on the chip), and `detect_message`,
+a filter and a correlation, 1,448 cycles (2.83 µs on the chip). They count from the fourth bundle of the program to the one that writes the last word of the reply; waking the core isn't included. The images measured were built with `UNPROVED=1`.
 
-See [Rattle's related work](rattle/RELATED_WORK.md), [AnTT's sources](antt/docs/sources.md), and [the notices](NOTICE) for the full lists.
+## What needs NXP's tools
 
-## License
+Nothing in the quick start. If `VSPA_TOOL` names NXP's toolchain, the same commands use its assembler, compiler and linker instead of ours. You need it also for tests that call a routine from C, such as `make run` in a kernel's folder. `make run-own` there compares the same kernel with its reference values without them.
 
-Copyright 2026 Anthropic PBC
+To run the tests on another simulator than `fastsim`, set `VSPA_SIM` to a Python module with the interface that [`simulator.py`](vspa-model/tests/program/simulator.py) describes.
 
-The code is under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
+## Status
+
+A preview, version `vspa2-preview-1`. It covers the LA9310's VSPA2 with 16 arithmetic units. The language of the backend is a part of Rattle: no floating point and no 64-bit integers in scalar code, no recursion through
+kernels, and a program of your own gets the theorem that joins source and machine code only if it has the form of the examples (receive a message, call one function that calls one or more kernels, answer). Even then some premises stay open, see above. Other programs build too, and the tool says which step is not proved.
+
+## Where the content comes from
+
+The model was written after NXP's VSPA-16SP instruction set manual, which NXP publishes under its own licence, and corrected by what the simulator and a board compute. The encodings are observations of the
+output of NXP's assembler. No file or text of the manual or of the tools is included.
+
+## Licence
+
+[Apache-2.0](LICENSE), as upstream. [NOTICE](NOTICE) has the notices of upstream and of others.

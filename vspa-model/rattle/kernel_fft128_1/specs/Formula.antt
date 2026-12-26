@@ -1,0 +1,37 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use cond
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+unfoldable pub fft128_1_sample : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft128_1_sample i k p a b =
+    K.unh (K.half a (256 * i + 2 * k + p))
+
+unfoldable pub fft128_1_stage1 : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft128_1_stage1 i k p a b =
+    cond (eqb (k / 1 % 2) 0) (cond (eqb p 0) (K.cmad_lane (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 0 a b) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 0) 0) (O.fneg (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 1 a b)) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 1) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1) p a b)) (K.cmad_lane (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 1 a b) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 0) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 0 a b) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 1) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1) p a b))) (cond (eqb p 0) (K.cmad_lane (O.fneg (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 0 a b)) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 0) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 1 a b) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 1) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1) p a b)) (K.cmad_lane (O.fneg (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 1 a b)) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 0) 0) (O.fneg (fft128_1_sample i (1 * (k / 1 / 2) + k % 1 + 64) 0 a b)) (get_or b (32 * 0 + 16 * p + 2 * ((1 * (k / 1 / 2) + k % 1) % 8) + 1) 0) (fft128_1_sample i (1 * (k / 1 / 2) + k % 1) p a b)))
+
+unfoldable pub fft128_1_stage2 : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft128_1_stage2 i k p a b =
+    cond (eqb (k / 2 % 2) 0) (cond (eqb p 0) (K.cmad_lane (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 0 a b) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 0) 0) (O.fneg (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 1 a b)) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 1) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2) p a b)) (K.cmad_lane (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 1 a b) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 0) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 0 a b) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 1) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2) p a b))) (cond (eqb p 0) (K.cmad_lane (O.fneg (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 0 a b)) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 0) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 1 a b) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 1) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2) p a b)) (K.cmad_lane (O.fneg (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 1 a b)) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 0) 0) (O.fneg (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2 + 64) 0 a b)) (get_or b (32 * 1 + 16 * p + 2 * ((2 * (k / 2 / 2) + k % 2) % 8) + 1) 0) (fft128_1_stage1 i (2 * (k / 2 / 2) + k % 2) p a b)))
+
+unfoldable pub fft128_1_stage3 : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft128_1_stage3 i k p a b =
+    cond (eqb (k / 4 % 2) 0) (cond (eqb p 0) (K.cmad_lane (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 0 a b) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 0) 0) (O.fneg (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 1 a b)) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 1) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4) p a b)) (K.cmad_lane (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 1 a b) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 0) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 0 a b) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 1) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4) p a b))) (cond (eqb p 0) (K.cmad_lane (O.fneg (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 0 a b)) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 0) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 1 a b) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 1) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4) p a b)) (K.cmad_lane (O.fneg (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 1 a b)) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 0) 0) (O.fneg (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4 + 64) 0 a b)) (get_or b (32 * 2 + 16 * p + 2 * ((4 * (k / 4 / 2) + k % 4) % 8) + 1) 0) (fft128_1_stage2 i (4 * (k / 4 / 2) + k % 4) p a b)))
+
+-- Word `g` of the output.
+unfoldable pub fft128_1_word : (n : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+fft128_1_word n a b g =
+    fft128_1_stage3 (g / 256) (g % 256 / 2) (g % 2) a b
+
+abbrev pub fft128_1 : (n : ℕ) (a b : List ℕ) → List ℕ
+fft128_1 n a b = F.words (fft128_1_word n a b) (32 * (8 * n))
+
+pub fft128_1_long : (n : ℕ) (a b : List ℕ) → length (fft128_1 n a b) ≡ 32 * (8 * n)
+fft128_1_long n a b = F.words_long _ _

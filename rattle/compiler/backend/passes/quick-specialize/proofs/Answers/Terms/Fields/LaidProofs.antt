@@ -4,6 +4,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod LaidProofs {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌-◌
+from Rattle.layout.specs.Word use target_of
 use Rattle.specializer.crate.needs {𝓁} as goal
 from Rattle.specializer.crate.proofs.Borrows {𝓁} use ended_at
 from Rattle.specializer.specs.Internal.Terms.Table use IsOffset, graph_of
@@ -15,7 +16,7 @@ from RattleLemmas.Proofs.Options use IfSome_weaken
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none as None, some as Some
-from std.Path use refl, sym
+from std.Path use ap, refl, sym, ◌∙◌
 
 pub terms-fields-laid-keep-returns : goal.terms-fields-laid-keep-returns-goal
 terms-fields-laid-keep-returns _ known = λ other found there.
@@ -52,7 +53,8 @@ terms-fields-laid_out-returns-clause-steps known = rw (ended_at known.args.terms
       IfSome_weaken known.find-found.result known.find-found.ensures.value λ id there.
         let it = last.laid.0 _ _ there in
         (it.value, it.has_value,
-          known.note_found.ensures.value declarations it.handle it.value id last.lists.is_for_x86
+          known.note_found.ensures.value declarations it.handle it.value id
+            (last.lists.is_for_target ∙ ap target_of (sym last.layouts_word))
             last.can_load it.denotes it.finds))
 
 pub terms-fields-offset-returns-clause-steps : goal.terms-fields-offset-returns-clause-steps-goal
@@ -103,7 +105,7 @@ terms-fields-place-returns-clause-steps known =
             has_offset = placed;
           } in
           let (last, further) =
-            with_handles declarations now (record now { laid.fields = more }) refl middle
+            with_handles declarations now (record now { laid.fields = more }) refl middle refl
               (λ _ _ it. it, middle.can_load) middle.handles (middle.laid.0,
                 one_more_found _ now.laid.fields more own known.keep.ensures.value is
                   middle.laid.1) in

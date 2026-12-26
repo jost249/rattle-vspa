@@ -16,7 +16,8 @@ from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.types use concrete-Node as Node
 from Rattle.mir.specs.Meaning use ty_of
 from Rattle.mir.types use ty-Ty as Ty
-from RattleLanguage.Target use x86_64
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 use RattleLanguage.Types
 from RattleLanguage.Types use Declarations, a_const, scalar
 from RattleLemmas.Proofs.Lists.Appending use get_elem?-push
@@ -148,14 +149,16 @@ mod _ {S R : Type 0} {source : Source S} {target : R → Item} {y z : S} {b c : 
         valid = ((first.at it.meaning between.is_in between.explains).1 it.valid).0;
       }
 
-pub still_allows : {S : Type 0} (source : Source S) {before after : S} {depth : ℕ} (less : ℕ)
-    → Allows source before depth
+pub still_allows :
+    {S : Type 0} (source : Source S) {before after : S} {word : Word} {depth : ℕ} (less : ℕ)
+    → Allows source before word depth
     → source.precedes before after × (less ≤ depth)
-    → Allows source after less
+    → Allows source after word less
 still_allows source {before} {after} _ (small, allowed) (precedes, fewer) =
     (omega only (small, fewer),
       λ program is_in.
-        omega only (allowed program (source.remembers before after program precedes is_in), fewer))
+        let (deep, on) = allowed program (source.remembers before after program precedes is_in) in
+        (omega only (deep, fewer), on))
 
 mod _ {S : Type 0} (source : Source S) (before after : S) (nodes : List Node) where
   pub Step-read : (id : ℕ) (item : Item)
@@ -233,6 +236,7 @@ list_for _ _ = []
 
 record Extends (count : ℕ) (old new : Meaning) : Type 0 where
   program : new.program ≡ old.program
+  word : new.word ≡ old.word
   unknowns : (term : ℕ) → new.unknowns term ≡ old.unknowns term
   values : (index : ℕ) → index < count → new.values index ≡ old.values index
   lists : (index : ℕ) → index < count → new.lists index ≡ old.lists index
@@ -271,6 +275,7 @@ define m index value list high =
     (new,
       record {
         program = refl;
+        word = refl;
         unknowns = λ _. refl;
         values = λ other low. rw (ltb_of_lt other index low);
         lists = λ other low. rw (ltb_of_lt other index low);
@@ -287,7 +292,9 @@ explain_from : (nodes : List Node) (start : ℕ) (m : Meaning)
           → get_elem? nodes position ≡ Some node
           → Means new (position + start) node)
 explain_from [] start m _ _ = (m,
-    record { program = refl; unknowns = λ _. refl; values = λ _ _. refl; lists = λ _ _. refl },
+    record {
+      program = refl; word = refl; unknowns = λ _. refl; values = λ _ _. refl; lists = λ _ _. refl
+    },
     λ _ _ found. absurd cc)
 explain_from (first ∷ rest) start m high acyclic =
     let next = define m start (value_for m first) (list_for m first) high in
@@ -296,6 +303,7 @@ explain_from (first ∷ rest) start m high acyclic =
         λ position node found. omega only (acyclic (suc position) node found) in
     let extends : Extends start m last.0 = record {
       program = last.1.program ∙ next.1.program;
+      word = last.1.word ∙ next.1.word;
       unknowns = λ term. last.1.unknowns term ∙ next.1.unknowns term;
       values = λ index low. last.1.values index (omega only low) ∙ next.1.values index low;
       lists = λ index low. last.1.lists index (omega only low) ∙ next.1.lists index low;
@@ -314,15 +322,17 @@ explain_from (first ∷ rest) start m high acyclic =
 
 pub has_meaning : (nodes : List Node)
     → IsAcyclic nodes
-    → (program : Declarations) → program.target ≡ x86_64
+    → (program : Declarations) (word : Word) → program.target ≡ target_of word
     → (unknowns : ℕ → Types.Concrete)
     → (m : Meaning) × (m.program ≡ program)
       × Explains m nodes
       × ((term : ℕ) → m.unknowns term ≡ unknowns term)
-has_meaning nodes acyclic program is_x86_64 unknowns =
+      × (m.word ≡ word)
+has_meaning nodes acyclic program word is_target unknowns =
     let start : Meaning = record {
       program = program;
-      is_x86_64 = is_x86_64;
+      word = word;
+      is_target = is_target;
       values = λ index. scalar (ty_of (get_or scalars index Ty.Unit));
       lists = λ _. [];
       unknowns = unknowns;
@@ -332,4 +342,4 @@ has_meaning nodes acyclic program is_x86_64 unknowns =
       at_no_arguments = refl;
     } in
     let it = explain_from nodes first_node start (le_refl first_node) acyclic in
-    (it.0, it.1.program, record { at = it.2 }, it.1.unknowns)
+    (it.0, it.1.program, record { at = it.2 }, it.1.unknowns, it.1.word)

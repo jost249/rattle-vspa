@@ -26,7 +26,9 @@ from Rattle.specializer.specs.Lemmas.Terms.Growing use
     still_has_bound, still_kind, still_node
 from Rattle.specializer.specs.Lemmas.Terms.Ids use more_itself
 from Rattle.specializer.specs.Lemmas.Terms.Lists use
-    before_itself, drop_whole, found, is_below, same_found, still_at
+    before_itself, drop_whole, found, in_at, is_below, same_found, span_long, still_at
+from Rattle.specializer.specs.Internal.Terms.Forms use IsAlone
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use meant_before
 from Rattle.specializer.specs.Lemmas.Terms.Outcomes use
     built_has_sort, extension_is_given, has_no_sort, leaves_then, passes_by, reduced_has_sort,
@@ -36,9 +38,9 @@ from Rattle.specializer.specs.Valid.Terms use IsValidTerms, of_Terms
 from Rattle.specializer.types use
     table-Span as Span, terms-Environment as Environment, terms-Kind as Kind, terms-Node as Node,
     terms-effort-Meter as Meter, terms-evaluate-Begun as Begun, terms-evaluate-Reducing as Reducing
-from native.List use drop, get_elem?, length, take, take_left
+from native.List use drop, drop_left, get_elem?, length, take, take_left
 from std.Bool use false, true
-from std.List use [], append-nil
+from std.List use List, [], append-nil, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some as Some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -159,6 +161,31 @@ can_build {begun} {count = count} {now = now} it pushed there (inside, done) =
       pushed = subst (λ own. HasPushed begun it.is_begun own now) all pushed;
       lasts = lasts;
     }
+
+no_items : (xs : List ℕ) → length xs ≡ 0 → xs ≡ []
+no_items [] _ = refl
+no_items (_ ∷ _) never = absurd (omega only never)
+
+-- A constant is rebuilt as it was: where words have 32 bits, with no high half.
+pub built_alone : {begun : Begun} {node : Node} {now old : Terms}
+    → CanBuild begun node now old
+    → IsAlone now node.kind (drop begun.start now.pending)
+built_alone {begun} {node} {now} {old} it bits32 const =
+    let ready = it.is_begun.ready in
+    let deep = still_deep it.is_begun begun.wanted.depth (omega only) in
+    let (table, grows, pushed) = it.pushed.steps.at deep.declarations deep.table ready.listed in
+    let (later, at, lasts, _) = grows.nodes _ _ (found old.nodes _ ready.there) in
+    let kind : later.kind ≡ Kind.Const = lasts.kind ∙ sym it.lasts.kind ∙ const in
+    let empty : (head_of now later).arguments ≡ [] =
+      table.is_graph.alone (table.graph_word ∙ bits32) begun.wanted.term (head_of now later)
+        (head_at now begun.wanted.term at) kind in
+    let placed = table.are_placed later (in_at now.nodes _ at) in
+    let none : ready.node.arguments.len ≡ 0 =
+      sym (ap (λ (span : Span). span.len) lasts.arguments)
+      ∙ sym (span_long now.arguments later.arguments placed.has_arguments)
+      ∙ ap length empty in
+    rw (pushed.pending, it.is_begun.start)
+      (drop_left old.pending pushed.pushed ∙ no_items pushed.pushed (pushed.long ∙ none))
 
 -- ## The term that is built from their values
 

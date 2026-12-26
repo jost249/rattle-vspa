@@ -1,0 +1,689 @@
+{
+  "comment": "Files copied from rattle/ into this project. Every paragraph of a copy (text between blank lines), other than its header and its import paragraphs, must occur verbatim in its source, unless `own` lists it (by its first line `first`, with the reason `why`). An own paragraph that changes a paragraph of the source names that paragraph's first line (`from`) and lists the lines it adds (`ours`) and the source lines it drops (`theirs`); tools/check_copies.py requires its line diff against the source paragraph as it is now to be exactly these, so its other lines stay verbatim. `commit` and `blob` record the source as it was copied.",
+  "copies": [
+    {
+      "copy": "src/Ending.antt",
+      "source": "rattle/compiler/lower/lemmas/Folding/Ending.antt",
+      "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "blob": "b12a2fea581fd0949fdda5ed07c7a3737af031b4",
+      "own": [
+        {
+          "first": "-- What has to hold of each memory on the way, of the result, and of an abort (an own paragraph of",
+          "why": "The field `Aborts`: which aborts the watch takes. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort. A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends). A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "-- What has to hold of each memory on the way, and of the result.",
+          "ours": [
+            "-- What has to hold of each memory on the way, of the result, and of an abort (an own paragraph of",
+            "-- this copy: the original takes no abort but `type_overflow`), and how many steps the thread is watched",
+            "-- for, if there is a bound: only a call and a free choice count, and not each of them has to.",
+            "  pub Aborts : AbortKind → Type 0",
+            "  pub left : Option ℕ",
+            "  -- Which runs the watch is for.",
+            "  pub seeks : Sought"
+          ],
+          "theirs": [
+            "-- What has to hold of each memory on the way, and of the result."
+          ]
+        },
+        {
+          "first": "-- A watch without its bound (an own paragraph of this copy).",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "abbrev pub rules_of : Watch → Rules",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "abbrev pub fewer_watch : Watch → Watch",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "-- The bound after a step that may count.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "fewer_onward : {left later : Option ℕ} → Onward left later → Onward (fewer left) (fewer later)",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "pub still_free : {left later : Option ℕ} → left ≡ none → Onward left later → later ≡ none",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "mod _ (rules : Rules) where",
+          "why": "Opens the new field `Aborts`. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort. A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends).",
+          "from": "mod _ (watch : Watch) where",
+          "ours": [
+            "mod _ (rules : Rules) where",
+            "  open rules use program, Kept, Returns, Aborts, no_cleanup, seeks"
+          ],
+          "theirs": [
+            "mod _ (watch : Watch) where",
+            "  open watch use program, Kept, Returns, no_cleanup"
+          ]
+        },
+        {
+          "first": "  -- The aborts a thread may ask for itself (an own paragraph of this copy): one for want of a layout,",
+          "why": "New: `Takes`, the aborts a thread may ask for itself. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort."
+        },
+        {
+          "first": "  -- The outcomes that are fine (an own paragraph of this copy: aborts as the watch takes them, and one",
+          "why": "An abort is fine as `Aborts` says, or for want of room, which the machine may choose. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort.",
+          "from": "  abbrev pub IsFine : Outcome → Type 0",
+          "ours": [
+            "  -- The outcomes that are fine (an own paragraph of this copy: aborts as the watch takes them, and one",
+            "  -- for want of room, which the machine may choose).",
+            "  IsFine (aborted user_abort) = Aborts user_abort",
+            "  IsFine (aborted heap_overflow) = Aborts heap_overflow"
+          ],
+          "theirs": [
+            "  IsFine (aborted user_abort) = ⊥",
+            "  IsFine (aborted heap_overflow) = ⊥"
+          ]
+        },
+        {
+          "first": "  record Within (thread : Thread) (memory : Memory) : Type 0 where",
+          "why": "`Within` is the original's `Settles`. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`.",
+          "from": "  pub record Settles (thread : Thread) (memory : Memory) : Type 0 where",
+          "ours": [
+            "  record Within (thread : Thread) (memory : Memory) : Type 0 where",
+            "    within :"
+          ],
+          "theirs": [
+            "  pub record Settles (thread : Thread) (memory : Memory) : Type 0 where",
+            "    pub within :"
+          ]
+        },
+        {
+          "first": "  -- How a thread comes to an end, step by step (an own paragraph of this copy: `Settles` was `Within`, which",
+          "why": "New: `Settles` as a family of steps. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`."
+        },
+        {
+          "first": "  -- What holds up to a bound holds up to a lower one.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  -- What each step that the thread can take leads to (an own paragraph of this copy: aborts as the",
+          "why": "An abort node leads to `Takes kind`, and the claim about the thread after the step is a parameter. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`. A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends).",
+          "from": "  -- What each step that the thread can take leads to.",
+          "ours": [
+            "  -- What each step that the thread can take leads to (an own paragraph of this copy: aborts as the",
+            "  -- watch takes them, and for any `Settles`).",
+            "  abbrev pub NextIn : (Thread → Memory → Type 0) → Thread → Memory → Type 0",
+            "  NextIn _ (at_node (ret value) []) _ = Returns value",
+            "  NextIn S (at_node (ret value) (caller ∷ callers)) memory =",
+            "      S (at_node (root (caller value)) callers) memory",
+            "  NextIn _ (at_node fault _) _ = Unit",
+            "  NextIn S (at_node (choose arity next) callers) memory =",
+            "      (choice : Choice arity) → S (at_node (root (next choice)) callers) memory",
+            "  NextIn S (at_node (op (inr invocation) next) callers) memory =",
+            "      S (at_node (root (enter program invocation)) (next ∷ callers)) memory",
+            "  NextIn _ (at_node (op (inl (abort kind)) _) _) _ = Takes kind",
+            "  NextIn S (at_node (op (inl (reserve _)) next) callers) memory =",
+            "      S (at_node (root (next tt)) callers) memory",
+            "  NextIn S (at_node (op (inl (on_world (plain o))) next) callers) memory =",
+            "      × (asks : Asks seeks o)",
+            "          → Meets seeks o asks choice",
+            "          → Kept later × S (at_node (root (next answer)) callers) later)",
+            "  NextIn _ _ _ = ⊥"
+          ],
+          "theirs": [
+            "  -- What each step that the thread can take leads to.",
+            "  abbrev pub Next : Thread → Memory → Type 0",
+            "  Next (at_node (ret value) []) _ = Returns value",
+            "  Next (at_node (ret value) (caller ∷ callers)) memory =",
+            "      Settles (at_node (root (caller value)) callers) memory",
+            "  Next (at_node fault _) _ = Unit",
+            "  Next (at_node (choose arity next) callers) memory =",
+            "      (choice : Choice arity) → Settles (at_node (root (next choice)) callers) memory",
+            "  Next (at_node (op (inr invocation) next) callers) memory =",
+            "      Settles (at_node (root (enter program invocation)) (next ∷ callers)) memory",
+            "  Next (at_node (op (inl (abort type_overflow)) _) _) _ = Unit",
+            "  Next (at_node (op (inl (reserve _)) next) callers) memory =",
+            "      Settles (at_node (root (next tt)) callers) memory",
+            "  Next (at_node (op (inl (on_world (plain o))) next) callers) memory =",
+            "          → Kept later × Settles (at_node (root (next answer)) callers) later)",
+            "  Next _ _ = ⊥"
+          ]
+        },
+        {
+          "first": "  -- How a thread that stops ends (an own paragraph of this copy: aborts as the watch takes them).",
+          "why": "Follows Next and IsFine: an abort ends fine by what Next gave. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort.",
+          "from": "  ends_well : (thread : Thread) (memory : Memory) (outcome : Outcome)",
+          "ours": [
+            "  -- How a thread that stops ends (an own paragraph of this copy: aborts as the watch takes them).",
+            "      → NextIn Within thread memory",
+            "  ends_well (at_node (op (inl (abort kind)) _) _) _ _ fine is = subst IsFine (same_some is) (is_fine kind fine)",
+            "    where",
+            "      is_fine : (kind : AbortKind) → Takes kind → IsFine (aborted kind)",
+            "      is_fine user_abort fine = fine",
+            "      is_fine heap_overflow fine = fine",
+            "      is_fine _ _ = tt"
+          ],
+          "theirs": [
+            "      → Next thread memory",
+            "  ends_well (at_node (op (inl (abort type_overflow)) _) _) _ _ _ is = subst IsFine (same_some is) tt",
+            "  ends_well (at_node (op (inl (abort _)) _) _) _ _ never _ = absurd never"
+          ]
+        },
+        {
+          "first": "  after_move : {before after : Thread} (memory : Memory)",
+          "why": "Follows the renaming. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`.",
+          "from": "  after_move : {before after : Thread} (memory : Memory)",
+          "ours": [
+            "      → NextIn Within before memory",
+            "      → Within after memory"
+          ],
+          "theirs": [
+            "      → Next before memory",
+            "      → Settles after memory"
+          ]
+        },
+        {
+          "first": "  pub performed :",
+          "why": "Follows the renaming. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`.",
+          "from": "  performed :",
+          "ours": [
+            "  pub performed :"
+          ],
+          "theirs": [
+            "  performed :"
+          ]
+        },
+        {
+          "first": "  pub step_in : {left : Option ℕ} (thread : Thread) (memory : Memory) → NextIn (SettlesIn left) thread memory → SettlesIn left thread memory",
+          "why": "Follows the renaming. The twin is never stuck (docs/TRANSLATION.md): how a thread settles is a family of steps here (`Settles`), which `Walk` reads backwards; the original's record is `Within`. A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  one_less : {bound : ℕ} {later : Option ℕ} {thread : Thread} {memory : Memory} → Onward (some (suc bound)) later → SettlesIn later thread memory",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  -- One step less of the bound, whether or not the thread's next step counts.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "-- How a watched thread comes to an end.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "abbrev pub Next : Watch → Thread → Memory → Type 0",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "pub by_step : (watch : Watch) (thread : Thread) (memory : Memory) → Next watch thread memory → Settles watch thread memory",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "-- Which runs a watch is for (`Watch.seeks`): any run; any run whose stack blocks lie at multiples of 4; or one run, whose blocks lie where the",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "-- Whether its blocks lie at multiples of 4 for sure, or do if it asks for that.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "-- The runs of `seeks` with blocks at multiples of 4, if `four` is set.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "pub fours_in : (seeks : Sought) → in_fours (by_fours true seeks) ≡ true",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "-- A watch for one run may say where a stack block is to lie: the residue of its address modulo 4096. Every other choice of the machine it",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "abbrev pub Meets : (seeks : Sought) (o : MemoryOp) → Asks seeks o → MemoryChoice o → Type 0",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "pub any_ask : (seeks : Sought) (o : MemoryOp) → Asks seeks o",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "abbrev pub ask_for : (seeks : Sought) (size align r : ℕ) → r % align ≡ 0 → Asks seeks (allocate_stack size align)",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "pub met_so : (seeks : Sought) (size align r address : ℕ) (aligned : r % align ≡ 0)",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "pub met_fours : (seeks : Sought) (size align r address : ℕ) (aligned : r % align ≡ 0)",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "-- Which steps of the machine such a run may have. (Of a run that is asked for, nothing is said here: `Walk` and `Arrives` find it.)",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "meets_all : (seeks : Sought) (o : MemoryOp) (asks : Asks seeks o) (choice : MemoryChoice o) → AnswerLies seeks (plain o) choice → Meets seeks o asks choice",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "mod _ {program : Program} where",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  abbrev pub Lies : (seeks : Sought) {before after : State} → Step program before after → Type 0",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  -- Every step of a run is such a step.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  step_free : {threads : List Thread} {world : World} {me : ℕ} {thread : Thread} {after : State} (step : StepBy program threads world me thread after) → StepLies any_run step",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  free : {before after : State} (step : Step program before after) → Lies any_run step",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  -- Of any run that is so.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  pub data Ends : State → Type 0 where",
+          "why": "`goes_on` asks only of the steps that lie as the watch says. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  pub data Ends : State → Type 0 where",
+          "ours": [
+            "        → ((after : State) (step : StepBy program [ thread ] world 0 thread after) → StepLies seeks step → Ends after)"
+          ],
+          "theirs": [
+            "        → ((after : State) → StepBy program [ thread ] world 0 thread after → Ends after)"
+          ]
+        },
+        {
+          "first": "  after_step : (only : Thread) (world : World) {thread : Thread} {after : State}",
+          "why": "Takes a step that lies as the watch says, and follows the renaming of `Settles` to `Within`. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  after_step : (only : Thread) (world : World) {thread : Thread} {after : State}",
+          "ours": [
+            "      (step : StepBy program [ only ] world 0 thread after) → StepLies seeks step",
+            "      → NextIn Within thread world.memory",
+            "  after_step _ world (moves move) _ quiet next =",
+            "  after_step _ world (halts thread outcome is) _ quiet next =",
+            "  after_step _ world (performs (plain o) _ _ choice answer after is) lies quiet next =",
+            "      let (kept, settles) = next.2 choice answer after.memory (meets_all seeks o next.1 choice lies) in_memory in",
+            "  after_step _ _ (violates _ _ _ _ _) _ quiet _ = ended _ _ (tt, quiet.silent)",
+            "  after_step _ _ (exhausts thread is) _ quiet _ = ended _ _ (lacks_room thread _ is, quiet.silent)",
+            "  after_step _ world (cleans_up _ id _ is) _ quiet _ =",
+            "  after_step _ _ _ _ _ never = absurd never"
+          ],
+          "theirs": [
+            "      → StepBy program [ only ] world 0 thread after",
+            "      → Next thread world.memory",
+            "  after_step _ world (moves move) quiet next =",
+            "  after_step _ world (halts thread outcome is) quiet next =",
+            "  after_step _ world (performs (plain o) _ _ choice answer after is) quiet next =",
+            "      let (kept, settles) = next.1 choice answer after.memory in_memory in",
+            "  after_step _ _ (violates _ _ _ _ _) quiet _ = ended _ _ (tt, quiet.silent)",
+            "  after_step _ _ (exhausts thread is) quiet _ = ended _ _ (lacks_room thread _ is, quiet.silent)",
+            "  after_step _ world (cleans_up _ id _ is) quiet _ =",
+            "  after_step _ _ _ _ never = absurd never"
+          ]
+        },
+        {
+          "first": "  within_step : (thread : Thread) (memory : Memory) → NextIn Within thread memory → Within thread memory",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  settled : {left : Option ℕ} {thread : Thread} {memory : Memory} → left ≡ none → SettlesIn left thread memory → Within thread memory",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  -- What the machine does with such a thread, in the runs that the watch is for.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  -- A step of a thread that may be in such a run.",
+          "why": "A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`)."
+        },
+        {
+          "first": "  abbrev ByIt : Thread → World → {before after : State} → Step program before after → Type 0",
+          "why": "Says of the watched thread's step that it lies as the watch says. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  abbrev ByIt : Thread → World → {before after : State} → Step program before after → Type 0",
+          "ours": [
+            "      ⊎ Own [ thread ] world 0 thread after"
+          ],
+          "theirs": [
+            "      ⊎ StepBy program [ thread ] world 0 thread after"
+          ]
+        },
+        {
+          "first": "  own_step : (only thread : Thread) (world : World) (me : ℕ) {after : State}",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  own_step : (only thread : Thread) (world : World) (me : ℕ) {after : State}",
+          "ours": [
+            "      → Own [ only ] world me thread after",
+            "      → Own [ only ] world 0 only after",
+            "      subst⁻¹ (λ it. Own [ only ] world 0 it after) (same_some found) step"
+          ],
+          "theirs": [
+            "      → StepBy program [ only ] world me thread after",
+            "      → StepBy program [ only ] world 0 only after",
+            "      subst⁻¹ (λ it. StepBy program [ only ] world 0 it after) (same_some found) step"
+          ]
+        },
+        {
+          "first": "  which_step :",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  which_step :",
+          "ours": [
+            "      → Lies seeks step",
+            "  which_step thread world {after} (schedules threads its me moved found _ step) lies _ same =",
+            "          (subst (λ it. Own [ thread ] it me moved after) same_world",
+            "            (subst (λ it. Own it its me moved after) same_threads (step, lies))))",
+            "  which_step _ world (wakes_up _ its id asleep) _ awake same =",
+            "  which_step _ _ (pauses _) _ _ same = inl (same, refl)"
+          ],
+          "theirs": [
+            "  which_step thread world {after} (schedules threads its me moved found _ step) _ same =",
+            "          (subst (λ it. StepBy program [ thread ] it me moved after) same_world",
+            "            (subst (λ it. StepBy program it its me moved after) same_threads step)))",
+            "  which_step _ world (wakes_up _ its id asleep) awake same =",
+            "  which_step _ _ (pauses _) _ same = inl (same, refl)"
+          ]
+        },
+        {
+          "first": "  still_ends : {before after : State} → Ends before → (step : Step program before after) → Lies seeks step → Ends after",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  still_ends : {before after : State} → Ends before → Step program before after → Ends after",
+          "ours": [
+            "  still_ends : {before after : State} → Ends before → (step : Step program before after) → Lies seeks step → Ends after",
+            "  still_ends (ended outcome trace fine) step _ =",
+            "  still_ends {after} (goes_on thread world quiet next) step lies =",
+            "      elim (which_step thread world step lies quiet.awake refl) [",
+            "        | inr own ↦ next after own.0 own.1"
+          ],
+          "theirs": [
+            "  still_ends : {before after : State} → Ends before → Step program before after → Ends after",
+            "  still_ends (ended outcome trace fine) step =",
+            "  still_ends {after} (goes_on thread world quiet next) step =",
+            "      elim (which_step thread world step quiet.awake refl) [",
+            "        | inr own ↦ next after own"
+          ]
+        },
+        {
+          "first": "  pub always_holds : {first last : State} (steps : Steps program first last) → AllLie seeks steps → Ends first → Holds last",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  pub always_holds : {first last : State} → Steps program first last → Ends first → Holds last",
+          "ours": [
+            "  pub always_holds : {first last : State} (steps : Steps program first last) → AllLie seeks steps → Ends first → Holds last",
+            "  always_holds (no_steps _) _ ends = holds_now ends",
+            "  always_holds (first_step step rest) lies ends = always_holds rest lies.1 (still_ends ends step lies.0)"
+          ],
+          "theirs": [
+            "  pub always_holds : {first last : State} → Steps program first last → Ends first → Holds last",
+            "  always_holds (no_steps _) ends = holds_now ends",
+            "  always_holds (first_step step rest) ends = always_holds rest (still_ends ends step)"
+          ]
+        },
+        {
+          "first": "  mod _ (run : Run program) (lies : (time : ℕ) → Lies seeks (run.step time)) (fair : IsFair (λ _. false) run) where",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "  mod _ (run : Run program) (fair : IsFair (λ _. false) run) where",
+          "ours": [
+            "  mod _ (run : Run program) (lies : (time : ℕ) → Lies seeks (run.step time)) (fair : IsFair (λ _. false) run) where",
+            "        → (at : ℕ) × Own [ thread ] world 0 thread (run.state (suc at))",
+            "        elim (which_step thread world (run.step time) (lies time) awake is) [",
+            "        elim (which_step thread world (run.step time) (lies time) awake is) ["
+          ],
+          "theirs": [
+            "  mod _ (run : Run program) (fair : IsFair (λ _. false) run) where",
+            "        → (at : ℕ) × StepBy program [ thread ] world 0 thread (run.state (suc at))",
+            "        elim (which_step thread world (run.step time) awake is) [",
+            "        elim (which_step thread world (run.step time) awake is) ["
+          ]
+        },
+        {
+          "first": "    pub halts_at_last :",
+          "why": "Asks that the steps of the run lie as the watch says, and hands that on. A watch says which runs of Rattle's it is for (docs/TRANSLATION.md): every run, every run whose stack blocks lie at multiples of 4, or one run, whose blocks lie where the proof asks (`Watch.seeks`).",
+          "from": "    pub halts_at_last :",
+          "ours": [
+            "        halts_at_last (next (run.state (suc at)) step.0 step.1) (suc at) refl endless"
+          ],
+          "theirs": [
+            "        halts_at_last (next (run.state (suc at)) step) (suc at) refl endless"
+          ]
+        }
+      ]
+    },
+    {
+      "copy": "src/Trees.antt",
+      "source": "rattle/compiler/lower/lemmas/Folding/Trees.antt",
+      "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "blob": "d94d35618f9abf0ea320ee255c4ce5f5e0ba3ff4",
+      "own": [
+        {
+          "first": "    -- An abort that the watch takes (an own paragraph of this copy).",
+          "why": "New: `aborting_with`, an abort the watch takes gives anything. Aborts as an outcome (docs/TRANSLATION.md, Panics): the original's watch takes no abort but type_overflow; this one takes the aborts `Aborts` names, so that a twin's panic can be matched by Rattle's abort."
+        },
+        {
+          "first": "  -- ## Calls (in place of the original's `OnlyGives`, a call whose callee's tree has a claim)",
+          "why": "Heading of the call rules below, which replace the original's `OnlyGives`."
+        },
+        {
+          "first": "  pub calling : (invocation : Invocation) {memory : Memory} {Post : Claim Value}",
+          "why": "A call is proved from a claim on the callee's tree (the callee's FnAt at a smaller fuel), where the original needs the callee to give only one value (`OnlyGives`)."
+        },
+        {
+          "first": "      -- A body `first ⨾ rest`: the first statement, then the rest if control goes on.",
+          "why": "`runs_seq`, in place of the original's rules for appended bodies: the translation splits a body at each statement."
+        },
+        {
+          "first": "-- ## Under a bound (own paragraphs of this copy, to the end)",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "-- The watch after a step that may count.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "-- The rules under a bound.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  by_node_at : {A : Type 0} {memory : Memory} {Post : Claim A} (n : Node (Op ⊕ Call) A (Run A))",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  -- A free choice that counts as a step.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  -- One that may count.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  -- `calling`, as a step that counts.",
+          "why": "A bound on the calls and rounds that a thread is watched for (docs/TRANSLATION.md: the twin ends where Rattle's run ends)."
+        },
+        {
+          "first": "  abbrev pub Does : Option Action → Memory → Claim Value → Type 0",
+          "why": "a watch may seek one run only, and then says where its stack blocks lie (`Watch.seeks`, `Asks`)",
+          "from": "  abbrev pub Does : Option Action → Memory → Claim Value → Type 0",
+          "ours": [
+            "  Does (some (op (inl (on_world (plain (allocate_stack size align)))) result)) memory Post =",
+            "      (asks : Asks watch.seeks (allocate_stack size align))",
+            "      × ((address : MemoryChoice (allocate_stack size align)) (answer : MemoryAnswer (allocate_stack size align)) (later : Memory)",
+            "          → Meets watch.seeks (allocate_stack size align) asks address",
+            "          → perform_memory watch.program.declarations.target (allocate_stack size align) address memory ≡ done (answer, later)",
+            "          → watch.Kept later × ((value : Value) → result answer ≡ some value → Post value later))"
+          ],
+          "theirs": []
+        },
+        {
+          "first": "    by_node :",
+          "why": "a watch may seek one run only, and then says where its stack blocks lie (`Watch.seeks`, `Asks`)",
+          "from": "    by_node :",
+          "ours": [
+            "    by_node (some (op (inl (on_world (plain (allocate_stack size align)))) result)) (asks, each) =",
+            "        by_root _ λ next callers rest. (tt, asks,",
+            "          λ choice answer later met is.",
+            "            let (kept, post) = each choice answer later met is in",
+            "            (kept, (if_found (result answer) post).then next callers rest))",
+            "    by_node (some (op (inl (on_world (plain o))) result)) (is_silent, each) =",
+            "        by_root _ λ next callers rest. (is_silent, any_ask watch.seeks o,",
+            "          λ choice answer later _ is."
+          ],
+          "theirs": [
+            "    by_node (some (op (inl (on_world (plain _))) result)) (is_silent, each) =",
+            "        by_root _ λ next callers rest. (is_silent,",
+            "          λ choice answer later is."
+          ]
+        }
+      ]
+    },
+    {
+      "copy": "src/Blocks.antt",
+      "source": "rattle/compiler/lower/lemmas/Folding/Blocks.antt",
+      "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "blob": "5b9e3570e20ef2f268b177f96da342ff7c632853",
+      "own": [
+        {
+          "first": "  -- What an access reached is live (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- What an access reached lies inside its block (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- A store: what `after_store` gives, and that the block it changes was live (an own paragraph of",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- A store of some bytes: the block it writes, as `set` leaves it (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- A free: the block it frees, as `set` leaves it (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- What a free frees was live (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- A free leaves its block dead (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "  -- A load of bytes: the address is aligned, and the bytes are the block's there.",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        },
+        {
+          "first": "-- A new block starts at an address of its alignment (an own paragraph of this copy).",
+          "why": "New lemma about Rattle's memory operations that the original does not need: the twin's memory mirrors Rattle's blocks (`Mirror`), which needs to know which block an access reached and that it was live."
+        }
+      ]
+    },
+    {
+      "copy": "src/Lasting.antt",
+      "source": "rattle/compiler/backend/passes/common/theory/src/Proofs/Programs/Lasting.antt",
+      "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "blob": "23fa46c43a1b0c28edf5427e173a4ed2475ba457",
+      "own": [
+        {
+          "first": "pub record Outlasts (new old : Block) : Type 0 where",
+          "why": "One field more, `live`: a static stays live. The twin's memory mirrors live blocks only.",
+          "from": "pub record Outlasts (new old : Block) : Type 0 where",
+          "ours": [
+            "  -- A static's block is never freed.",
+            "  pub live : (id : StaticId) → old.kind ≡ RattleMemory.Memory.static id → new.live ≡ old.live"
+          ],
+          "theirs": []
+        },
+        {
+          "first": "-- Both parts of a test hold (an own paragraph of this copy).",
+          "why": "A lemma of the new field `live`: a free asks that its kind may be freed, which a static's may not."
+        },
+        {
+          "first": "never_both : (a b : Bool) → a && b ≡ true → b ≡ true",
+          "why": "A lemma of the new field `live`: a free asks that its kind may be freed, which a static's may not."
+        },
+        {
+          "first": "    after_storing : (pointer : Pointer) (size align : ℕ) (bytes : Bytes)",
+          "why": "The new field `live`: a store leaves it.",
+          "from": "    after_storing : (pointer : Pointer) (size align : ℕ) (bytes : Bytes)",
+          "ours": [
+            "                  live = λ _ _. refl;"
+          ],
+          "theirs": []
+        },
+        {
+          "first": "    after_freeing : (pointer : Pointer) (size : ℕ) (may_free : BlockKind → Bool)",
+          "why": "The new field `live`: the kinds that this free takes are no statics, so there is a premise more.",
+          "from": "    after_freeing : (pointer : Pointer) (size : ℕ) (may_free : BlockKind → Bool)",
+          "ours": [
+            "        → ((id : StaticId) → may_free (RattleMemory.Memory.static id) ≡ false)",
+            "    after_freeing pointer size may_free no_static = after_access memory pointer size _ λ own old _ found.",
+            "          λ may. record {",
+            "            kind = refl; addresses = refl; writable = refl; contents = λ _. refl;",
+            "            live = λ id is. absurd (cc only (never_both (eqb size old.addresses.size) (may_free old.kind) may, ap may_free is, no_static id));",
+            "          }"
+          ],
+          "theirs": [
+            "    after_freeing pointer size may_free = after_access memory pointer size _ λ own old _ found.",
+            "          λ _. record { kind = refl; addresses = refl; writable = refl; contents = λ _. refl }"
+          ]
+        },
+        {
+          "first": "    after_unmapping :",
+          "why": "The new field `live`: what is unmapped is a mapping, no static.",
+          "from": "    after_unmapping :",
+          "ours": [
+            "          found λ may. record {",
+            "            kind = refl; addresses = refl; writable = refl; contents = λ _. refl;",
+            "            live = λ id is. absurd (cc only (first_holds (is_pages old.kind) _ (first_holds (is_pages old.kind && eqb (hole.start % page) 0) ends_a_page may), ap is_pages is));",
+            "          }"
+          ],
+          "theirs": [
+            "          found λ _. record { kind = refl; addresses = refl; writable = refl; contents = λ _. refl }"
+          ]
+        },
+        {
+          "first": "    after_exposing : (found : Option BlockId) → AllFit (mark_exposed found memory)",
+          "why": "The new field `live`: exposing an address leaves it.",
+          "from": "    after_exposing : (found : Option BlockId) → AllFit (mark_exposed found memory)",
+          "ours": [
+            "          live = λ _ _. refl;"
+          ],
+          "theirs": []
+        },
+        {
+          "first": "    after_operation : (chip : Target) (o : MemoryOp) (choice : MemoryChoice o)",
+          "why": "`after_freeing` has a premise more, which each kind of free shows by `refl`.",
+          "from": "    after_operation : (chip : Target) (o : MemoryOp) (choice : MemoryChoice o)",
+          "ours": [
+            "        mapped _ (λ m. (tt, m)) (after_freeing pointer size is_stack λ _. refl) λ _ p. p",
+            "        mapped _ (λ m. (tt, m)) (after_freeing pointer size is_thread_local λ _. refl) λ _ p. p"
+          ],
+          "theirs": [
+            "        mapped _ (λ m. (tt, m)) (after_freeing pointer size is_stack) λ _ p. p",
+            "        mapped _ (λ m. (tt, m)) (after_freeing pointer size is_thread_local) λ _ p. p"
+          ]
+        }
+      ]
+    },
+    {
+      "copy": "src/LastingParts.antt",
+      "source": "rattle/compiler/backend/passes/common/theory/src/Proofs/Hiding/Memories.antt",
+      "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+      "blob": "a55adacdda7cc877d58800a29ea8e61938c8cb86",
+      "own": [
+        {
+          "first": "-- Two numbers are the same or not (an own paragraph of this copy: `same_or_not` of Hiding/Extending.antt).",
+          "why": "`same_or_not` of Hiding/Extending.antt in the same folder, the one thing needed of that module."
+        },
+        {
+          "first": "-- The two parts of a run that is done (an own paragraph of this copy: `done_parts` of Discipline/Sleepers.antt).",
+          "why": "`done_parts` of Discipline/Sleepers.antt in the same folder, the one thing needed of that module."
+        }
+      ]
+    }
+  ]
+}

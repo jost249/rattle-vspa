@@ -4,6 +4,7 @@
 -- What terms stand for, whatever table holds them.
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.types use terms-Kind as Kind
 from RattleIeee.Float use binary32, binary64
 from RattleLanguage.Options use only_if, traverse, ◌>>=◌
@@ -15,7 +16,7 @@ from RattleLanguage.Types use
     to_args, witness_of
 from RattleLanguage.Value use Callee
 from RattleTables.Table use IsIn
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
@@ -27,6 +28,13 @@ scalars = [ Mir.unit, Mir.bool, Mir.usize, Mir.isize, Mir.raw_pointer, Mir.non_n
     Mir.int Mir.i8, Mir.int Mir.u16, Mir.int Mir.i16, Mir.int Mir.u32, Mir.int Mir.i32,
     Mir.int Mir.u64, Mir.int Mir.i64, Mir.int Mir.u128, Mir.int Mir.i128, Mir.float binary32,
     Mir.float binary64, Mir.maybe_nan binary32, Mir.maybe_nan binary64 ]
+
+-- The scalar that a scalar term is made of. Where words have 32 bits, `usize` and `isize` are made of
+-- `u32` and `i32`, so that each term means its type at the target.
+abbrev pub scalar_payload : Word → (term : ℕ) → ℕ
+scalar_payload word term =
+    cond (eqb term 2) (elim word [ Word.Bits32 ↦ 10 | Word.Bits64 ↦ 2 ])
+      (cond (eqb term 3) (elim word [ Word.Bits32 ↦ 11 | Word.Bits64 ↦ 3 ]) term)
 
 -- The term after the scalars. It stands for a term that an item names and doesn't have.
 abbrev pub nothing : ℕ

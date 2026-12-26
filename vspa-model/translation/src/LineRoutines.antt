@@ -1,0 +1,69 @@
+-- What a `LineProgram` (LinesProgram.antt) has of its kernel, and what the theorems ask of that. The two kinds of kernels over lines are given here in this form, those with
+-- a pointer for each input and a count (`line_routine`) and those with one more number (`with_routine`).
+from Prim.Native.Nat use ℕ, ◌*◌
+from Prim.Native.String use String
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use root
+from VspaCode.Kernels use Code, LineKernel, LineKernelWith, code_with, line_code, with_number
+from VspaTranslation.Footprint use WritesFit
+from VspaTranslation.Inked use Inks
+from VspaTranslation.KernelRoom use Calm, line_calm, with_calm
+from VspaTranslation.KernelTable use line_reads, with_reads
+from VspaTranslation.Kernels use line_at_number, line_count, line_k, with_k
+from VspaTranslation.KernelsOk use HasCode, lines, lines_with
+from VspaTranslation.LineInks use line_inks, with_inks
+from VspaTranslation.LineKernelRuns use Proper
+from VspaTranslation.LineKernels use line_fits, line_words, with_fits, with_words
+from VspaTranslation.Settles use GivesWords
+use VspaTranslation.Mir as V
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+pub record Routine : Type 0 where
+  -- What it does on the chip, as its proof in Lean gives it, and what the twin's call does.
+  pub code : List Value → Concrete → Code
+  pub twin : V.Foreign
+  -- The half words that it reads, and the bytes that it may write: the argument that points to them, and how many.
+  pub reads : List ℕ → List ℕ
+  pub writes : List ℕ → List (ℕ × ℕ)
+
+pub record Works (kernel : Routine) : Type 0 where
+  pub same : {kernels : V.Kernels} → kernels kernel.twin ≡ some kernel.reads → HasCode kernels kernel.twin kernel.code kernel.writes
+  pub fits : (args : List ℕ) (m : V.Mem) → kernel.twin.pre args ≡ true → WritesFit args (kernel.writes args) m (kernel.twin.sem args m).1
+  pub words : GivesWords kernel.twin
+  pub calm : (program : Program) (slack : ℕ) (values : List Value) (result : Concrete) → Calm program slack (kernel.code values result)
+  pub inks : (program : Program) (id n : ℕ) (values : List Value) (result : Concrete) → Inks program id n (λ _. Unit) (root (kernel.code values result))
+
+abbrev pub line_routine : String → LineKernel → Routine
+line_routine sym kernel = record {
+  code = line_code kernel; twin = line_k sym kernel; reads = line_reads kernel;
+  writes = λ args. (0, 128 * kernel.lines (line_count kernel args)) ∷ [];
+}
+
+pub line_works : (sym : String) (kernel : LineKernel) → Proper kernel → Works (line_routine sym kernel)
+line_works sym kernel proper = record {
+  same = λ told. lines sym kernel proper told;
+  fits = line_fits sym kernel;
+  words = line_words sym kernel;
+  calm = λ program slack. line_calm program slack kernel;
+  inks = λ program id. line_inks program id kernel;
+}
+
+abbrev pub with_routine : String → LineKernelWith → Routine
+with_routine sym kernel = record {
+  code = code_with kernel; twin = with_k sym kernel; reads = with_reads kernel;
+  writes = λ args. (0, 128 * kernel.lines (line_count (line_at_number kernel args) args)) ∷ [];
+}
+
+pub with_works : (sym : String) (kernel : LineKernelWith) → ((t : ℕ) → Proper (with_number kernel t)) → Works (with_routine sym kernel)
+with_works sym kernel proper = record {
+  same = λ told. lines_with sym kernel proper told;
+  fits = with_fits sym kernel;
+  words = with_words sym kernel;
+  calm = λ program slack. with_calm program slack kernel;
+  inks = λ program id. with_inks program id kernel;
+}

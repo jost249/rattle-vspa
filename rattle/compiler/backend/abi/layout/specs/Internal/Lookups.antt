@@ -11,6 +11,8 @@ from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.specs.Types.Shape use Shape
 from Rattle.layout.specs.Types.ShapeElements use Elements
 from Rattle.layout.specs.Types.ShapeParts use Parts
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, error-Error as Error, layout-Layout as Layout,
     layouts-Kind as Kind, memo-Contents as Contents-variants, shape-Parts as Parts-variants
@@ -20,7 +22,7 @@ from RattleGenerated.Prelude use Err, Ok, Result
 from RattleLanguage.Layout use extent_of, scalar_layout
 from RattleLanguage.Layout.Rules use Extent
 from RattleLanguage.Layout.Scalars use unit_layout
-from RattleLanguage.Target use x86_64
+from RattleLanguage.Target use word_bytes
 from RattleLanguage.Value use width
 from RattleLemmas.Options use and_then
 from native.Bool use eqb
@@ -66,8 +68,8 @@ has_fields _ = true
 abbrev pub no_extent : Extent
 no_extent = extent_of unit_layout
 
-unfoldable pub scalar_extent : Ty → Extent
-scalar_extent ty = elim (scalar_layout x86_64 (ty_of ty)) [
+unfoldable pub scalar_extent : Word → Ty → Extent
+scalar_extent word ty = elim (scalar_layout (target_of word) (ty_of ty)) [
   | some layout ↦ extent_of layout
   | none ↦ no_extent
 ]
@@ -90,46 +92,50 @@ layout_with it = record {
 unfoldable pub scalar_at : Concrete → Option Ty
 scalar_at handle = get_elem? scalars handle.index
 
-abbrev pub scalar_size : Ty → ℕ
-scalar_size Ty.Unit = 0
-scalar_size Ty.Bool = 1
-scalar_size (Ty.Int ty) = width (int_ty_of ty) / 8
-scalar_size (Ty.Float Format.Binary32) = 4
-scalar_size (Ty.MaybeNan Format.Binary32) = 4
-scalar_size _ = 8
+abbrev pub scalar_size : Word → Ty → ℕ
+scalar_size _ Ty.Unit = 0
+scalar_size _ Ty.Bool = 1
+scalar_size _ (Ty.Int ty) = width (int_ty_of ty) / 8
+scalar_size _ (Ty.Float Format.Binary32) = 4
+scalar_size _ (Ty.MaybeNan Format.Binary32) = 4
+scalar_size word Ty.RawPointer = word_bytes (target_of word)
+scalar_size word Ty.NonNull = word_bytes (target_of word)
+scalar_size _ _ = 8
 
 -- The size of a scalar, or of a type that is laid out.
 abbrev pub size_for : Memo → Concrete → Option ℕ
 size_for memo ty = elim (scalar_at ty) [
-  | Some own ↦ Some (scalar_size own)
+  | Some own ↦ Some (scalar_size memo.word own)
   | None ↦ map (λ (it : Entry). it.measured.layout.size) (entry_for memo ty)
 ]
 
 abbrev pub shape_for : Memo → Concrete → Option Shape
 shape_for memo ty = and_then (λ (it : Entry). shape_in it.contents) (entry_for memo ty)
 
-abbrev pub scalar_index : Ty → ℕ
-scalar_index Ty.Unit = 0
-scalar_index Ty.Bool = 1
-scalar_index Ty.RawPointer = 2
-scalar_index Ty.NonNull = 3
-scalar_index (Ty.Float Format.Binary32) = 4
-scalar_index (Ty.Float Format.Binary64) = 5
-scalar_index (Ty.MaybeNan Format.Binary32) = 6
-scalar_index (Ty.MaybeNan Format.Binary64) = 7
-scalar_index (Ty.Int IntTy.U8) = 8
-scalar_index (Ty.Int IntTy.I8) = 9
-scalar_index (Ty.Int IntTy.U16) = 10
-scalar_index (Ty.Int IntTy.I16) = 11
-scalar_index (Ty.Int IntTy.U32) = 12
-scalar_index (Ty.Int IntTy.I32) = 13
-scalar_index (Ty.Int IntTy.U64) = 14
-scalar_index (Ty.Int IntTy.I64) = 15
-scalar_index (Ty.Int IntTy.U128) = 16
-scalar_index (Ty.Int IntTy.I128) = 17
-scalar_index Ty.Usize = 14
-scalar_index Ty.Isize = 15
-scalar_index (Ty.Term _) = 0
+abbrev pub scalar_index : Word → Ty → ℕ
+scalar_index _ Ty.Unit = 0
+scalar_index _ Ty.Bool = 1
+scalar_index _ Ty.RawPointer = 2
+scalar_index _ Ty.NonNull = 3
+scalar_index _ (Ty.Float Format.Binary32) = 4
+scalar_index _ (Ty.Float Format.Binary64) = 5
+scalar_index _ (Ty.MaybeNan Format.Binary32) = 6
+scalar_index _ (Ty.MaybeNan Format.Binary64) = 7
+scalar_index _ (Ty.Int IntTy.U8) = 8
+scalar_index _ (Ty.Int IntTy.I8) = 9
+scalar_index _ (Ty.Int IntTy.U16) = 10
+scalar_index _ (Ty.Int IntTy.I16) = 11
+scalar_index _ (Ty.Int IntTy.U32) = 12
+scalar_index _ (Ty.Int IntTy.I32) = 13
+scalar_index _ (Ty.Int IntTy.U64) = 14
+scalar_index _ (Ty.Int IntTy.I64) = 15
+scalar_index _ (Ty.Int IntTy.U128) = 16
+scalar_index _ (Ty.Int IntTy.I128) = 17
+scalar_index Word.Bits32 Ty.Usize = 12
+scalar_index Word.Bits64 Ty.Usize = 14
+scalar_index Word.Bits32 Ty.Isize = 13
+scalar_index Word.Bits64 Ty.Isize = 15
+scalar_index _ (Ty.Term _) = 0
 
 -- A scalar as a handle gives it.
 abbrev pub is_resolved : Ty → Bool
@@ -138,14 +144,15 @@ is_resolved Ty.Isize = false
 is_resolved (Ty.Term _) = false
 is_resolved _ = true
 
-abbrev pub resolved : Ty → Ty
-resolved Ty.Usize = Ty.Int IntTy.U64
-resolved Ty.Isize = Ty.Int IntTy.I64
-resolved ty = ty
+abbrev pub resolved : Word → Ty → Ty
+-- By the type first, so that any other type is resolved whatever the word.
+resolved word Ty.Usize = elim word [ Word.Bits32 ↦ Ty.Int IntTy.U32 | Word.Bits64 ↦ Ty.Int IntTy.U64 ]
+resolved word Ty.Isize = elim word [ Word.Bits32 ↦ Ty.Int IntTy.I32 | Word.Bits64 ↦ Ty.Int IntTy.I64 ]
+resolved _ ty = ty
 
 abbrev pub value_at : List (Result Concrete Error) → (index : ℕ) → Result Concrete Error
 value_at values index = get_or (get_elem? values index) (Err Error.Malformed)
 
-abbrev pub handle_for : List (Result Concrete Error) → Ty → Result Concrete Error
-handle_for values (Ty.Term index) = value_at values index
-handle_for _ ty = Ok (record { index = scalar_index ty })
+abbrev pub handle_for : Word → List (Result Concrete Error) → Ty → Result Concrete Error
+handle_for _ values (Ty.Term index) = value_at values index
+handle_for word _ ty = Ok (record { index = scalar_index word ty })

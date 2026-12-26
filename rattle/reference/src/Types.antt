@@ -8,8 +8,8 @@ from Rattle.limits.specs.TheConstants use DEFAULT_SEARCH_DEPTH, TUPLE_WIDTH
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Types use compare_numbers
 from RattleReference.Prelude use
-    Bool, List, [], any, false, get_or, length, skip, suc, take, true, zero, ℕ, if◌then◌else◌, ◌*◌,
-    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌==◌, ◌||◌, ◌∷◌
+    Bool, List, [], all, any, false, get_or, length, skip, suc, take, true, zero, ℕ, if◌then◌else◌,
+    ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌==◌, ◌^◌, ◌||◌, ◌∷◌
 
 -- What inference may put for an unknown.
 pub data Range : Type 0 where
@@ -207,6 +207,18 @@ substitute arguments = fold λ top below. elim top [
   | of_parameter index ↦ get_or arguments index (leaf (of_parameter index))
   | other ↦ shape other below
 ]
+
+-- Whether the arrays below are fine, and whether this, as a length, is below `2 ^ bits`.
+abbrev length_step : (bits : ℕ) → Head → List (Bool × Bool) → Bool × Bool
+length_step bits (of_number n) _ = (true, n < 2 ^ bits)
+length_step _ of_array below =
+    (all (λ (it : Bool × Bool). it.0) below && all (λ (it : Bool × Bool). it.1) (skip 1 below), true)
+length_step _ _ below = (all (λ (it : Bool × Bool). it.0) below, true)
+
+-- Whether each array's length that is a number is below `2 ^ bits`: a `usize` of that many bits.
+-- Names are resolved for no target, so the checks and the translation ask this.
+abbrev pub lengths_below : (bits : ℕ) → Ty → Bool
+lengths_below bits τ = (fold (length_step bits) τ).0
 
 abbrev pub implements : (trait : ℕ) (arguments : List Ty) → Bound
 implements trait = shape (of_trait trait)

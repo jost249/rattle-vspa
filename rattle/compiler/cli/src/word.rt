@@ -1,0 +1,105 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Parts are from rattle/compiler/proving/goals/src/mentions.rt, changed.
+
+//! What a 32-bit target can't hold. The front end lowers a crate for any target, and the semantics gives
+//! a `usize` or `isize` constant that needs more than 32 bits no value on a 32-bit one. So a run there
+//! would abort and a verdict would refuse it; this finds it first, to say where.
+
+use codegen::Unit;
+use mir::{AllStatements, Body, List, Operand, Rvalue, Statement, Term};
+
+/// The first of the crate's functions that has such a constant or array length, with the value.
+pub fn too_wide(unit: &Unit) -> Option<String> {
+    for function in unit.functions() {
+        let it = function.item().get();
+        let found = match in_terms(it.generics.terms) {
+            Some(value) => Some(value),
+            None => in_body(it.body),
+        };
+        if let Some(value) = found {
+            return Some(format!(
+                "error: `{}` has {value}, which doesn't fit the 32-bit `usize` of `vspa2`",
+                function.name().as_str()
+            ));
+        }
+    }
+    None
+}
+
+fn in_terms(terms: List<'_, Term<'_>>) -> Option<String> {
+    for term in terms {
+        match term {
+            Term::Const(value) if value > u32::MAX as u64 => {
+                return Some(format!("the constant {value}"));
+            }
+            Term::FixedArray(_, length) if length > u32::MAX as u64 => {
+                return Some(format!("an array of {length} elements"));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn in_body(body: Body<'_>) -> Option<String> {
+    for statement in AllStatements::new(body) {
+        let found = match statement {
+            Statement::Assign(_, value) => in_rvalue(value),
+            Statement::Store(_, operand)
+            | Statement::Return(operand)
+            | Statement::Switch(operand, _, _) => wide(operand),
+            Statement::Call(_, _, operands) | Statement::Bulk(_, _, operands) => {
+                in_operands(operands)
+            }
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn in_rvalue(value: Rvalue<'_>) -> Option<String> {
+    match value {
+        Rvalue::Operand(operand)
+        | Rvalue::Unary(_, _, operand)
+        | Rvalue::Cast(_, _, operand)
+        | Rvalue::TruncatingCast(_, _, operand)
+        | Rvalue::RoundingCast(_, _, _, operand) => wide(operand),
+        Rvalue::Binary(_, _, left, right) => match wide(left) {
+            Some(found) => Some(found),
+            None => wide(right),
+        },
+        Rvalue::Construct(_, _, operands) | Rvalue::Intrinsic(_, operands) => in_operands(operands),
+        _ => None,
+    }
+}
+
+fn in_operands(operands: List<'_, Operand>) -> Option<String> {
+    for operand in operands {
+        if let Some(found) = wide(operand) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// An `isize` constant comes either as the target's 32 bits (from constant evaluation) or as 64 bits
+/// sign-extended (a negative key of a `match`, which is lowered for 64 bits). Either is a value of 32
+/// bits, and the second is not the program's error.
+fn wide(operand: Operand) -> Option<String> {
+    match operand {
+        Operand::Constant(mir::Ty::Usize, bits) if bits > u32::MAX as u64 => {
+            Some(format!("the `usize` constant {bits}"))
+        }
+        Operand::Constant(mir::Ty::Isize, bits)
+            if bits > u32::MAX as u64
+                && (bits.cast_signed() >= 0 || bits.cast_signed() < i32::MIN as i64) =>
+        {
+            Some(format!("the `isize` constant {}", bits.cast_signed()))
+        }
+        _ => None,
+    }
+}

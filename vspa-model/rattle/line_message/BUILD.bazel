@@ -1,0 +1,20 @@
+# The smallest program that calls a line kernel through `apply2`. Its verdict takes the kernel's contract as an axiom.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "own_c",
+    srcs = ["c/own.c"],
+    visibility = ["//rattle:__subpackages__"],
+)
+
+rattle_binary(
+    name = "line_message",
+    axioms = ["kernel_cmul_conj::cmul_conj_kernel"],
+    cc_deps = [":own_c"],
+    logic = "//rattle/c_kernels:logic",
+    deps = [
+        "//rattle/kernel_cmul_conj",
+        "//rattle/line_kernels",
+    ],
+)

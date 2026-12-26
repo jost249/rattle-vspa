@@ -63,11 +63,12 @@ where
     ensures tries { Tries b.old b.new new result }
     ensures whole { StaysWhole b.old b.new (listed_in result) }
 {
-    let (integer, a) = (integer_of(new.c)?, operand_of(b, new.a)?);
+    let word = b.terms.noted.library.word();
+    let (integer, a) = (integer_of(new.c, word)?, operand_of(b, new.a)?);
     let folded = match new.op {
         Op::Binary(op) => integer.binary(op, a, operand_of(b, new.b)?)?,
         Op::Unary(op) => integer.unary(op, a)?,
-        _ => integer.cast(integer_of(new.ty)?, a)?,
+        _ => integer.cast(integer_of(new.ty, word)?, a)?,
     };
     let Operand::Constant(ty, bits) = folded else {
         return Some(new.a);
@@ -77,10 +78,10 @@ where
 }
 
 #[never_panics]
-fn integer_of(ty: TermId) -> Option<Integer>
-    ensures { IfSome result (IsIntegerOf ty) }
+fn integer_of(ty: TermId, word: layout::Word) -> Option<Integer>
+    ensures { IfSome result (IsIntegerOf word ty) }
 {
-    Integer::of(scalar(ty)?)
+    Integer::of(scalar(ty)?, word)
 }
 
 #[never_panics]

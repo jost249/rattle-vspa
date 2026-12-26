@@ -289,9 +289,7 @@ pub shaped_size :
     → size_in it.context (some (ty_of ty)) ≡ ((answers_of layouts).layout shape).size
 shaped_size {it} {layouts} is_laid ty shape has_shape =
     let (type, is_type, stands) = is_laid.is_sound.shape ty shape has_shape in
-    let is_concrete : concrete it.context (ty_of ty) ≡ some type =
-      ap (λ target. concrete_type target it.context.environment (ty_of ty)) is_laid.is_for_x86
-      ∙ is_type in
+    let is_concrete : concrete it.context (ty_of ty) ≡ some type = is_type in
     rw is_concrete (
       has_size layouts shape it.context.declarations it.context.environment type is_laid.is_sound
         stands)
@@ -322,8 +320,7 @@ mod _ {it : Run} {layouts : Layouts} {laid : Builder} {written : List Ty} {homes
         ∙ rw is_closed at (is_laid.has_types local ty has_it)) in
       let (type, is_type, stands) = is_laid.is_sound.shape own.ty own.shape own.has_shape in
       let is_concrete : concrete it.context ty ≡ some type =
-        ap (λ target. concrete_type target it.context.environment ty) is_laid.is_for_x86
-        ∙ ap (concrete_type x86_64 it.context.environment) (sym same)
+        ap (concrete_type it.context.declarations.target it.context.environment) (sym same)
         ∙ is_type in
       let sized : size_of it local ≡ type_size it.context.declarations type =
         rw (has_it, is_concrete) refl in

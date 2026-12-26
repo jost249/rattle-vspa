@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.detect_message.crate.needs use answer-returns-goal, detect-returns-goal
+from Rattle.kernel_corr32.specs use corr32, corr32_first
+from Rattle.kernel_fir16.specs use fir16
+from Rattle.line_kernels.specs.Lemmas use first_word, two_calls, whole
+from Rattle.detect_message.specs use Detected, words_of
+from native.List use drop, length, take
+from std.List use ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub detect-returns {𝓁} : detect-returns-goal {𝓁}
+unfolding Detected
+detect-returns known =
+    let old = known.args.message.old in
+    let halves = known.split_at_mut-inputs in
+    let inner = known.split_at_mut-filtered in
+    let front = halves.ensures.front in
+    let lent = known.index.ensures.value in
+    let room = inner.result.0.old in
+    let made = known.borrow.new in
+    let y = known.borrow-apply2.new in
+    let room_is : known.borrow-index.new ≡ made ++ drop 17 room = lent.1 ∙ ap (◌++ drop 17 room) known.end-value in
+    let new_is : known.args.message.new ≡ take 22 old ++ ((made ++ drop 17 room) ++ y) =
+      halves.ensures.writes_back
+      ∙ (λ i. (known.end-inputs ∙ front) i
+          ++ (known.end-rest ∙ inner.ensures.writes_back ∙ (λ j. (known.end-filtered ∙ room_is) j ++ known.end-y j)) i) in
+    -- The filter makes 17 lines from 19 of samples and the taps. The correlation uses all 17 and the sequence, and loads one line more.
+    let done = two_calls (fir16 17) (λ v w. corr32 16 w v) 1 19 20 1 21 1 22 17 1 16
+        old known.index-samples.result.now known.index-taps.result.now known.index-sequence.result.now room made y omega omega omega
+        (λ v w _ _. corr32_first 16 w v)
+        (whole old known.ranges.message-items-words-length) known.ranges.message-length
+        (whole made known.ranges-returned-value.value-items-words-length) (whole y known.ranges-returned-y.y-items-words-length)
+        (inner.ensures.front ∙ ap (take 18) halves.ensures.rest)
+        (known.borrow.length ∙ ap length lent.0)
+        (known.borrow-apply2.length ∙ ap length (inner.ensures.rest ∙ ap (drop 18) halves.ensures.rest))
+        (known.index-samples.ensures.value ∙ ap (λ l. drop 1 (take 20 l)) front)
+        (known.index-taps.ensures.value ∙ ap (λ l. drop 20 (take 21 l)) front)
+        (known.index-sequence.ensures.value ∙ ap (drop 21) front)
+        known.apply2.ensures.value
+        (known.apply2-2.ensures.value ∙ ap (λ l. corr32 16 (words_of l) (words_of known.index-sequence.result.now)) room_is) in
+    subst (λ new. Detected (words_of old) (words_of new)) (sym new_is) done
+
+pub answer-returns {𝓁} : answer-returns-goal {𝓁}
+answer-returns known =
+    let lines = known.lines-lines.result in
+    (words_of lines.old, words_of lines.new, known.lines-lines.ensures.value, known.lines-lines.ensures.writes_back,
+      first_word lines.old known.element-lines.value known.element-lines-words.value known.element-lines.is known.element-lines-words.is,
+      known.detect.ensures.value)

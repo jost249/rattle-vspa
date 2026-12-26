@@ -46,6 +46,14 @@ impl<'l, 's, 'a> Lender<'l, 's, 'a> {
         }
     }
 
+    /// The width of the words of the target that the library is for.
+    #[total]
+    pub fn target_word(&self) -> layout::Word
+        ensures { result ≡ self.now.library.now.word }
+    {
+        self.library.word
+    }
+
     #[total]
     pub fn lent(&self) -> &[(ItemId, &'s layout::Item)]
         ensures { result.now ≡ self.now.lent }
@@ -139,6 +147,10 @@ impl<'l, 's, 'a> layout::Items<'s> for Lender<'l, 's, 'a> {
     #[total]
     fn limits(&self) -> CompilationConfig {
         self.library.limits()
+    }
+    #[total]
+    fn word(&self) -> layout::Word {
+        self.library.word
     }
 }
 

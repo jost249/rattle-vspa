@@ -1,0 +1,598 @@
+-- Types whose place is a run of `u32`: what their bytes are, at any share, and how to put other words there.
+mod Worded {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.kernel_words.specs use Spells
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use U32, word_read, word_wide
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Moving {𝓁} use
+    alike, bytes_join, bytes_split, in_back, in_front, joined, joined_are_bytes
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌-∗◌, ◌∗◌, ◌⊢◌
+from RattleAssertions.Derived {𝓁} use step_to
+from RattleAssertions.Quantifiers use exists, for_any, given, truth
+from RattleAssertions.Shares use Share, whole
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Bytes, from_offset, overlap, range, read_number
+from RattleLanguage.Proofs.Value use fits_iff
+from RattleLanguage.Options use repeat
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use Endianness, big_endian, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use Byte, Pointer, Value, Values, aggregate, fits, uninit
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Builtin {𝓁} use DataOf, HasBuiltins, Mut, concretes, ffields, name_at, spread, trimmed, variant_concretes
+from RattleOwnership.Lifetime use Lifetime, ◌⊑◌
+from RattleOwnership.Meaning {𝓁} use mean, own, place, shared
+from RattleOwnership.Model use Model, left_of, listed, nil, number, number_of, pair, right_of, unlisted
+from RattleOwnership.Name {𝓁} use Name, args, concrete_of, nothing
+from RattleOwnership.Place {𝓁} use out_of, points, remainder
+from RattleOwnership.References use mut_name, mut_now, scalar_model, variant_number
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Observations.Observing use observed
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array, element_at, element_names
+from RattleOwnership.Stored.World {𝓁} use world, ◌⇛◌
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use
+    AreBytes, HasLayout, HasVariants, IsPlace, IsValidTarget, field_pointer, int_type, integer_of, pointer_of, type_size, values_in
+from RattleSep.Obtaining use learn
+from RattleSep.Place {𝓁} use each_field
+from RattleSep.Places.Arrays {𝓁} use array_size, element_layout
+from RattleSep.Places.Fields {𝓁} use fields_points, points_fields
+from RattleSep.Places.Laws {𝓁} use points_place
+from RattleSep.Places.Padding {𝓁} use out_of_both, pick_share
+from RattleSep.Statements.Pointers {𝓁} use bytes_are_apart
+from RattleSep.Statements.Scalars use typed_int
+from RattleSep.Typing use field_values
+from RattleSep.Places.Typing use the_variant
+from RattleSep.Quantifiers use learned
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Markers {𝓁} use CopyLaws
+from RattleSpecs.Proofs.ObservedAtLevels use observed_always
+from RattleSpecs.Proofs.SepAssertion {𝓁} use
+    add_emp, alone, along, applied, assoc, assoc', assuming, comm, first, forget, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_all, for_each, for_each_beside, give, picking
+from RattleSpecs.Proofs.SepScript {𝓁} use begin, by, exact, finish, from, have, update, ◌>>=◌, ◌>>◌
+from RattleStatements.Proofs.DataType {𝓁} use OwnsJust
+from RattleTriples.Locations use offset_by
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Builtin.Mutable {𝓁} use mut_close, mut_drop, mut_open, mut_shape, opened_mut
+from RattleTypes.Builtin.Owned {𝓁} use
+    data_facts, data_pack, data_unpack, field_places, fields_place_of, interchange, own_fields, place_fields,
+    scalar_out, scalar_place_out, spread_typed, typed_values
+from RattleTypes.Slice.Arrays {𝓁} use
+    IsArrayAt, array_declared, array_facts, array_pack, array_places, array_unpack, array_variant, element_address,
+    places_array
+from RattleTypes.Slice.Elements {𝓁} use
+    listed_length, next_element, places, places_join, places_split, same_address, unlisted_listed
+from RattleTypes.Slice {𝓁} use HasSlices
+from RattleTypes.Tracking {𝓁} use tracks_ends
+from native.Bool use ltb
+from native.List use drop, length, length-append, length-map, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, map, map-append, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The words of `count` parts, one after the other.
+abbrev pub gathered : (words : Model → List Model) → (count : ℕ) → Model → List Model
+gathered words zero _ = []
+gathered words (suc count) m = words (left_of m) ++ gathered words count (right_of m)
+
+-- The same, by the list of the parts.
+abbrev pub collected : (words : Model → List Model) → List Model → List Model
+collected _ [] = []
+collected words (m ∷ rest) = words m ++ collected words rest
+
+pub collected_single : (ms : List Model) → collected (λ m. [ m ]) ms ≡ ms
+collected_single [] = refl
+collected_single (m ∷ rest) = ap (m ∷◌) (collected_single rest)
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  -- These bytes are `count` words with these models.
+  abbrev pub Hold : Bytes → (count : ℕ) → List Model → Type 0
+  Hold b count ms = AreBytes b × Spells b (map number_of ms) × (length ms ≡ count)
+
+  same_read : (order : Endianness) (a b : Bytes)
+      → ((i : ℕ) → i < 4 → a i ≡ b i)
+      → read_number order 4 a ≡ read_number order 4 b
+  same_read order a b same =
+      let four = λ (x0 x1 x2 x3 : Byte). read_number order 4
+        (elim [ | zero ↦ x0 | suc zero ↦ x1 | suc (suc zero) ↦ x2 | _ ↦ x3 ]) in
+      let as_four : (c : Bytes) → read_number order 4 c ≡ four (c 0) (c 1) (c 2) (c 3) =
+        λ c. elim order as (λ o. read_number o 4 c ≡ read_number o 4
+            (elim [ | zero ↦ c 0 | suc zero ↦ c 1 | suc (suc zero) ↦ c 2 | _ ↦ c 3 ])) [
+              | little_endian ↦ refl
+              | big_endian ↦ refl
+            ] in
+      as_four a
+      ∙ (λ j. four (same 0 omega j) (same 1 omega j) (same 2 omega j) (same 3 omega j))
+      ∙ sym (as_four b)
+
+  spells_join : (xs ys : List ℕ) (a b : Bytes) (m : ℕ)
+      → length xs ≡ m
+      → ((i : ℕ) → i < 4 * m → b i ≡ a i)
+      → Spells a xs
+      → Spells (from_offset (4 * m) b) ys
+      → Spells b (xs ++ ys)
+  spells_join [] ys a b m empty _ _ rest =
+      subst (λ (c : Bytes). Spells c ys) (λ j i. b (here empty i j)) rest
+    where
+      here : {m : ℕ} → 0 ≡ m → (i : ℕ) → 4 * m + i ≡ i
+      here empty i = omega only empty
+
+  spells_join (x ∷ xs) ys a b zero long _ _ _ = absurd (omega only long)
+  spells_join (x ∷ xs) ys a b (suc m) long same (first, more) rest =
+      (same_read S.declarations.target.endianness b a (λ i below. same i (omega only below)) ∙ first,
+        spells_join xs ys (from_offset 4 a) (from_offset 4 b) m (omega only long)
+          (λ i below. same (4 + i) (omega only below)) more
+          (subst (λ (c : Bytes). Spells c ys) (λ j i. b (further m i j)) rest))
+    where
+      further : (m i : ℕ) → 4 * suc m + i ≡ 4 + (4 * m + i)
+      further m i = omega
+
+  spells_alike : (ys : List ℕ) (a b : Bytes) → ((i : ℕ) → a i ≡ b i) → Spells a ys → Spells b ys
+  spells_alike ys a b same = subst (λ (c : Bytes). Spells c ys) (λ j i. same i j)
+
+  joined_hold : (m n : ℕ) (a b : Bytes) (xs ys : List Model)
+      → Hold a m xs → Hold b n ys
+      → Hold (joined (4 * m) a b) (m + n) (xs ++ ys)
+  joined_hold m n a b xs ys one two =
+      let c = joined (4 * m) a b in
+      (joined_are_bytes (4 * m) a b one.0 two.0,
+        subst (Spells c) (sym (map-append number_of xs ys))
+          (spells_join (map number_of xs) (map number_of ys) a c m (length-map xs number_of ∙ one.2)
+            (λ i below. sym (in_front (4 * m) a b i below)) one.1
+            (spells_alike (map number_of ys) b (from_offset (4 * m) c) (in_back (4 * m) a b) two.1)),
+        length-append xs ys ∙ omega only (one.2, two.2))
+
+  -- The bytes at a share, and what the place needs back.
+  abbrev pub Opening : Share → Pointer → (count : ℕ) → List Model → Assertion → Assertion
+  Opening q p count ms F = exists λ (z : (b : Bytes) × Hold b count ms). out_of (bytes_at q p (4 * count) z.0) F
+
+  pub with_back : {q : Share} {p : Pointer} {count : ℕ} {ms : List Model} {F G : Assertion}
+      → F ⊢ G
+      → Opening q p count ms F ⊢ Opening q p count ms G
+  with_back back = for_each λ z. choosing _ z (mono itself (assuming _ _ _ (applied _ ⨾ back)))
+
+  out_through : (P Q F : Assertion) → P ⊢ Q → Q ⊢ P → out_of P F ⊢ out_of Q F
+  out_through P Q F there back = mono there (assuming _ _ _ (mono itself back ⨾ applied _))
+
+  no_bytes : (q : Share) (p : Pointer) (b : Bytes) → emp ⊢ bytes_at q p 0 b
+  unfolding bytes_at
+  no_bytes _ _ _ = itself
+
+  opening_none : (q : Share) (p : Pointer) (count : ℕ) (F : Assertion)
+      → 0 ≡ count
+      → F ⊢ Opening q p count [] F
+  opening_none q p count F empty =
+      let b : Bytes = λ _. uninit in
+      let nowhere : 0 ≡ 4 * 0 = refl in
+      add_emp
+      ⨾ mono (no_bytes q p b) (assuming _ _ _ (first _))
+      ⨾ choosing (λ (z : (b : Bytes) × Hold b 0 []). out_of (bytes_at q p (4 * 0) z.0) F)
+          (b, ((λ _. refl), tt, refl)) itself
+      ⨾ along (λ n. Opening q p n [] F) empty
+
+  opening_join : (q : Share) (p : Pointer) (m n : ℕ) (xs ys : List Model) (F G : Assertion)
+      → Opening q p m xs F ∗ Opening q (offset_by p (4 * m)) n ys G
+        ⊢ Opening q p (m + n) (xs ++ ys) (F ∗ G)
+  opening_join q p m n xs ys F G = by do
+      from [ "a", "b" ]
+      a ← obtain "a" itself
+      b ← obtain "b" itself
+      let c = joined (4 * m) a.0 b.0
+      let p' = offset_by p (4 * m)
+      let sum : 4 * m + 4 * n ≡ 4 * (m + n) = omega
+      exact [ "a", "b" ] (
+          out_of_both (bytes_at q p (4 * m) a.0) (bytes_at q p' (4 * n) b.0) F G
+          ⨾ choosing _ (c, joined_hold m n a.0 b.0 xs ys a.1 b.1) (
+              out_through _ _ (F ∗ G)
+                (bytes_join p (4 * m) (4 * n) a.0 b.0 ⨾ along (λ s. bytes_at q p s c) sum)
+                (along (λ s. bytes_at q p s c) (sym sum)
+                  ⨾ bytes_split p (4 * m) (4 * n) c
+                  ⨾ mono (alike p (4 * m) c a.0 λ i below. sym (in_front (4 * m) a.0 b.0 i below))
+                      (alike p' (4 * n) (from_offset (4 * m) c) b.0 λ i _. sym (in_back (4 * m) a.0 b.0 i)))))
+
+  a_number : (n : ℤ) → fits u32 n ≡ true → number (number_of (scalar_model (Value.int u32 n))) ≡ scalar_model (Value.int u32 n)
+  a_number (pos _) _ = refl
+  a_number (negsuc n) fit = absurd (omega only ((fits_iff u32 (negsuc n)).0 fit).0)
+
+  -- A place of type T is `count` words, and these are their models.
+  pub record Worded (T : Name) (count : ℕ) (words : Model → List Model) : Type (𝓁 + 1) where
+    pub size : IsValidTarget S.declarations.target → HasLayout (concrete_of T) → type_size (concrete_of T) ≡ 4 * count
+    pub opens : (q : Share) (p : Pointer) (m : Model) (v : Value)
+        → points (concrete_of T) q p v ∗ own T m v
+          ⊢ Opening q p count (words m) (points (concrete_of T) q p v ∗ own T m v)
+    -- So many numbers.
+    pub long : (m : Model) (p : Pointer)
+        → place T m p ⊢ truth ((length (words m) ≡ count) × (map number (map number_of (words m)) ≡ words m))
+    pub swaps : (m : Model) (p : Pointer)
+        → place T m p
+          ⊢ places U32 p (words m)
+            ∗ for_any λ (z : (ms : List Model) × (length ms ≡ count)).
+                places U32 p z.0 -∗ exists λ (new : (m : Model) × (words m ≡ z.0)). place T new.0 p
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ where
+  pub a_word : Worded U32 1 λ m. [ m ]
+  unfolding points
+  a_word = record {
+    size = λ _ _. word_wide;
+    opens = λ q p m v.
+        mono itself (alone ⨾ mono itself (itself {P = emp}) ⨾ first _)
+        ⨾ learned _ (second _ ⨾ scalar_out _ m v)
+        ⨾ for_each λ is_model.
+          for_each_beside _ _ λ b. for_each_beside _ _ λ it.
+            let known = word_read b v it.are_bytes it.decodes in
+            let is : known.0 ≡ number_of m = ap number_of (ap scalar_model known.2 ∙ is_model) in
+            let bytes = bytes_at q p (type_size (int_type u32)) b in
+            choosing (λ (z : (b : Bytes) × Hold b 1 [ m ]).
+                  out_of (bytes_at q p (4 * 1) z.0) (points (int_type u32) q p v ∗ own U32 m v))
+                (b, (it.are_bytes, (known.1 ∙ ap some is, tt), refl)) (
+                mono (along (λ n. bytes_at q p n b) (word_wide)) (
+                  assuming _ _ _ (
+                    comm _ _
+                    ⨾ mono (along (λ n. bytes_at q p n b) (sym (word_wide)) ⨾ choosing _ b (give it)) itself)));
+    long = λ m p.
+        scalar_place_out _ m p
+        ⨾ for_each λ z.
+          for_each λ b. for_each λ it.
+            let numbered : number (number_of m) ≡ m =
+              subst (λ x. number (number_of x) ≡ x) z.1
+                (subst (λ v. number (number_of (scalar_model v)) ≡ scalar_model v) (sym (typed_int it.typed).0) (a_number (integer_of z.0) (typed_int it.typed).1)) in
+            forget ⨾ give (refl, λ i. [ numbered i ]);
+    swaps = λ m p.
+        alone ⨾ alone
+        ⨾ mono itself (for_all λ z. assuming _ _ _ (
+            second _ ⨾ one_there z.0 p z.1));
+  }
+    where
+      one_there : (ms : List Model) (p : Pointer)
+          → length ms ≡ 1
+          → places U32 p ms ⊢ exists λ (new : (m : Model) × ([ m ] ≡ ms)). place U32 new.0 p
+      one_there [ m ] p _ = first _ ⨾ choosing _ (m, refl) itself
+      one_there [] p long = absurd (omega only long)
+      one_there (_ ∷ _ ∷ _) p long = absurd (omega only long)
+
+  -- ---- Fields that are all of one type
+
+  mod _ {T : Name} {k : ℕ} {words : Model → List Model} (W : Worded T k words) where
+    abbrev FieldsHeld : Share → (n : ℕ) → Values → (ℕ → Pointer) → Model → Assertion → Assertion
+    FieldsHeld q n values address m last =
+        let names = element_names T n in
+        each_field (λ i c. points c q (address i)) (concretes names) (typed_values names values) last
+        ∗ mean (ffields names m values)
+
+    open_fields : (q : Share) (n : ℕ) (values : Values) (address : ℕ → Pointer) (p : Pointer) (m : Model)
+        (last : Assertion)
+        → ((i : ℕ) → i < n → address i ≡ offset_by p (i * (4 * k)))
+        → FieldsHeld q n values address m last
+          ⊢ Opening q p (n * k) (gathered words n m) (FieldsHeld q n values address m last)
+    unfolding element_names
+    open_fields q zero _ address p m last each = opening_none q p (0 * k) _ omega
+    open_fields q (suc n) values address p m last each =
+        let p' = offset_by p (4 * k) in
+        let at_first : address 0 ≡ p = each 0 omega ∙ same_address p (p.address + 0 * (4 * k)) p.address omega in
+        let later = λ (i : ℕ). address (suc i) in
+        let there = λ (i : ℕ) (below : i < n).
+          each (suc i) (omega only below)
+          ∙ same_address p (p.address + suc i * (4 * k)) (p.address + 4 * k + i * (4 * k)) omega in
+        let rest = right_of m in
+        let sum : k + n * k ≡ suc n * k = omega in
+        interchange _ _ _ _
+        ⨾ mono
+            (W.opens q (address 0) (left_of m) _
+              ⨾ along (λ r. Opening q r k (words (left_of m)) _) at_first)
+            (open_fields q n _ later p' rest last there)
+        ⨾ opening_join q p k (n * k) (words (left_of m)) (gathered words n rest) _ _
+        ⨾ with_back (interchange _ _ _ _)
+        ⨾ along (λ s. Opening q p s (gathered words (suc n) m) (FieldsHeld q (suc n) values address m last)) sum
+
+    -- A struct or an array of such fields.
+    open_struct : {c : Concrete} {hides : Bool} (q : Share) (n : ℕ) (p : Pointer) (m : Model) (v : Value)
+        → HasVariants c hides (variant_concretes (array_variant T n))
+        → ((i : ℕ) → i < n → field_pointer c 0 i p ≡ offset_by p (i * (4 * k)))
+        → let held = points c q p v ∗ own (DataOf c (array_variant T n)) m v in
+          held ⊢ Opening q p (n * k) (gathered words n (right_of m)) held
+    open_struct {c} q n p m v declared each =
+        let variants = array_variant T n in
+        let names = element_names T n in
+        let values = values_in v in
+        mono itself (data_unpack c variants m v)
+        ⨾ comm _ _
+        ⨾ for_each_beside _ _ λ is.
+          let only : variant_number m ≡ 0 = let in_range : ltb (variant_number m) 1 ≡ true = is.in_range in grind only in_range in
+          let same : v ≡ aggregate c 0 (field_values (concretes names) (typed_values names values)) =
+            sym is.value_is
+            ∙ ap (λ i. aggregate c i (spread (name_at variants i) values)) only
+            ∙ ap (aggregate c 0) (sym (spread_typed names values)) in
+          let variant = the_variant declared 0 refl in
+          comm _ _
+          ⨾ mono (along (points c q p) same ⨾ points_fields q p variant (typed_values names values))
+              (along (λ i. mean (ffields (name_at variants i) (right_of m) values)) only)
+          ⨾ open_fields q n values (λ i. field_pointer c 0 i p) p (right_of m) (remainder c q p 0) each
+          ⨾ with_back (
+              mono (fields_points q p variant (typed_values names values) ⨾ along (points c q p) (sym same))
+                (along (λ i. mean (ffields (name_at variants i) (right_of m) values)) (sym only)
+                  ⨾ data_pack {c = c} {variants = variants} {m = m} {v = v} is))
+
+    -- ---- Elements in place
+
+    gathered_list : (ms : List Model) → gathered words (length ms) (listed ms) ≡ collected words ms
+    gathered_list [] = refl
+    gathered_list (m ∷ rest) = ap (words m ++◌) (gathered_list rest)
+
+    gathered_all : (n : ℕ) (m : Model)
+        → (listed (unlisted m) ≡ m) × (length (unlisted m) ≡ n)
+        → collected words (unlisted m) ≡ gathered words n m
+    gathered_all n m long =
+        sym (gathered_list (unlisted m)) ∙ λ i. gathered words (long.1 i) (long.0 i)
+
+    all_long : (ms : List Model) (p : Pointer)
+        → places T p ms
+          ⊢ truth ((length (collected words ms) ≡ length ms * k) × (map number (map number_of (collected words ms)) ≡ collected words ms))
+    all_long [] p = forget ⨾ give (omega, refl)
+    all_long (m ∷ rest) p = by do
+        from [ "one", "rest" ]
+        one ← learn [ "one" ] (W.long m p)
+        others ← learn [ "rest" ] (all_long rest (next_element T p))
+        exact [] (give (
+            length-append (words m) (collected words rest) ∙ omega only (one.0, others.0),
+            ap (map number) (map-append number_of (words m) (collected words rest))
+            ∙ map-append number (map number_of (words m)) (map number_of (collected words rest))
+            ∙ λ i. one.1 i ++ others.1 i))
+
+    step : (m : Model) (p : Pointer) → place T m p ⊢ truth (next_element T p ≡ element_at U32 p k)
+    step m p = for_each λ v.
+        first _
+        ⨾ points_place _ _ _ _
+        ⨾ for_each λ is.
+          let size = W.size is.valid_target is.has_layout in
+          give (same_address p (p.address + type_size (concrete_of T)) (p.address + k * type_size (int_type u32))
+            (omega only (size, ap (k *◌) (word_wide))))
+
+    abbrev Replaced : (count : ℕ) → List Model → Type 0
+    Replaced count ms = (new : List Model) × (length new ≡ count) × (collected words new ≡ ms)
+
+    swap_none : (new : List Model) (p : Pointer)
+        → length new ≡ 0
+        → emp ∗ places U32 p new ⊢ exists λ (it : Replaced 0 new). places T p it.0
+    swap_none [] p _ = first _ ⨾ choosing _ ([], refl, refl) itself
+    swap_none (_ ∷ _) p long = absurd (omega only long)
+
+    swap_all : (ms : List Model) (p : Pointer)
+        → places T p ms
+          ⊢ places U32 p (collected words ms)
+            ∗ for_any λ (z : (new : List Model) × (length new ≡ length ms * k)).
+                places U32 p z.0 -∗ exists λ (new : Replaced (length ms) z.0). places T p new.0
+    swap_all [] p =
+        alone ⨾ mono itself (for_all λ z. assuming _ _ _ (swap_none z.0 p (z.1 ∙ omega)))
+    swap_all (m ∷ rest) p = by do
+        from [ "one", "rest" ]
+        one ← learn [ "one" ] (W.long m p)
+        next ← learn [ "one" ] (step m p)
+        let r = next_element T p
+        let at_end : element_at U32 p (length (words m)) ≡ r = ap (element_at U32 p) one.0 ∙ sym next
+        have [ "one" ] [ "words", "back" ] (W.swaps m p)
+        have [ "rest" ] [ "others", "later" ] (swap_all rest r)
+        let Back = for_any λ (z : (ms : List Model) × (length ms ≡ k)).
+          places U32 p z.0 -∗ exists λ (new : (m : Model) × (words m ≡ z.0)). place T new.0 p
+        let Later = for_any λ (z : (new : List Model) × (length new ≡ length rest * k)).
+          places U32 r z.0 -∗ exists λ (new : Replaced (length rest) z.0). places T r new.0
+        let put : (z : (new : List Model) × (length new ≡ suc (length rest) * k))
+            → (Back ∗ Later) ∗ places U32 p z.0
+              ⊢ exists λ (new : Replaced (suc (length rest)) z.0). places T p new.0 =
+          λ z.
+            let a = take k z.0 in
+            let b = drop k z.0 in
+            let whole_list : a ++ b ≡ z.0 = take-append-drop k z.0 in
+            let first_long : length a ≡ k = length-take_of_le k z.0 (omega only z.1) in
+            let rest_long : length b ≡ length rest * k =
+              omega only (length-append a b, ap (λ (l : List Model). length l) whole_list, first_long, z.1) in
+            mono itself (
+              along (places U32 p) (sym whole_list)
+              ⨾ places_split U32 p a b
+              ⨾ mono itself (along (λ r. places U32 r b) (ap (element_at U32 p) first_long ∙ sym next)))
+            ⨾ interchange _ _ _ _
+            ⨾ mono (mono (picking _ (a, first_long)) itself ⨾ applied _)
+                (mono (picking _ (b, rest_long)) itself ⨾ applied _)
+            ⨾ by do
+              from [ "head", "tail" ]
+              x ← obtain "head" itself
+              xs ← obtain "tail" itself
+              exact [ "head", "tail" ] (
+                  choosing _ (x.0 ∷ xs.0, ap suc xs.1, (λ i. x.1 i ++ xs.2 i) ∙ whole_list) itself)
+        exact [ "words", "others", "back", "later" ] (
+            assoc' _ _ _
+            ⨾ mono (
+                mono itself (along (λ r. places U32 r (collected words rest)) (sym at_end))
+                ⨾ places_join U32 p (words m) (collected words rest))
+              (for_all λ z. assuming _ _ _ (put z)))
+
+    pub an_array : ⦃A : HasSlices⦄ (n : ℕ) → Worded (Array T n) (n * k) λ m. collected words (unlisted m)
+    an_array n = record {
+      size = λ valid laid.
+          (array_size valid laid).0
+          ∙ ap (n *◌) (W.size valid (element_layout laid))
+          ∙ (let e : n * (4 * k) ≡ 4 * (n * k) = grind in e);
+      opens = λ q p m v.
+          let held = points (array_of (concrete_of T) n) q p v ∗ own (Array T n) m v in
+          learned _ (first _ ⨾ points_place _ q p v)
+          ⨾ for_each λ is.
+            mono itself (array_unpack T n m v)
+            ⨾ comm _ _
+            ⨾ for_each_beside _ _ λ z.
+              comm _ _
+              ⨾ open_struct q n p z.0 v (array_declared T n) (λ i below.
+                  element_address T is i below
+                  ∙ ap (λ s. offset_by p (i * s)) (W.size is.valid_target (element_layout is.has_layout)))
+              ⨾ with_back (mono itself (array_pack T n v z.1))
+              ⨾ along (λ r. Opening q p (n * k) (gathered words n (right_of r)) held) (sym z.1.1)
+              ⨾ along (λ ms. Opening q p (n * k) ms held) (sym (gathered_all n m z.1.0));
+      long = λ m p.
+          learned _ (array_facts T n m p)
+          ⨾ for_each λ facts.
+            array_places T n m p
+            ⨾ all_long (unlisted m) p
+            ⨾ for_each λ e.
+              give (e.0 ∙ ap (◌* k) facts.0.1, e.1);
+      swaps = λ m p.
+          learned _ (array_facts T n m p)
+          ⨾ for_each λ facts.
+            array_places T n m p
+            ⨾ swap_all (unlisted m) p
+            ⨾ mono itself (
+                for_all λ z. assuming _ _ _ (
+                  mono (picking _ (z.0, z.1 ∙ ap (◌* k) (sym facts.0.1))) itself
+                  ⨾ applied _
+                  ⨾ for_each λ new.
+                    let count = new.1 ∙ facts.0.1 in
+                    places_array T new.0 facts.1 count
+                    ⨾ choosing _ (listed new.0,
+                        ap (collected words) (unlisted_listed new.0) ∙ new.2) itself));
+    }
+
+    -- A struct whose one field is such a type, and starts where the struct does.
+    pub a_struct : {hides : Bool} (U : Name) {P : Model → Ends → Type 𝓁}
+        → let c = concrete_of U in
+          OwnsJust U (DataOf c (array_variant T 1)) P
+        → ((m : Model) (π : Ends) → P m π)
+        → HasVariants c hides (variant_concretes (array_variant T 1))
+        → (IsValidTarget S.declarations.target
+          → HasLayout c
+          → ((p : Pointer) → field_pointer c 0 0 p ≡ p) × (type_size c ≡ 4 * k))
+        → Worded U k λ m. words (left_of (right_of m))
+    unfolding element_names
+    a_struct U {P} owns holds declared laid =
+        let c = concrete_of U in
+        let variants = array_variant T 1 in
+        let inner = λ (m : Model). left_of (right_of m) in
+        let out : (m : Model) (p : Pointer)
+            → place U m p
+              ⊢ given ((pair (number 0) (right_of m) ≡ m) × IsPlace c p)
+                  (place T (inner m) p ∗ remainder c whole p 0) =
+          λ m p.
+            for_each λ v. (by do
+              from [ "points", "own" ]
+              is ← learn [ "points" ] (points_place _ _ p v)
+              have [ "own" ] [ "own" ] (owns.opens m v ⨾ first _)
+              h ← learn [ "own" ] (data_facts c variants m v)
+              let only : variant_number m ≡ 0 = let in_range : ltb (variant_number m) 1 ≡ true = h.in_range in grind only in_range
+              let at_start = (laid is.valid_target is.has_layout).0 p
+              exact [ "points", "own" ] (
+                  choosing _ v itself
+                  ⨾ place_fields variants m p declared
+                  ⨾ along (λ i. field_places (name_at variants i) (right_of m) (λ j. field_pointer c i j p)
+                        (remainder c whole p i)) only
+                  ⨾ mono (along (place T (inner m)) at_start) itself
+                  ⨾ give ((λ i. pair (number (sym only i)) (right_of m)) ∙ h.model_is, is))) in
+        let back : (m : Model) (p : Pointer) → IsPlace c p
+            → place T m p ∗ remainder c whole p 0 ⊢ place U (pair (number 0) (pair m nil)) p =
+          λ m p is.
+            mono (along (place T m) (sym ((laid is.valid_target is.has_layout).0 p))) itself
+            ⨾ fields_place_of variants declared 0 refl (pair m nil) refl p
+            ⨾ for_each λ v.
+              choosing _ v (mono itself (alone ⨾ mono itself (observed_always (holds _)) ⨾ owns.closes _ v)) in
+        record {
+          size = λ valid has. (laid valid has).1;
+          opens = λ q p m v.
+              learned _ (first _ ⨾ points_place _ q p v)
+              ⨾ for_each λ is.
+                let both = laid is.valid_target is.has_layout in
+                mono itself (owns.opens m v ⨾ first _)
+                ⨾ open_struct q 1 p m v declared (λ i below.
+                    let zeroth : i ≡ 0 = omega only below in
+                    ap (λ i. field_pointer c 0 i p) zeroth ∙ both.0 p
+                    ∙ sym (same_address p (p.address + i * (4 * k)) p.address (grind only zeroth)))
+                ⨾ with_back (mono itself (alone ⨾ mono itself (observed_always (holds _)) ⨾ owns.closes m v))
+                ⨾ along (λ n. Opening q p n (gathered words 1 (right_of m)) (points c q p v ∗ own U m v))
+                    (let once : 1 * k ≡ k = omega in once)
+                ⨾ along (λ ms. Opening q p k ms (points c q p v ∗ own U m v)) (append-nil (words (inner m)));
+          long = λ m p. out m p ⨾ for_each λ _. first _ ⨾ W.long (inner m) p;
+          swaps = λ m p.
+              out m p
+              ⨾ for_each λ facts.
+                mono (W.swaps (inner m) p) itself
+                ⨾ assoc _ _ _
+                ⨾ mono itself (
+                    for_all λ z. assuming _ _ _ (
+                      comm _ _
+                      ⨾ assoc' _ _ _
+                      ⨾ mono (comm _ _ ⨾ mono (picking _ z) itself ⨾ applied _) itself
+                      ⨾ for_each_beside _ _ λ new.
+                        back new.0 p facts.1 ⨾ choosing _ (pair (number 0) (pair new.0 nil), new.1) itself));
+        }
+
+    -- ---- Behind a reference
+
+    -- While the token is away.
+    abbrev pub Away : Share → Pointer → Bytes → Token → Assertion
+    Away q p b τ = bytes_at q p (4 * k) b -∗ step_to (world emp) emp (alive τ)
+
+    pub lend : CopyLaws T
+        → (κ : Lifetime) (τ : Token) (m : Model) (p : Pointer)
+        → τ.lifetime ⊑ κ
+        → shared T κ m p ∗ alive τ
+          ⇛ exists λ (z : (q : Share) × (b : Bytes) × Hold b k (words m) × IsPlace (concrete_of T) p).
+              bytes_at z.0 p (4 * k) z.1 ∗ Away z.0 p z.1 τ
+    lend laws κ τ m p live = by do
+        begin [ "it", "alive" ]
+        update [ "it", "alive" ] [ "all" ] (laws.read κ τ m p live)
+        v ← obtain "all" itself
+        have [ "all" ] [ "reading", "own" ] itself
+        q ← obtain "reading" (pick_share _ _)
+        have [ "reading" ] [ "points", "back" ] itself
+        is ← learn [ "points" ] (points_place _ _ _ _)
+        have [ "points", "own" ] [ "opened" ] (W.opens q p m v)
+        z ← obtain "opened" itself
+        have [ "opened" ] [ "bytes", "close" ] itself
+        finish [ "bytes", "close", "back" ] (
+            choosing _ (q, z.0, z.1, is) (
+              mono itself (assuming _ _ _ (
+                comm _ _ ⨾ assoc' _ _ _ ⨾ mono (comm _ _ ⨾ applied _) itself
+                ⨾ mono (first _) itself ⨾ comm _ _ ⨾ applied _))))
+
+    pub unlock : {κ : Lifetime} (τ : Token) (m : Model) (v : Value)
+        → τ.lifetime ⊑ κ
+        → own (Mut κ T) m v ∗ alive τ
+          ⇛ given (
+                (length (words (mut_now m)) ≡ k)
+                × (map number (map number_of (words (mut_now m))) ≡ words (mut_now m))
+                × IsPlace (concrete_of T) (pointer_of v))
+              (opened_mut κ T (mut_name m) v τ ∗ place T (mut_now m) (pointer_of v))
+    unlock {κ} τ m v lasts = by do
+        begin [ "self", "alive" ]
+        is_mut ← learn [ "self" ] (mut_shape κ T m v)
+        have [ "self" ] [ "self" ] (along (λ y. own (Mut κ T) y v) is_mut)
+        update [ "self", "alive" ] [ "opened", "place" ] (mut_open emp τ T (mut_name m) (mut_now m) v lasts)
+        long ← learn [ "place" ] (W.long (mut_now m) (pointer_of v))
+        is ← learn [ "place" ] (for_each λ v. first _ ⨾ points_place _ _ _ _)
+        finish [ "opened", "place" ] (give (long.0, long.1, is))
+
+    -- Its bytes and any others that are there at the same time.
+    pub apart : (m : Model) (p : Pointer) (q : Share) (other : Pointer) (size : ℕ) (b : Bytes)
+        → place T m p ∗ bytes_at q other size b
+          ⊢ truth (overlap (range p.address (4 * k)) (range other.address size) ≡ false)
+    apart m p q other size b =
+        mono (for_each λ v. W.opens whole p m v ⨾ for_each λ z. choosing _ z.0 (first _)) itself
+        ⨾ by do
+          from [ "mine", "other" ]
+          a ← obtain "mine" itself
+          exact [ "mine", "other" ] (bytes_are_apart q p other (4 * k) size a b)
+
+    abbrev pub Back : Pointer → Assertion
+    Back p =
+        for_any λ (z : (ms : List Model) × (length ms ≡ k)).
+          places U32 p z.0 -∗ exists λ (new : (m : Model) × (words m ≡ z.0)). place T new.0 p
+
+    pub lock : {κ : Lifetime} (τ : Token) (γ : ℕ) (v : Value) (ms : List Model)
+        → length ms ≡ k
+        → places U32 (pointer_of v) ms ∗ Back (pointer_of v) ∗ opened_mut κ T γ v τ
+          ⇛ exists λ (new : (m : Model) × (words m ≡ ms)). observed (λ π. π γ ≡ new.0) ∗ alive τ
+    lock {κ} τ γ v ms long = by do
+        begin [ "words", "back", "opened" ]
+        have [ "back", "words" ] [ "place" ] (mono (picking _ (ms, long)) itself ⨾ applied _)
+        new ← obtain "place" itself
+        update [ "opened", "place" ] [ "self", "alive" ] (mut_close emp κ τ T γ new.0 v)
+        finish [ "self", "alive" ] (
+            mono (mut_drop κ T γ new.0 v ⨾ tracks_ends γ new.0) itself ⨾ choosing _ new itself)

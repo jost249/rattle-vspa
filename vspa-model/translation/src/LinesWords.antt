@@ -1,0 +1,92 @@
+-- Lean's side of the seam for a `LineProgram`, as `WordRoutine` has it for the message program: `ImageHas` with the fields of Lean's `ImageHas` (Pack/SourceTwin.lean), which says of
+-- the routine that answers only what it does with words and with a memory of half words. One field more, `aligned`: Lean's premise is about one place of the message, and there it is computed.
+--
+-- The table of what the foreign functions of the image read is a definition here (`kernels`), so nothing is asked of it. It tells them apart by the symbol. Lean's premise is
+-- about a routine of any name, also of a kernel's, so the routine gets a name of its own (`named`). A run doesn't look at the name.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use Starts, State
+from RattleVspaHost.Messages use complete, receive
+use VspaTranslation.KernelList as KL
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesRuns as R
+from VspaTranslation.LinesRuns use done_status
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.MainTwin use nth
+from VspaTranslation.MainWalk use Message, on_chip
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use all_in, same_name, written
+from VspaTranslation.Own use own_of
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Settles use Small, small_load
+from VspaTranslation.Told use Kernels, exec_told
+from VspaTranslation.TwinTables use Beside, HasAll
+from VspaTranslation.Walk use NeverFaults
+from VspaTranslation.WordRoutine use cut, cut_same, to_halves, to_word
+from std.Bool use Bool, cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub named : V.Foreign → V.Foreign
+named c = record (cut c) { sym = "rattle_complete" }
+
+mod _ (p : LineProgram) where
+  -- The routine reads no memory (`reads` in Lean's `ImageHas`), and each kernel what `p.kernels` says.
+  abbrev pub kernels : Kernels
+  kernels k = pick (same_name k.sym "rattle_complete") (some (λ _. [])) (KL.reads_of p.kernels k.sym)
+
+  pub record WordImageHas (message : List ℕ) (at reply : ℕ) (c : V.Foreign) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) : Type 0 where
+    pub lo : ℕ
+    pub hi : ℕ
+    pub whole : at % 4 ≡ 0
+    pub aligned : at % 128 ≡ 0
+    pub ends : at + L.size p ≤ 4294967296
+    pub reply_word : reply < 4294967296
+    pub holds : (i : ℕ) → i < p.count → m (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+    pub allowed : (i : ℕ) → i < p.count → G (at / 2 + i) ≡ true
+    pub clear : (at + L.size p ≤ lo) ⊎ (hi ≤ at)
+    pub above : lo ≤ top + 64
+    pub fits : top + (80 + C.callee_need p p.callee) ≤ hi
+    pub below : hi ≤ 4294967296
+    pub even : top % 4 ≡ 0
+    pub small : (h : ℕ) → m h < 65536
+    pub tables : HasAll m G lo hi p.tables
+    pub beside : Beside at (L.size p) p.tables
+    pub writes : (request status : ℕ) → request < 4294967296 → status < 4294967296 → (m : V.Mem) → ((h : ℕ) → m h < 65536)
+      → all_in G (written (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) m).1) ≡ true
+
+  -- What is asked of the program is that this table says of each kernel what the kernel reads: no kernel has the symbol of the routine or of another one (`Fitting.names`, LinesTwin.antt).
+  pub cut_image : KL.InTable kernels p.kernels → (message : List ℕ) (at reply : ℕ) (c : V.Foreign) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+      → WordImageHas message at reply c G top m → T.ImageHas p message at reply (named c) kernels G top m
+  cut_image names message at reply c G top m its = record {
+    lo = its.lo; hi = its.hi; whole = its.aligned; ends = its.ends; holds = its.holds; allowed = its.allowed; clear = its.clear; above = omega (its.above);
+    fits = omega (its.fits); below = its.below; even = its.even; small = its.small; tables = its.tables; beside = its.beside;
+    kernel = names; known = ((λ _. []), refl, λ _ _. refl); may = λ _ _. refl;
+    writes = λ request status m. ap (λ r. all_in G (written (c.sem (r ∷ to_word request ∷ to_word status ∷ 0 ∷ []) (to_halves m)).1)) (omega (its.reply_word))
+      ∙ its.writes (to_word request) (to_word status) omega omega (to_halves m) (λ _. omega)
+  }
+
+  mod _ (sizes : T.Sizes p) (works : KL.AllWork p.kernels) (shown : C.Translated p) (rest : Program) (checks : L.Checks p rest)
+      (shows : (first : State) (fine : NeverFaults (on_chip (L.line_program p rest)) first) (at : ℕ) (even : at % 128 ≡ 0) → R.Facts p sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program p rest) first fine at even)
+      (names : KL.InTable kernels p.kernels)
+      (fits : L.Fits p rest) (its_receive : rest.system_calls "vspa_receive" ≡ some receive) (its_complete : rest.system_calls "vspa_complete" ≡ some complete)
+      (first : State) (starts : Starts (L.line_program p rest) (L.main_call p) first) (placed : L.Placed p rest starts) (safe : Safe {program = L.line_program p rest} first)
+      (message : List ℕ) (its_message : Message (L.size p) message)
+      (at reply : ℕ) (c : V.Foreign) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+      (its : WordImageHas message at reply c G top m) (e : V.Locals) where
+    abbrev pub twin : T.Answers p sizes works shown rest checks shows fits its_receive its_complete first starts placed safe message its_message at reply (named c) kernels G top m (cut_image names message at reply c G top m its) e
+    twin = T.main_twin p sizes works shown rest checks shows fits its_receive its_complete first starts placed safe message its_message at reply (named c) kernels G top m (cut_image names message at reply c G top m its) e
+
+    -- The memory at the end is what `c` itself leaves, called with the request, the status 1 and the memory of the function that `main` calls.
+    pub words_twin : exec_told kernels (own_of (C.line_prog p)) (T.image p at reply (named c)) G twin.fuel top (T.entering p at reply (named c)) e m
+        ≡ inr (V.done, V.set_l e 0 0, V.apply_writes twin.after_callee (c.sem (reply ∷ V.load_value m V.bits32 at ∷ done_status ∷ 0 ∷ []) twin.after_callee).1)
+    words_twin = twin.ends ∙ ap (λ r. inr (V.done, V.set_l e 0 0, V.apply_writes twin.after_callee r.1))
+        (cut_same c reply (V.load_value m V.bits32 at) done_status twin.after_callee its.reply_word (small_load V.bits32 at none_yet) omega twin.halves)
+      where
+        none_yet : Small (λ _. 0) m
+        none_yet = record { locals = λ _. omega; halves = its.small }

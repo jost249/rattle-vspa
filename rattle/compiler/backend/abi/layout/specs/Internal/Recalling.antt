@@ -12,6 +12,7 @@ from Rattle.layout.specs.Internal.Owning use IsScalarOrKept
 from Rattle.layout.specs.Types.Memo use Memo
 from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.specs.Types.MemoMeasured use Measured
+from Rattle.layout.specs.Word use target_of
 from Rattle.layout.types use concrete-Concrete as Concrete, error-Error as Error
 from RattleGenerated.Prelude use Result
 from RattleLemmas.Results use IfOk
@@ -24,10 +25,13 @@ IsStored memo ty it = IsScalarOrKept memo ty × (size_for memo ty ≡ Some it.la
 
 pub record Recalls (memo : Memo) (ty : Concrete) (depth : ℕ) (known : Result Measured Error)
     : Type 0 where
-  pub within : IfOk known (IsWithin depth ty)
+  pub within : IfOk known (IsWithin memo.word depth ty)
   pub stored : IfOk known (IsStored memo ty)
   pub measures :
-      (m : Meaning) → Each (IsRight m) memo.entries → Measures m.program depth (value_of m ty) known
+      (m : Meaning)
+      → m.program.target ≡ target_of memo.word
+      → Each (IsRight m) memo.entries
+      → Measures m.program depth (value_of m ty) known
 
 pub record IsNew (memo : Memo) (ty : Concrete) (depth : ℕ) : Type 0 where
   pub room : 0 < depth

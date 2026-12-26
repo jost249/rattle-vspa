@@ -1,0 +1,113 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/compiler/backend/refinement/linux/specs/Lemmas/Claim.antt, changed.
+
+-- What the specialized program shows meets the contract of `main` that the verdict claims.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleBare.Safe use running, specialized_is_safe
+from RattleBehavior.Behavior use
+    Allows, Behavior, HangingCalls, Shows, Snapshot, Status, has_aborted, has_exited, has_returned
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehavior.Proofs.Behavior use keeps_safety, never_crashes
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, MayEndAs, main_call
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleLanguage.Syntax use FunctionId, user_abort
+from RattleMachine.Machine use Starts, State, Steps, halted
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions, with_functions
+from RattleSpecializer.Specialized use AreSpecialized
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+same_parts : (a b : List Event) (x y : Event) → a ++ [ x ] ≡ b ++ [ y ] → (a ≡ b) × (x ≡ y)
+same_parts [] [] _ _ same = (refl, grind_qf)
+same_parts [] [ _ ] _ _ never = absurd grind_qf
+same_parts [] (_ ∷ _) _ _ never = absurd grind_qf
+same_parts [ _ ] [] _ _ never = absurd grind_qf
+same_parts (_ ∷ _) [] _ _ never = absurd grind_qf
+same_parts (_ ∷ a) (_ ∷ b) x y same =
+    let rest = same_parts a b x y grind_qf in (grind_qf rest.0, rest.1)
+
+mod _ {κ μ} (claim : Claim {κ, μ}) where
+  -- `ensures` holds of the exit code, and there is a panic only where the claim lets it panic. Any
+  -- other end is one for want of room.
+  abbrev pub EndsAsClaimed : Status → List Event → Type μ
+  EndsAsClaimed (Status.exited code) shown = claim.ensures code shown
+  EndsAsClaimed Status.panicked _ = Lift {0, μ} (claim.may_panic ≡ true)
+  EndsAsClaimed _ _ = Unit
+
+  abbrev EndsWell : State → Type μ
+  EndsWell (halted outcome trace) = MayEndAs claim outcome trace
+  EndsWell _ = Unit
+
+  with_same : {a b : ℕ} {before after : List Event}
+      → a ≡ b
+      → before ≡ after
+      → claim.ensures a before
+      → claim.ensures b after
+  with_same {b} {before} status events holds =
+      subst (claim.ensures b) events (subst (λ it. claim.ensures it before) status holds)
+
+  as_shown : {state : State} {status : Status} {shown : List Event}
+      → Shows state status shown
+      → EndsWell state
+      → EndsAsClaimed status shown
+  as_shown (has_returned {code}) it =
+      let same : it.0 ≡ code = grind_qf only it.2 in with_same same refl it.3
+  as_shown (has_exited {code} trace id last has_code) it =
+      let (earlier, final) = same_parts it.0 trace it.1 (Event.requested id last) it.3 in
+      let same : it.2 % 256 ≡ code % 256 =
+        grind_qf only (it.4.is_it ∙ final, has_code, it.4.arguments) in
+      with_same same (ap calls_in earlier) it.5
+  as_shown (has_aborted {kind = user_abort}) may = may
+  as_shown _ _ = tt
+
+  pub record KeepsContract (seen : Snapshot) : Type μ where
+    pub has_not_crashed : ¬ (seen.status ≡ Status.crashed)
+    pub ends_as_claimed : ∥ EndsAsClaimed seen.status seen.trace ∥₁
+
+mod _ {κ μ} {program : Program} {Input : Type 0} {loader : Loader Input} {main : FunctionId}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program main claim)
+    (input : Input) (may_give : loader.may_give input ≡ true) where
+  abbrev source : Program
+  source = loaded loader program main input
+
+  ends_well : (first last : State)
+      → Starts source (main_call main) first
+      → Steps source first last
+      → ∥ EndsWell (claim input) last ∥₁
+  ends_well first (halted outcome trace) starts steps =
+      (correct.given input (record {
+          is_given = may_give;
+          starts = (first, starts);
+        })).ends_well outcome trace (first, starts, steps)
+  ends_well _ (State.running _ _) _ _ = ∣ tt ∣₁
+
+  pub written_keeps_contract : (may_hang : HangingCalls) (behavior : Behavior)
+      → Allows (running config source main) may_hang behavior
+      → (time : ℕ) → ∥ KeepsContract (claim input) (behavior time) ∥₁
+  written_keeps_contract _ _ allowed time =
+      ∥∥₁_elim allowed ∥∥₁_prop λ why.
+        let (first, last, starts, steps, shown) = keeps_safety why time in
+        ∣ record {
+          has_not_crashed = never_crashes why time;
+          ends_as_claimed =
+              ∥∥₁_map (ends_well first last starts steps) (as_shown (claim input) shown);
+        } ∣₁
+
+  -- What is run is the specialized MIR, and what is proved is the written one.
+  pub specialized_keeps_contract : (functions : Functions)
+      → AreSpecialized source functions
+      → CallsIgnoreIds program.system_calls
+      → (may_hang : HangingCalls) (behavior : Behavior)
+      → Allows (running config (with_functions source functions) main) may_hang behavior
+      → (time : ℕ) → ∥ KeepsContract (claim input) (behavior time) ∥₁
+  specialized_keeps_contract functions specialized ignore_ids may_hang behavior allowed =
+      let safe = specialized_is_safe config correct input may_give functions specialized ignore_ids in
+      written_keeps_contract may_hang behavior (safe.1 may_hang behavior allowed)

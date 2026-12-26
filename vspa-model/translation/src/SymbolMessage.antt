@@ -1,0 +1,94 @@
+-- `symbol_message` as a `LineProgram` (LinesProgram.antt), with all that the theorems ask of it. Made by tests/lines/instance.py from the program's MIR, not by hand;
+-- tests/lines/run.sh says whether it still is that of the folder.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, FunctionId, TypeId
+use RattleLanguage.Syntax as M
+from RattleMachine.Machine use State
+from VspaTranslation.LineKernels use cmul_conj_proper, own_cmul_conj
+from VspaTranslation.KernelList use AllWork
+from VspaTranslation.LineRoutines use Routine, Works, line_routine, line_works
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesReturn as N
+use VspaTranslation.LinesRuns as R
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.MainWalk use on_chip
+from VspaTranslation.MessageIds use pair_id, slice_id
+use VspaTranslation.Mir as V
+from VspaTranslation.Settles use trusts_from
+from VspaTranslation.Walk use NeverFaults
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The ids that the compiler gives `symbol_message::main`, `symbol_message::equalize`, the kernels, `Room` and `Line`: hashes of their paths.
+abbrev pub main_id : FunctionId
+main_id = 0x93d30ed7dc272a34
+
+abbrev pub callee_id : FunctionId
+callee_id = 0x9c486dbf959224d5
+
+abbrev pub cmul_conj_id : FunctionId
+cmul_conj_id = 0xaea010328915f79d
+
+abbrev pub room_id : TypeId
+room_id = 0x292f05c09b866315
+
+abbrev pub line_id : TypeId
+line_id = 0x4798b64920677db6
+
+abbrev cmul_conj_routine : Routine
+cmul_conj_routine = line_routine "own_cmul_conj" own_cmul_conj
+
+abbrev pub cmul_conj_twin : V.Foreign
+cmul_conj_twin = cmul_conj_routine.twin
+
+pub cmul_conj_works : Works cmul_conj_routine
+cmul_conj_works = line_works "own_cmul_conj" own_cmul_conj cmul_conj_proper
+
+abbrev its_generics : M.Generics
+its_generics = record {parameter_count = 0; terms = M.named_term line_id [] ∷ M.named_term slice_id (0 ∷ []) ∷ M.named_term pair_id (1 ∷ 1 ∷ []) ∷ []}
+
+abbrev its_variables : List M.Ty
+its_variables = M.raw_pointer ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.unit ∷ M.unit ∷ []
+
+abbrev its_body : Body
+its_body = M.seq (M.assign 1 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 37)))) (M.seq (M.assign 2 (M.address_of (M.further (M.deref (M.copy 1) (M.generic 0)) (M.constant M.usize 12)))) (M.seq (M.with_storage 3 (M.generic 2) (M.seq (M.assign 4 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) M.skip)) (M.seq (M.with_storage 5 (M.generic 2) (M.seq (M.assign 6 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 13)))) M.skip)) (M.seq (M.with_storage 7 (M.generic 2) (M.seq (M.assign 8 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 25)))) M.skip)) (M.seq (M.call 9 (M.function cmul_conj_id []) (M.copy 1 ∷ M.copy 6 ∷ M.copy 4 ∷ M.constant (M.int M.u32) 8 ∷ [])) (M.seq (M.call 10 (M.function cmul_conj_id []) (M.copy 2 ∷ M.copy 8 ∷ M.copy 1 ∷ M.constant (M.int M.u32) 8 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip)))))))
+
+abbrev its_code : V.Stmts
+its_code = (V.scons (V.assign 11 (V.binary V.multiply (V.const 37) (V.const 128))) (V.scons (V.assign 11 (V.binary V.add (V.loc 0) (V.loc 11))) (V.scons (V.assign 1 (V.copy (V.loc 11))) (V.scons (V.assign 12 (V.binary V.multiply (V.const 12) (V.const 128))) (V.scons (V.assign 12 (V.binary V.add (V.loc 1) (V.loc 12))) (V.scons (V.assign 2 (V.copy (V.loc 12))) (V.scons (V.assign 17 (V.binary V.multiply (V.const 1) (V.const 128))) (V.scons (V.assign 17 (V.binary V.add (V.loc 0) (V.loc 17))) (V.scons (V.assign 4 (V.copy (V.loc 17))) (V.scons (V.assign 22 (V.binary V.multiply (V.const 13) (V.const 128))) (V.scons (V.assign 22 (V.binary V.add (V.loc 0) (V.loc 22))) (V.scons (V.assign 6 (V.copy (V.loc 22))) (V.scons (V.assign 27 (V.binary V.multiply (V.const 25) (V.const 128))) (V.scons (V.assign 27 (V.binary V.add (V.loc 0) (V.loc 27))) (V.scons (V.assign 8 (V.copy (V.loc 27))) (V.scons (V.call 9 (V.foreign cmul_conj_twin) ((V.loc 1) ∷ (V.loc 6) ∷ (V.loc 4) ∷ (V.const 8) ∷ [])) (V.scons (V.call 10 (V.foreign cmul_conj_twin) ((V.loc 2) ∷ (V.loc 8) ∷ (V.loc 1) ∷ (V.const 8) ∷ [])) (V.scons (V.ret (V.const 0)) V.snil))))))))))))))))))
+
+abbrev pub symbol : LineProgram
+symbol = record {
+  count = 3648; words = 1824; lines = 57;
+  main_id = main_id; callee_id = callee_id; room_id = room_id; line_id = line_id;
+  kernels = (cmul_conj_id, cmul_conj_routine) ∷ []; tables = []; callee = "equalize";
+  callee_generics = its_generics; callee_variables = its_variables; callee_body = its_body; callee_locals = 28; callee_stmts = its_code
+}
+
+pub works : AllWork symbol.kernels
+works = (cmul_conj_works, tt)
+
+pub translated : C.Translated symbol
+translated = record { translates = refl; words = ((refl, trusts_from its_code (cmul_conj_works.words, (cmul_conj_works.words, tt))), tt); clean = refl; found = refl; enough = refl; inks = refl; ending = refl; no_array = refl; tables = tt; apart = refl }
+
+pub sizes : T.Sizes symbol
+sizes = record { bytes = record { some_bytes = omega; few_bytes = omega }; same = refl; two_halves = omega; stays = refl; returns = refl; other = refl }
+
+pub fitting : T.Fitting symbol
+fitting = record { room = omega; frame = omega; names = (refl, tt); reply_word = refl; reply_fits = λ _ _ _. refl; tables_fit = refl; apart = refl }
+
+pub checks : (rest : Program) → L.Checks symbol rest
+checks _ = record { calm = refl; there = ((refl, refl), tt); callee = refl; enters = λ _. refl; room = refl }
+
+pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program symbol rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+    → R.Facts symbol sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program symbol rest) first fine at even
+shows _ _ _ _ _ = record {
+  main = record {
+    called = refl; known = refl; tables = refl; goes = refl; checks = refl; pointer_first = λ _. refl; begins = refl; ends = λ _. refl; zero = λ _. refl; fits = refl
+  };
+  made = _; makes = λ _ _ _ _ _. refl; encoded = _; stores = λ _ _ _ _ _ _ _. refl; address_before = λ _ _ _ _ _ _. refl; receive_is = λ _ _ _ _ _ _. refl;
+  whole = λ _ _ _ _ _ _. refl; load_is = λ _ _ _ _ _ _. refl; address_after = λ _ _ _ _ _ _ _ _. refl; complete_is = λ _ _ _ _ _ _ _ _. refl
+}

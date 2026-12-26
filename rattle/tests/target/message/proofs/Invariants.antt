@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.message.crate.given use copy_lines-given
+from RattleGenerated.Prelude use ◌≡◌
+from native.List use length, take
+
+abbrev pub copy_lines {𝓁} : copy_lines-given {𝓁, _}
+copy_lines = record {
+  loop-i = λ now. (take now.i now.y.old ≡ take now.i now.x.now)
+    × (now.i ≤ now.words) × (now.words ≡ length now.x.now) × (length now.y.old ≡ length now.x.now);
+  loop-i-measure = λ now. now.words - now.i;
+}

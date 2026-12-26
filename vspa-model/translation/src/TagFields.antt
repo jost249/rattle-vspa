@@ -1,0 +1,298 @@
+-- A store of an enum without fields into memory of one byte, a struct's field or all that a pointer leads to (`Translate.tag_put`): the variant's number, which the twin keeps in a word.
+-- And a load of such an enum as a whole, out of either (`Translate.byte_load`).
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, needed_align, read, store_action, update, with_place
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, from_offset, in_range, number_bytes, overwrite, range, read_number
+from RattleLanguage.Layout.Shapes use Field, decode_fields
+from RattleLanguage.Layout use layout_of
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty, u8
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Endianness, Target, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Value, Values, ptr, aggregate, byte, int, next_value, no_provenance, no_values, unit
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory, load_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.BlockStore use any_nans
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.EnumLayout use EnumDeclared, EnumsOK, enum_laid
+from VspaTranslation.Enums use as_enum, tag_wide
+from VspaTranslation.Grows use byte_load_found
+from VspaTranslation.HalfWords use MetHalf, loaded_byte, met_half, ran_load_half
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Mir use ◌⸴◌, sappend
+use VspaTranslation.Mir as V
+from VspaTranslation.MemWords use MetElem, ran_elem
+from VspaTranslation.Relation use Among, Low, Fields, Frame, Good, Map, Rel, WideIs, base_of, flat_at, flat_wides, variant_value, widest_bounds
+from VspaTranslation.MixedPlaces use ByteEnum
+from VspaTranslation.LineStructs use both_true
+from VspaTranslation.Spots use SpotsOK, ThenAt, pointer_read, tag_acts
+from VspaTranslation.Steps use Ends, Sane, ends_framed, store_into
+from VspaTranslation.Touches use Touches
+from VspaTranslation.StructLayout use WordFields
+from VspaTranslation.Structs use rel_wide
+from VspaTranslation.Translate use Cx, Word, byte_load, field_tags, tag_of, widest, flat_wide, kind_of, local_of, retyped, smallw, tag_local, tag_pointer, tag_put, tag_spot, u32w, u8s
+from VspaTranslation.Trees use Acts, Claim, Gives, Run, acting, finishes, acts_on, acts_with_layout, at_once, by_action, in_turn, weaker
+from VspaTranslation.Twin use exec_load, exec_store
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Words use word_layout
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The number of such an enum local.
+number_of : (bm : Map) (memory : Memory) (e : V.Locals) (ws : List (ℕ × Word)) (variants : Option (List (List Word))) (jv : ℕ × List (List Word)) (own : _) (v : ℕ) (vals : Values)
+    → tag_local ws variants ≡ some jv → WideIs bm memory e variants ws (some (aggregate own v vals)) → e jv.0 ≡ v
+number_of bm memory e (jk ∷ []) (some vs) jv own v vals is (ks, _, _, (((same, _), _, _), _)) =
+    subst (λ (jv : ℕ × List (List Word)). e jv.0 ≡ v) (some-injective _ _ is) (number_is v (e jk.0) same)
+  where
+    number_is : (v w : ℕ) → variant_value v ≡ variant_value w → w ≡ v
+    number_is v w same = grind_qf only same
+number_of _ _ _ [] _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+number_of _ _ _ (_ ∷ []) none _ _ _ _ never _ = absurd (none-ne-some _ never)
+number_of _ _ _ (_ ∷ (_ ∷ _)) _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+
+-- ... which is the first word of the local.
+first_of : (ws : List (ℕ × Word)) (variants : Option (List (List Word))) (jv : ℕ × List (List Word)) → tag_local ws variants ≡ some jv
+    → (k : Word) × (ws ≡ [ (jv.0, k) ])
+first_of (jk ∷ []) (some vs) jv is = (jk.1, ap (λ (jv : ℕ × List (List Word)). [ (jv.0, jk.1) ]) (some-injective _ _ is))
+first_of [] _ _ never = absurd (none-ne-some _ never)
+first_of (_ ∷ []) none _ never = absurd (none-ne-some _ never)
+first_of (_ ∷ (_ ∷ _)) _ _ never = absurd (none-ne-some _ never)
+
+-- One byte stored is that byte.
+one_byte : (start : ℕ) (a b old : Bytes) → a 0 ≡ b 0 → overwrite (range start 1) a old ≡ overwrite (range start 1) b old
+one_byte start a b old same = fun_ext λ i. by_test (in_range (range start 1) i)
+    (λ yes.
+      let above : start ≤ i = grind_qf only yes in
+      let under : i < start + 1 = grind_qf only yes in
+      let at : i - start ≡ 0 = omega (above, under) in
+      rw yes (ap a at ∙ same ∙ sym (ap b at)))
+    (λ no. rw no refl)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  byte_stored : (m : V.Mem) (w u : ℕ) → V.store_effect m V.bits8 w (u % 256) ≡ V.store_effect m V.bits8 w u
+  byte_stored m w u =
+      let same : u % 256 % 256 ≡ u % 256 = omega in
+      ap (λ b. V.upd_mem m (w / 2) (std.Bool.cond (native.Bool.eqb (w % 2) 0) (bit_or (bit_and (m (w / 2)) 65280) b) (bit_or (bit_and (m (w / 2)) 255) (b * 256)))) same
+
+  -- `place := a` for an enum local `a` without fields and a place of one byte, from what the twin's code for the address does (`acts`).
+  byte_put : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (a : Local) (place : R.Place) (ws : List (ℕ × Word)) (jv : ℕ × List (List Word)) (l : ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m → Touches chk bm
+      → flat_wide c a ≡ some ws → tag_local ws (c.variants a) ≡ some jv → ((al : ℕ) → needed_align place al ≡ al)
+      → ((on : Pointer → Concrete → Option Action) (Post : Claim Value)
+          → ((C : Concrete) → ByteEnum context.declarations C
+              → ThenAt W context bm {base = base_of frame} {c = c} {next = next} {locals = locals} {memory = memory} {e = e} {chk = chk} prog ftop (V.store V.bits8 (V.loc l) (V.loc jv.0) ⸴ V.snil) m o on Post l C)
+          → Acts W (with_place context locals place on) memory Post)
+      → Gives W (choose_nans (read context locals (R.copy a)) >>= λ nans. run_action (store_action context locals place (R.copy a) nans) >>= λ _. pure (normally locals))
+          memory (Ends program Returns context frame bm ftop c o)
+  byte_put {c} {next} {locals} {memory} {e} {chk} prog a place ws jv l m o good rel sane held touches at tag plain acts =
+      let (k, ws_is) = first_of ws (c.variants a) jv tag in
+      let (below, _, _) = good.wide_word a ws (flat_at c a at).0 jv.0 (subst⁻¹ (VspaTranslation.Relation.Among jv.0) ws_is (inl refl)) in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context locals place (R.copy a) nans) >>= λ _. pure (normally locals) in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally locals)) later (Ends program Returns context frame bm ftop c o) in
+      in_turn W {first = choose_nans (read context locals (R.copy a))} {second = K}
+        (any_nans program Returns context frame bm ftop (read context locals (R.copy a)) memory (λ nans later. Gives W (K nans) later (Ends program Returns context frame bm ftop c o)) λ z.
+          in_turn W (by_action W (acts
+            (λ pointer own. with_layout context own λ lay. bind (bind (read context locals (R.copy a)) (lay.encode z))
+              λ bytes. performs (on_memory (store pointer lay.size (needed_align place lay.align) bytes)) λ _. some unit) Then
+            λ C one e1 g agree run P stands reach small.
+            acts_with_layout W context C _ λ L L_is.
+            acts_on W (bind (read context locals (R.copy a)) (L.encode z)) _ λ bytes found_b.
+              let (x, read_x, encoded) = bind_found (read context locals (R.copy a)) (L.encode z) found_b in
+              let (size1, align1, writes) = one.1 L L_is in
+              let (own, u, vals, x_is, first) = writes z x bytes encoded in
+              let number : e jv.0 ≡ u = number_of bm memory e ws (c.variants a) jv own u vals tag
+                (subst (λ y. WideIs bm memory e (c.variants a) ws (some y)) x_is (subst (WideIs bm memory e (c.variants a) ws) read_x (flat_wides context rel a ws at))) in
+              let w : ℕ = u % 256 in
+              let its : Bytes = number_bytes target.endianness 1 (RattleLanguage.Value.to_bits u8 (pos w)) no_provenance in
+              let o_is = ran_elem {bm = bm} (smallw u8s) touches (exec_store prog g ftop V.bits8 (V.loc l) (V.loc jv.0) e1 m o run) in
+              let word_is : e1 jv.0 ≡ u = agree jv.0 below ∙ number in
+              let o_as : MetElem (smallw u8s) bm (e1 l) → o ≡ (V.done, e1, V.store_effect m V.bits8 (e1 l) w) = λ met.
+                o_is met ∙ ap (λ m. (V.done, e1, m)) (ap (V.store_effect m V.bits8 (e1 l)) word_is ∙ sym (byte_stored m (e1 l) u)) in
+              store_into program Returns context frame bm ftop P (e1 l) (smallw u8s) m (int u8 (pos w)) w L.size (needed_align place L.align) bytes its good rel sane held refl
+                (refl, in_byte u) (encoded_byte u) (λ start old. one_byte start bytes its old (first ∙ first_byte u)) size1 (plain L.align ∙ align1) stands reach small
+                (λ value later done_so met. weaker W done_so (λ flow after ends.
+                  subst⁻¹ (λ r. Ends program Returns context frame bm ftop c r flow after) (o_as met)
+                    (ends_framed program Returns context frame bm ftop good agree flow after ends))))))
+    where
+      fits_byte : (n : ℕ) → n < 256 → RattleLanguage.Value.fits u8 (pos n) ≡ true
+      fits_byte n lt = grind_qf only lt
+      in_byte : (u : ℕ) → VspaTranslation.Values.InRange u8s (u % 256)
+      in_byte u = record { fit = fits_byte (u % 256) omega; below = omega }
+      encoded_byte : (u : ℕ) → (word_layout target (smallw u8s)).encode 0 (int u8 (pos (u % 256)))
+          ≡ some (number_bytes target.endianness 1 (RattleLanguage.Value.to_bits u8 (pos (u % 256))) no_provenance)
+      encoded_byte u = rw (fits_byte (u % 256) omega) refl
+      by_order : (order : Endianness) → order ≡ little_endian → (u : ℕ) → number_bytes order 1 u no_provenance 0 ≡ byte (u % 256) no_provenance
+      by_order _ is u = rw is refl
+      first_byte : (u : ℕ) → number_bytes target.endianness 1 u no_provenance 0 ≡ number_bytes target.endianness 1 (RattleLanguage.Value.to_bits u8 (pos (u % 256))) no_provenance 0
+      first_byte u =
+          let same : u % 256 ≡ RattleLanguage.Value.to_bits u8 (pos (u % 256)) % 256 = grind in
+          by_order target.endianness rel.little u ∙ ap (λ n. byte n no_provenance) same ∙ sym (by_order target.endianness rel.little _)
+  -- ... into a field of a struct, or into all that a pointer leads to.
+  pub store_tag : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (place : R.Place) (r : V.Stmts × ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m → SpotsOK context c → Touches chk bm
+      → tag_put c next a place ≡ some r → V.exec_with chk prog n ftop r.0 e m ≡ some o
+      → Gives W (run_statement context c.tys (R.store place (R.copy a)) locals) memory (Ends program Returns context frame bm ftop c o)
+  store_tag {c} {next} {locals} {memory} {e} {chk} prog n a (R.field_of (R.deref (R.copy q) ty) v f) r m o good rel sane held ok touches is h0 =
+      let (ws, at, r1) = bind_found (flat_wide c a) _ is in
+      let (jv, tag, r2) = bind_found (tag_local ws (c.variants a)) _ r1 in
+      let (s, spot, made) = bind_found (tag_spot c next q ty v f) _ r2 in
+      let h : V.exec_with chk prog n ftop (sappend s.0 (V.store V.bits8 (V.loc s.1) (V.loc jv.0) ⸴ V.snil)) e m ≡ some o =
+        subst⁻¹ (λ s. V.exec_with chk prog n ftop s e m ≡ some o) (ap (λ (r : V.Stmts × ℕ). r.0) (some-injective _ _ made)) h0 in
+      byte_put prog a (R.field_of (R.deref (R.copy q) ty) v f) ws jv s.1 m o good rel sane held touches at tag (λ _. refl)
+        (λ on Post later. tag_acts W context bm prog rel ok q ty v f s spot n ftop (V.store V.bits8 (V.loc s.1) (V.loc jv.0) ⸴ V.snil) m o h on Post λ C tag. later C tag.0)
+  store_tag {c} {next} {locals} {memory} {e} {chk} prog n a (R.deref (R.copy q) ty) r m o good rel sane held ok touches is h0 =
+      let (ws, at, r1) = bind_found (flat_wide c a) _ is in
+      let (jv, tag, r2) = bind_found (tag_local ws (c.variants a)) _ r1 in
+      let (l, pointer, made) = bind_found (tag_pointer c q ty) _ r2 in
+      let h : V.exec_with chk prog n ftop (V.store V.bits8 (V.loc l) (V.loc jv.0) ⸴ V.snil) e m ≡ some o =
+        subst⁻¹ (λ s. V.exec_with chk prog n ftop s e m ≡ some o) (ap (λ (r : V.Stmts × ℕ). r.0) (some-injective _ _ made)) h0 in
+      let (l', local_q, r3) = bind_found (local_of c q) _ pointer in
+      let (_, _, r4) = bind_found (kind_of c q) _ r3 in
+      let (tests, l_is) = only_if_found _ _ r4 in
+      let (_, is_one) = both_true _ _ tests in
+      let local_l : local_of c q ≡ some l = local_q ∙ ap (λ l. some l) l_is in
+      byte_put prog a (R.deref (R.copy q) ty) ws jv l m o good rel sane held touches at tag (λ _. refl)
+        λ on Post later.
+          acts_on W (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+          let (low, reach, small) = pointer_read W context bm {next = next} {chk = chk} prog q l P rel local_l found in
+          acts_on W (concrete context ty) _ λ C C_is.
+          later C (ok.4 ty C is_one C_is) e n (λ _ _. refl) h P (λ _. low) reach small
+  store_tag _ _ _ _ _ _ _ _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+
+  -- `a := place` for an enum local `a` without fields and a place of one byte, from what the twin's code for the address does (`acts`).
+  byte_get : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (a : Local) (ws : List (ℕ × Word)) (vs : List (List Word)) (place : R.Place) (j l : ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m → Touches chk bm
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → tag_of ws ≡ some j → widest vs ≡ 0
+      → ((on : Pointer → Concrete → Option Action) (Post : Claim Value)
+          → ((C : Concrete) → ByteEnum context.declarations C × EnumDeclared context.declarations vs C
+              → ThenAt W context bm {base = base_of frame} {c = c} {next = next} {locals = locals} {memory = memory} {e = e} {chk = chk} prog ftop (V.assign j (V.load V.bits8 (V.loc l)) ⸴ V.snil) m o on Post l C)
+          → Acts W (with_place context locals place on) memory Post)
+      → ((al : ℕ) → needed_align place al ≡ al)
+      → Gives W (run_action (evaluate context locals (R.load place)) >>= finish_with context c.tys locals a) memory (Ends program Returns context frame bm ftop c o)
+  byte_get {c} {next} {locals} {memory} {e} {chk} prog a ws vs place j l m o good rel sane held touches at enum j_is bare acts plain =
+      let (k, ws_is) = one_of ws j j_is in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals a value) later (Ends program Returns context frame bm ftop c o) in
+      in_turn W (by_action W (acts
+          (λ pointer own. with_layout context own λ L. performs (on_memory (load pointer L.size (needed_align place L.align))) L.decode) Post
+          λ own (one, declared) e1 g agree run P low reach small.
+          acts_with_layout W context own _ λ L L_is.
+          acting W (performs (on_memory (load P L.size (needed_align place L.align))) L.decode) (tt, λ choice answer later performed.
+            let (bytes, loaded0, back) = done_first (load_bytes memory P L.size (needed_align place L.align)) (λ bytes. done (bytes, memory)) performed in
+            let loaded : load_bytes memory P L.size L.align ≡ done bytes = subst (λ al. load_bytes memory P L.size al ≡ done bytes) (plain L.align) loaded0 in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               subst (λ it. Post value it) at_later
+                 (finishes W context c.tys locals a value λ _.
+                   -- A context whose one term is the enum: its type may stand in the struct's terms only.
+                   let its : Context = record { declarations = context.declarations; environment = [ some own ] } in
+                   let (S, laid) = enum_laid its 0 vs own L declared refl L_is in
+                   let (start0, _, reads) = one.0 S laid.is_shape in
+                   let (size1, align1, _) = one.1 L L_is in
+                   let (v, fs, vals, value_is, tag_is, fs_at, vals_is) =
+                     laid.decodes bytes value (subst⁻¹ (λ b. L.decode b ≡ some value) at_answer decoded) in
+                   let (ks, ks_at, typed) = laid.words v fs fs_at in
+                   let ks_is : ks ≡ [] = nothing ks (omega (widest_bounds vs v ks ks_at, bare)) in
+                   let vals_none : vals ≡ no_values = no_fields fs vals bytes (subst (λ l. WordFields target fs l) ks_is typed) vals_is in
+                   let at_front : from_offset S.tag.start bytes ≡ bytes = ap (λ s. from_offset s bytes) start0 ∙ fun_ext λ x. ap bytes (omega refl) in
+                   let number : read_number little_endian 1 bytes ≡ some v =
+                     subst (λ en. read_number en 1 bytes ≡ some v) rel.little (subst (λ b. read_number target.endianness 1 b ≡ some v) at_front (reads _ v tag_is)) in
+                   let loaded1 : load_bytes memory P 1 1 ≡ done bytes =
+                     subst (λ s. load_bytes memory P s 1 ≡ done bytes) size1 (subst (λ s. load_bytes memory P L.size s ≡ done bytes) align1 loaded) in
+                   let (_, id, old, (has_id, has_old), _, live, inside) = load_facts memory P 1 1 bytes omega loaded1 in
+                   let stood : Low bm (ptr P) (e1 l) = low (inr (id, has_id)) in
+                   let met : MetHalf bm (e1 l) = met_half u8s bm memory P (e1 l) id old sane.2.0 stood reach small has_id has_old live inside in
+                   let (v_small, is_v, half) = loaded_byte bm m memory P (e1 l) bytes v sane.2 stood reach small loaded1 number in
+                   let w : ℕ = V.load_value m V.bits8 (e1 l) in
+                   let o_is : o ≡ (V.done, V.set_l e1 j w, m) = ran_load_half u8s touches (exec_load prog g ftop j V.bits8 (V.loc l) e1 m o run) (met, half) in
+                   let e' : V.Locals = V.set_l e j w in
+                   let at_v : get_elem? vs v ≡ some [] = subst (λ l. get_elem? vs v ≡ some l) ks_is ks_at in
+                   let wide1 : WideIs bm memory e' (some vs) [ (j, k) ] (some value) =
+                     subst⁻¹ (λ x. WideIs bm memory e' (some vs) [ (j, k) ] (some x)) (value_is ∙ ap (aggregate own v) vals_none)
+                       (tag_wide bm memory e' vs j v k own (set_same e j w ∙ is_v) at_v (omega v_small)) in
+                   let wide : WideIs bm memory e' (c.variants a) ws (some value) =
+                     as_enum bm memory e' (c.variants a) vs ws value enum (subst⁻¹ (λ ws. WideIs bm memory e' (some vs) ws (some value)) ws_is wide1) in
+                   subst⁻¹ (λ oo. Ends program Returns context frame bm ftop c oo (normally (update locals a value)) memory) o_is
+                     (ends_framed program Returns context frame bm ftop {m = m} good (λ i below. ap (λ x. std.Bool.cond (native.Bool.eqb i j) w x) (agree i below)) (normally (update locals a value)) memory
+                       (rel_wide a ws value good at (λ x out. set_other e j w x (λ same. out (subst⁻¹ (Among x) ws_is (inl same)))) wide rel, sane,
+                        held_update c ftop bm locals m a value held (good.wide_kind a ws (flat_at c a at).0).4)))))))
+    where
+      one_of : (ws : List (ℕ × Word)) (j : ℕ) → tag_of ws ≡ some j → (k : Word) × (ws ≡ [ (j, k) ])
+      one_of (jk ∷ []) j is = (jk.1, ap (λ (j : ℕ). [ (j, jk.1) ]) (some-injective _ _ is))
+      one_of [] _ never = absurd (none-ne-some _ never)
+      one_of (_ ∷ (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+      nothing : (ks : List Word) → length ks ≤ 0 → ks ≡ []
+      nothing [] _ = refl
+      nothing (_ ∷ _) never = absurd (omega never)
+      no_fields : (fs : List Field) (vals : Values) (b : Bytes) → WordFields target fs [] → decode_fields fs b ≡ some vals → vals ≡ no_values
+      no_fields [] vals b _ is = sym (some-injective _ _ is)
+      no_fields (_ ∷ _) _ _ never _ = absurd never
+
+  -- ... out of all that a pointer `q` leads to, or out of a field of a struct behind it.
+  pub load_tag : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (vs : List (List Word)) (place : R.Place) (r : V.Stmts × ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m → SpotsOK context c → EnumsOK context c.enums → Touches chk bm
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → byte_load c next ws vs place ≡ some r → V.exec_with chk prog n ftop r.0 e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.load place)) locals) memory (Ends program Returns context frame bm ftop c o)
+  load_tag {c} {next} {locals} {memory} {e} {chk} prog n a ws vs place r m o good rel sane held ok enums touches at enum is h0 =
+      elim (byte_load_found c next ws vs place r is) [
+        | inl (q, i, j, l, place_is, j_is, pointer, vs_is, bare, made) ↦
+            let ty = Ty.generic i in
+            let h : V.exec_with chk prog n ftop (V.assign j (V.load V.bits8 (V.loc l)) ⸴ V.snil) e m ≡ some o =
+              subst (λ s. V.exec_with chk prog n ftop s e m ≡ some o) (ap (λ (r : V.Stmts × ℕ). r.0) made) h0 in
+            let (l', local_q, r3) = bind_found (local_of c q) _ pointer in
+            let (_, _, r4) = bind_found (kind_of c q) _ r3 in
+            let (tests, l_is) = only_if_found _ _ r4 in
+            let (_, is_one) = both_true _ _ tests in
+            let local_l : local_of c q ≡ some l = local_q ∙ ap (λ l. some l) l_is in
+            subst⁻¹ (λ p. Gives W (run_statement context c.tys (R.assign a (R.load p)) locals) memory (Ends program Returns context frame bm ftop c o)) place_is
+              (byte_get prog a ws vs (R.deref (R.copy q) ty) j l m o good rel sane held touches at enum j_is bare
+                (λ on Post later.
+                  acts_on W (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+                  let (low, reach, small) = pointer_read W context bm {next = next} {chk = chk} prog q l P rel local_l found in
+                  acts_on W (concrete context ty) _ λ C C_is.
+                  later C (ok.4 ty C is_one C_is, enums ty vs C vs_is C_is) e n (λ _ _. refl) h P (λ _. low) reach small)
+                (λ _. refl))
+        | inr (q, ty, v, f, j, s, place_is, j_is, spot, vs_is, bare, made) ↦
+            let h : V.exec_with chk prog n ftop (sappend s.0 (V.assign j (V.load V.bits8 (V.loc s.1)) ⸴ V.snil)) e m ≡ some o =
+              subst (λ s. V.exec_with chk prog n ftop s e m ≡ some o) (ap (λ (r : V.Stmts × ℕ). r.0) made) h0 in
+            subst⁻¹ (λ p. Gives W (run_statement context c.tys (R.assign a (R.load p)) locals) memory (Ends program Returns context frame bm ftop c o)) place_is
+              (byte_get prog a ws vs (R.field_of (R.deref (R.copy q) ty) v f) j s.1 m o good rel sane held touches at enum j_is bare
+                (λ on Post later. tag_acts W context bm prog rel ok q ty v f s spot n ftop (V.assign j (V.load V.bits8 (V.loc s.1)) ⸴ V.snil) m o h on Post
+                  λ C tag. later C (tag.0, tag.1 vs vs_is))
+                (λ _. refl))
+      ]

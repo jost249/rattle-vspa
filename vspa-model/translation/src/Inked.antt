@@ -1,0 +1,712 @@
+-- Computations that write nothing but numbers to one block, `id` (`Inks`), and what they leave of it if it holds numbers: numbers (`numbers_kept`).
+-- `Relation.Mirror` compares two bytes only where both are numbers, and a system call sends any number for a byte that is none. So to say that
+-- what `main` sends is what the twin holds, the bytes have to be numbers. The check `inks` computes on the MIR of a
+-- function, and of each function that it calls. What a function writes that is no number, a pointer or a whole array, it writes to a `with_storage` of its
+-- own, whose block is a new one, so not `id`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, gives, as_bool, as_pointer, as_usize, concrete, has_type, have_types, performs, type_layout, with_layout
+from RattleDenotation.Denotation use
+    Flow, aborting, after_block, after_iteration, and_then, check_result,  denotation, exiting, finish_with, goes_on,
+    normally, or_fault, reserving, returned_value, returning, run_action, run_body, run_function, run_rvalue, run_statement, write
+from RattleDenotation.Expressions use Locals, begin_storage, cast_by, end_storage, store_action, evaluate, gives_in, holds_of, read, read_as, read_callee, read_known, update, with_field, with_place
+from RattleDenotation.Intrinsics use as_word, intrinsic_action
+from RattleDenotation.Operations use Call, Op, Room, call, abort, for_frame, for_tables, on_memory, on_world, plain, reserve
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Bytes use Bytes, digits, in_range, overwrite, range
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.Layout.Scalars use Layout, int_layout
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, find_static, free_stack, load, store
+from RattleLanguage.Operators use binary_mode, binary_value, cast_value
+from RattleLanguage.Options use bind, is_some, only_if, traverse
+from RattleLanguage.Syntax use
+    Body, Function, FunctionId, IntTy, Place, Rvalue, Statement, address_of, assign, binary, block, cast, deref, element_of, field_of, further,
+    local_types, loop, operand, skip, type_overflow, unaligned, user_abort, with_storage, ◌⨾◌
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use Target, has_intrinsic, little_endian
+from RattleLanguage.Types use Concrete, Environment, array_of, instantiate, simd_of, variants_of
+from RattleLanguage.Value use Byte, Callee, Pointer, Provenance, Value, aggregate, byte, eqb_IntTy, fits, has_nan, int, no_provenance, ptr, to_bits, to_values, maybe_nan, uninit
+from RattleLists.Cases use by_test, same_some
+from RattleLists.Elements use at_other, at_set, is_below, still_at
+from RattleMemory.Memory use Block, Memory, MemoryChoice, block_id, deallocate, find_block, holds_static, is_stack, load_bytes, new_block, perform_memory, stack, store_bytes
+from RattleMemory.Result use Result, done, require, ◌>>◌
+from RattleTrees.Node use Node, choose, fault, fin, graft, map_children, op, ret, ω, ◌⊕◌
+from RattleTrees.Proofs.Tree use again, fault-bind, iterate_unfold, pure-bind, root-bind, root-node
+from RattleTrees.Tree use Tree, iterate, node, pure, root, trigger, ◌>>=◌
+from VspaTranslation.Assigned use assign_by, store_by
+from VspaTranslation.Blocks use after_allocate, after_required, freed_at, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Layouts use found_bind
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsNumber : Byte → Type 0
+IsNumber (byte _ _) = Unit
+IsNumber _ = ⊥
+
+abbrev Run : Type 0 → Type 0
+Run = Tree (Op ⊕ Call)
+
+-- The pointer doesn't lead to block `id`.
+abbrev pub Elsewhere : (id : ℕ) → Pointer → Type 0
+Elsewhere id pointer = block_id pointer ≢ some id
+
+-- ## Trees
+
+mod _ (program : Program) (id : ℕ) where
+  -- In its first `n` steps, with those of the functions that it calls, a computation stores only numbers in block `id`, and a value that it gives is one of
+  -- `Post`.
+  abbrev pub Inks : ℕ → {A : Type 0} → (Post : A → Type 0) → Node (Op ⊕ Call) A (Run A) → Type 0
+  Inks zero _ _ = Unit
+  Inks (suc n) Post (ret a) = Post a
+  Inks (suc n) _ fault = Unit
+  Inks (suc n) Post (choose arity next) = (choice : _) → Inks n Post (root (next choice))
+  Inks (suc n) _ (op (inl (abort _)) _) = Unit
+  Inks (suc n) Post (op (inl (reserve _)) next) = Inks n Post (root (next tt))
+  Inks (suc n) Post (op (inl (on_world (plain (allocate_stack _ _)))) next) = (answer : _) → Elsewhere id answer → Inks n Post (root (next answer))
+  Inks (suc n) Post (op (inl (on_world (plain (free_stack _ _)))) next) = (answer : _) → Inks n Post (root (next answer))
+  Inks (suc n) Post (op (inl (on_world (plain (load _ _ _)))) next) = (answer : _) → Inks n Post (root (next answer))
+  Inks (suc n) Post (op (inl (on_world (plain (store pointer _ _ bytes)))) next) =
+      (Elsewhere id pointer ⊎ ((i : ℕ) → IsNumber (bytes i))) × ((answer : _) → Inks n Post (root (next answer)))
+  Inks (suc n) Post (op (inl (on_world (plain (find_static _)))) next) = (answer : _) → Inks n Post (root (next answer))
+  Inks (suc n) Post (op (inr invocation) next) = Inks n (λ _. Unit) (root (enter program invocation)) × ((answer : _) → Inks n Post (root (next answer)))
+  Inks _ _ _ = ⊥
+
+  -- What goes on after each operation, with something done to the rest. The callee has as many steps left as before, or fewer (`shorter`).
+  through : (n k : ℕ) {A B : Type 0} {P : A → Type 0} {Q : B → Type 0} (f : Run A → Run B) → ((t : Run A) → Inks n P (root t) → Inks k Q (root (f t)))
+      → ((t : Run Value) → Inks n (λ _. Unit) (root t) → Inks k (λ _. Unit) (root t))
+      → (o : (Op ⊕ Call).Operation) (next : (Op ⊕ Call).Answer o → Run A) → Inks (suc n) P (op o next) → Inks (suc k) Q (op o (λ answer. f (next answer)))
+  through n k f each shorter (inl (abort _)) next it = tt
+  through n k f each shorter (inl (reserve _)) next it = each (next tt) it
+  through n k f each shorter (inl (on_world (plain (allocate_stack _ _)))) next it = λ a new. each (next a) (it a new)
+  through n k f each shorter (inl (on_world (plain (free_stack _ _)))) next it = λ a. each (next a) (it a)
+  through n k f each shorter (inl (on_world (plain (load _ _ _)))) next it = λ a. each (next a) (it a)
+  through n k f each shorter (inl (on_world (plain (store _ _ _ _)))) next (numbers, it) = (numbers, λ a. each (next a) (it a))
+  through n k f each shorter (inl (on_world (plain (find_static _)))) next it = λ a. each (next a) (it a)
+  through n k f each shorter (inr invocation) next (callee, it) = (shorter _ callee, λ a. each (next a) (it a))
+  through n k f each shorter _ _ it = absurd it
+
+  less : (n : ℕ) {A : Type 0} {P : A → Type 0} (t : Node (Op ⊕ Call) A (Run A)) → Inks (suc n) P t → Inks n P t
+  less zero _ _ = tt
+  less (suc n) (ret _) it = it
+  less (suc n) fault _ = tt
+  less (suc n) (choose _ next) it = λ c. less n (root (next c)) (it c)
+  less (suc n) (op o next) it = through (suc n) n (λ t. t) (λ t. less n (root t)) (λ t. less n (root t)) o next it
+
+  -- A weaker demand on the value.
+  pub weaker : (n : ℕ) {A : Type 0} {P Q : A → Type 0} (t : Node (Op ⊕ Call) A (Run A)) → ((a : A) → P a → Q a) → Inks n P t → Inks n Q t
+  weaker zero _ _ _ = tt
+  weaker (suc n) (ret a) wide it = wide a it
+  weaker (suc n) fault _ _ = tt
+  weaker (suc n) (choose _ next) wide it = λ c. weaker n (root (next c)) wide (it c)
+  weaker (suc n) (op o next) wide it = through n n (λ t. t) (λ t. weaker n (root t) wide) (λ _ it. it) o next it
+
+  mod _ {A B : Type 0} {P : A → Type 0} {Q : B → Type 0} (next : A → Run B) where
+    bind_node : (n : ℕ) (t : Node (Op ⊕ Call) A (Run A)) → Inks n P t → ((a : A) → P a → Inks n Q (root (next a))) → Inks n Q (graft (λ a. root (next a)) (λ u. u >>= next) t)
+    bind_node zero _ _ _ = tt
+    bind_node (suc n) (ret a) it each = each a it
+    bind_node (suc n) fault _ _ = tt
+    bind_node (suc n) (choose _ more) it each = λ c. subst⁻¹ (Inks n Q) (root-bind (more c) next) (bind_node n (root (more c)) (it c) (λ a its. less n _ (each a its)))
+    bind_node (suc n) (op o more) it each =
+        through n n (λ u. u >>= next) (λ t it. subst⁻¹ (Inks n Q) (root-bind t next) (bind_node n (root t) it (λ a its. less n _ (each a its)))) (λ _ it. it) o more it
+
+    pub first_then : (n : ℕ) (t : Run A) → Inks n P (root t) → ((a : A) → P a → Inks n Q (root (next a))) → Inks n Q (root (t >>= next))
+    first_then n t it each = subst⁻¹ (Inks n Q) (root-bind t next) (bind_node n (root t) it each)
+
+  pub at_node_of : (n : ℕ) {A : Type 0} {P : A → Type 0} (t : Node (Op ⊕ Call) A (Run A)) → Inks n P t → Inks n P (root (node t))
+  at_node_of n {P} t it = subst⁻¹ (Inks n P) (root-node t) it
+
+  pub gives_back : (n : ℕ) {A : Type 0} {P : A → Type 0} (a : A) → P a → Inks n P (root (pure a))
+  gives_back zero _ _ = tt
+  gives_back (suc n) a it = at_node_of (suc n) (ret a) it
+
+  pub faulty : (n : ℕ) {A : Type 0} {P : A → Type 0} → Inks n P (root {A = A} (node fault))
+  faulty zero = tt
+  faulty (suc n) = at_node_of (suc n) fault tt
+
+  or_faulty : (n : ℕ) {A : Type 0} {P : A → Type 0} (found : Option A) → ((a : A) → found ≡ some a → P a) → Inks n P (root (or_fault found))
+  or_faulty n (some a) its = gives_back n a (its a refl)
+  or_faulty n none _ = faulty n
+
+  -- Of any value nothing is said.
+  any_value : (n : ℕ) {A : Type 0} (found : Option A) → Inks n (λ _. Unit) (root (or_fault found))
+  any_value n found = or_faulty n found λ _ _. tt
+
+  -- What holds of each start of a round.
+  abbrev Around : {A B : Type 0} → (A → Type 0) → (B → Type 0) → A ⊎ B → Type 0
+  Around P Q (inl a) = P a
+  Around P Q (inr b) = Q b
+
+  loops : {A B : Type 0} {P : A → Type 0} {Q : B → Type 0} (N : ℕ) (body : A → Run (A ⊎ B)) → ((n : ℕ) → n ≤ N → (a : A) → P a → Inks n (Around P Q) (root (body a)))
+      → (n : ℕ) → n ≤ N → (a : A) → P a → Inks n Q (root (iterate body a))
+  loops _ _ _ zero _ _ _ = tt
+  loops {Q} N body each (suc n) le a its =
+      subst⁻¹ (λ t. Inks (suc n) Q (root t)) (iterate_unfold body a)
+        (first_then (again body) (suc n) (body a) (each (suc n) le a its) (elim [
+          | inl a' ↦ λ its'. at_node_of (suc n) (choose (fin 0) λ _. iterate body a') λ _. loops N body each n (omega le) a' its'
+          | inr b ↦ λ its'. at_node_of (suc n) (ret b) its'
+        ]))
+
+-- ## Expressions
+
+abbrev Ink : (id : ℕ) → Option Action → Type 0
+Ink _ none = Unit
+Ink _ (some (ret _)) = Unit
+Ink _ (some fault) = Unit
+Ink _ (some (choose _ _)) = Unit
+Ink _ (some (op (inl (abort _)) _)) = Unit
+Ink _ (some (op (inl (on_world (plain (load _ _ _)))) _)) = Unit
+Ink id (some (op (inl (on_world (plain (store pointer _ _ bytes)))) _)) = Elsewhere id pointer ⊎ ((i : ℕ) → IsNumber (bytes i))
+Ink _ (some (op (inl (on_world (plain (allocate_stack _ _)))) _)) = Unit
+Ink _ (some (op (inl (on_world (plain (free_stack _ _)))) _)) = Unit
+Ink _ (some (op (inl (on_world (plain (find_static _)))) _)) = Unit
+Ink _ (some _) = ⊥
+
+acts : (program : Program) (id n : ℕ) (action : Option Action) → Ink id action → Inks program id n (λ _. Unit) (root (run_action action))
+acts program id n none _ = faulty program id n
+acts program id zero (some _) _ = tt
+acts program id (suc n) (some action) it = at_node_of program id (suc n) (map_children or_fault action) (by_node action it)
+  where
+    by_node : (action : Action) → Ink id (some action) → Inks program id (suc n) (λ _. Unit) (map_children or_fault action)
+    by_node (ret _) _ = tt
+    by_node fault _ = tt
+    by_node (choose _ next) _ = λ choice. any_value program id n (next choice)
+    by_node (op (inl (abort _)) _) _ = tt
+    by_node (op (inl (on_world (plain (load _ _ _)))) next) _ = λ answer. any_value program id n (next answer)
+    by_node (op (inl (on_world (plain (store _ _ _ _)))) next) numbers = (numbers, λ answer. any_value program id n (next answer))
+    by_node (op (inl (on_world (plain (allocate_stack _ _)))) next) _ = λ answer _. any_value program id n (next answer)
+    by_node (op (inl (on_world (plain (free_stack _ _)))) next) _ = λ answer. any_value program id n (next answer)
+    by_node (op (inl (on_world (plain (find_static _)))) next) _ = λ answer. any_value program id n (next answer)
+    by_node _ never = absurd never
+
+bound : {id : ℕ} {A : Type 0} (found : Option A) {next : A → Option Action} → ((a : A) → found ≡ some a → Ink id (next a)) → Ink id (bind found next)
+bound none _ = tt
+bound (some a) each = each a refl
+
+-- The check: which statements there are, and that what is stored is an integer or goes to storage of the function's own. `own` lists the locals that
+-- hold the addresses of such storage; nothing else is ever assigned to them. `calls` says which functions may be called.
+abbrev pub plain_rvalue : Rvalue → Bool
+plain_rvalue (operand _) = true
+plain_rvalue (cast _ _ _) = true
+plain_rvalue (binary _ _ _ _) = true
+plain_rvalue (address_of _) = true
+plain_rvalue (M.load _) = true
+plain_rvalue (M.static_pointer _) = true
+plain_rvalue (M.intrinsic (M.repeat _) _) = true
+plain_rvalue _ = false
+
+abbrev pub among : ℕ → List ℕ → Bool
+among _ [] = false
+among l (x ∷ xs) = eqb l x || among l xs
+
+abbrev pub plain_store : (own : List ℕ) → Place → Bool
+plain_store _ (deref _ (M.int _)) = true
+plain_store _ (further (deref _ (M.int _)) _) = true
+plain_store own (deref (M.copy l) _) = among l own
+plain_store _ _ = false
+
+mod _ (calls : FunctionId → Bool) where
+  abbrev mutual
+    pub inks : (own : List ℕ) → Statement → Bool
+    inks own (assign target rvalue) = not (among target own) && plain_rvalue rvalue
+    inks own (M.store place _) = plain_store own place
+    inks own (M.call target (M.function f _) _) = not (among target own) && calls f
+    inks own (with_storage target _ body) = inks_body (target ∷ own) body
+    inks own (M.cond _ a b) = inks_body own a && inks_body own b
+    inks own (block body) = inks_body own body
+    inks own (loop body) = inks_body own body
+    inks _ (M.exit _) = true
+    inks _ (M.return _) = true
+    inks _ M.unreachable = true
+    inks _ _ = false
+
+    pub inks_body : (own : List ℕ) → Body → Bool
+    inks_body _ skip = true
+    inks_body own (first ⨾ rest) = inks own first && inks_body own rest
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false _ never = absurd (cc only never)
+
+mod _ (program : Program) (id : ℕ) where
+  either : (n : ℕ) {A : Type 0} {P : A → Type 0} (test : Bool) {a b : Run A} → Inks program id n P (root a) → Inks program id n P (root b) → Inks program id n P (root (cond test a b))
+  either n true yes' _ = yes'
+  either n false _ no' = no'
+
+  nans_chosen : (n : ℕ) (needs : Bool) → Inks program id n (λ _. Unit) (root (cond needs (node (choose ω pure)) (pure 0)))
+  nans_chosen n false = gives_back program id n 0 tt
+  nans_chosen zero true = tt
+  nans_chosen (suc n) true = at_node_of program id (suc n) (choose ω pure) λ choice. gives_back program id n choice tt
+
+  reserved : (n : ℕ) {A : Type 0} {P : A → Type 0} (needed : Bool) (kind : Room) (t : Run A) → Inks program id n P (root t) → Inks program id n P (root (reserving needed kind t))
+  reserved n false kind t it = it
+  reserved zero true kind t _ = tt
+  reserved (suc n) true kind t it = at_node_of program id (suc n) (op (inl (reserve kind)) λ _. t) (less program id n (root t) it)
+
+-- What the values of the locals in `own` are: addresses in other blocks.
+abbrev pub Leads : (id : ℕ) → Option Value → Type 0
+Leads id value = (pointer : Pointer) → bind value as_pointer ≡ some pointer → Elsewhere id pointer
+
+abbrev pub Holds : (id : ℕ) → (own : List ℕ) → Locals → Type 0
+Holds id [] _ = Unit
+Holds id (l ∷ own) locals = Leads id (locals l) × Holds id own locals
+
+holds_at : (id l : ℕ) (own : List ℕ) (locals : Locals) → Holds id own locals → among l own ≡ true → Leads id (locals l)
+holds_at id l [] _ _ never = absurd (cc only never)
+holds_at id l (x ∷ own) locals (here, rest) is = by_test (eqb l x)
+    (λ yes'. subst⁻¹ (λ l. Leads id (locals l)) (grind_qf only yes') here)
+    (λ no'. holds_at id l own locals rest (rw no' at is))
+
+-- Another local gets a value.
+holds_changed : (id target : ℕ) (value : Value) (own : List ℕ) (locals : Locals) → Holds id own locals → (among target own ≡ true → Leads id (some value))
+    → Holds id own (update locals target value)
+holds_changed id target value [] _ _ _ = tt
+holds_changed id target value (x ∷ own) locals (here, rest) its =
+    (by_test (eqb x target)
+       (λ yes'. rw yes' (its (rw (is_same target x (grind_qf only yes')) refl)))
+       (λ no'. rw no' here),
+     holds_changed id target value own locals rest λ is. its (or_there (eqb target x) is))
+  where
+    is_same : (a b : ℕ) → a ≡ b → eqb a b ≡ true
+    is_same a b is = grind_qf only is
+
+    or_there : (a : Bool) {b : Bool} → b ≡ true → (a || b) ≡ true
+    or_there true _ = refl
+    or_there false is = is
+
+abbrev pub After : (id : ℕ) → (own : List ℕ) → Flow → Type 0
+After id own (normally locals) = Holds id own locals
+After id own (exiting _ locals) = Holds id own locals
+After _ _ (returning _) = Unit
+
+mod _ (id : ℕ) (context : Context) (little : context.declarations.target.endianness ≡ little_endian) where
+  laid : (own : Concrete) {next : _ → Option Action} → ((layout : _) → layout_of context.declarations own ≡ some layout → Ink id (next layout)) → Ink id (with_layout context own next)
+  laid own {next} each = by_layout (layout_of context.declarations own) refl
+    where
+      by_layout : (found : _) → layout_of context.declarations own ≡ found → Ink id (elim found [ some layout ↦ next layout | none ↦ performs (abort type_overflow) absurd ])
+      by_layout (some layout) is = each layout is
+      by_layout none _ = tt
+
+  mod _ (locals : Locals) where
+    at_field : (variant index : ℕ) (next : Pointer → Concrete → Option Action) (pointer : Pointer) (own : Concrete)
+        → ((pointer : Pointer) (ty : Concrete) → Ink id (next pointer ty)) → Ink id (with_field context locals variant index next pointer own)
+    at_field variant index next pointer own each = laid own λ _ _.
+        bound (shape_of context.declarations own) λ shape _.
+        bound (bind (get_elem? shape.variants variant) λ fields. get_elem? fields index) λ _ _.
+        bound (variants_of context.declarations own) λ variants _.
+        bound (bind (get_elem? variants variant) λ types. get_elem? types index) λ ty _. each _ ty
+
+    at_place : (place : Place) (next : Pointer → Concrete → Option Action) → ((pointer : Pointer) (ty : Concrete) → Ink id (next pointer ty)) → Ink id (with_place context locals place next)
+    at_place (deref source ty) next each = bound (bind (read context locals source) as_pointer) λ pointer _. bound (concrete context ty) λ ty _. each pointer ty
+    at_place (field_of place variant index) next each = at_place place _ λ pointer ty. at_field variant index next pointer ty each
+    at_place (element_of place source) next each = bound (bind (read context locals source) (as_usize context)) λ index _. at_place place _ λ pointer ty. by_type index pointer ty
+      where
+        by_type : (index : ℕ) (pointer : Pointer) (ty : Concrete) → Ink id (elim ty [
+            | array_of element count ↦ with_field context locals 0 index next pointer (array_of element count)
+            | simd_of lane count ↦ with_field context locals 0 index next pointer (simd_of lane count)
+            | _ ↦ none
+          ])
+        by_type index pointer (array_of element count) = at_field 0 index next pointer (array_of element count) each
+        by_type index pointer (simd_of lane count) = at_field 0 index next pointer (simd_of lane count) each
+        by_type _ _ _ = tt
+    at_place (further place source) next each = bound (bind (read context locals source) (as_word context)) λ _ _. at_place place _ λ pointer ty. laid ty λ _ _. each _ ty
+    at_place (unaligned place) next each = at_place place next each
+
+    given : (mode : M.Mode) (value : Value) → Ink id (gives_in mode value)
+    given M.any_nan (maybe_nan _ (some _)) = tt
+    given M.any_nan (maybe_nan _ none) = tt
+    given M.any_nan _ = tt
+    given _ _ = tt
+
+    tested : (test : Bool) {next : Option Action} → Ink id next → Ink id (cond test next none)
+    tested true it = it
+    tested false _ = tt
+
+    repeated : (ty : M.Ty) (values : List Value) → Ink id (intrinsic_action context (M.repeat ty) values)
+    repeated ty [ value ] = bound (concrete context ty) λ own _. by_type own
+      where
+        by_type : (own : Concrete) → Ink id (elim own [
+            | array_of element count ↦ bind (layout_of context.declarations element) λ layout. bind (layout.encode 0 value) λ _. gives (
+                aggregate (array_of element count) 0 (to_values (RattleLanguage.Options.repeat count value)))
+            | _ ↦ none
+          ])
+        by_type (array_of element count) = bound (layout_of context.declarations element) λ layout _. bound (layout.encode 0 value) λ _ _. tt
+        by_type _ = tt
+    repeated _ [] = tt
+    repeated _ (_ ∷ _ ∷ _) = tt
+
+    plain_inks : (it : Rvalue) → plain_rvalue it ≡ true → Ink id (evaluate context locals it)
+    plain_inks (operand source) _ = bound (read context locals source) λ _ _. tt
+    plain_inks (cast from to source) _ = bound (cast_by context locals cast_value from to source) λ _ _. tt
+    plain_inks (binary how ty left right) _ = bound (read_as context locals ty left) λ a _. bound (read context locals right) λ b _.
+        bound (binary_value how a b) λ value _. given (binary_mode how) value
+    plain_inks (address_of place) _ = at_place place _ λ _ _. tt
+    plain_inks (M.load place) _ = at_place place _ λ _ ty. laid ty λ _ _. tt
+    plain_inks (M.static_pointer _) _ = tt
+    plain_inks (M.intrinsic (M.repeat ty) sources) _ = tested (has_intrinsic context.declarations.target (M.repeat ty)) (bound (traverse (read context locals) sources) λ values _. repeated ty values)
+    plain_inks _ never = absurd (cc only never)
+
+    plain_runs : (target : Target) (it : Rvalue) (action : Option Action) → plain_rvalue it ≡ true → run_rvalue target it action ≡ run_action action
+    plain_runs _ (operand _) _ _ = refl
+    plain_runs _ (cast _ _ _) _ _ = refl
+    plain_runs _ (binary _ _ _ _) _ _ = refl
+    plain_runs _ (address_of _) _ _ = refl
+    plain_runs _ (M.load _) _ _ = refl
+    plain_runs _ (M.static_pointer _) _ _ = refl
+    plain_runs _ (M.intrinsic (M.repeat _) _) _ _ = refl
+    plain_runs _ _ _ never = absurd (cc only never)
+
+    digits_are : (n : ℕ) (from : Provenance) (i : ℕ) → IsNumber (digits n from i)
+    digits_are n from zero = tt
+    digits_are n from (suc i) = digits_are (n / 256) from i
+
+    encoded : (kind : IntTy) (value : Value) (bytes : Bytes) → (int_layout context.declarations.target kind).encode 0 value ≡ some bytes → (i : ℕ) → IsNumber (bytes i)
+    encoded kind (int own n) bytes is i =
+        subst (λ (b : Bytes). IsNumber (b i)) (kept (eqb_IntTy own kind && fits kind n) is) (rw little (digits_are (to_bits kind n) no_provenance i))
+      where
+        kept : (test : Bool) {a : Bytes} → only_if test a ≡ some bytes → a ≡ bytes
+        kept true is = same_some is
+        kept false never = absurd (cc only never)
+    encoded _ _ _ never _ = absurd (cc only never)
+
+    wrote : (kind : IntTy) (from : M.Operand) (nans : ℕ) (bytes : Bytes) → bind (read context locals from) ((int_layout context.declarations.target kind).encode nans) ≡ some bytes
+        → (i : ℕ) → IsNumber (bytes i)
+    wrote kind from nans bytes is =
+        let (value, _, encodes) = found_bind (read context locals from) ((int_layout context.declarations.target kind).encode nans) is in
+        encoded kind value bytes encodes
+
+    -- To storage of its own a function may write anything.
+    own_store : (l : ℕ) (ty : M.Ty) (from : M.Operand) (nans : ℕ) → Leads id (locals l) → Ink id (store_action context locals (deref (M.copy l) ty) from nans)
+    own_store l ty from nans leads =
+        bound (bind (locals l) as_pointer) λ pointer is. bound (concrete context ty) λ own _. laid own λ layout _.
+        bound (bind (read context locals from) (layout.encode nans)) λ _ _. inl (leads pointer is)
+
+    store_inks : (own : List ℕ) (place : Place) (from : M.Operand) (nans : ℕ) → Holds id own locals → plain_store own place ≡ true
+        → Ink id (store_action context locals place from nans)
+    store_inks own (further (deref source (M.int kind)) count) from nans _ _ =
+        bound (bind (read context locals count) (as_word context)) λ _ _.
+        bound (bind (read context locals source) as_pointer) λ _ _.
+        bound (bind (read context locals from) ((int_layout context.declarations.target kind).encode nans)) λ bytes is. inr (wrote kind from nans bytes is)
+    store_inks own (deref source (M.int kind)) from nans _ _ =
+        bound (bind (read context locals source) as_pointer) λ _ _.
+        bound (bind (read context locals from) ((int_layout context.declarations.target kind).encode nans)) λ bytes is. inr (wrote kind from nans bytes is)
+    store_inks own (deref (M.copy l) ty) from nans has ok = own_store l ty from nans (holds_at id l own locals has ok)
+    store_inks _ _ _ _ _ never = absurd (cc only never)
+
+  ended : (ty : M.Ty) (value : Value) → Ink id (end_storage context ty value)
+  ended ty value = bound (type_layout context ty) λ _ _. bound (as_pointer value) λ _ _. tt
+
+  mod _ (program : Program) where
+    -- A `with_storage` gives the address of a new block.
+    begun : (n : ℕ) (ty : M.Ty) → Inks program id n (λ value. Leads id (some value)) (root (run_action (begin_storage context ty)))
+    begun zero ty = tt
+    begun (suc n) ty = by_type (concrete context ty)
+      where
+        New : Value → Type 0
+        New value = Leads id (some value)
+
+        by_layout : (found : Option Layout) → Inks program id (suc n) New (root (run_action (elim found [
+            | some layout ↦ performs (on_memory (allocate_stack layout.size layout.align)) λ pointer. some (ptr pointer)
+            | none ↦ performs (abort type_overflow) absurd
+          ])))
+        by_layout (some layout) = at_node_of program id (suc n) (op (inl (on_memory (allocate_stack layout.size layout.align))) λ pointer. pure (ptr pointer))
+            λ pointer new. gives_back program id n (ptr pointer) λ it is. subst (Elsewhere id) (some-injective _ _ is) new
+        by_layout none = at_node_of program id (suc n) (op (inl (abort type_overflow)) λ never. or_fault (absurd never)) tt
+
+        by_type : (found : Option Concrete) → Inks program id (suc n) New (root (run_action (bind found λ own. with_layout context own λ layout.
+            performs (on_memory (allocate_stack layout.size layout.align)) λ pointer. some (ptr pointer))))
+        by_type (some own) = by_layout (layout_of context.declarations own)
+        by_type none = faulty program id (suc n)
+
+    mod _ (types : List M.Ty) (calls : FunctionId → Bool) (N : ℕ)
+        (known : (k : ℕ) → k < N → (f : FunctionId) (generics : List Concrete) (values : List Value) (result : Concrete) → calls f ≡ true
+          → Inks program id k (λ _. Unit) (root (enter program (call (record { id = f; generic_args = generics }) values result)))) where
+      only_so : (test : Bool) {a b : Locals} → only_if test a ≡ some b → a ≡ b
+      only_so true is = some-injective _ _ is
+      only_so false never = absurd (cc only never)
+
+      written : (own : List ℕ) (locals : Locals) (target : ℕ) (value : Value) → Holds id own locals → (among target own ≡ true → Leads id (some value))
+          → (after : Locals) → write context types locals target value ≡ some after → Holds id own after
+      written own locals target value has its after wrote =
+          let (ty, _, there) = found_bind (get_elem? types target) (λ ty. only_if (has_type context value ty) (update locals target value)) wrote in
+          subst (Holds id own) (only_so (has_type context value ty) there) (holds_changed id target value own locals has its)
+
+      finished : (n : ℕ) (own : List ℕ) (locals : Locals) (target : ℕ) (value : Value) → Holds id own locals → (among target own ≡ true → Leads id (some value))
+          → Inks program id n (After id own) (root (finish_with context types locals target value))
+      finished n own locals target value has its =
+          or_faulty program id n _ λ flow is.
+            let (after, wrote, now) = found_bind (write context types locals target value) _ is in
+            subst (After id own) (some-injective _ _ now) (written own locals target value has its after wrote)
+
+      -- A local that isn't in `own` may get any value.
+      not_own : (target : ℕ) (own : List ℕ) {value : Value} → not (among target own) ≡ true → among target own ≡ true → Leads id (some value)
+      not_own target own out is = absurd (cc only (out, is))
+
+      started : (own : List ℕ) (locals : Locals) (target : ℕ) (pointer : Value) → Holds id own locals → Leads id (some pointer)
+          → (inner : Locals) → write context types locals target pointer ≡ some inner → Holds id (target ∷ own) inner
+      started own locals target pointer has new inner is =
+          let (ty, _, there) = found_bind (get_elem? types target) (λ ty. only_if (has_type context pointer ty) (update locals target pointer)) is in
+          (subst (λ (l : Locals). Leads id (l target)) (only_so (has_type context pointer ty) there) (rw (itself target) new),
+           written own locals target pointer has (λ _. new) inner is)
+        where
+          itself : (l : ℕ) → eqb l l ≡ true
+          itself l = grind
+
+      triggered : (n : ℕ) → n ≤ N → (callee : Callee) (values : List Value) (result : Concrete) → calls callee.id ≡ true
+          → Inks program id n (λ _. Unit) (root (trigger {E = Op ⊕ Call} (inr (call callee values result))))
+      triggered zero _ _ _ _ _ = tt
+      triggered (suc n) le callee values result may =
+          at_node_of program id (suc n) (op (inr (call callee values result)) pure)
+            (known n (omega le) callee.id callee.generic_args values result may, λ value. gives_back program id n value tt)
+
+      -- Some statements abort in the semantics of `tools/panicking.sh`.
+      its_abort : (n : ℕ) (own : List ℕ) → Inks program id n (After id own) (root (aborting user_abort))
+      its_abort zero _ = tt
+      its_abort (suc n) own = at_node_of program id (suc n) (op (inl (abort user_abort)) absurd) tt
+
+      mutual
+        statement : (it : Statement) (n : ℕ) → n ≤ N → (own : List ℕ) → inks calls own it ≡ true → (locals : Locals) → Holds id own locals
+            → Inks program id n (After id own) (root (run_statement context types it locals))
+        statement (assign target rvalue) n _ own ok locals has =
+            let (out, plain_one) = both (not (among target own)) (plain_rvalue rvalue) ok in
+            assign_by (λ t. Inks program id n (After id own) (root t)) context types target rvalue locals (its_abort n own)
+            (first_then program id (finish_with context types locals target) n _
+              (subst⁻¹ (λ t. Inks program id n (λ _. Unit) (root t)) (plain_runs locals context.declarations.target rvalue (evaluate context locals rvalue) plain_one)
+                (acts program id n (evaluate context locals rvalue) (plain_inks locals rvalue plain_one)))
+              λ value _. finished n own locals target value has (not_own target own out))
+        statement (M.store place from) n _ own ok locals has =
+            store_by (λ t. Inks program id n (After id own) (root t)) context types place from locals (its_abort n own)
+            (first_then program id _ n _ (nans_chosen program id n (holds_of (read context locals from) has_nan)) λ nans _.
+            first_then program id _ n _ (acts program id n _ (store_inks locals own place from nans has ok)) λ _ _. gives_back program id n (normally locals) has)
+        statement (with_storage target ty body) n le own ok locals has =
+            first_then program id _ n _ (begun n ty) λ pointer new.
+            first_then program id _ n _ (or_faulty program id n {P = Holds id (target ∷ own)} (write context types locals target pointer)
+              λ inner is. started own locals target pointer has new inner is) λ inner in'.
+            first_then program id _ n _ (body_inks body n le (target ∷ own) ok inner in') λ flow after.
+            first_then program id _ n _ (acts program id n _ (ended ty pointer)) λ _ _. gives_back program id n flow (fewer flow after)
+          where
+            fewer : (flow : Flow) → After id (target ∷ own) flow → After id own flow
+            fewer (normally _) it = it.1
+            fewer (exiting _ _) it = it.1
+            fewer (returning _) _ = tt
+        statement (M.call target (M.function f arguments) sources) n le own ok locals has =
+            let (out, may) = both (not (among target own)) (calls f) ok in
+            first_then program id _ n _ (or_faulty program id n {P = λ callee. callee.id ≡ f} (read_callee context locals (M.function f arguments))
+              λ callee is. let (_, _, now) = found_bind (traverse (read_known context locals) arguments) (λ generics. some (record { id = f; generic_args = generics })) is in sym (ap (λ (c : Callee). c.id) (some-injective _ _ now))) λ callee is_f.
+            first_then program id _ n _ (any_value program id n _) λ values _.
+            first_then program id _ n _ (any_value program id n _) λ result _.
+            first_then program id (finish_with context types locals target) n _ (triggered n le callee values result (subst⁻¹ (λ f. calls f ≡ true) is_f may))
+              λ value _. finished n own locals target value has (not_own target own out)
+        statement (M.cond condition on_true on_false) n le own ok locals has =
+            let (yes_ok, no_ok) = both _ _ ok in
+            first_then program id _ n _ (any_value program id n (bind (read context locals condition) as_bool)) λ holds _.
+            either program id n holds (body_inks on_true n le own yes_ok locals has) (body_inks on_false n le own no_ok locals has)
+        statement (block body) n le own ok locals has =
+            first_then program id _ n _ (body_inks body n le own ok locals has) λ flow after. gives_back program id n (after_block flow) (out_of flow after)
+          where
+            out_of : (flow : Flow) → After id own flow → After id own (after_block flow)
+            out_of (normally _) it = it
+            out_of (exiting zero _) it = it
+            out_of (exiting (suc _) _) it = it
+            out_of (returning _) _ = tt
+        statement (loop body) n le own ok locals has =
+            loops program id {P = Holds id own} {Q = After id own} N _ (λ n le current has. first_then program id _ n _ (body_inks body n le own ok current has) λ flow after.
+              gives_back program id n (after_iteration flow) (goes_round flow after)) n le locals has
+          where
+            goes_round : (flow : Flow) → After id own flow → Around program id (Holds id own) (After id own) (after_iteration flow)
+            goes_round (normally _) it = it
+            goes_round (exiting zero _) it = it
+            goes_round (exiting (suc _) _) it = it
+            goes_round (returning _) _ = tt
+        statement (M.exit depth) n _ own _ locals has = gives_back program id n (exiting depth locals) has
+        statement (M.return source) n _ own _ locals _ = or_faulty program id n _ λ flow is.
+            let (value, _, now) = found_bind (read context locals source) (λ value. some (returning value)) is in subst (After id own) (some-injective _ _ now) tt
+        statement M.unreachable n _ _ _ _ _ = faulty program id n
+        statement _ _ _ _ never _ _ = absurd (cc only never)
+
+        body_inks : (it : Body) (n : ℕ) → n ≤ N → (own : List ℕ) → inks_body calls own it ≡ true → (locals : Locals) → Holds id own locals
+            → Inks program id n (After id own) (root (run_body context types it locals))
+        body_inks skip n _ own _ locals has = gives_back program id n (normally locals) has
+        body_inks (first ⨾ rest) n le own ok locals has =
+            let (one, others) = both _ _ ok in
+            first_then program id (and_then (run_body context types rest)) n _
+              (reserved program id n (is_some (late_method first)) for_tables _ (statement first n le own one locals has))
+              (elim [
+                | normally after ↦ λ has. body_inks rest n le own others after has
+                | exiting depth after ↦ λ has. gives_back program id n (exiting depth after) has
+                | returning value ↦ λ _. gives_back program id n (returning value) tt
+              ])
+
+mod _ (program : Program) (id : ℕ) (little : program.declarations.target.endianness ≡ little_endian) (calls : FunctionId → Bool) where
+  -- A function that may be called: it has MIR that the check accepts, or it is foreign code that writes only numbers.
+  abbrev pub Good : FunctionId → Type 0
+  Good f = ((g : Function) × (program.functions f ≡ some g) × (inks_body calls [] g.body ≡ true))
+      ⊎ ((program.functions f ≡ none) × ((n : ℕ) (values : List Value) (result : Concrete) → Inks program id n (λ _. Unit) (root (program.foreign f values result))))
+
+  its_inks : (N : ℕ) → ((k : ℕ) → k < N → (f : FunctionId) (generics : List Concrete) (values : List Value) (result : Concrete) → calls f ≡ true
+          → Inks program id k (λ _. Unit) (root (enter program (call (record { id = f; generic_args = generics }) values result))))
+      → (f : Function) → inks_body calls [] f.body ≡ true → (generics : List Concrete) (values : List Value) (result : Concrete) (n : ℕ) → n ≤ N
+      → Inks program id n (λ _. Unit) (root (denotation program.declarations f generics values result))
+  its_inks N known f ok generics values result n le =
+      reserved program id n true for_frame _ (reserved program id n (builds_tables f) for_tables _ (by_terms (instantiate program.declarations f.generics generics)))
+    where
+      body : Context → Run Value
+      body context = cond (goes_on context f values result) (or_fault (check_result context f result) >>= λ _. run_function context f values) (aborting type_overflow)
+
+      aborted : (n : ℕ) → Inks program id n (λ _. Unit) (root {A = Value} (aborting type_overflow))
+      aborted zero = tt
+      aborted (suc n) = at_node_of program id (suc n) (op (inl (abort type_overflow)) absurd) tt
+
+      by_terms : (found : Option Environment)
+          → Inks program id n (λ _. Unit) (root (or_fault (bind found λ environment. some (record { declarations = program.declarations; environment = environment })) >>= body))
+      by_terms none = subst⁻¹ (λ t. Inks program id n (λ _. Unit) (root t)) (fault-bind body) (faulty program id n)
+      by_terms (some environment) =
+          let context : Context = record { declarations = program.declarations; environment = environment } in
+          subst⁻¹ (λ t. Inks program id n (λ _. Unit) (root t)) (pure-bind context body)
+            (either program id n (goes_on context f values result)
+              (first_then program id _ n _ (any_value program id n (check_result context f result)) λ _ _.
+               first_then program id _ n _ (any_value program id n (only_if (have_types context values f.parameters) (get_elem? values))) λ locals _.
+               first_then program id _ n _ (body_inks id context little program (local_types f) calls N known f.body n le [] ok locals tt) λ flow _.
+                 any_value program id n (returned_value context f.result flow))
+              (aborted n))
+
+  mod _ (good : (f : FunctionId) → calls f ≡ true → Good f) where
+    called_inks : (N k : ℕ) → k < N → (f : FunctionId) (generics : List Concrete) (values : List Value) (result : Concrete) → calls f ≡ true
+        → Inks program id k (λ _. Unit) (root (enter program (call (record { id = f; generic_args = generics }) values result)))
+    called_inks zero k lt _ _ _ _ _ = absurd (omega lt)
+    called_inks (suc N) k lt f generics values result may = elim (good f may) [
+        | inl (g, is, ok) ↦ rw is (its_inks N (called_inks N) g ok generics values result k (omega lt))
+        | inr (is, writes) ↦ rw is (reserved program id k true for_frame _ (writes k values result))
+      ]
+
+    -- A function that the check accepts, whose callees are `Good`.
+    pub function_inks : (f : Function) → inks_body calls [] f.body ≡ true → (values : List Value) (result : Concrete) (n : ℕ)
+        → Inks program id n (λ _. Unit) (root (denotation program.declarations f [] values result))
+    function_inks f ok values result n = its_inks n (called_inks n) f ok [] values result n omega
+
+-- ## A program's functions as a list
+
+abbrev pub found_in : List (FunctionId × Function) → FunctionId → Option Function
+found_in [] _ = none
+found_in ((id, f) ∷ table) wanted = cond (eqb wanted id) (some f) (found_in table wanted)
+
+abbrev pub listed : List (FunctionId × Function) → FunctionId → Bool
+listed table f = is_some (found_in table f)
+
+-- The check of all of them. They may call one another.
+abbrev all_ink : (calls : FunctionId → Bool) → List (FunctionId × Function) → Bool
+all_ink _ [] = true
+all_ink calls ((_, f) ∷ table) = inks_body calls [] f.body && all_ink calls table
+
+abbrev pub closed : List (FunctionId × Function) → Bool
+closed table = all_ink (listed table) table
+
+each_ink : (calls : FunctionId → Bool) (table : List (FunctionId × Function)) → all_ink calls table ≡ true → (id : FunctionId) (f : Function) → found_in table id ≡ some f
+    → inks_body calls [] f.body ≡ true
+each_ink _ [] _ _ _ never = absurd (cc only never)
+each_ink calls ((own, g) ∷ table) ok id f found =
+    let (here, there) = both (inks_body calls [] g.body) _ ok in
+    by_test (eqb id own)
+      (λ yes'. subst (λ (f : Function). inks_body calls [] f.body ≡ true) (some-injective _ _ (rw yes' at found)) here)
+      (λ no'. each_ink calls table there id f (rw no' at found))
+
+-- The functions of a list that passes the check, in a program that has them.
+pub good_in : (program : Program) (id : ℕ) (little : program.declarations.target.endianness ≡ little_endian) (table : List (FunctionId × Function)) → closed table ≡ true
+    → ((f : FunctionId) (g : Function) → found_in table f ≡ some g → program.functions f ≡ some g)
+    → (f : FunctionId) → listed table f ≡ true → Good program id little (listed table) f
+good_in program id little table ok has f may = by_found (found_in table f) refl may
+  where
+    by_found : (found : Option Function) → found_in table f ≡ found → is_some found ≡ true → Good program id little (listed table) f
+    by_found (some g) is _ = inl (g, has f g is, each_ink (listed table) table ok f g is)
+    by_found none _ never = absurd (cc only never)
+
+-- ## Memory
+
+-- Block `id` is the one with the `size` bytes from `suc a` on, and all of them are numbers.
+pub record Numbers (size id a : ℕ) (memory : Memory) : Type 0 where
+  pub block : Block
+  pub there : get_elem? memory id ≡ some block
+  pub placed : block.addresses ≡ range (suc a) size
+  pub filled : (i : ℕ) → i < size → IsNumber (block.contents (suc a + i))
+
+mod _ {size id a : ℕ} {memory : Memory} (its : Numbers size id a memory) where
+  after_set : (i : ℕ) (old new : Block) → get_elem? memory i ≡ some old → new.addresses ≡ old.addresses
+      → (i ≡ id → (x : ℕ) → IsNumber (old.contents x) → IsNumber (new.contents x)) → Numbers size id a (set memory i new)
+  after_set i old new has same more = by_test (eqb i id)
+      (λ yes'.
+        let is_id : i ≡ id = grind_qf only yes' in
+        let is_old : its.block ≡ old = same_some (sym its.there ∙ ap (get_elem? memory) (sym is_id) ∙ has) in
+        record {
+          block = new;
+          there = ap (get_elem? (set memory i new)) (sym is_id) ∙ at_set memory i new (is_below memory i has);
+          placed = same ∙ ap (λ (b : Block). b.addresses) (sym is_old) ∙ its.placed;
+          filled = λ x lt. more is_id _ (subst (λ (b : Block). IsNumber (b.contents (suc a + x))) is_old (its.filled x lt))
+        })
+      (λ no'. record {
+        block = its.block;
+        there = at_other memory i id new (λ same. absurd (grind_qf only (no', same))) ∙ its.there;
+        placed = its.placed; filled = its.filled
+      })
+
+  at_memory : {later : Memory} → memory ≡ later → Numbers size id a later
+  at_memory same = subst (Numbers size id a) same its
+
+after_require : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → rest ≡ done a
+after_require true _ is = is
+after_require false _ never = absurd (cc only never)
+
+-- An operation that `Inks` allows, on a memory.
+abbrev pub Allowed : (id : ℕ) → MemoryOp → Type 0
+Allowed _ (load _ _ _) = Unit
+Allowed id (store pointer _ _ bytes) = Elsewhere id pointer ⊎ ((i : ℕ) → IsNumber (bytes i))
+Allowed _ (allocate_stack _ _) = Unit
+Allowed _ (free_stack _ _) = Unit
+Allowed _ (find_static _) = Unit
+Allowed _ _ = ⊥
+
+pub numbers_kept : (target : Target) (o : MemoryOp) (choice : MemoryChoice o) (memory : Memory) (answer : MemoryAnswer o) (later : Memory) {size id a : ℕ} → Allowed id o
+    → perform_memory target o choice memory ≡ done (answer, later) → Numbers size id a memory → Numbers size id a later
+numbers_kept target (load pointer size align) choice memory answer later _ is its =
+    let (bytes, _, last) = done_first (load_bytes memory pointer size align) _ is in
+    at_memory its (ap (λ (it : Bytes × Memory). it.1) (same_done last))
+numbers_kept target (find_static static_id) choice memory answer later _ is its =
+    let (found, _, last) = after_required (find_block (holds_static static_id) 0 memory) _ is in
+    at_memory its (ap (λ (it : Pointer × Memory). it.1) (same_done last))
+numbers_kept target (allocate_stack size align) choice memory answer later _ is its =
+    let new = new_block stack (range choice size) λ _. uninit in
+    let same = ap (λ (it : Pointer × Memory). it.1) (after_allocate target new align memory (answer, later) is) in
+    subst (Numbers _ _ _) same (record { block = its.block; there = still_at memory [ new ] _ its.there; placed = its.placed; filled = its.filled })
+numbers_kept target (store pointer size align bytes) choice memory answer later numbers is its =
+    let (changed, stores, last) = done_first (store_bytes memory pointer size align bytes) _ is in
+    let same : changed ≡ later = ap (λ (it : Unit {0} × Memory). it.1) (same_done last) in
+    by_test (eqb size 0)
+      (λ empty. at_memory its (same_done (rw empty at (after_require (eqb (pointer.address % align) 0) _ stores)) ∙ same))
+      (λ full.
+        let (_, i, old, (where_at, has), _, _, set_so) = stored_at memory pointer size align bytes changed (grind_qf only full) stores in
+        subst (Numbers _ _ _) (set_so ∙ same)
+          (after_set its i old (record old { contents = overwrite (range pointer.address size) bytes old.contents }) has refl
+            λ here x it. by_test (in_range (range pointer.address size) x)
+              (λ yes'. rw yes' (elim numbers [
+                | inl elsewhere ↦ absurd (elsewhere (where_at ∙ ap some here))
+                | inr numbers ↦ numbers (x - pointer.address)
+              ]))
+              (λ no'. rw no' it)))
+numbers_kept target (free_stack pointer size) choice memory answer later _ is its =
+    let (changed, frees, last) = done_first (deallocate memory pointer size is_stack) _ is in
+    let same : changed ≡ later = ap (λ (it : Unit {0} × Memory). it.1) (same_done last) in
+    let (i, old, (_, has), _, set_so) = freed_at memory pointer size is_stack changed frees in
+    subst (Numbers _ _ _) (set_so ∙ same) (after_set its i old (record old { live = false }) has refl λ _ _ it. it)
+numbers_kept _ _ _ _ _ _ never _ _ = absurd never
+
+-- A new block isn't the one that is there.
+pub elsewhere_new : (target : Target) (size align : ℕ) (choice : ℕ) (memory : Memory) (answer : Pointer) (later : Memory) {whole id a : ℕ}
+    → perform_memory target (allocate_stack size align) choice memory ≡ done (answer, later) → Numbers whole id a memory → Elsewhere id answer
+elsewhere_new target size align choice memory answer later {id = id} is its same =
+    let made = ap (λ (it : Pointer × Memory). block_id it.0) (after_allocate target (new_block stack (range choice size) λ _. uninit) align memory (answer, later) is) in
+    absurd (omega (is_below memory id its.there, same_some (made ∙ same)))

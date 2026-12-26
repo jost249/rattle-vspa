@@ -1,0 +1,327 @@
+-- Copied from rattle/compiler/lower/lemmas/Folding/Blocks.antt (a module of the crate `lower`), up to
+-- its section on statics, 2026-12-21; the crate's own import renamed.
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Memory while an initializer runs: the statics as they were loaded, and then blocks on the stack.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from VspaTranslation.Ending use done_first, same_done
+from RattleDenotation.Context use Context, type_layout
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, end_of, from_offset, is_inside, overlap, overwrite, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Options use all, any, bind
+from RattleLanguage.Proofs.Bytes use Agree, overwrite_inside
+from RattleLanguage.Syntax use Static, StaticId
+from RattleLanguage.Target use Target, address_space
+from RattleLanguage.Types use add_terms, part_of
+from RattleLanguage.Value use BlockId, Pointer, uninit
+from RattleLists.Cases use by_test, not_none, same_found, same_some
+from RattleLists.Elements use at_front, front_or_back, front_or_end, is_below, same_or_set
+from RattleMachine.Statics use
+    Placement, add_static, add_statics, initial_memory, position_of, value_of_constant
+from RattleMemory.Memory use
+    Block, BlockKind, Memory, access, allocate, block_id, deallocate, find_block, holds_static,
+    is_clear_of, load_bytes, new_block, pointer_into, stack, static, store_bytes, write_block
+from RattleMemory.Result use Result, assume, done, require, required, ◌>>=◌, ◌>>◌
+from RattleMemory.ThreadLocals use cleanup
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} {a : A} where
+  after_require : (test : Bool) (rest : Result A) → (require test >> rest) ≡ done a → rest ≡ done a
+  after_require true _ is = is
+  after_require false _ never = absurd (cc only never)
+
+  after_assume : (test : Bool) (rest : Result A) → (assume test >> rest) ≡ done a → rest ≡ done a
+  after_assume true _ is = is
+  after_assume false _ never = absurd (cc only never)
+
+  pub after_required : {B : Type 0} (found : Option B) (next : B → Result A)
+      → (required found >>= next) ≡ done a
+      → (b : B) × (found ≡ some b) × (next b ≡ done a)
+  after_required (some b) _ is = (b, refl, is)
+  after_required none _ never = absurd (cc only never)
+
+set_behind : {A : Type 0} (front back : List A) (index : ℕ) (new : A)
+    → set (front ++ back) (length front + index) new ≡ front ++ set back index new
+set_behind {A} [] _ index _ = let same : length {A = A} [] + index ≡ index = omega in rw same
+set_behind (first ∷ rest) back index new =
+    let same : length (first ∷ rest) + index ≡ suc (length rest + index) = omega in
+    rw same (ap (λ it. first ∷ it) (set_behind rest back index new))
+
+-- ## What each operation changes
+
+abbrev pub IsIn : Memory → Pointer → BlockId → Block → Type 0
+IsIn memory pointer id block = (block_id pointer ≡ some id) × (get_elem? memory id ≡ some block)
+
+mod _ (memory : Memory) (pointer : Pointer) (size : ℕ) where
+  accessed : (found : BlockId × Block)
+      → access memory pointer size ≡ done found
+      → IsIn memory pointer found.0 found.1
+  accessed found is =
+      let (id, has_id, rest) = after_required (block_id pointer) _ is in
+      let (block, has_block, last) = after_required (get_elem? memory id) _ rest in
+      let at = range pointer.address size in
+      let same : (id, block) ≡ found = same_done (
+        after_require (not (any (overlap at) block.holes)) _
+          (after_require (block.live && is_inside at block.addresses) _ last)) in
+      subst (λ (it : BlockId × Block). IsIn memory pointer it.0 it.1) same (has_id, has_block)
+
+  -- What an access reached is live (an own paragraph of this copy).
+  pub accessed_live : (found : BlockId × Block)
+      → access memory pointer size ≡ done found
+      → found.1.live ≡ true
+  accessed_live found is =
+      let (id, has_id, rest) = after_required (block_id pointer) _ is in
+      let (block, has_block, last) = after_required (get_elem? memory id) _ rest in
+      let at = range pointer.address size in
+      let checked = after_require (block.live && is_inside at block.addresses) _ last
+      in by_test (block.live && is_inside at block.addresses)
+        (λ yes.
+          let same : (id, block) ≡ found = same_done (after_require (not (any (overlap at) block.holes)) _ checked) in
+          subst (λ (it : BlockId × Block). it.1.live ≡ true) same (grind_qf only yes))
+        (λ no. absurd (cc only (rw no at last)))
+
+  -- What an access reached lies inside its block (an own paragraph of this copy).
+  pub accessed_inside : (found : BlockId × Block)
+      → access memory pointer size ≡ done found
+      → is_inside (range pointer.address size) found.1.addresses ≡ true
+  accessed_inside found is =
+      let (id, has_id, rest) = after_required (block_id pointer) _ is in
+      let (block, has_block, last) = after_required (get_elem? memory id) _ rest in
+      let at = range pointer.address size in
+      let checked = after_require (block.live && is_inside at block.addresses) _ last
+      in by_test (block.live && is_inside at block.addresses)
+        (λ yes.
+          let same : (id, block) ≡ found = same_done (after_require (not (any (overlap at) block.holes)) _ checked) in
+          subst (λ (it : BlockId × Block). is_inside at it.1.addresses ≡ true) same (grind_qf only yes))
+        (λ no. absurd (cc only (rw no at last)))
+
+  -- One block changes, and keeps its kind.
+  pub record Changes (later : Memory) (New : (old new : Block) → Type 0) : Type 0 where
+    pub id : BlockId
+    pub old : Block
+    pub new : Block
+    pub is_in : IsIn memory pointer id old
+    pub is_set : set memory id new ≡ later
+    pub same_kind : new.kind ≡ old.kind
+    pub is_new : New old new
+
+  abbrev pub IsWritten : Bytes → (old new : Block) → Type 0
+  IsWritten bytes old new = new.contents ≡ overwrite (range pointer.address size) bytes old.contents
+
+  pub after_store : (align : ℕ) (bytes : Bytes) (later : Memory)
+      → store_bytes memory pointer size align bytes ≡ done later
+      → ((size ≡ 0) × (memory ≡ later)) ⊎ Changes later (IsWritten bytes)
+  after_store align bytes later is =
+      let rest = after_require (eqb (pointer.address % align) 0) _ is in
+      by_test (eqb size 0) (λ empty. inl (grind_qf only empty, same_done (rw empty at rest)))
+        λ full.
+          let (found, has, written) =
+            done_first (access memory pointer size) (write_block memory pointer size bytes)
+              (rw full at rest) in
+          inr (record {
+            id = found.0;
+            old = found.1;
+            new = record found.1 {
+              contents = overwrite (range pointer.address size) bytes found.1.contents;
+            };
+            is_in = accessed found has;
+            is_set = same_done (after_require found.1.writable _ written);
+            same_kind = refl;
+            is_new = refl;
+          })
+
+  -- A store: what `after_store` gives, and that the block it changes was live (an own paragraph of
+  -- this copy).
+  pub after_store_live : (align : ℕ) (bytes : Bytes) (later : Memory)
+      → store_bytes memory pointer size align bytes ≡ done later
+      → ((size ≡ 0) × (memory ≡ later)) ⊎ ((it : Changes later (IsWritten bytes)) × (it.old.live ≡ true))
+  after_store_live align bytes later is =
+      let rest = after_require (eqb (pointer.address % align) 0) _ is in
+      by_test (eqb size 0) (λ empty. inl (grind_qf only empty, same_done (rw empty at rest)))
+        λ full.
+          let (found, has, written) =
+            done_first (access memory pointer size) (write_block memory pointer size bytes)
+              (rw full at rest) in
+          inr (record {
+            id = found.0;
+            old = found.1;
+            new = record found.1 {
+              contents = overwrite (range pointer.address size) bytes found.1.contents;
+            };
+            is_in = accessed found has;
+            is_set = same_done (after_require found.1.writable _ written);
+            same_kind = refl;
+            is_new = refl;
+          }, accessed_live found has)
+
+  -- A store of some bytes: the block it writes, as `set` leaves it (an own paragraph of this copy).
+  pub stored_at : (align : ℕ) (bytes : Bytes) (later : Memory) → 0 < size
+      → store_bytes memory pointer size align bytes ≡ done later
+      → (pointer.address % align ≡ 0) × (id : BlockId) × (old : Block) × IsIn memory pointer id old
+        × (old.live ≡ true) × (is_inside (range pointer.address size) old.addresses ≡ true)
+        × (set memory id (record old { contents = overwrite (range pointer.address size) bytes old.contents })
+           ≡ later)
+  stored_at align bytes later nonempty is = by_test (eqb (pointer.address % align) 0)
+      (λ aligned.
+        let full : eqb size 0 ≡ false = grind_qf only nonempty in
+        let rest = after_require (eqb (pointer.address % align) 0) _ is in
+        let (found, has, written) =
+          done_first (access memory pointer size) (write_block memory pointer size bytes) (rw full at rest) in
+        (grind_qf only aligned, found.0, found.1, accessed found has, accessed_live found has,
+         accessed_inside found has,
+         same_done (after_require found.1.writable _ written)))
+      (λ off. absurd (cc only (rw off at is)))
+
+  pub after_free : (may_free : BlockKind → Bool) (later : Memory)
+      → deallocate memory pointer size may_free ≡ done later
+      → Changes later λ old new. new.contents ≡ old.contents
+  after_free may_free later is =
+      let (found, has, freed) = done_first (access memory pointer size) _ is in
+      record {
+        id = found.0;
+        old = found.1;
+        new = record found.1 { live = false };
+        is_in = accessed found has;
+        is_set =
+            same_done
+              (after_require (eqb size found.1.addresses.size && may_free found.1.kind) _ freed);
+        same_kind = refl;
+        is_new = refl;
+      }
+
+  -- A free: the block it frees, as `set` leaves it (an own paragraph of this copy).
+  pub freed_at : (may_free : BlockKind → Bool) (later : Memory)
+      → deallocate memory pointer size may_free ≡ done later
+      → (id : BlockId) × (old : Block) × IsIn memory pointer id old × (old.live ≡ true)
+        × (set memory id (record old { live = false }) ≡ later)
+  freed_at may_free later is =
+      let (found, has, freed) = done_first (access memory pointer size) _ is in
+      (found.0, found.1, accessed found has, accessed_live found has,
+       same_done (after_require (eqb size found.1.addresses.size && may_free found.1.kind) _ freed))
+
+  -- What a free frees was live (an own paragraph of this copy).
+  pub freed_live : (may_free : BlockKind → Bool) (later : Memory)
+      → (is : deallocate memory pointer size may_free ≡ done later)
+      → (after_free may_free later is).old.live ≡ true
+  unfolding after_free
+  freed_live may_free later is =
+      let (found, has, _) = done_first (access memory pointer size) _ is in accessed_live found has
+
+  -- A free leaves its block dead (an own paragraph of this copy).
+  pub freed_dead : (may_free : BlockKind → Bool) (later : Memory)
+      → (is : deallocate memory pointer size may_free ≡ done later)
+      → (after_free may_free later is).new.live ≡ false
+  unfolding after_free
+  freed_dead may_free later is = refl
+
+  -- Whether or not the block is still live.
+  abbrev pub Stores : Bytes → Type 0
+  Stores bytes =
+      (id : BlockId) (block : Block)
+      → IsIn memory pointer id block
+      → Agree size (from_offset pointer.address block.contents) bytes
+
+  pub loads_stored : (align : ℕ) (bytes stored : Bytes)
+      → load_bytes memory pointer size align ≡ done bytes
+      → Stores stored
+      → Agree size bytes stored
+  loads_stored align bytes stored is stores i inside =
+      let full : eqb size 0 ≡ false = grind_qf only inside in
+      let rest = after_require (eqb (pointer.address % align) 0) _ is in
+      let (found, has, last) = done_first (access memory pointer size) _ (rw full at rest) in
+      let contents = from_offset pointer.address found.1.contents in
+      let at_start : i ≡ 0 + i = omega in
+      ap bytes at_start
+      ∙ sym (ap (λ (it : Bytes). it (0 + i)) (same_done last))
+      ∙ overwrite_inside (range 0 size) contents (λ _. uninit) i inside
+      ∙ stores found.0 found.1 (accessed found has) i inside
+
+  -- A load of bytes: the address is aligned, and the bytes are the block's there.
+  pub load_facts : (align : ℕ) (bytes : Bytes) → 0 < size
+      → load_bytes memory pointer size align ≡ done bytes
+      → (pointer.address % align ≡ 0) × (id : BlockId) × (block : Block) × IsIn memory pointer id block
+        × ((i : ℕ) → i < size → bytes i ≡ block.contents (pointer.address + i))
+        × (block.live ≡ true) × (is_inside (range pointer.address size) block.addresses ≡ true)
+  load_facts align bytes nonempty is = by_test (eqb (pointer.address % align) 0)
+      (λ aligned.
+        let full : eqb size 0 ≡ false = grind_qf only nonempty in
+        let rest = after_require (eqb (pointer.address % align) 0) _ is in
+        let (found, has, last) = done_first (access memory pointer size) _ (rw full at rest) in
+        let contents = from_offset pointer.address found.1.contents in
+        (grind_qf only aligned, found.0, found.1, accessed found has,
+         λ i inside.
+           let at_start : i ≡ 0 + i = omega in
+           ap bytes at_start
+           ∙ sym (ap (λ (it : Bytes). it (0 + i)) (same_done last))
+           ∙ overwrite_inside (range 0 size) contents (λ _. uninit) i inside,
+         accessed_live found has, accessed_inside found has))
+      (λ off. absurd (cc only (rw off at is)))
+
+pub after_allocate :
+    (target : Target) (new : Block) (align : ℕ) (memory : Memory) (made : Pointer × Memory)
+    → allocate target new align memory ≡ done made
+    → (pointer_into (length memory) new.addresses.start, memory ++ [ new ]) ≡ made
+after_allocate target new align memory _ is = same_done (
+    after_assume (all (is_clear_of new.addresses) memory) _ (
+      after_assume (ltb (end_of new.addresses) (address_space target)) _
+        (after_assume (ltb 0 new.addresses.start && eqb (new.addresses.start % align) 0) _ is)))
+
+-- A new block starts at an address of its alignment (an own paragraph of this copy).
+pub allocate_aligned :
+    (target : Target) (new : Block) (align : ℕ) (memory : Memory) (made : Pointer × Memory)
+    → allocate target new align memory ≡ done made
+    → new.addresses.start % align ≡ 0
+allocate_aligned target new align memory _ is =
+    by_test (ltb 0 new.addresses.start && eqb (new.addresses.start % align) 0)
+      (λ yes. grind_qf only yes)
+      (λ no. absurd (cc only (rw no at is)))
+
+mod _ {memory later : Memory} {pointer : Pointer} {size : ℕ} where
+  pub stores_written : (bytes : Bytes)
+      → Changes memory pointer size later (IsWritten memory pointer size bytes)
+      → Stores later pointer size bytes
+  stores_written bytes it id block (has_id, has_block) i inside =
+      elim (same_or_set memory it.id id it.new {a = block} (rw it.is_set has_block)) [
+        | inl (_, same) ↦
+            ap (λ (its : Block). its.contents (pointer.address + i)) (sym same)
+            ∙ ap (λ (its : Bytes). its (pointer.address + i)) it.is_new
+            ∙ overwrite_inside (range pointer.address size) bytes it.old.contents i inside
+        | inr (differs, _) ↦ absurd (differs (same_found has_id it.is_in.0))
+      ]
+
+  pub still_stores :
+      {New : (old new : Block) → Type 0} (it : Changes memory pointer size later New)
+      (other : Pointer) (count : ℕ) (bytes : Bytes)
+      → (block_id other ≡ some it.id → it.new.contents ≡ it.old.contents)
+      → Stores memory other count bytes
+      → Stores later other count bytes
+  still_stores it other count bytes keeps stores id block (has_id, has_block) =
+      elim (same_or_set memory it.id id it.new {a = block} (rw it.is_set has_block)) [
+        | inl (same_id, same) ↦
+            let is_it = has_id ∙ ap some same_id in
+            subst (λ (its : Bytes). Agree count (from_offset other.address its) bytes)
+              (sym (keeps is_it) ∙ ap (λ (its : Block). its.contents) same)
+              (stores it.id it.old (is_it, it.is_in.1))
+        | inr (_, was) ↦ stores id block (has_id, was)
+      ]
+
+pub stores_before :
+    (memory : Memory) (new : Block) (pointer : Pointer) (id size : ℕ) (bytes : Bytes)
+    → block_id pointer ≡ some id
+    → id < length memory
+    → Stores memory pointer size bytes
+    → Stores (memory ++ [ new ]) pointer size bytes
+stores_before memory new _ id _ _ has_id inside stores other block (has_other, has_block) =
+    let same = same_found has_other has_id in
+    stores other block
+      (has_other, sym (at_front memory [ new ] other (omega only (same, inside))) ∙ has_block)
+

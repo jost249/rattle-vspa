@@ -1,0 +1,79 @@
+-- The tree and the layout of a dumped type with structs in it: `Outer { k: u32, one: Triple, two: Triple }` with `Triple { a: u32, b: i32, c: u32 }`
+-- (tests/translation/mir/structs, `inner_structs`). `Mixed`, written for this, has a type parameter for a struct, a field that is a parameter of its own,
+-- and fields that lie in another order than their numbers.
+
+from Prim.Native.Nat use ℕ
+from RattleLanguage.Layout use Layout, layout_of
+use RattleLanguage.Syntax as M
+from RattleLanguage.Syntax use Impl, ImplId, StaticId, ThreadLocal, TraitId, TypeDefinition
+from RattleLanguage.Types use Declarations, instance_of, next_arg, no_args, scalar
+from RattleVspaHost.Target use vspa2
+from VspaTranslation.Choices use choice_in
+from VspaTranslation.TreeTypes use ChoicesOK
+from VspaTranslation.Deep use DeepLayout
+from VspaTranslation.Translate use Tree, deep_tree, inner, leaf, word
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.TreeTypes use tree_declared, tree_layout
+from VspaTranslation.Translate use TypeDefs, boolw, i32w, u32w, whole_tree
+from native.Bool use eqb
+from std.Bool use false, true
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev plain_repr : List (List ℕ) → M.Repr
+plain_repr orders = record {orders = orders; discriminants = []; tag = none; align = 1; valid = none}
+
+abbrev pub triple : TypeDefinition
+triple = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.type_term (M.int M.i32) ∷ []}; variants = (M.int M.u32 ∷ M.int M.i32 ∷ M.int M.u32 ∷ []) ∷ []; repr = plain_repr []; hides_niche = false}
+abbrev pub outer : TypeDefinition
+outer = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 18075 [] ∷ []}; variants = (M.int M.u32 ∷ M.generic 1 ∷ M.generic 1 ∷ []) ∷ []; repr = plain_repr []; hides_niche = false}
+abbrev pub mixed : TypeDefinition
+mixed = record {generics = record {parameter_count = 2; terms = M.named_term 18075 [] ∷ []}; variants = (M.bool ∷ M.generic 0 ∷ M.generic 1 ∷ M.generic 2 ∷ []) ∷ []; repr = plain_repr [ 3 ∷ 1 ∷ 2 ∷ 0 ∷ [] ]; hides_niche = false}
+
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id 18075) (some triple) (pick (eqb id 18088) (some outer) (pick (eqb id 7) (some mixed) none))
+
+abbrev pub terms : List M.Term
+terms = M.type_term (M.int M.i32) ∷ M.type_term (M.int M.u32) ∷ M.named_term 18088 [] ∷ M.named_term 18075 [] ∷ M.type_term M.bool ∷ M.named_term 7 (3 ∷ 4 ∷ []) ∷ []
+
+abbrev pub triple_tree : Tree
+triple_tree = word u32w (word i32w (word u32w leaf))
+abbrev pub outer_tree : Tree
+outer_tree = word u32w (inner triple_tree (inner triple_tree leaf))
+abbrev pub mixed_tree : Tree
+mixed_tree = word boolw (inner triple_tree (word boolw (inner triple_tree leaf)))
+
+pub outer_found : deep_tree defs terms (M.generic 2) ≡ some outer_tree
+outer_found = refl
+
+pub mixed_found : deep_tree defs terms (M.generic 5) ≡ some mixed_tree
+mixed_found = refl
+
+-- `outer`'s memory is its seven words in a row; `mixed` has an order of its own and a `bool`, so it is none of these.
+pub outer_whole : whole_tree defs terms (M.generic 2) ≡ some outer_tree
+outer_whole = refl
+
+pub mixed_not_whole : whole_tree defs terms (M.generic 5) ≡ none
+mixed_not_whole = refl
+
+mod _ (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal) where
+  abbrev pub declarations : Declarations
+  declarations = record { target = vspa2; limits = record { max_type_depth = 128 }; types = defs; impls = impls; any_trait = any_trait; thread_locals = thread_locals }
+
+  pub defs_there : TypesOK defs declarations
+  defs_there id d is = is
+
+  choices : ChoicesOK declarations defs
+  choices = choice_in declarations refl omega defs defs_there
+
+  -- Rattle has a layout for both, so `tree_layout` says something of them.
+  pub outer_lies : (L : Layout) × (layout_of declarations (instance_of 18088 no_args) ≡ some L) × DeepLayout vspa2 false outer_tree L
+  outer_lies = (_, refl, tree_layout declarations false outer_tree (instance_of 18088 no_args) _
+    (tree_declared declarations false defs defs_there choices terms (M.generic 2) outer_tree (instance_of 18088 no_args) refl refl).0 refl)
+
+  pub mixed_lies : (L : Layout) × (layout_of declarations (instance_of 7 (next_arg (instance_of 18075 no_args) (next_arg (scalar M.bool) no_args))) ≡ some L)
+      × DeepLayout vspa2 false mixed_tree L
+  mixed_lies = (_, refl, tree_layout declarations false mixed_tree (instance_of 7 (next_arg (instance_of 18075 no_args) (next_arg (scalar M.bool) no_args))) _
+    (tree_declared declarations false defs defs_there choices terms (M.generic 5) mixed_tree (instance_of 7 (next_arg (instance_of 18075 no_args) (next_arg (scalar M.bool) no_args))) refl refl).0 refl)

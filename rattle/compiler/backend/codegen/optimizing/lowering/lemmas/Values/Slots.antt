@@ -249,7 +249,7 @@ mod _ {pass : Lowering} {it : Run} {graph : Graph} (fits : Fits it graph pass) w
       by_shape None lacks = absurd (has_shape lacks)
       by_shape (Some shape) found =
           let (own, is_own, stands) = fits.is_sound.shape ty shape found in
-          let is_concrete : concrete it.context (ty_of ty) ≡ some own = rw (is_for_x86 it) is_own in
+          let is_concrete : concrete it.context (ty_of ty) ≡ some own = is_own in
           let (layout, has_layout, extent) = fits.is_sound.layout shape own stands in
           is_size
           ∙ rw (found, is_concrete, has_layout) (sym (ap (λ (found : Extent). found.size) extent))

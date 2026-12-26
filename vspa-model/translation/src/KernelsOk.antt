@@ -1,0 +1,87 @@
+-- `ForeignOK` for programs with no other foreign functions than the three kernels and kernels over lines, with the code of `VspaCode.Kernels` as theirs.
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaCode.Kernels use Code, LineKernel, LineKernelWith, bitrev_code, code_with, copy_code, line_code, sum_lo2_code, with_number
+from VspaTranslation.Footprint use Called
+from VspaTranslation.KernelRuns use BitrevMet, CopyMet, SumMet, bitrev_gives, copy_gives, entered, sum_lo2_gives
+from VspaTranslation.Kept use NoOwn, Outcomes, at_fours, up_to, watch_of
+from VspaTranslation.KernelTable use bitrev_reads, copy_reads, line_reads, sum_lo2_reads, vspa_kernels, with_reads
+from VspaTranslation.Kernels use arg, bitrev_k, copy_k, line_at_number, line_count, line_k, sum_lo2_k, with_k
+from VspaTranslation.LineKernelRuns use LineMet, Proper, WithMet, line_gives, with_gives
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use ForeignOK
+from VspaTranslation.Steps use Args
+from VspaTranslation.Translate use Decls
+from VspaTranslation.Trees use Gives, weaker
+use VspaTranslation.Mir as V
+from vspa.Vspa.Kernels use copied, reversed, sum_lo2
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- A kernel of the twin, its code and its footprint, and that the table says what it reads.
+pub data HasCode : V.Kernels → V.Foreign → (List Value → Concrete → Code) → (List ℕ → List (ℕ × ℕ)) → Type 0 where
+  copies : {kernels : V.Kernels} → kernels copy_k ≡ some copy_reads → HasCode kernels copy_k (copy_code copied) λ args. (0, 128 * arg args 2) ∷ []
+  reverses : {kernels : V.Kernels} → kernels bitrev_k ≡ some bitrev_reads → HasCode kernels bitrev_k (bitrev_code reversed) λ _. (0, 4096) ∷ []
+  sums : {kernels : V.Kernels} → kernels sum_lo2_k ≡ some sum_lo2_reads → HasCode kernels sum_lo2_k (sum_lo2_code sum_lo2) λ _. []
+  lines : {kernels : V.Kernels} (sym : String) (kernel : LineKernel) → Proper kernel → kernels (line_k sym kernel) ≡ some (line_reads kernel)
+      → HasCode kernels (line_k sym kernel) (line_code kernel) λ args. (0, 128 * kernel.lines (line_count kernel args)) ∷ []
+  lines_with : {kernels : V.Kernels} (sym : String) (kernel : LineKernelWith) → ((t : ℕ) → Proper (with_number kernel t)) → kernels (with_k sym kernel) ≡ some (with_reads kernel)
+      → HasCode kernels (with_k sym kernel) (code_with kernel) λ args. (0, 128 * kernel.lines (line_count (line_at_number kernel args) args)) ∷ []
+
+-- What a run of a kernel's code gives, for each of them.
+abbrev pub Met : {kernels : V.Kernels} {g : V.Foreign} {code : List Value → Concrete → Code} {region : List ℕ → List (ℕ × ℕ)} → HasCode kernels g code region → V.Mem → List ℕ → Memory → List Value → Type 0
+Met (copies _) = CopyMet
+Met (reverses _) = BitrevMet
+Met (sums _) = SumMet
+Met (lines _ kernel _ _) = LineMet kernel
+Met (lines_with _ kernel _ _) = WithMet kernel
+
+pub kernel_gives : {kernels : V.Kernels} (program : Program) (Returns : Outcomes) (g : V.Foreign) (code : List Value → Concrete → Code) (region : List ℕ → List (ℕ × ℕ))
+    → (it : HasCode kernels g code region)
+    → (bm : Map) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (m : V.Mem) (memory : Memory) (v : ℕ)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (g.result ≡ true → v ≡ (g.sem (map (V.val e) xs) m).0)
+    → Gives (watch_of program Returns) (code values result) memory
+        (λ value later. Called bm v values (region (map (V.val e) xs)) (V.apply_writes m (g.sem (map (V.val e) xs) m).1) memory value later × Met it m (map (V.val e) xs) memory values)
+kernel_gives program Returns _ _ _ (copies _) bm values result e xs m memory v args kept mirror _ =
+    copy_gives program Returns bm values result e xs m memory v args kept mirror
+kernel_gives program Returns _ _ _ (reverses _) bm values result e xs m memory v args kept mirror _ =
+    bitrev_gives program Returns bm values result e xs m memory v args kept mirror
+kernel_gives program Returns _ _ _ (lines sym kernel proper _) bm values result e xs m memory v args kept mirror _ =
+    line_gives program Returns bm sym kernel proper values result e xs m memory v args kept mirror
+kernel_gives program Returns _ _ _ (lines_with sym kernel proper _) bm values result e xs m memory v args kept mirror _ =
+    with_gives program Returns bm sym kernel proper values result e xs m memory v args kept mirror
+kernel_gives program Returns _ _ _ (sums _) bm values result e xs m memory v args kept mirror v_is =
+    sum_lo2_gives program Returns bm values result e xs m memory v args kept mirror (v_is refl)
+
+pub kernels_ok : (program : Program) (Returns : Outcomes) (prog : V.Program) (types : Decls)
+    (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (footprint : FunctionId → List ℕ → List (ℕ × ℕ)) {kernels : V.Kernels}
+    → ((id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g
+        → HasCode kernels g (program.foreign id) (footprint id) × (program.functions id ≡ none))
+    → ForeignOK program Returns prog true types foreigns names narrow little aligned need footprint
+kernels_ok program Returns prog types foreigns names narrow little aligned need footprint {kernels} has_code id g is =
+    let (it, no_mir) = has_code id g is in
+    (refl, (λ bm values result e xs m memory v args kept mirror _ v_is.
+      entered program (at_fours types.small_arrays (up_to none Returns)) (program.foreign id) id values result no_mir refl
+        (weaker (watch_of program (at_fours types.small_arrays (up_to none Returns)))
+          (kernel_gives program (at_fours types.small_arrays (up_to none Returns)) g (program.foreign id) (footprint id) it bm values result e xs m memory v args kept mirror v_is)
+          λ _ _ both. both.0)),
+     λ never. absurd (cc only never))
+
+-- ## A program that has a kernel
+
+-- The program has that code for the function, and no MIR.
+abbrev pub IsKernel : Program → (List Value → Concrete → Code) → FunctionId → Type 0
+IsKernel program code id = (program.foreign id ≡ code) × (program.functions id ≡ none)

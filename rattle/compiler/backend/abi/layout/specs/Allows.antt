@@ -61,6 +61,7 @@ allowances = [
   ("item::impl-Item::is_same", fallible_allocations),
   ("item::impl-Item::shared_layout", no_more),
   ("item::impl-ItemMap::insert", allocations),
+  ("item::impl-ItemMap::for_word", allocations),
   ("item::impl-ItemMap::new", allocations),
   ("item::impl-Items-a-for-a-ItemMap::get", allocations),
   ("kept::Kept::impl-Drop::drop", fallible_allocations),
@@ -174,4 +175,6 @@ allowances = [
   ("waiting::Instance::impl-Drop::drop", fallible_allocations),
   ("waiting::Open::impl-Drop::drop", fallible_allocations),
   ("waiting::Progress::impl-Drop::drop", fallible_allocations),
+  ("word", no_more),
+  ("word::impl-crate-fmt-Debug-for-Word::fmt", allocations),
 ]

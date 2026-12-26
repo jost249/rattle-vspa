@@ -1,0 +1,42 @@
+// A program with each field that a linker fills: jumps, calls, addresses in every place of an instruction word, and data. It is linked, not run.
+    .section .init, "ax", @progbits
+    .global _start
+    .type _start, @function
+_start:
+    jsr _work;
+    nop;
+    nop;
+    done;
+    nop;
+    nop;
+    .size _start, .-_start
+
+    .section .text
+    .global _work
+    .type _work, @function
+_work:
+    mv g0, _rattle_stack;
+    mv g1, _table;
+    mv g2, _table+3;
+    mv a0, _table;
+    mv a1, _room+64;
+    mv g7, L_here;
+    ld g3, _table+2;
+    st _room, g3;
+    st _room+4, 0x5753;
+    ld g4, _table;
+    st _room+8, g4;
+    mv a2, _room;
+    ld g5, _table+4;
+    jmp L_here;
+    nop;
+    nop;
+    nop;
+L_here:
+    jmp.eq _leaf;
+    nop;
+    nop;
+    jmp _leaf;
+    nop;
+    nop;
+    .size _work, .-_work

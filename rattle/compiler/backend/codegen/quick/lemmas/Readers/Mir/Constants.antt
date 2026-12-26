@@ -130,7 +130,7 @@ short_constant old middle l ty low high result typed writes blank small other = 
           | inl differs ↦ short_unless_pair context.declarations own result.ty form differs
           | inr (id, found, each) ↦
               let (named, is_named, describes) = sound.shape ty id found in
-              let same = some-injective own named (sym is_own ∙ rw for_x86 is_named) in
+              let same = some-injective own named (sym is_own ∙ is_named) in
               λ _ is_long. each _ named for_x86 describes _ (sym same ∙ is_long)
         ]);
 }

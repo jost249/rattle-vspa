@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The scalar terms at a target: each means its type there.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
+from Rattle.specializer.specs.Internal.Terms.Meaning use scalar_payload, scalars
+from RattleLanguage.Options use ◌>>=◌
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use concrete_type
+from native.List use get_elem?
+from std.List use []
+from std.Path use refl, ◌≡◌
+
+pub payload_is_scalar : (word : Word) (term : ℕ) → term < 20 → scalar_payload word term < 20
+payload_is_scalar Word.Bits32 zero _ = omega
+payload_is_scalar Word.Bits32 (suc zero) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc zero)) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc zero))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc zero)))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc zero))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = omega
+payload_is_scalar Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 zero _ = omega
+payload_is_scalar Word.Bits64 (suc zero) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc zero)) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc zero))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc zero)))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc zero))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc zero)))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = omega
+payload_is_scalar Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = omega
+payload_is_scalar _ _ large = absurd (omega only large)
+
+-- The scalar that a term is made of, at x86-64, is its own type at the target.
+pub payload_means : (word : Word) (term : ℕ)
+    → term < 20
+    → (get_elem? scalars (scalar_payload word term) >>= concrete_type x86_64 [])
+      ≡ (get_elem? scalars term >>= concrete_type (target_of word) [])
+payload_means Word.Bits32 zero _ = refl
+payload_means Word.Bits32 (suc zero) _ = refl
+payload_means Word.Bits32 (suc (suc zero)) _ = refl
+payload_means Word.Bits32 (suc (suc (suc zero))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc zero)))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc zero))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+payload_means Word.Bits32 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+payload_means Word.Bits64 zero _ = refl
+payload_means Word.Bits64 (suc zero) _ = refl
+payload_means Word.Bits64 (suc (suc zero)) _ = refl
+payload_means Word.Bits64 (suc (suc (suc zero))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc zero)))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc zero))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero)))))))))))))))))) _ = refl
+payload_means Word.Bits64 (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc zero))))))))))))))))))) _ = refl
+payload_means _ _ large = absurd (omega only large)

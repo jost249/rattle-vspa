@@ -1,0 +1,22 @@
+# A program that another processor uses by messages: a filter with 16 taps through `apply2`. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "fir_c",
+    srcs = ["c/fir.c"],
+    visibility = ["//rattle:__subpackages__"],
+)
+
+rattle_binary(
+    name = "fir_message",
+    axioms = ["kernel_fir16::fir16_kernel"],
+    cc_deps = [":fir_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/kernel_fir16",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

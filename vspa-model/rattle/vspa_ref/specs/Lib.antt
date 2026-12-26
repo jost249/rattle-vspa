@@ -1,0 +1,12 @@
+-- What the contracts of vspa_ref cite: the AnTT mirror of the Lean model, library `vspa`.
+from RattleGenerated.Prelude use Bool, ℕ
+from vspa.Vspa.F32 use Exact
+
+pub from vspa.Vspa.F32 use bias, decode, exp_field, f32_mk, f32_neg, frac_field, round_enc
+pub from vspa.Vspa.Ops use
+  add_aligned, add_exact, cmad, fneg, ld_hfx_bits, mul_exact, sadd, sadd_au, smad, smul, st_hfx_bits, st_hfx_mag
+pub from vspa.Vspa.Impl use ld_hfx_body, st_hfx_mag_body
+
+-- An exact value from its three fields, for clauses (which cannot write `record { … }`).
+abbrev pub exact : Bool → ℕ → ℕ → Exact
+exact n m e = record { neg = n; mag = m; eb = e }

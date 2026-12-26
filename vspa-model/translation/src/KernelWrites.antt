@@ -1,0 +1,205 @@
+-- What the kernels' writes leave in the twin's memory, and the lines they leave (the list side of
+-- the foreign-call rule, docs/TRANSLATION.md). `apply_writes` of a run of `word_writes` at
+-- consecutive words: each written word reads back as the value written, every other half-word
+-- stays. For `copy_k`: the 32 lines of Y after the call are `copy_lines n` of X's 37 lines and Y's
+-- 32 lines before it, Rattle's clause for `pf_copy_sx`, on lines read from the twin's memory.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from RattleLists.Cases use by_test
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.List use get_or
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use copy_lines, copy_word, cp_half, cp_half_lt, upto
+from native.Nat use mod-lt
+from native.Bits use two-pow-pos
+from VspaTranslation.Kernels use arg, copy_k, line_at, word_writes, writes_over
+from VspaTranslation.Stores use ww_hi, ww_lo, ww_other
+use VspaTranslation.Mir as V
+
+-- ## Runs of word writes
+
+pub aw_append : (m : V.Mem) (xs ys : List (ℕ × ℕ))
+    → V.apply_writes m (xs ++ ys) ≡ V.apply_writes (V.apply_writes m xs) ys
+aw_append m [] ys = refl
+aw_append m (w ∷ ws) ys = aw_append (V.upd_mem m w.0 w.1) ws ys
+
+-- The words `v s`, …, `v (s + G - 1)` written at half-words `b + 2 s`, … (`b` even).
+abbrev pub word_run : (b : ℕ) (v : ℕ → ℕ) (s G : ℕ) → List (ℕ × ℕ)
+word_run b v s G = writes_over (upto s G) (λ g. word_writes (b + 2 * g) (v g))
+
+-- One step of a run: its first word, then the rest.
+pub word_run_step : (m : V.Mem) (b : ℕ) (v : ℕ → ℕ) (s G : ℕ)
+    → V.apply_writes m (word_run b v s (suc G))
+      ≡ V.apply_writes (V.write_word m (b + 2 * s) (v s)) (word_run b v (suc s) G)
+unfolding upto
+word_run_step m b v s G = aw_append m (word_writes (b + 2 * s) (v s)) (word_run b v (suc s) G)
+
+-- Half-words outside the run stay.
+pub run_other : (b : ℕ) → b % 2 ≡ 0 → (v : ℕ → ℕ) (G s : ℕ) (m : V.Mem) (a : ℕ)
+    → (a < b + 2 * s) ⊎ (b + 2 * (s + G) ≤ a)
+    → V.apply_writes m (word_run b v s G) a ≡ m a
+unfolding upto
+run_other b even v zero s m a out = refl
+run_other b even v (suc G) s m a out =
+    let even' : (b + 2 * s) % 2 ≡ 0 = omega even in
+    let out' : (a < b + 2 * suc s) ⊎ (b + 2 * (suc s + G) ≤ a) = elim out [
+      | inl lt ↦ inl (omega lt)
+      | inr ge ↦ inr (omega ge)
+    ] in
+    let not_lo : a ≡ b + 2 * s → ⊥ = λ same. elim out [
+      | inl lt ↦ omega (lt, same)
+      | inr ge ↦ omega (ge, same)
+    ] in
+    let not_hi : a ≡ b + 2 * s + 1 → ⊥ = λ same. elim out [
+      | inl lt ↦ omega (lt, same)
+      | inr ge ↦ omega (ge, same)
+    ] in
+    ap (λ (f : V.Mem). f a) (word_run_step m b v s G)
+      ∙ run_other b even v G (suc s) (V.write_word m (b + 2 * s) (v s)) a out'
+      ∙ ww_other m (b + 2 * s) (v s) a even' not_lo not_hi
+
+-- The word written at index `g` of the run reads back as `v g`, taken to 32 bits.
+pub run_lo : (b : ℕ) → b % 2 ≡ 0 → (v : ℕ → ℕ) (G s : ℕ) (m : V.Mem) (g : ℕ) → s ≤ g → g < s + G
+    → V.apply_writes m (word_run b v s G) (b + 2 * g) ≡ v g % 65536
+unfolding upto
+run_lo b even v zero s m g ge lt = absurd (omega (ge, lt))
+run_lo b even v (suc G) s m g ge lt =
+    let even' : (b + 2 * s) % 2 ≡ 0 = omega even in
+    by_test (eqb g s)
+      (λ yes.
+          let same : g ≡ s = (eqb-eq-true_iff g s).0 yes in
+          let below : (b + 2 * g < b + 2 * suc s) ⊎ (b + 2 * (suc s + G) ≤ b + 2 * g) = inl (omega (same, ge)) in
+          ap (λ (f : V.Mem). f (b + 2 * g)) (word_run_step m b v s G)
+            ∙ run_other b even v G (suc s) (V.write_word m (b + 2 * s) (v s)) (b + 2 * g) below
+            ∙ ap (λ h. V.write_word m (b + 2 * s) (v s) (b + 2 * h)) same
+            ∙ ww_lo m (b + 2 * s) (v s) even'
+            ∙ ap (λ h. v h % 65536) (sym same))
+      (λ no.
+          let after : g ≡ s → ⊥ = (eqb-eq-false_iff g s).0 no in
+          ap (λ (f : V.Mem). f (b + 2 * g)) (word_run_step m b v s G)
+            ∙ run_lo b even v G (suc s) (V.write_word m (b + 2 * s) (v s)) g (omega (ge, after)) (omega lt))
+
+pub run_hi : (b : ℕ) → b % 2 ≡ 0 → (v : ℕ → ℕ) (G s : ℕ) (m : V.Mem) (g : ℕ) → s ≤ g → g < s + G
+    → V.apply_writes m (word_run b v s G) (b + 2 * g + 1) ≡ v g / 65536 % 65536
+unfolding upto
+run_hi b even v zero s m g ge lt = absurd (omega (ge, lt))
+run_hi b even v (suc G) s m g ge lt =
+    let even' : (b + 2 * s) % 2 ≡ 0 = omega even in
+    by_test (eqb g s)
+      (λ yes.
+          let same : g ≡ s = (eqb-eq-true_iff g s).0 yes in
+          let below : (b + 2 * g + 1 < b + 2 * suc s) ⊎ (b + 2 * (suc s + G) ≤ b + 2 * g + 1) = inl (omega (same, ge)) in
+          ap (λ (f : V.Mem). f (b + 2 * g + 1)) (word_run_step m b v s G)
+            ∙ run_other b even v G (suc s) (V.write_word m (b + 2 * s) (v s)) (b + 2 * g + 1) below
+            ∙ ap (λ h. V.write_word m (b + 2 * s) (v s) (b + 2 * h + 1)) same
+            ∙ ww_hi m (b + 2 * s) (v s) even'
+            ∙ ap (λ h. v h / 65536 % 65536) (sym same))
+      (λ no.
+          let after : g ≡ s → ⊥ = (eqb-eq-false_iff g s).0 no in
+          ap (λ (f : V.Mem). f (b + 2 * g + 1)) (word_run_step m b v s G)
+            ∙ run_hi b even v G (suc s) (V.write_word m (b + 2 * s) (v s)) g (omega (ge, after)) (omega lt))
+
+
+-- A word of the run reads back as `v g`, taken to 32 bits.
+pub run_read : (b : ℕ) → b % 2 ≡ 0 → (v : ℕ → ℕ) (G s : ℕ) (m : V.Mem) (g : ℕ) → s ≤ g → g < s + G
+    → V.read_word (V.apply_writes m (word_run b v s G)) (b + 2 * g) ≡ v g % 4294967296
+run_read b even v G s m g ge lt =
+    let at : b + 2 * g - (b + 2 * g) % 2 ≡ b + 2 * g = omega even in
+    let lo : V.apply_writes m (word_run b v s G) (b + 2 * g) ≡ v g % 65536 = run_lo b even v G s m g ge lt in
+    let hi : V.apply_writes m (word_run b v s G) (b + 2 * g + 1) ≡ v g / 65536 % 65536 =
+      run_hi b even v G s m g ge lt in
+    rw (at, hi, lo) (omega refl)
+
+-- An even half-word at or past the run's end reads as before.
+pub run_read_after : (b : ℕ) → b % 2 ≡ 0 → (v : ℕ → ℕ) (G s : ℕ) (m : V.Mem) (h : ℕ) → h % 2 ≡ 0
+    → b + 2 * (s + G) ≤ h
+    → V.read_word (V.apply_writes m (word_run b v s G)) h ≡ V.read_word m h
+run_read_after b even v G s m h h_even past =
+    let at : h - h % 2 ≡ h = omega h_even in
+    let lo : V.apply_writes m (word_run b v s G) h ≡ m h = run_other b even v G s m h (inr past) in
+    let hi : V.apply_writes m (word_run b v s G) (h + 1) ≡ m (h + 1) =
+      run_other b even v G s m (h + 1) (inr (omega past)) in
+    rw (at, hi, lo) refl
+
+-- ## Lists over `upto`
+
+pub map_upto_ext : {A : Type 0} (f g : ℕ → A) (s n : ℕ) → ((i : ℕ) → s ≤ i → i < s + n → f i ≡ g i)
+    → map f (upto s n) ≡ map g (upto s n)
+unfolding upto
+map_upto_ext f g s zero e = refl
+map_upto_ext f g s (suc n) e =
+    ap₂ (λ x xs. x ∷ xs) (e s (omega refl) (omega refl))
+      (map_upto_ext f g (suc s) n (λ i lo hi. e i (omega lo) (omega hi)))
+
+pub get_or_upto : {A : Type 0} (f : ℕ → A) (d : A) (n s i : ℕ) → i < n → get_or (map f (upto s n)) i d ≡ f (s + i)
+unfolding upto
+get_or_upto f d zero s i lt = absurd (omega lt)
+get_or_upto f d (suc n) s zero lt = ap f (omega refl)
+get_or_upto f d (suc n) s (suc i) lt = get_or_upto f d n (suc s) i (omega lt) ∙ ap f (omega refl)
+
+pub map_map : {A B C : Type 0} (f : B → C) (g : A → B) (xs : List A)
+    → map f (map g xs) ≡ map (λ x. f (g x)) xs
+map_map f g [] = refl
+map_map f g (x ∷ xs) = ap (λ r. f (g x) ∷ r) (map_map f g xs)
+
+-- `copy_lines n` over lines given by index: the first `n` lines copied, the rest kept.
+pub lines_copy : (n N M k : ℕ) → n ≤ N → n ≤ M → (F X Y : ℕ → List ℕ)
+    → ((j : ℕ) → k ≤ j → j < k + n → F j ≡ map copy_word (X j))
+    → ((j : ℕ) → k + n ≤ j → j < k + N → F j ≡ Y j)
+    → map F (upto k N) ≡ copy_lines n (map X (upto k M)) (map Y (upto k N))
+unfolding upto copy_lines
+lines_copy zero N M k a b F X Y cp st = map_upto_ext F Y k N (λ j lo hi. st j (omega lo) (omega hi))
+lines_copy (suc n) zero M k a b F X Y cp st = absurd (omega a)
+lines_copy (suc n) (suc N) zero k a b F X Y cp st = absurd (omega b)
+lines_copy (suc n) (suc N) (suc M) k a b F X Y cp st =
+    ap₂ (λ x xs. x ∷ xs) (cp k (omega refl) (omega refl))
+      (lines_copy n N M (suc k) (omega a) (omega b) F X Y
+        (λ j lo hi. cp j (omega lo) (omega hi)) (λ j lo hi. st j (omega lo) (omega hi)))
+
+-- ## `pf_copy_sx`
+
+-- `n` lines of 32 words from half-word `h` on, line `k` at `h + 64 k` (Rattle `[[u32; 32]; n]`).
+abbrev pub lines_at : V.Mem → (h n : ℕ) → List (List ℕ)
+lines_at m h n = map (λ k. line_at m (h + 64 * k)) (upto 0 n)
+
+pub copy_word_lt : (w : ℕ) → copy_word w < 4294967296
+unfolding copy_word
+copy_word_lt w =
+    let lo : cp_half (w % 2 ^ 16) < 2 ^ 16 = cp_half_lt (w % 2 ^ 16) (mod-lt w (two-pow-pos 16)) in
+    let hi : cp_half (w / 2 ^ 16 % 2 ^ 16) < 2 ^ 16 =
+      cp_half_lt (w / 2 ^ 16 % 2 ^ 16) (mod-lt (w / 2 ^ 16) (two-pow-pos 16)) in
+    omega (lo, hi)
+
+-- Rattle's clause for `pf_copy_sx(y, x, n)`, `y.new ≡ copy_lines n x.now y.old` with Y 32 lines and
+-- X 37, holds of the lines `copy_k` leaves in the twin's memory, for Y on a word boundary.
+pub copy_k_lines : (m : V.Mem) (y x n : ℕ) → y % 4 ≡ 0 → n ≤ 32
+    → lines_at (V.apply_writes m (copy_k.sem (y ∷ x ∷ n ∷ []) m).1) (y / 2) 32
+      ≡ copy_lines n (lines_at m (x / 2) 37) (lines_at m (y / 2) 32)
+copy_k_lines m y x n aligned le =
+    let b : ℕ = y / 2 in
+    let even : b % 2 ≡ 0 = omega aligned in
+    let v : ℕ → ℕ = λ g. copy_word (V.read_word m (x / 2 + 2 * g)) in
+    let m' : V.Mem = V.apply_writes m (word_run b v 0 (32 * n)) in
+    let copied : (j : ℕ) → 0 ≤ j → j < 0 + n
+        → line_at m' (b + 64 * j) ≡ map copy_word (line_at m (x / 2 + 64 * j)) = λ j _ below.
+      map_upto_ext (λ i. V.read_word m' (b + 64 * j + 2 * i))
+          (λ i. copy_word (V.read_word m (x / 2 + 64 * j + 2 * i))) 0 32
+          (λ i _ i_lt.
+            let e1 : b + 64 * j + 2 * i ≡ b + 2 * (32 * j + i) = omega refl in
+            let e2 : x / 2 + 2 * (32 * j + i) ≡ x / 2 + 64 * j + 2 * i = omega refl in
+            let cl : copy_word (V.read_word m (x / 2 + 2 * (32 * j + i))) < 4294967296 =
+              copy_word_lt (V.read_word m (x / 2 + 2 * (32 * j + i))) in
+            ap (V.read_word m') e1
+              ∙ run_read b even v (32 * n) 0 m (32 * j + i) (omega refl) (omega (below, i_lt))
+              ∙ omega cl
+              ∙ ap (λ h. copy_word (V.read_word m h)) e2)
+        ∙ sym (map_map copy_word (λ i. V.read_word m (x / 2 + 64 * j + 2 * i)) (upto 0 32)) in
+    let kept : (j : ℕ) → 0 + n ≤ j → j < 0 + 32 → line_at m' (b + 64 * j) ≡ line_at m (b + 64 * j) =
+      λ j past _.
+        map_upto_ext (λ i. V.read_word m' (b + 64 * j + 2 * i)) (λ i. V.read_word m (b + 64 * j + 2 * i)) 0 32
+          (λ i _ _. run_read_after b even v (32 * n) 0 m (b + 64 * j + 2 * i) (omega even) (omega past)) in
+    lines_copy n 32 37 0 le (omega le)
+      (λ j. line_at m' (b + 64 * j)) (λ j. line_at m (x / 2 + 64 * j)) (λ j. line_at m (b + 64 * j))
+      copied kept

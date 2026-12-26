@@ -1,0 +1,14 @@
+# Fourier transforms of 128 samples in one call. At vspa2 there is only `fft128.dev`; a program that calls it names the three kernels in its `axioms`.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "fft128",
+    logic = "//rattle/c_kernels:logic",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rattle/kernel_fft128_1",
+        "//rattle/kernel_fft128_2",
+        "//rattle/kernel_fft128_3",
+        "//rattle/line_kernels",
+    ],
+)

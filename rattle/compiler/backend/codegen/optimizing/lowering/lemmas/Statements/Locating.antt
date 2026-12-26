@@ -120,10 +120,7 @@ mod _ {pass : Lowering} {it : Run} {graph : Graph} (fits : Fits it graph pass) w
   never_aborts _ _ place root has_root _ _ _ _ _ lacks _ =
       let (own, is_own, stands) = fits.is_sound.shape place.ty root has_root in
       let (_, has_layout, _) = fits.is_sound.layout root own stands in
-      let is_concrete =
-        ap (λ target. concrete_type target it.context.environment (ty_of place.ty))
-          (sym (is_for_x86 it))
-        ∙ (rw (root_type _ place.projections) at lacks.is_concrete) in
+      let is_concrete = rw (root_type _ place.projections) at lacks.is_concrete in
       let same = some-injective own lacks.own (sym is_own ∙ is_concrete) in
       absurd (cc only (has_layout, lacks.has_none, same))
 

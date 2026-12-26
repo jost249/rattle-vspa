@@ -8,6 +8,7 @@ from RattleLanguage.Options use all, bind, is_some, traverse
 from RattleLanguage.Syntax use
     FunctionId, Generics, Impl, ImplConstant, ImplId, TermIndex, Ty, TypeDefinition, TypeId,
     const_parameter, generic
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use
     Concrete, Declarations, Environment, concrete_type, environment_by, instance_of, lookup,
     no_args, part_of, scalar, to_args, witness_of
@@ -163,7 +164,7 @@ mod _ (declarations : Declarations) where
 
   pub record IsTypeRecipe (id : TypeId) (it : TypeDefinition) (word_count : ℕ) (shared : List Step)
       (fields : List Row) : Type 0 where
-    pub repr : is_valid_repr it.repr (map length it.variants) ≡ true
+    pub repr : is_valid_repr x86_64 it.repr (map length it.variants) ≡ true
     pub are_few :
         (length fields ≡ length (all_fields it.variants))
         × length fields ≤ no_variant

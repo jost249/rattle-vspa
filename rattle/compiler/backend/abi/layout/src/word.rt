@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The one thing about the target that layouts depend on: how wide its words are.
+
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from RattleLanguage.Target use max_align, max_type_size, word_bytes };
+ghost { from RattleLanguage.Types use fits_usize };
+ghost { from native.Bool use leb };
+ghost { from RattleLemmas.Tests use IsTrue };
+
+/// Each names one of the semantics' targets: 64 bits x86-64, 32 bits the VSPA2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    Bits32,
+    Bits64,
+}
+
+impl Word {
+    /// The bytes of a pointer, a `usize` or an `isize`.
+    #[inline(always)]
+    pub(crate) fn bytes(self) -> u64
+        ensures { result ≡ word_bytes (target_of self) }
+    {
+        match self {
+            Word::Bits32 => 4,
+            Word::Bits64 => 8,
+        }
+    }
+
+    /// The largest alignment of an integer or a float.
+    #[inline(always)]
+    pub(crate) fn int_max_align(self) -> u64
+        ensures { result ≡ (target_of self).int_max_align }
+    {
+        match self {
+            Word::Bits32 => 8,
+            Word::Bits64 => 16,
+        }
+    }
+
+    /// The largest `usize`.
+    #[inline(always)]
+    pub(crate) fn max_usize(self) -> u64
+        ensures { (n : ℕ) → fits_usize (target_of self) n ≡ leb n result }
+    {
+        match self {
+            Word::Bits32 => u32::MAX as u64,
+            Word::Bits64 => u64::MAX,
+        }
+    }
+
+    /// The largest size of a type, which is the largest `isize`.
+    #[inline(always)]
+    pub(crate) fn max_type_size(self) -> u64
+        ensures { result ≡ max_type_size (target_of self) }
+    {
+        match self {
+            Word::Bits32 => i32::MAX as u64,
+            Word::Bits64 => i64::MAX as u64,
+        }
+    }
+
+    /// The largest alignment of a type.
+    #[inline(always)]
+    pub(crate) fn max_align(self) -> u64
+        ensures { result ≡ max_align (target_of self) }
+    {
+        match self {
+            Word::Bits32 => 1 << 30,
+            Word::Bits64 => 1 << 62,
+        }
+    }
+
+    /// Whether two words are the same.
+    #[inline(always)]
+    pub fn is(self, other: Word) -> bool
+        ensures { IsTrue result → self ≡ other }
+    {
+        match (self, other) {
+            (Word::Bits32, Word::Bits32) => true,
+            (Word::Bits64, Word::Bits64) => true,
+            _ => false,
+        }
+    }
+}

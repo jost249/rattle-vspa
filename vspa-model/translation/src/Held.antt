@@ -1,0 +1,185 @@
+-- The block invariant (docs/TRANSLATION.md, "Arrays in frame words"): an array local that the
+-- twin keeps as frame words (`Cx.blocks l ≡ some (b, w)`: `w` words, the first at the frame word of
+-- local `b`) lies where no kept block's twin range does, and when Rattle's local holds a value, the
+-- words of that value are the block's words in the twin's memory. `Ends` carries it beside `Rel`
+-- and `Sane`; `top` is the function's, fixed while its body runs.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Expressions use Locals, update
+from RattleLists.Cases use by_test
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Logic use inl, inr, ◌⊎◌
+from VspaTranslation.KernelWrites use map_upto_ext
+from VspaTranslation.Arrays use entry_at, entry_other, same_or_not, with_entry
+from VspaTranslation.Loops use copy_mem, fill_mem
+from VspaTranslation.Copies use write_mem
+from Prim.Native.Nat use suc, zero
+from native.Bool use eqb-eq-false_iff
+from std.Option use some-injective
+from std.Path use ap
+from RattleLanguage.Syntax use Local
+from RattleLanguage.Value use Value
+from VspaTranslation.Decoded use held_words
+from VspaTranslation.Written use Written, written_same
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Relation use Map
+from VspaTranslation.Translate use Cx
+from vspa.Vspa.Kernels use upto
+from std.List use List, map
+from std.Option use none, none-ne-some, some
+from std.Path use ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+use VspaTranslation.Mir as V
+
+-- The `w` words of the block whose first word is the frame word of local `b` (mod 2^32: `V.Mem` does
+-- not bound a half word, and a copy of the word writes it mod 2^32).
+abbrev pub block_words : V.Mem → (top b w : ℕ) → List ℕ
+block_words m top b w = map (λ i. V.read_word m (V.frame_addr top b / 2 + 2 * i) % 4294967296) (upto 0 w)
+
+abbrev pub Held : Cx → (top : ℕ) → Map → Locals → V.Mem → Type 0
+Held c top bm locals m = (l : Local) (b w : ℕ) → c.blocks l ≡ some (b, w)
+    → (V.frame_addr top b % 4 ≡ 0) × Clear bm (V.frame_addr top b) (V.frame_addr top b + 4 * w)
+      × ((x : Value) → locals l ≡ some x → (held_words x ≡ block_words m top b w) × Written m (V.frame_addr top b) w)
+
+-- Without blocks it holds of anything.
+pub held_none : (c : Cx) (top : ℕ) (bm : Map) (locals : Locals) (m : V.Mem) → ((l : Local) → c.blocks l ≡ none)
+    → Held c top bm locals m
+held_none c top bm locals m nob l b w at = absurd (none-ne-some _ (sym (nob l) ∙ at))
+
+-- Under a map with fewer entries.
+pub held_sub : (c : Cx) (top : ℕ) (bm bm' : Map) (locals : Locals) (m : V.Mem)
+    → ((i rs tb te : ℕ) → bm i ≡ some (rs, tb, te) → bm' i ≡ some (rs, tb, te))
+    → Held c top bm' locals m → Held c top bm locals m
+held_sub c top bm bm' locals m sub held l b w at =
+    let (al, clear, words) = held l b w at in
+    (al, (λ i rs tb te has. clear i rs tb te (sub i rs tb te has)), words)
+
+-- Half word `h` lies in the twin's range of a kept block.
+abbrev pub InKept : Map → ℕ → Type 0
+InKept bm h = (id rs tb te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ 2 * h) × (2 * h + 2 ≤ te)
+
+-- The twin's memory `m'` differs from `m` only in kept blocks.
+abbrev pub WritesKept : Map → V.Mem → V.Mem → Type 0
+WritesKept bm m m' = (h : ℕ) → (m' h ≡ m h) ⊎ InKept bm h
+
+pub writes_refl : (bm : Map) (m : V.Mem) → WritesKept bm m m
+writes_refl bm m h = inl refl
+
+pub writes_trans : (bm : Map) (m1 m2 m3 : V.Mem) → WritesKept bm m1 m2 → WritesKept bm m2 m3 → WritesKept bm m1 m3
+writes_trans bm m1 m2 m3 a b h = elim (b h) [
+  | inr k ↦ inr k
+  | inl same ↦ elim (a h) [
+      | inr k ↦ inr k
+      | inl same' ↦ inl (same ∙ same')
+    ]
+]
+
+-- The words of a block in memories that agree on it.
+pub block_same : (m m' : V.Mem) (top b w : ℕ) → V.frame_addr top b % 4 ≡ 0
+    → ((h : ℕ) → V.frame_addr top b ≤ 2 * h → 2 * h + 2 ≤ V.frame_addr top b + 4 * w → m' h ≡ m h)
+    → block_words m' top b w ≡ block_words m top b w
+block_same m m' top b w al same =
+    map_upto_ext (λ i. V.read_word m' (V.frame_addr top b / 2 + 2 * i) % 4294967296)
+      (λ i. V.read_word m (V.frame_addr top b / 2 + 2 * i) % 4294967296) 0 w
+      (λ i _ lt.
+        let h0 : ℕ = V.frame_addr top b / 2 + 2 * i in
+        let at : h0 - h0 % 2 ≡ h0 = omega al in
+        rw at (ap₂ (λ x y. (x * 65536 + y) % 4294967296) (same (h0 + 1) (omega (al, lt)) (omega (al, lt))) (same h0 (omega al) (omega (al, lt)))))
+
+-- Writes into kept blocks leave the blocks, which lie apart from them.
+pub held_writes : (c : Cx) (top : ℕ) (bm : Map) (locals : Locals) (m m' : V.Mem)
+    → Held c top bm locals m → WritesKept bm m m' → Held c top bm locals m'
+held_writes c top bm locals m m' held writes l b w at =
+    let (al, clear, words) = held l b w at in
+    (al, clear, λ x has. let same : (h : ℕ) → V.frame_addr top b ≤ 2 * h → 2 * h + 2 ≤ V.frame_addr top b + 4 * w → m' h ≡ m h = λ h lo hi. elim (writes h) [
+      | inl same ↦ same
+      | inr (id, rs, tb, te, at_bm, t_lo, t_hi) ↦ elim (clear id rs tb te at_bm) [
+          | inl below ↦ absurd (omega (below, t_hi, lo))
+          | inr above ↦ absurd (omega (above, t_lo, hi))
+        ]
+    ] in
+    ((words x has).0 ∙ sym (block_same m m' top b w al same), written_same m m' (V.frame_addr top b) w al same (words x has).1))
+
+-- A local that is no block is anything.
+pub held_update : (c : Cx) (top : ℕ) (bm : Map) (locals : Locals) (m : V.Mem) (l : Local) (x : Value)
+    → Held c top bm locals m → c.blocks l ≡ none → Held c top bm (update locals l x) m
+held_update c top bm locals m l x held free k b w at =
+    let (al, clear, words) = held k b w at in
+    (al, clear, λ y has. by_test (eqb k l)
+      (λ same. absurd (none-ne-some _ (sym free ∙ subst (λ j. c.blocks j ≡ some (b, w)) ((eqb-eq-true_iff k l).0 same) at)))
+      (λ differ. words y (sym (rw differ refl) ∙ has)))
+
+-- The bytes `[lo, hi)` lie apart from every block.
+abbrev pub BlocksApart : Cx → (top lo hi : ℕ) → Type 0
+BlocksApart c top lo hi = (l : Local) (b w : ℕ) → c.blocks l ≡ some (b, w)
+    → (hi ≤ V.frame_addr top b) ⊎ (V.frame_addr top b + 4 * w ≤ lo)
+
+-- Under a map with one more entry, apart from every block.
+pub held_entry : (c : Cx) (top : ℕ) (bm : Map) (locals : Locals) (m : V.Mem) (id rs tb te : ℕ)
+    → Held c top bm locals m → BlocksApart c top tb te
+    → Held c top (with_entry bm id (rs, tb, te)) locals m
+held_entry c top bm locals m id rs tb te held apart l b w at =
+    let (al, clear, words) = held l b w at in
+    (al, (λ i rs' tb' te' has. elim (same_or_not i id) [
+      | inl same ↦
+          let ent : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs, tb, te) (rs', tb', te') =
+            some-injective _ _ (sym (entry_at bm id (rs, tb, te)) ∙ subst (λ j. with_entry bm id (rs, tb, te) j ≡ some (rs', tb', te')) same has) in
+          let tb_is : tb ≡ tb' = ap (λ (t : ℕ × ℕ × ℕ). t.1) ent in
+          let te_is : te ≡ te' = ap (λ (t : ℕ × ℕ × ℕ). t.2) ent in
+          elim (apart l b w at) [
+            | inl below ↦ inl (omega (below, te_is))
+            | inr above ↦ inr (omega (above, tb_is))
+          ]
+      | inr differ ↦ clear i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differ) ∙ has)
+    ]), words)
+
+-- A word written at half word `h`, whose two half words lie in a kept block.
+pub writes_word : (bm : Map) (m : V.Mem) (h v : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → tb ≤ 2 * (h - h % 2) → 2 * (h - h % 2) + 4 ≤ te
+    → WritesKept bm m (V.write_word m h v)
+writes_word bm m h v id rs tb te at lo hi a =
+    let h0 : ℕ = h - h % 2 in
+    by_test (eqb a (h0 + 1))
+      (λ is1. inr (id, rs, tb, te, at, omega (lo, (eqb-eq-true_iff a (h0 + 1)).0 is1), omega (hi, (eqb-eq-true_iff a (h0 + 1)).0 is1)))
+      (λ not1. by_test (eqb a h0)
+        (λ is0. inr (id, rs, tb, te, at, omega (lo, (eqb-eq-true_iff a h0).0 is0), omega (hi, (eqb-eq-true_iff a h0).0 is0)))
+        (λ not0. inl (rw (not1, not0) refl)))
+
+-- `fill_mem`: `n` words from byte address `a` (a multiple of 4), inside a kept block.
+pub writes_fill : (bm : Map) (m : V.Mem) (a x n : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → a % 4 ≡ 0 → tb ≤ a → a + 4 * n ≤ te
+    → WritesKept bm m (fill_mem m a x n)
+writes_fill bm m a x zero id rs tb te at al lo hi = writes_refl bm m
+writes_fill bm m a x (suc n) id rs tb te at al lo hi =
+    writes_trans bm m (fill_mem m a x n) (fill_mem m a x (suc n))
+      (writes_fill bm m a x n id rs tb te at al lo (omega hi))
+      (writes_word bm (fill_mem m a x n) ((a + 4 * n) / 2) x id rs tb te at (omega (al, lo)) (omega (al, hi)))
+
+-- `copy_mem` and `write_mem`: `n` words at byte address `d` (a multiple of 4), inside a kept block.
+pub writes_copy : (bm : Map) (m : V.Mem) (s d n : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → d % 4 ≡ 0 → tb ≤ d → d + 4 * n ≤ te
+    → WritesKept bm m (copy_mem m s d n)
+writes_copy bm m s d zero id rs tb te at al lo hi = writes_refl bm m
+writes_copy bm m s d (suc n) id rs tb te at al lo hi =
+    writes_trans bm m (copy_mem m s d n) (copy_mem m s d (suc n))
+      (writes_copy bm m s d n id rs tb te at al lo (omega hi))
+      (writes_word bm (copy_mem m s d n) ((d + 4 * n) / 2) (V.read_word (copy_mem m s d n) ((s + 4 * n) / 2))
+        id rs tb te at (omega (al, lo)) (omega (al, hi)))
+
+pub writes_write : (bm : Map) (m : V.Mem) (a : ℕ) (xs : ℕ → ℕ) (n : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → a % 4 ≡ 0 → tb ≤ a → a + 4 * n ≤ te
+    → WritesKept bm m (write_mem m a xs n)
+writes_write bm m a xs zero id rs tb te at al lo hi = writes_refl bm m
+writes_write bm m a xs (suc n) id rs tb te at al lo hi =
+    writes_trans bm m (write_mem m a xs n) (write_mem m a xs (suc n))
+      (writes_write bm m a xs n id rs tb te at al lo (omega hi))
+      (writes_word bm (write_mem m a xs n) ((a + 4 * n) / 2) (xs n) id rs tb te at (omega (al, lo)) (omega (al, hi)))
+
+-- What a step does to the blocks: from `Held` before it to `Held` after it.
+abbrev pub Keeps : Cx → (top : ℕ) → Map → Locals → V.Mem → Locals → V.Mem → Type 0
+Keeps c top bm L m L' m' = Held c top bm L m → Held c top bm L' m'
+
+-- A step that sets a local that is no block and writes only into kept blocks.
+pub keeps_set : (c : Cx) (top : ℕ) (bm : Map) (L : Locals) (m m' : V.Mem) (l : Local) (x : Value)
+    → c.blocks l ≡ none → WritesKept bm m m' → Keeps c top bm L m (update L l x) m'
+keeps_set c top bm L m m' l x free writes held =
+    held_update c top bm L m' l x (held_writes c top bm L m m' held writes) free

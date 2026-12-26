@@ -467,6 +467,12 @@ impl<'s, 'a: 'b, 'b, C: Context<'a>> Items<'b> for Asking<'s, 'a, 'b, C> {
     {
         self.scope.limits
     }
+    fn word(&self) -> layout::Word
+        total_if { ⊤ }
+        panics_only_if { bounds-panic }
+    {
+        layout::Word::Bits64
+    }
 }
 
 #[never_panics]

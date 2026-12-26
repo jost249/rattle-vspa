@@ -1,0 +1,153 @@
+-- `bitrev_code` keeps the contract that a program assumes of `pf_bitrev_sx`, so the verdict's hypothesis isn't empty.
+mod Bitrev {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌
+from Rattle.kernel_words.specs.Lemmas.Blocks {𝓁} use lent, lent_rule, on_words, storing_rule, words
+from VspaCode.Kernels use Code as Tree_of, asked, at_word, bitrev_asks, bitrev_code, bitrev_met, loading, storing, when_met
+from Rattle.c_kernels.crate.proofs.ShownWords use reversed_long, reversed_small
+from Rattle.c_kernels.specs use reversed
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use starred_result
+from RattleAssertions.Quantifiers use given
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Values use HasType
+from RattleSep.Places.Typing use unit_typed
+use Rattle.c_kernels.contracts {𝓁} as contracts
+from Rattle.core.specs.Lemmas.Threads.AtomicTypes {𝓁} use value_of_content
+from Rattle.core.specs.Threads.AtomicWord use as_number, is_unsigned
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌, ◌⊢◌
+from RattleDenotation.Denotation use denotation
+from RattleDescriptions.Calls use Floor, Wanted
+from RattleDescriptions.Callable {𝓁} use header_at, row_at
+from RattleDescriptions.Crate {𝓁} use Contents
+from RattleDescriptions.Function {𝓁} use HasTriples, at_floor, partial_offer, ranked_offer, spec_at
+from RattleDescriptions.Use {𝓁} use Basics, Host
+from RattleForeign.Verified {𝓁} use Keeps
+from std.Bool use true
+from std.Logic use inl, inr
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee, Value, int, ptr, unit
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Model use left_of, number_of, right_of
+from RattleOwnership.References use scalar_model
+from RattleOwnership.Values use first_value, int_type, other_values, pointer_of, raw_pointer_type
+from RattleSep.Statements.Scalars use typed_raw
+from RattleSep.Triple {𝓁} use pure_rule
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, assoc, assoc', comm, first, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, have, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleSpecs.Steps {𝓁, 𝓁} use on_thread
+from RattleTriples.Triple {𝓁} use Triple
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Observing use observed_possible
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
+from RattleSpecs.Forms.Header {𝓁, 𝓁} use RowsOf, contract_at, read_change, read_off, row_for
+from RattleSpecs.Forms.Picking {𝓁, 𝓁} use Contract
+from RattleSpecs.Proofs.SepTripleStarting use from_each
+from RattleSpecs.Spec {𝓁} use Trees
+from RattleTrees.Node use fault
+from RattleTrees.Tree use node, pure
+from native.List use length
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics)
+    (little : S.declarations.target.endianness ≡ little_endian) where
+  at_any_floor : (generics : contracts.bitrev_kernel-contract.Generics) (wanted : Wanted) (own : Floor)
+      → Meets (bitrev_code reversed)
+          (row_at (contracts.bitrev_kernel-contract.at_generics S.declarations generics).callable wanted own)
+  unfolding bitrev_code
+  at_any_floor generics wanted own z arguments typed = from_each λ is.
+      let instance builtins = G.runtime.builtins in
+      let it = z.picked.0 in
+      let vy = first_value it.values in
+      let vx = first_value (other_values it.values) in
+      let mine : Typed [ raw_pointer_type, raw_pointer_type ] [ vy, vx ] =
+        subst (Typed [ raw_pointer_type, raw_pointer_type ]) (sym is) typed in
+      let y = pointer_of vy in
+      let x = pointer_of vx in
+      let code : Tree_of =
+        loading x.provenance x.address 1024 λ from.
+          storing y.provenance y.address (reversed from) (pure unit) in
+      let same : asked (bitrev_asks y.address x.address) (at_word y.address (at_word x.address code)) ≡ bitrev_code reversed arguments (scalar Ty.unit) =
+        sym (λ i. bitrev_code reversed
+          [ (typed_raw mine.0).0 i, (typed_raw mine.1.0).0 i ] (scalar Ty.unit))
+        ∙ ap (λ values. bitrev_code reversed values (scalar Ty.unit)) is in
+      let into = it.ghost.1.lower.into in
+      let source = it.ghost.1.lower.from in
+      let share = it.ghost.1.lower.share in
+      let held = it.ghost.1.lower.held in
+      let read = lent little x share source held in
+      let ByCaller = alive z.token ∗ on_thread z.thread in
+      let Facts = (length into ≡ 1024) × (length source ≡ 1024) × (y.address % 4 ≡ 0) × (x.address % 4 ≡ 0)
+        × (bitrev_asks y.address x.address ≡ true) in
+      let open_all = by do
+        from [ "alive", "thread", "arguments", "clauses", "into", "source" ]
+        have [ "arguments" ] [ "y", "x", "none" ] itself
+        m_y ← obtain "y" (scalar_out _ _ _)
+        m_x ← obtain "x" (scalar_out _ _ _)
+        h ← obtain "clauses" (observed_possible _)
+        let at_y : number_of (left_of (left_of it.models)) ≡ y.address =
+            ap (λ m. number_of (left_of m)) (sym m_y)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.0).0
+        let at_x : number_of (left_of (left_of (right_of it.models))) ≡ x.address =
+            ap (λ m. number_of (left_of m)) (sym m_x)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.1.0).0
+        let asks = h.1.0.lower.unnamed-1
+        let met : bitrev_asks y.address x.address ≡ true =
+            sym (λ i. bitrev_asks (at_y i) (at_x i)) ∙ bitrev_met _ _ asks.dst_block asks.src_line asks.apart
+        let (into_long, source_long, y4, x4) : (length into ≡ 1024) × (length source ≡ 1024) × (y.address % 4 ≡ 0) × (x.address % 4 ≡ 0) =
+            omega (h.1, at_y, at_x)
+        let facts : Facts = (into_long, source_long, y4, x4, met)
+        exact [ "into", "source", "alive", "thread" ] (choosing _ facts itself)
+      in
+      let row =
+        row_at (contracts.bitrev_kernel-contract.at_generics S.declarations generics).callable wanted own in
+      let Post = λ (v : Value). given (HasType row.result v) (mean (row.post z v)) in
+      strengthen open_all (from_each λ (facts : Facts).
+        subst (λ t. Triple (row.claim z) (words little y into ∗ read ∗ ByCaller) t Post) (on_words little x.address code facts.3 ∙ on_words little y.address (at_word x.address code) facts.2
+            ∙ when_met (at_word y.address (at_word x.address code)) facts.4 ∙ same) (
+          strengthen (by do
+              from [ "into", "source", "caller" ]
+              exact [ "source", "into", "caller" ] itself)
+            (lent_rule little _ share x 1024 held source _ facts.1 λ small.
+              strengthen (by do
+                  from [ "source", "into", "caller" ]
+                  exact [ "into", "source", "caller" ] itself)
+                (storing_rule little _ y into (reversed source) (pure unit) (facts.0 ∙ sym (reversed_long source)) (reversed_small source small)
+                  (strengthen (assoc' _ _ _ ⨾ choosing _ unit_typed (
+                      comm _ _ ⨾ assoc _ _ _ ⨾ mono itself (mono itself (starred_result G Ty.unit _ _ unit (λ _. tt) itself))))
+                    (pure_rule unit Post))))))
+
+  mod _ {IsEnough : _ → Wanted → Floor → Floor → Type 0} where
+    meets_each : (callee : Callee) (row : Row)
+        → RowsOf (HasTriples contracts.bitrev_kernel-contract S.declarations G.markers IsEnough) callee row
+        → Meets (bitrev_code reversed) row
+    meets_each _ _ (read_off (at_floor g wanted witnesses own _) zero found) =
+        let h = spec_at contracts.bitrev_kernel-contract S.declarations G.markers g wanted witnesses own in
+        subst (λ (c : Contract). Meets (bitrev_code reversed) (row_for h.signature c))
+          (ap (λ (o : Option Contract). elim o [ some c ↦ c | none ↦ contract_at h 0 ]) found)
+          (at_any_floor g wanted own)
+    meets_each _ _ (read_off (at_floor _ _ _ _ _) (suc _) found) = absurd (cc only found)
+    meets_each _ _ (read_change (at_floor _ _ _ _ _) _ found) = absurd (cc only found)
+
+-- So the hypothesis of the program's verdict can be met: this is the one that `pf_copy_sx` has to refine.
+pub keeps : (host : Host) (contents : Contents)
+    → host.target.endianness ≡ little_endian
+    → Keeps host contents (λ _. bitrev_code reversed) contracts.bitrev_kernel-contract
+unfolding partial_offer ranked_offer
+keeps host _ little = record {
+  meets = λ ⦃R⦄ ⦃S⦄ G _ same _ callee row promised.
+      let here = ap (λ D. D.target.endianness) (sym same) ∙ little in
+      elim promised.1 [
+        | inl it ↦ meets_each G here callee row it
+        | inr it ↦ meets_each G here callee row it
+      ];
+}

@@ -1,0 +1,57 @@
+    .section .text
+    .global _own_shuf96
+    .type _own_shuf96, @function
+_own_shuf96:
+    clr.VRA; set.VRAptr rV, 0;
+    set.prec half, half_fixed, half_fixed, single, half;
+    set.VRAincr rV, 32;
+    mv a2, a1;
+    add a2, 48;
+    set.Smode S0chs, S0real1, S1cplx1, S2cplx1; rd S0; rd S1; rd S2;
+    set.Smode S0cplx1, S1cplx1, S2zeros; rd S0; rd S1; rd S2;
+    rmad; rd S0; rd S1; rd S2;
+    rmad; set.Smode S0chs, S0real1, S1cplx1, S2cplx1; rd S0; rd S1; rd S2;
+    rmad; set.Smode S0real1, S1real1, S2zeros; rd S0; rd S1; rd S2;
+    rmad; rd S0; rd S1; rd S2;
+    rmad; wr.hlinecplx;
+    rmad; wr.hlinecplx;
+    wr.hlinecplx;
+    wr.hlinecplx;
+    wr.hlinecplx;
+    wr.hlinecplx; set.prec half, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0abs, S1r2c_re0, S2zeros; rd S2;
+    set.VRAptr rS1, 256; set.VRAincr rS1, 96;
+    set.VRAptr rS0, 128; set.VRAincr rS0, 0;
+    set.VRAptr rV, 448; set.VRAincr rV, 0;
+    set.VRAptr rSt, 7;
+    set.VRArange1 rS1, 320, 384;
+    set.VRArange1 rS0, 0, 64;
+    set.loop g0, 10;
+    nop;
+    ld.laddr [a2]+1;
+    nop;
+    nop;
+    ld.h2l R4; ld.laddr [a2]+1;
+    ld.laddr [a1]+2;
+    nop;
+    ld.l2h_h2l R4; ld.laddr [a1]+1;
+    rd S0; rd S1; ld.normal R3; ld.laddr [a2]+1; set.VRAptr rS1, 192;
+    rd S0; rd S1; set.Smode S1r2c_im0; set.VRAptr rS0, 64;
+    rmad; ld.normal R6; set.VRAptr rS1, 224;
+    rmac; rd S0; rd S1; ld.l2h R5; ld.laddr [a2]+1; set.VRAptr rS1, 288;
+    rd S0; rd S1; set.Smode S1r2c; set.VRAptr rS0, 64;
+    rmad; rd S0; rd S1; set.Smode S1r2c_re0;
+    rmac; ld.h2l R4; ld.laddr [a2]+1; set.VRAptr rS0, 128; loop_begin;
+    wr.straight; rmac; rd S0; rd S1; ld.laddr [a1]+2; set.Smode S1r2c_im0;
+    rd S0; rd S1; st.laddr [a0]+1; set.Smode S1r2c_re0;
+    rmad; ld.l2h_h2l R4; ld.laddr [a1]+1; set.VRAptr rS1, 256;
+    rmac; rd S0; rd S1; ld.normal R3; ld.laddr [a2]+1; set.VRAptr rS1, 192;
+    wr.straight; rd S0; rd S1; set.Smode S1r2c_im0; set.VRAptr rS0, 64;
+    rmad; st.laddr [a0]+1; ld.normal R6; set.VRAptr rS1, 224;
+    rmac; rd S0; rd S1; ld.l2h R5; ld.laddr [a2]+1; set.VRAptr rS1, 288;
+    wr.straight; rd S0; rd S1; set.Smode S1r2c; set.VRAptr rS0, 64;
+    rmad; rd S0; rd S1; st.laddr [a0]+1; set.Smode S1r2c_re0; loop_end;
+    rts;
+    nop;
+    nop;
+    .size _own_shuf96, . - _own_shuf96

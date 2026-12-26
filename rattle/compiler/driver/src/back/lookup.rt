@@ -77,6 +77,10 @@ impl<'a> Items<'a> for Lookup<'_, 'a> {
     fn limits(&self) -> CompilationConfig {
         self.limits
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 impl<'a> Context<'a> for Lookup<'_, 'a> {

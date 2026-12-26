@@ -1,0 +1,234 @@
+-- The twin's loop that fills an array of narrow integers (`Translate.small_loop`), and what it leaves in the memory, byte by byte (`Spread`): the
+-- bytes of the array, and all others as they were.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌^◌, ◌+◌, ◌/◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLists.Cases use by_test
+from VspaTranslation.HalfWords use MetHalf, ran_half, upd_at, upd_off, writes_half
+from VspaTranslation.Held use WritesKept, writes_refl, writes_trans
+from VspaTranslation.Loops use Flag, Round, for_runs, set_other, set_same
+from VspaTranslation.Relation use ByteIs, Map
+from VspaTranslation.SetByte use set_beside, set_there
+from VspaTranslation.Touches use Touches
+from VspaTranslation.Translate use Small, bin, i16s, i8s, small_access, small_bytes, small_loop, small_scale, u16s, u8s
+from VspaTranslation.Twin use exec_assign_cons, exec_store
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `m'` has the bytes `val 0`, `val 1`, … from the byte address `w` on, `size` of them, and any other byte of `m`.
+abbrev pub Spread : (m m' : V.Mem) (w size : ℕ) (val : ℕ → ℕ) → Type 0
+Spread m m' w size val =
+    ((h k i : ℕ) → k < 2 → i < size → 2 * h + k ≡ w + i → ByteIs k (m' h) (val i))
+    × ((h k x0 : ℕ) → k < 2 → (2 * h + k < w) ⊎ (w + size ≤ 2 * h + k) → ByteIs k (m h) x0 → ByteIs k (m' h) x0)
+
+pub spread_none : (m : V.Mem) (w : ℕ) (val : ℕ → ℕ) → Spread m m w 0 val
+spread_none m w val = (λ h k i _ never _. absurd (omega never), λ h k x0 _ _ it. it)
+
+-- One run after the other.
+pub spread_on : (m m1 m2 : V.Mem) (w a b : ℕ) (val : ℕ → ℕ)
+    → Spread m m1 w a val → Spread m1 m2 (w + a) b (λ i. val (a + i)) → Spread m m2 w (a + b) val
+spread_on m m1 m2 w a b val (in1, out1) (in2, out2) =
+    (λ h k i lt li at. by_test (ltb i a)
+       (λ yes. let low : i < a = (ltb-eq-true_iff i a).0 yes in
+         out2 h k (val i) lt (inl (omega (at, low))) (in1 h k i lt low at))
+       (λ no. let high : a ≤ i = (ltb-eq-false_iff i a).0 no in
+         subst (λ j. ByteIs k (m2 h) (val j)) {x = a + (i - a)} (omega high) (in2 h k (i - a) lt (omega (li, high)) (omega (at, high)))),
+     λ h k x0 lt out it. elim out [
+       | inl lo ↦ out2 h k x0 lt (inl (omega lo)) (out1 h k x0 lt (inl lo) it)
+       | inr hi ↦ out2 h k x0 lt (inr (omega hi)) (out1 h k x0 lt (inr (omega hi)) it)
+     ])
+
+-- A narrow store of two bytes.
+pub spread_half : (m : V.Mem) (w v : ℕ) (val : ℕ → ℕ) → w % 2 ≡ 0 → val 0 ≡ v % 256 → val 1 ≡ v / 256 % 256
+    → Spread m (V.store_effect m V.bits16 w v) w 2 val
+spread_half m w v val even v0 v1 =
+    (λ h k i lt li at.
+       let h_is : h ≡ w / 2 = omega (at, lt, li, even) in
+       let i_is : i ≡ k = omega (at, lt, li, even) in
+       subst⁻¹ (λ u. ByteIs k u (val i)) (ap (V.upd_mem m (w / 2) (v % 65536)) h_is ∙ upd_at m (w / 2) (v % 65536))
+         (subst⁻¹ (λ j. ByteIs k (v % 65536) (val j)) i_is (by_byte k lt)),
+     λ h k x0 lt out it. subst⁻¹ (λ u. ByteIs k u x0)
+       (upd_off m (w / 2) (v % 65536) h (λ same. elim out [ | inl lo ↦ omega (same, lo, even) | inr hi ↦ omega (same, hi, lt, even) ])) it)
+  where
+    by_byte : (k : ℕ) → k < 2 → ByteIs k (v % 65536) (val k)
+    by_byte zero _ = (omega v0, omega refl, omega v0)
+    by_byte (suc zero) _ = (omega v1, omega refl, omega v1)
+    by_byte (suc (suc k)) never = absurd (omega never)
+
+-- A narrow store of one byte, which the twin writes with its half word.
+pub spread_byte : (m : V.Mem) (w v : ℕ) (val : ℕ → ℕ) → val 0 ≡ v % 256
+    → Spread m (V.store_effect m V.bits8 w v) w 1 val
+spread_byte m w v val v0 =
+    let h0 : ℕ = w / 2 in
+    let m' = V.store_effect m V.bits8 w v in
+    (λ h k i lt li at.
+       let h_is : h ≡ h0 = omega (at, lt, li) in
+       let k_is : w % 2 ≡ k = omega (at, lt, li) in
+       let i_is : i ≡ 0 = omega li in
+       subst⁻¹ (λ u. ByteIs k u (val i)) (ap m' h_is ∙ upd_at m h0 _ ∙ ap (λ k. V.set_byte (m h0) k v) k_is)
+         (set_there k (m h0) v (val i) lt (ap val i_is ∙ v0)),
+     λ h k x0 lt out it. by_test (eqb h h0)
+       (λ yes.
+         let h_is : h ≡ h0 = (eqb-eq-true_iff h h0).0 yes in
+         subst⁻¹ (λ u. ByteIs k u x0) (ap m' h_is ∙ upd_at m h0 _)
+           (set_beside (w % 2) k (m h0) v x0 omega lt
+             (λ same. elim out [ | inl lo ↦ omega (same, h_is, lo) | inr hi ↦ omega (same, h_is, hi) ])
+             (subst (λ h. ByteIs k (m h) x0) h_is it)))
+       (λ no. subst⁻¹ (λ u. ByteIs k u x0) (upd_off m h0 _ h ((eqb-eq-false_iff h h0).0 no)) it))
+
+-- ## `n` narrow integers
+
+-- `n` stores of the narrow integer in the word `v`, from the address `a` on.
+abbrev pub small_mem : Small → V.Mem → (a v : ℕ) → ℕ → V.Mem
+small_mem s m a v zero = m
+small_mem s m a v (suc i) = V.store_effect (small_mem s m a v i) (small_access s) (a + i * small_bytes s) v
+
+-- Byte `j` of it.
+abbrev pub small_byte : Small → (v j : ℕ) → ℕ
+small_byte u16s v j = v / 256 ^ j % 256
+small_byte i16s v j = v / 256 ^ j % 256
+small_byte u8s v j = v % 256
+small_byte i8s v j = v % 256
+
+spread_one : (s : Small) (m : V.Mem) (w v : ℕ) (val : ℕ → ℕ) → w % small_bytes s ≡ 0 → ((j : ℕ) → j < small_bytes s → val j ≡ small_byte s v j)
+    → Spread m (V.store_effect m (small_access s) w v) w (small_bytes s) val
+spread_one u16s m w v val even its = spread_half m w v val even (its 0 omega ∙ omega) (its 1 omega ∙ omega)
+spread_one i16s m w v val even its = spread_half m w v val even (its 0 omega ∙ omega) (its 1 omega ∙ omega)
+spread_one u8s m w v val even its = spread_byte m w v val (its 0 omega)
+spread_one i8s m w v val even its = spread_byte m w v val (its 0 omega)
+
+on_even : (s : Small) (a i : ℕ) → a % small_bytes s ≡ 0 → (a + i * small_bytes s) % small_bytes s ≡ 0
+on_even u16s a i even = omega even
+on_even i16s a i even = omega even
+on_even u8s a i even = omega
+on_even i8s a i even = omega
+
+none_of : (s : Small) → 0 ≡ 0 * small_bytes s
+none_of u16s = refl
+none_of i16s = refl
+none_of u8s = refl
+none_of i8s = refl
+
+pub spread_small : (s : Small) (m : V.Mem) (a v n : ℕ) (val : ℕ → ℕ) → a % small_bytes s ≡ 0
+    → ((i j : ℕ) → i < n → j < small_bytes s → val (i * small_bytes s + j) ≡ small_byte s v j)
+    → Spread m (small_mem s m a v n) a (n * small_bytes s) val
+spread_small s m a v zero val even its = subst (λ z. Spread m m a z val) {x = 0} (none_of s) (spread_none m a val)
+spread_small s m a v (suc n) val even its =
+    let b : ℕ = small_bytes s in
+    subst (λ z. Spread m (small_mem s m a v (suc n)) a z val) {x = n * b + b} (one_more s n)
+      (spread_on m (small_mem s m a v n) _ a (n * b) b val (spread_small s m a v n val even (λ i j lt lj. its i j (omega lt) lj))
+        (spread_one s (small_mem s m a v n) (a + n * b) v (λ j. val (n * b + j)) (on_even s a n even) (λ j lj. its n j omega lj)))
+  where
+    one_more : (s : Small) (n : ℕ) → n * small_bytes s + small_bytes s ≡ suc n * small_bytes s
+    one_more u16s n = omega
+    one_more i16s n = omega
+    one_more u8s n = omega
+    one_more i8s n = omega
+
+-- `n` narrow integers from `w` on lie in one block that the twin keeps.
+abbrev pub SmallLies : Map → Small → (w n : ℕ) → Type 0
+SmallLies bm s w n = (w + n * small_bytes s ≤ 4294967296)
+    × (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ w) × (w + n * small_bytes s ≤ te) × (tb % 2 ≡ 0) × (te % 2 ≡ 0)
+
+pub met_small : (s : Small) (bm : Map) (w n i : ℕ) → SmallLies bm s w n → i < n → MetHalf bm (w + i * small_bytes s)
+met_small u16s bm w n i (_, id, rs, tb, te, at, lo, hi, t2, e2) lt = (id, rs, tb, te, at, omega (lo, t2), omega (hi, e2, lt))
+met_small i16s bm w n i (_, id, rs, tb, te, at, lo, hi, t2, e2) lt = (id, rs, tb, te, at, omega (lo, t2), omega (hi, e2, lt))
+met_small u8s bm w n i (_, id, rs, tb, te, at, lo, hi, t2, e2) lt = (id, rs, tb, te, at, omega (lo, t2), omega (hi, e2, lt))
+met_small i8s bm w n i (_, id, rs, tb, te, at, lo, hi, t2, e2) lt = (id, rs, tb, te, at, omega (lo, t2), omega (hi, e2, lt))
+
+pub writes_small : (s : Small) (bm : Map) (m : V.Mem) (w v n : ℕ) → SmallLies bm s w n → (k : ℕ) → k ≤ n → WritesKept bm m (small_mem s m w v k)
+writes_small s bm m w v n lies zero _ = writes_refl bm m
+writes_small s bm m w v n lies (suc k) le =
+    writes_trans bm m (small_mem s m w v k) (small_mem s m w v (suc k)) (writes_small s bm m w v n lies k (omega le))
+      (by_size s (small_mem s m w v k) (met_small s bm w n k lies (omega le)))
+  where
+    by_size : (s : Small) (m : V.Mem) {a : ℕ} → MetHalf bm a → WritesKept bm m (V.store_effect m (small_access s) a v)
+    by_size u16s m {a} (id, rs, tb, te, at, lo, hi) = writes_half bm m (a / 2) _ id rs tb te at lo hi
+    by_size i16s m {a} (id, rs, tb, te, at, lo, hi) = writes_half bm m (a / 2) _ id rs tb te at lo hi
+    by_size u8s m {a} (id, rs, tb, te, at, lo, hi) = writes_half bm m (a / 2) _ id rs tb te at lo hi
+    by_size i8s m {a} (id, rs, tb, te, at, lo, hi) = writes_half bm m (a / 2) _ id rs tb te at lo hi
+
+-- ## What `small_loop` does
+
+abbrev small_body : ℕ → Small → V.Stmts
+small_body t s =
+    bin (t + 2) V.shift_left (V.loc t) (V.const (small_scale s)) ⸴ bin (t + 3) V.add (V.loc (t + 5)) (V.loc (t + 2))
+      ⸴ V.store (small_access s) (V.loc (t + 3)) (V.loc (t + 4)) ⸴ V.snil
+
+abbrev SmallFilled : (s : Small) (t a x : ℕ) (m0 : V.Mem) (e0 : V.Locals) → ℕ → V.Locals → V.Mem → Type 0
+SmallFilled s t a x m0 e0 i e m =
+    (e (t + 5) ≡ a) × (e (t + 4) ≡ x) × (m ≡ small_mem s m0 a x i) × ((j : ℕ) → j < t → e j ≡ e0 j)
+
+shifted : (s : Small) (i n a : ℕ) → i < n → a + n * small_bytes s ≤ 4294967296 → n < 1048576 → V.apply V.shift_left i (small_scale s) ≡ i * small_bytes s
+shifted u16s i n a lt room small = omega (lt, small)
+shifted i16s i n a lt room small = omega (lt, small)
+shifted u8s i n a lt room small = omega (lt, small)
+shifted i8s i n a lt room small = omega (lt, small)
+
+in_room : (s : Small) (i n a : ℕ) → i < n → a + n * small_bytes s ≤ 4294967296 → (a + i * small_bytes s) % 4294967296 ≡ a + i * small_bytes s
+in_room u16s i n a lt room = omega (lt, room)
+in_room i16s i n a lt room = omega (lt, room)
+in_room u8s i n a lt room = omega (lt, room)
+in_room i8s i n a lt room = omega (lt, room)
+
+mod _ {chk : V.Mode} (prog : V.Program) (bm : Map) (touches : Touches chk bm) (s : Small) (top t a x n : ℕ) (m0 : V.Mem) (e0 : V.Locals) where
+  small_round : SmallLies bm s a n → n < 1048576 → Round {chk = chk} prog top t (t + 1) n (small_body t s) (SmallFilled s t a x m0 e0)
+  small_round lies small i lt g e m o (at_a, at_x, at_m, keep) at_i h =
+      let (g1, v1, ev1, h1) = exec_assign_cons prog g top (t + 2) (V.binary V.shift_left (V.loc t) (V.const (small_scale s))) _ e m o h in
+      let e1 : V.Locals = V.set_l e (t + 2) v1 in
+      let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (t + 3) (V.binary V.add (V.loc (t + 5)) (V.loc (t + 2))) _ e1 m o h1 in
+      let e2 : V.Locals = V.set_l e1 (t + 3) v2 in
+      let v1_is : v1 ≡ i * small_bytes s =
+        sym (some-injective _ _ ev1) ∙ ap (λ i. V.apply V.shift_left i (small_scale s)) at_i ∙ shifted s i n a lt lies.0 small in
+      let e1_a : e1 (t + 5) ≡ a = set_other e (t + 2) v1 (t + 5) omega ∙ at_a in
+      let e1_2 : e1 (t + 2) ≡ i * small_bytes s = set_same e (t + 2) v1 ∙ v1_is in
+      let v2_is : v2 ≡ a + i * small_bytes s =
+        sym (some-injective _ _ ev2) ∙ ap (λ (p : ℕ × ℕ). (p.0 + p.1) % 4294967296) (ap₂ (λ p q. (p, q)) e1_a e1_2) ∙ in_room s i n a lt lies.0 in
+      let e2_3 : e2 (t + 3) ≡ a + i * small_bytes s = set_same e1 (t + 3) v2 ∙ v2_is in
+      let o_is = ran_half {bm = bm} s touches (exec_store prog g2 top (small_access s) (V.loc (t + 3)) (V.loc (t + 4)) e2 m o h2)
+        (subst⁻¹ (MetHalf bm) e2_3 (met_small s bm a n i lies lt)) in
+      let e2_4 : e2 (t + 4) ≡ x =
+        set_other e1 (t + 3) v2 (t + 4) omega ∙ set_other e (t + 2) v1 (t + 4) omega ∙ at_x in
+      let e2_at : (j : ℕ) → (j ≡ t + 2 → ⊥) → (j ≡ t + 3 → ⊥) → e2 j ≡ e j =
+        λ j n2 n3. set_other e1 (t + 3) v2 j n3 ∙ set_other e (t + 2) v1 j n2 in
+      let m' : V.Mem = V.store_effect m (small_access s) (e2 (t + 3)) (e2 (t + 4)) in
+      let m'_is : m' ≡ small_mem s m0 a x (suc i) =
+        ap (λ (r : V.Mem × ℕ × ℕ). V.store_effect r.0 (small_access s) r.1 r.2)
+          (ap₂ (λ (m : V.Mem) (r : ℕ × ℕ). (m, r.0, r.1)) at_m (ap₂ (λ p q. (p, q)) e2_3 e2_4)) in
+      let e3 : V.Locals = V.set_l e2 t (suc i) in
+      (e2, m', o_is, e2_at t omega omega ∙ at_i,
+       (set_other e2 t (suc i) (t + 5) omega ∙ e2_at (t + 5) omega omega ∙ at_a,
+        set_other e2 t (suc i) (t + 4) omega ∙ e2_4,
+        m'_is,
+        λ j below. set_other e2 t (suc i) j omega ∙ e2_at j omega omega ∙ keep j below))
+
+  small_flag : Flag {chk = chk} prog top t (t + 1) n (small_body t s) (SmallFilled s t a x m0 e0)
+  small_flag i e m v (at_a, at_x, at_m, keep) =
+      (set_other e (t + 1) v (t + 5) omega ∙ at_a, set_other e (t + 1) v (t + 4) omega ∙ at_x, at_m,
+       λ j below. set_other e (t + 1) v j omega ∙ keep j below)
+
+-- `n` of `x` from the address in `t + 5` on, the locals below `t` kept.
+pub small_runs : {chk : V.Mode} (prog : V.Program) (bm : Map) → Touches chk bm → (s : Small) (g top t n : ℕ) (x : V.Operand) (e : V.Locals) (m : V.Mem) (o : V.Out)
+    → SmallLies bm s (e (t + 5)) n → n < 1048576
+    → V.exec_with chk prog g top (small_loop t (t + 5) x s n) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', small_mem s m (e (t + 5)) (V.val e x) n)) × ((j : ℕ) → j < t → e' j ≡ e j)
+small_runs {chk = chk} prog bm touches s g top t n x e m o lies small h =
+    let a : ℕ = e (t + 5) in
+    let X : ℕ = V.val e x in
+    let (g1, v, ev, h1) = exec_assign_cons prog g top (t + 4) (V.copy x) _ e m o h in
+    let v_is : X ≡ v = some-injective _ _ ev in
+    let e1 : V.Locals = V.set_l e (t + 4) v in
+    let p0 : SmallFilled s t a X m e 0 (V.set_l e1 t 0) m =
+      (set_other e1 t 0 (t + 5) omega ∙ set_other e (t + 4) v (t + 5) omega,
+       set_other e1 t 0 (t + 4) omega ∙ set_same e (t + 4) v ∙ sym v_is,
+       refl,
+       λ j below. set_other e1 t 0 j omega ∙ set_other e (t + 4) v j omega) in
+    let apart : eqb t (t + 1) ≡ false = (eqb-eq-false_iff t (t + 1)).1 omega in
+    let (e', m', o_is, (_, _, m_is, keep)) =
+      for_runs prog top t (t + 1) n (small_body t s) (SmallFilled s t a X m e) apart (omega small)
+        (small_round {chk = chk} prog bm touches s top t a X n m e lies small) (small_flag {chk = chk} prog bm touches s top t a X n m e) g1 e1 m o p0 h1 in
+    (e', o_is ∙ ap (λ (y : V.Mem). (V.done, e', y)) m_is, keep)

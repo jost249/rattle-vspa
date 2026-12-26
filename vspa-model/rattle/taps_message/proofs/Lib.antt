@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Filter
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.taps_message.crate.needs use answer-returns-goal, filter-returns-goal
+from Rattle.taps_message.crate.proofs.Filter use filtered
+from Rattle.taps_message.specs use Filtered, words_of
+from Rattle.line_kernels.specs.Lemmas use first_word, whole
+from native.List use drop, length, length-drop, take
+from std.List use ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub filter-returns {𝓁} : filter-returns-goal {𝓁}
+filter-returns known =
+    let old = known.args.message.old in
+    let long = known.ranges.message-length in
+    let halves = known.split_at_mut-inputs in
+    let front = halves.ensures.front in
+    let y = known.borrow-apply2.new in
+    let y_long : length y ≡ 16 =
+      known.borrow-apply2.length ∙ ap length halves.ensures.rest ∙ length-drop 21 old ∙ omega only long in
+    let new_is : known.args.message.new ≡ take 21 old ++ y =
+      halves.ensures.writes_back ∙ λ i. (known.end-inputs ∙ front) i ++ known.end-y i in
+    subst (λ new. Filtered (words_of old) (words_of new)) (sym new_is)
+      (filtered old known.index.result.now known.index-2.result.now y
+        (whole old known.ranges.message-items-words-length) long
+        (whole y known.ranges-returned-y.y-items-words-length) y_long
+        (known.index.ensures.value ∙ ap (λ l. drop 1 (take 20 l)) front)
+        (known.index-2.ensures.value ∙ ap (drop 20) front)
+        known.apply2.ensures.value)
+
+pub answer-returns {𝓁} : answer-returns-goal {𝓁}
+answer-returns known =
+    let lines = known.lines-lines.result in
+    (words_of lines.old, words_of lines.new, known.lines-lines.ensures.value, known.lines-lines.ensures.writes_back,
+      first_word lines.old known.element-lines.value known.element-lines-words.value known.element-lines.is known.element-lines-words.is,
+      known.filter.ensures.value)

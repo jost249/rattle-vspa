@@ -450,8 +450,10 @@ impl Definitions {
         matches!(self.names.prelude(), Some(module) if self.names.parent(module).is_some())
     }
 
+    /// Whether it may declare intrinsics, system calls and lang items. Which system calls there are, and what
+    /// they do, is the target's table to say, so a name here lets nothing be proved that isn't true.
     pub(crate) fn is_library(&self) -> bool {
-        self.is_core() || matches!(self.krate(), "alloc" | "os" | "std")
+        self.is_core() || matches!(self.krate(), "alloc" | "os" | "std" | "vspa_host")
     }
 
     /// Whether it has the library's rights, or a name that the compiler or the library relies on.

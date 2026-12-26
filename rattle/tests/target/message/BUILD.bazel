@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A program that another processor uses by messages. Only for `--//bazel:target=vspa2`.
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "message",
+    tags = ["manual"],
+    deps = ["//library/vspa_host"],
+)

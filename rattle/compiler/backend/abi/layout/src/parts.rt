@@ -16,7 +16,7 @@ ghost { use Rattle.layout.specs.Internal.Steps as steps };
 ghost { from Rattle.layout.specs.Internal.Steps use term_value };
 ghost { from Rattle.layout.types use concrete-Node as Node };
 ghost { from Rattle.mir.specs.Items use generics_of };
-ghost { from RattleLanguage.Target use x86_64 };
+ghost { from Rattle.layout.specs.Word use target_of };
 ghost { use RattleLanguage.Types };
 ghost { from RattleLanguage.Types use environment_by, part_of };
 ghost { from RattleLemmas.Options use IfSome };
@@ -33,6 +33,7 @@ use crate::evaluate::{build, is_marked, nth};
 use crate::interner::Interner;
 use crate::item::Item;
 use crate::lookup::Lookup;
+use crate::word::Word;
 use crate::unused::unused_terms;
 use base::{Id, IdVec};
 use mir::{Element, Generics, Term, TermIndex};
@@ -72,13 +73,13 @@ pub(crate) fn instantiate<'a, S: Lookup<'a>>(
           → Agrees m arguments (map some values)
           → Relates result
               (Agrees m)
-              (environment_by x86_64 (part_of m.program depth) (generics_of generics.now) values)
+              (environment_by m.program.target (part_of m.program depth) (generics_of generics.now) values)
     }
     ensures parts { KnowsParts nodes.new known.new }
     ensures known { IfOk result (KnowsAll nodes.new) }
     ensures closed { unknowns_in nodes.new ≡ unknowns_in nodes.old }
 {
-    let mut terms = Terms::new(generics, arguments, depth)?;
+    let mut terms = Terms::new(generics, arguments, depth, items.word())?;
     while let Some((witness, index)) = terms.advance(nodes, &[]) {
         let value = part(items, nodes, known, witness, index, depth);
         terms.environment.push(value);
@@ -117,7 +118,7 @@ pub(crate) fn evaluate<'a, S: Lookup<'a>>(
             *index,
             depth,
         ),
-        _ => build(nodes, earlier, term),
+        _ => build(nodes, earlier, term, items.word()),
     }
 }
 
@@ -232,6 +233,8 @@ impl<'a> Open<'a> {
         ensures wanted { IfOk result λ it. it.wanted ≡ wanted }
         ensures known { IfOk result λ it. KnowsAll nodes.now it.terms.environment }
     {
+        // Before the items change: each program that has them is for this target.
+        let word = items.word();
         if wanted.depth == 0 {
             return Err(Error::TooDeep);
         }
@@ -247,7 +250,7 @@ impl<'a> Open<'a> {
 
         let skipped = unused_terms(&declaration.generics, term);
         let arguments = nodes.unpack(arguments, Environment::new());
-        let terms = Terms::new(&declaration.generics, arguments, wanted.depth - 1)?;
+        let terms = Terms::new(&declaration.generics, arguments, wanted.depth - 1, word)?;
         Ok(Open {
             wanted,
             term,
@@ -285,21 +288,30 @@ struct Terms<'b> {
     environment: Environment,
     left: mir::List<'b, Term<'b>>,
     depth: u32,
+    word: Word,
 }
 
 impl<'b> Terms<'b> {
     ghost { from Rattle.layout.specs.Internal.Searching use LeadTo, StopAt };
 
     #[inline]
-    fn new(generics: &Generics<'b>, arguments: Environment, depth: u32) -> Result<Self, Error>
+    fn new(
+        generics: &Generics<'b>,
+        arguments: Environment,
+        depth: u32,
+        word: Word,
+    ) -> Result<Self, Error>
         ensures values {
             (m : Meaning) (values : List Types.Concrete)
+            → m.program.target ≡ target_of word
             → Agrees m arguments (map some values)
             → Relates result
                 (LeadTo m)
-                (environment_by x86_64 (part_of m.program depth) (generics_of generics.now) values)
+                (environment_by m.program.target (part_of m.program depth) (generics_of generics.now) values)
         }
-        ensures fields { IfOk result λ it. (it.environment ≡ arguments) × (it.depth ≡ depth) }
+        ensures fields {
+            IfOk result λ it. (it.environment ≡ arguments) × (it.depth ≡ depth) × (it.word ≡ word)
+        }
     {
         if arguments.len() != generics.parameter_count {
             return Err(Error::Malformed);
@@ -308,6 +320,7 @@ impl<'b> Terms<'b> {
             environment: arguments,
             left: generics.terms.copy(),
             depth,
+            word,
         })
     }
 
@@ -322,6 +335,7 @@ impl<'b> Terms<'b> {
               → StopAt m self.new result values
         }
         ensures depth { self.new.depth ≡ self.old.depth }
+        ensures word { self.new.word ≡ self.old.word }
         ensures known { KnowsAll nodes.new self.new.environment }
         ensures witness { IfSome result λ it. Knows nodes.new it.0 }
         ensures closed { unknowns_in nodes.new ≡ unknowns_in nodes.old }
@@ -332,7 +346,7 @@ impl<'b> Terms<'b> {
                 continue;
             }
             let Term::Part(witness, index) = term else {
-                let value = build(nodes, &self.environment, &term);
+                let value = build(nodes, &self.environment, &term, self.word);
                 self.environment.push(value);
                 continue;
             };

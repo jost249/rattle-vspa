@@ -112,7 +112,7 @@ mod _ {it : Run} {r : Reader} (fits : Fits it r) (id : ShapeId) where
       → (own : Concrete) × (concrete it.context (ty_of ty) ≡ some own) × Stands id own
   type_of_shape ty found =
       let (own, is_own, describes) = fits.is_sound.shape ty id found in
-      (own, rw (is_for_x86 (reader_of it)) is_own, describes)
+      (own, is_own, describes)
 
   pub layout_of_shape : (own : Concrete) (layout : Layout)
       → Stands id own

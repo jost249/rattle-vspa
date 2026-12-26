@@ -1,0 +1,137 @@
+-- `sum_lo2_code` keeps the contract that a program assumes of `pf_sum_lo2_sx`, so the verdict's hypothesis isn't empty.
+mod SumLo2 {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌
+from Rattle.kernel_words.specs.Lemmas.Blocks {𝓁} use lent, lent_rule, on_words, words
+from VspaCode.Kernels use Code as Tree_of, at_word, sum_lo2_code, loading
+from RattleContracts.Proofs.WordOps {𝓁} use u32_fits
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use starred_result
+from RattleAssertions.Quantifiers use given
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Values use HasType
+from RattleSep.Places.Typing use int_typed
+use Rattle.c_kernels.contracts {𝓁} as contracts
+from Rattle.core.specs.Lemmas.Threads.AtomicTypes {𝓁} use value_of_content
+from Rattle.core.specs.Threads.AtomicWord use as_number, is_unsigned
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌, ◌⊢◌
+from RattleDenotation.Denotation use denotation
+from RattleDescriptions.Calls use Floor, Wanted
+from RattleDescriptions.Callable {𝓁} use header_at, row_at
+from RattleDescriptions.Crate {𝓁} use Contents
+from RattleDescriptions.Function {𝓁} use HasTriples, at_floor, partial_offer, ranked_offer, spec_at
+from RattleDescriptions.Use {𝓁} use Basics, Host
+from RattleForeign.Verified {𝓁} use Keeps
+from std.Logic use inl, inr
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use Callee, Value, int, ptr, unit
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Model use left_of, number_of, right_of
+from RattleOwnership.References use scalar_model
+from RattleOwnership.Values use first_value, int_type, other_values, pointer_of, raw_pointer_type
+from RattleSep.Statements.Scalars use typed_raw
+from RattleSep.Triple {𝓁} use pure_rule
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, assoc, assoc', comm, first, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, have, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleSpecs.Steps {𝓁, 𝓁} use on_thread
+from RattleTriples.Triple {𝓁} use Triple
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Observing use observed_possible
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
+from RattleSpecs.Forms.Header {𝓁, 𝓁} use RowsOf, contract_at, read_change, read_off, row_for
+from RattleSpecs.Forms.Picking {𝓁, 𝓁} use Contract
+from RattleSpecs.Proofs.SepTripleStarting use from_each
+from RattleSpecs.Spec {𝓁} use Trees
+from RattleTrees.Node use fault
+from RattleTrees.Tree use node, pure
+from native.List use length
+from native.Bits use two-pow-pos
+from native.Nat use mod-lt
+from vspa.Vspa.Kernels use lo_sum, sum_lo2
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ ⦃D : RattleLanguage.Types.Declarations⦄ where
+  sum_typed : (values : List ℕ) → HasType (int_type u32) (int u32 (pos (sum_lo2 values)))
+  unfolding sum_lo2
+  sum_typed values = int_typed u32 _ (u32_fits (sum_lo2 values) (omega only (mod-lt (lo_sum values + lo_sum values) (two-pow-pos 32))))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics)
+    (little : S.declarations.target.endianness ≡ little_endian) where
+  at_any_floor : (generics : contracts.sum_lo2_kernel-contract.Generics) (wanted : Wanted) (own : Floor)
+      → Meets (sum_lo2_code sum_lo2)
+          (row_at (contracts.sum_lo2_kernel-contract.at_generics S.declarations generics).callable wanted own)
+  unfolding sum_lo2_code
+  at_any_floor generics wanted own z arguments typed = from_each λ is.
+      let instance builtins = G.runtime.builtins in
+      let it = z.picked.0 in
+      let vx = first_value it.values in
+      let mine : Typed [ raw_pointer_type ] [ vx ] = subst (Typed [ raw_pointer_type ]) (sym is) typed in
+      let x = pointer_of vx in
+      let code : Tree_of =
+        loading x.provenance x.address 32 λ from. pure (int u32 (pos (sum_lo2 from))) in
+      let same : at_word x.address code ≡ sum_lo2_code sum_lo2 arguments (scalar (Ty.int u32)) =
+        sym (λ i. sum_lo2_code sum_lo2 [ (typed_raw mine.0).0 i ] (scalar (Ty.int u32)))
+        ∙ ap (λ values. sum_lo2_code sum_lo2 values (scalar (Ty.int u32))) is in
+      let source = it.ghost.1.lower.words in
+      let share = it.ghost.1.lower.share in
+      let held = it.ghost.1.lower.held in
+      let read = lent little x share source held in
+      let ByCaller = alive z.token ∗ on_thread z.thread in
+      let Facts = (length source ≡ 32) × (x.address % 4 ≡ 0) in
+      let open_all = by do
+        from [ "alive", "thread", "arguments", "clauses", "source" ]
+        have [ "arguments" ] [ "x", "none" ] itself
+        m_x ← obtain "x" (scalar_out _ _ _)
+        h ← obtain "clauses" (observed_possible _)
+        let at_x : number_of (left_of (left_of it.models)) ≡ x.address =
+            ap (λ m. number_of (left_of m)) (sym m_x)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.0).0
+        let facts : Facts = omega (h.1, at_x)
+        exact [ "source", "alive", "thread" ] (choosing _ facts itself)
+      in
+      let row =
+        row_at (contracts.sum_lo2_kernel-contract.at_generics S.declarations generics).callable wanted own in
+      let Post = λ (v : Value). given (HasType row.result v) (mean (row.post z v)) in
+      let sum = int u32 (pos (sum_lo2 source)) in
+      strengthen open_all (from_each λ (facts : Facts).
+        subst (λ t. Triple (row.claim z) (read ∗ ByCaller) t Post) (on_words little x.address code facts.1 ∙ same) (
+          lent_rule little _ share x 32 held source _ facts.0 λ _.
+            strengthen (choosing _ (sum_typed source) (
+                comm _ _ ⨾ assoc _ _ _ ⨾ mono itself (mono itself (
+                  starred_result G (Ty.int u32) _ _ sum (λ _. record { lower = refl }) itself))))
+              (pure_rule sum Post)))
+
+  mod _ {IsEnough : _ → Wanted → Floor → Floor → Type 0} where
+    meets_each : (callee : Callee) (row : Row)
+        → RowsOf (HasTriples contracts.sum_lo2_kernel-contract S.declarations G.markers IsEnough) callee row
+        → Meets (sum_lo2_code sum_lo2) row
+    meets_each _ _ (read_off (at_floor g wanted witnesses own _) zero found) =
+        let h = spec_at contracts.sum_lo2_kernel-contract S.declarations G.markers g wanted witnesses own in
+        subst (λ (c : Contract). Meets (sum_lo2_code sum_lo2) (row_for h.signature c))
+          (ap (λ (o : Option Contract). elim o [ some c ↦ c | none ↦ contract_at h 0 ]) found)
+          (at_any_floor g wanted own)
+    meets_each _ _ (read_off (at_floor _ _ _ _ _) (suc _) found) = absurd (cc only found)
+    meets_each _ _ (read_change (at_floor _ _ _ _ _) _ found) = absurd (cc only found)
+
+-- So the hypothesis of the program's verdict can be met: this is the one that `pf_copy_sx` has to refine.
+pub keeps : (host : Host) (contents : Contents)
+    → host.target.endianness ≡ little_endian
+    → Keeps host contents (λ _. sum_lo2_code sum_lo2) contracts.sum_lo2_kernel-contract
+unfolding partial_offer ranked_offer
+keeps host _ little = record {
+  meets = λ ⦃R⦄ ⦃S⦄ G _ same _ callee row promised.
+      let here = ap (λ D. D.target.endianness) (sym same) ∙ little in
+      elim promised.1 [
+        | inl it ↦ meets_each G here callee row it
+        | inr it ↦ meets_each G here callee row it
+      ];
+}

@@ -772,7 +772,11 @@ known_linux limits = record {
         record { id = 3; Holds = HasTarget (targeting x86_64); proof = record { it = refl } },
         record { id = 4; Holds = SupportsMapping; proof = record { it = refl } },
         record { id = 5; Holds = SupportsThreads; proof = record { it = refl } },
-        record { id = 6; Holds = SupportsSystemCalls; proof = record { it = refl } },
+        record {
+          id = 6;
+          Holds = SupportsSystemCalls;
+          proof = record { it = refl; is_little_endian = refl };
+        },
       ]
       ++ map (λ (it : Entry). call_fact limits it.0) allowed
       ++ [ call_fact limits "report" ];

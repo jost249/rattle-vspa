@@ -13,7 +13,7 @@
 
 use crate::classes::{Class, Value};
 use foreign::{Crossing, Role};
-use layout::{Concrete, Environment, Types};
+use layout::{Concrete, Environment, Types, Word};
 use mir::{Generics, Ty};
 
 pub const WORD_REGISTERS: u8 = 6;
@@ -80,7 +80,7 @@ impl Plan {
 #[partial]
 fn values(types: &mut Types<'_>, crossing: &Crossing) -> Option<(Vec<Value>, Value)> {
     let header = crossing.header().get();
-    let generic_args = vec![Concrete::scalar(Ty::Unit); header.generics.parameter_count as usize];
+    let generic_args = vec![Concrete::scalar(Ty::Unit, Word::Bits64); header.generics.parameter_count as usize];
     let environment = instantiate(types, &header.generics, &generic_args)?;
 
     let mut parameters = Vec::new();
@@ -91,13 +91,13 @@ fn values(types: &mut Types<'_>, crossing: &Crossing) -> Option<(Vec<Value>, Val
                 ..Value::word()
             }
         } else {
-            Value::of(types, environment.resolve(ty).ok()?)?
+            Value::of(types, environment.resolve(ty, Word::Bits64).ok()?)?
         };
         parameters.push(value);
     }
     Some((
         parameters,
-        Value::of(types, environment.resolve(header.result).ok()?)?,
+        Value::of(types, environment.resolve(header.result, Word::Bits64).ok()?)?,
     ))
 }
 

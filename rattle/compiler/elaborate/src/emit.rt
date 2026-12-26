@@ -84,6 +84,8 @@ pub(crate) struct Emitter {
     borrows_each_time: bool,
     /// Only proofs tell a macro's names from its caller's.
     pub(crate) marks_names: bool,
+    /// The target's `usize` and `isize` have 32 bits.
+    pub(crate) has_narrow_words: bool,
 
     ghost has_places: { vec_len places ≡ draft.places },
     ghost has_locals: { vec_len locals ≡ draft.places },
@@ -130,6 +132,7 @@ impl Emitter {
             file: None,
             borrows_each_time: false,
             marks_names: true,
+            has_narrow_words: false,
         }
     }
 

@@ -1,0 +1,279 @@
+-- A thread that settles without giving a value or asking for an abort (`Ending.Settles` under a watch that takes neither) faults on
+-- every path. So if no run of it faults, there is no such thread (`no_way`): the machine always has a step to take, and the steps
+-- come to an end.
+
+from Prim.Native.Nat use Fin, ℕ, suc, ◌%◌
+from RattleDenotation.Operations use abort, on_world, plain, reserve
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Bytes use Bytes, from_offset, is_inside, overlap, overwrite, range
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, find_static, free_stack, load, store
+from RattleLanguage.Options use any
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
+from RattleMachine.History use Access, History, record_access
+from RattleMachine.Machine use
+    Outcome, State, Step, StepBy, Steps, aborted, faulted, first_step, halted, halts, is_asleep, moves, no_steps, performs, returned, running,
+    schedules, violates
+from RattleMachine.Thread use Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleMachine.World use Sleeper, World, perform_plain, plain_access
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use BlockId, Pointer, uninit
+from RattleMemory.Memory use
+    Block, Memory, MemoryChoice, access, block_id, deallocate, find_block, holds_static, is_stack, load_bytes, perform_memory, pointer_into, store_bytes, write_block
+from RattleMemory.Result use Result, done, impossible, require, required, undefined, ◌>>=◌
+from RattleTrees.Node use Arity, Choice, choose, fault, fin, op, ret, ω
+from RattleTrees.Tree use root
+from VspaTranslation.Ending use
+    IsSilent, Rules, SettlesIn, Takes, aborts, enters, faults, gives_value, goes_back, has_room, late, performed, rules_of, still_free, picks, remembers
+from VspaTranslation.Kept use at_fours, sought, strict, watch_of
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- An end that the premise rules out: a fault, and an abort because a type has no layout. A panic, and an abort for want of stack, of
+-- tables or of heap, stay allowed.
+abbrev pub Fine : Outcome → Type 0
+Fine faulted = ⊥
+Fine (aborted type_overflow) = ⊥
+Fine _ = Unit
+
+-- A place that is free for a stack allocation, where the machine is about to make one, and one for each residue modulo 4096 that keeps the
+-- alignment. (With none it can only abort.)
+abbrev pub HasPlace : Program → State → Type 0
+HasPlace program (running (at_node (op (inl (on_world (plain (allocate_stack size align)))) _) _ ∷ []) world) =
+    (r : ℕ) → r % align ≡ 0
+      → (address : ℕ) × (address % 4096 ≡ r % 4096) × (answer : MemoryAnswer (allocate_stack size align)) × (after : Memory)
+      × (perform_memory program.declarations.target (allocate_stack size align) address world.memory ≡ done (answer, after))
+HasPlace _ _ = Unit
+
+-- No run from `from` ends badly, and there is always room in the address space.
+abbrev pub NeverFaults : Program → State → Type 0
+NeverFaults program from =
+    ((outcome : Outcome) (trace : _) → Steps program from (halted outcome trace) → Fine outcome)
+    × ((later : State) → Steps program from later → HasPlace program later)
+
+pub never_later : (program : Program) {before after : State} → Step program before after → NeverFaults program before → NeverFaults program after
+never_later program step (ends, places) = (λ outcome trace rest. ends outcome trace (first_step step rest), λ later rest. places later (first_step step rest))
+
+-- ## What the machine may answer
+
+-- The machine does not have to choose differently.
+pub record Answers {A : Type 0} (r : Result A) : Type 0 where
+  pub passes : r ≡ impossible → ⊥
+
+mod _ {A : Type 0} where
+  pub gives_one : {a : A} → Answers (done a)
+  gives_one = record { passes = λ never. absurd (cc only never) }
+
+  blames : Answers {A = A} undefined
+  blames = record { passes = λ never. absurd (cc only never) }
+
+in_turn : {A B : Type 0} (first : Result A) (next : A → Result B) → Answers first → ((a : A) → Answers (next a)) → Answers (first >>= next)
+in_turn (done a) next _ rest = rest a
+in_turn undefined _ _ _ = blames
+in_turn impossible _ never _ = absurd (never.passes refl)
+
+requires : (holds : Bool) → Answers (require holds)
+requires true = gives_one
+requires false = blames
+
+finds : {A : Type 0} (found : Option A) → Answers (required found)
+finds (some _) = gives_one
+finds none = blames
+
+either : {A : Type 0} (test : Bool) {a b : Result A} → Answers a → Answers b → Answers (cond test a b)
+either true yes' _ = yes'
+either false _ no' = no'
+
+access_answers : (memory : Memory) (pointer : Pointer) (size : ℕ) → Answers (access memory pointer size)
+access_answers memory pointer size =
+    in_turn (required (block_id pointer)) (λ id. required (get_elem? memory id) >>= λ block. inner id block) (finds _) λ id.
+    in_turn (required (get_elem? memory id)) (inner id) (finds _) λ block.
+    in_turn (require (block.live && is_inside (range pointer.address size) block.addresses)) (λ _. last id block) (requires _) λ _.
+    in_turn (require (not (any (overlap (range pointer.address size)) block.holes))) (λ _. done (id, block)) (requires _) λ _. gives_one
+  where
+    last : BlockId → Block → Result (BlockId × Block)
+    last id block = require (not (any (overlap (range pointer.address size)) block.holes)) >>= λ _. done (id, block)
+
+    inner : BlockId → Block → Result (BlockId × Block)
+    inner id block = require (block.live && is_inside (range pointer.address size) block.addresses) >>= λ _. last id block
+
+load_answers : (memory : Memory) (pointer : Pointer) (size align : ℕ) → Answers (load_bytes memory pointer size align)
+load_answers memory pointer size align = in_turn (require (eqb (pointer.address % align) 0)) (λ _. rest) (requires _) λ _.
+    either (eqb size 0) gives_one (in_turn (access memory pointer size) found (access_answers memory pointer size) λ _. gives_one)
+  where
+    found : BlockId × Block → Result Bytes
+    found it = done (overwrite (range 0 size) (from_offset pointer.address it.1.contents) λ _. uninit)
+
+    rest : Result Bytes
+    rest = cond (eqb size 0) (done λ _. uninit) (access memory pointer size >>= found)
+
+store_answers : (memory : Memory) (pointer : Pointer) (size align : ℕ) (bytes : Bytes) → Answers (store_bytes memory pointer size align bytes)
+store_answers memory pointer size align bytes = in_turn (require (eqb (pointer.address % align) 0)) (λ _. rest) (requires _) λ _.
+    either (eqb size 0) gives_one (in_turn (access memory pointer size) (write_block memory pointer size bytes) (access_answers memory pointer size) λ found.
+      in_turn (require found.1.writable) (written found) (requires _) λ _. gives_one)
+  where
+    written : BlockId × Block → Unit {0} → Result Memory
+    written it _ = done (set memory it.0 (record it.1 { contents = overwrite (range pointer.address size) bytes it.1.contents }))
+
+    rest : Result Memory
+    rest = cond (eqb size 0) (done memory) (access memory pointer size >>= write_block memory pointer size bytes)
+
+free_answers : (memory : Memory) (pointer : Pointer) (size : ℕ) → Answers (deallocate memory pointer size is_stack)
+free_answers memory pointer size = in_turn (access memory pointer size) freed (access_answers memory pointer size) λ found.
+    in_turn (require (eqb size found.1.addresses.size && is_stack found.1.kind)) (gone found) (requires _) λ _. gives_one
+  where
+    gone : BlockId × Block → Unit {0} → Result Memory
+    gone it _ = done (set memory it.0 (record it.1 { live = false }))
+
+    freed : BlockId × Block → Result Memory
+    freed it = require (eqb size it.1.addresses.size && is_stack it.1.kind) >>= gone it
+
+-- Every operation of T1 but a stack allocation, which waits for a free place.
+abbrev pub only_choice : (o : MemoryOp) → Type 0
+only_choice (allocate_stack _ _) = ⊥
+only_choice o = IsSilent o
+
+pub memory_answers : (target : Target) (o : MemoryOp) (memory : Memory) → only_choice o
+    → (choice : MemoryChoice o) × Answers (perform_memory target o choice memory)
+memory_answers _ (load pointer size align) memory _ =
+    (tt, in_turn (load_bytes memory pointer size align) (λ bytes. done (bytes, memory)) (load_answers memory pointer size align) λ _. gives_one)
+memory_answers _ (store pointer size align bytes) memory _ =
+    (tt, in_turn (store_bytes memory pointer size align bytes) (λ changed. done (tt, changed)) (store_answers memory pointer size align bytes) λ _. gives_one)
+memory_answers _ (free_stack pointer size) memory _ =
+    (tt, in_turn (deallocate memory pointer size is_stack) (λ changed. done (tt, changed)) (free_answers memory pointer size) λ _. gives_one)
+memory_answers _ (find_static id) memory _ =
+    (tt, in_turn (required (find_block (holds_static id) 0 memory)) (λ found. done (pointer_into found.0 found.1.addresses.start, memory)) (finds _) λ _. gives_one)
+memory_answers _ _ _ never = absurd never
+
+mod _ (program : Program) where
+  abbrev pub target : Target
+  target = program.declarations.target
+
+  -- Nothing but the memory makes the machine choose differently: an access that races is the program's fault.
+  pub world_answers : (o : MemoryOp) (choice : MemoryChoice o) (world : World) → Answers (perform_memory target o choice world.memory)
+      → Answers (perform_plain target 0 o choice world)
+  world_answers o choice world memory =
+      in_turn (perform_memory target o choice world.memory) _ memory λ result.
+      in_turn _ _ (records (plain_access o result.0)) λ _. gives_one
+    where
+      records : (found : Option Access) → Answers (elim found as (λ _. Result History) [
+          | some new ↦ record_access 0 new world.history
+          | none ↦ done world.history
+        ])
+      records (some new) = in_turn (require _) _ (requires _) λ _. gives_one
+      records none = gives_one
+
+  -- ## The walk
+
+  -- Takes no value and no abort.
+  abbrev pub dead : Rules
+  dead = rules_of (watch_of program (strict (λ _. ⊥)))
+
+  -- The same, of the runs whose stack blocks lie at multiples of 4 if `four` is set.
+  abbrev pub dead_at : (four : Bool) → Rules
+  dead_at four = rules_of (watch_of program (at_fours four (strict (λ _. ⊥))))
+
+  -- The same, of one run whose stack blocks lie where the proof asks (`Ending.Asks`).
+  abbrev pub seeking : Rules
+  seeking = rules_of (watch_of program sought)
+
+  pub no_abort : (kind : AbortKind) → Takes seeking kind → Fine (aborted kind) → ⊥
+  no_abort user_abort never _ = never
+  no_abort heap_overflow never _ = never
+  no_abort stack_overflow never _ = never
+  no_abort table_overflow never _ = never
+  no_abort type_overflow _ never = never
+
+  abbrev pub awake : World → Type 0
+  awake world = world.sleepers ≡ []
+
+  -- The thread takes its step.
+  abbrev pub turn : (thread : Thread) (world : World) {after : State} → awake world → StepBy program [ thread ] world 0 thread after
+      → Step program (running [ thread ] world) after
+  turn thread world no_sleeper step =
+      schedules [ thread ] world 0 thread refl (ap (λ (it : List Sleeper). is_asleep (record world { sleepers = it }) 0) no_sleeper) step
+
+  pub ends_there : {before : State} {outcome : Outcome} {trace : List Event} → NeverFaults program before → Step program before (halted outcome trace) → Fine outcome
+  ends_there fine step = fine.0 _ _ (first_step step (no_steps _))
+
+  -- One memory operation: the machine answers, and the thread goes on.
+  pub remembering : (o : MemoryOp) (next : MemoryAnswer o → Computation) (callers : List Caller) (world : World) (choice : MemoryChoice o)
+      → IsSilent o → awake world
+      → Answers (perform_memory target o choice world.memory)
+      → NeverFaults program (running [ at_node (op (inl (on_world (plain o))) next) callers ] world)
+      → (answer : MemoryAnswer o) × (after : World)
+        × (perform_memory target o choice world.memory ≡ done (answer, after.memory)) × awake after
+        × NeverFaults program (running [ at_node (root (next answer)) callers ] after)
+        × (perform_plain target 0 o choice world ≡ done (answer, after))
+  remembering o next callers world choice silent no_sleeper memory fine = by_answer (perform_plain target 0 o choice world) refl
+    where
+      by_answer : (r : Result (MemoryAnswer o × World)) → perform_plain target 0 o choice world ≡ r
+          → (answer : MemoryAnswer o) × (after : World)
+            × (perform_memory target o choice world.memory ≡ done (answer, after.memory)) × awake after
+            × NeverFaults program (running [ at_node (root (next answer)) callers ] after)
+        × (perform_plain target 0 o choice world ≡ done (answer, after))
+      by_answer (done (answer, after)) is =
+          let (in_memory, sleepers, _) = performed dead o choice world answer after silent is in
+          (answer, after, in_memory, sleepers ∙ no_sleeper,
+           never_later program (turn _ world no_sleeper (performs (plain o) next callers choice answer after is)) fine, is)
+      by_answer undefined is = absurd (ends_there fine (turn _ world no_sleeper (violates (plain o) next callers choice is)))
+      by_answer impossible is = absurd ((world_answers o choice world memory).passes is)
+
+  pub next_state : (o : MemoryOp) (next : MemoryAnswer o → Computation) (callers : List Caller) → only_choice o → IsSilent o
+      → (world : World) → awake world → {memory : Memory} → world.memory ≡ memory
+      → NeverFaults program (running [ at_node (op (inl (on_world (plain o))) next) callers ] world)
+      → (choice : MemoryChoice o) × (answer : MemoryAnswer o) × (after : World)
+        × (perform_memory target o choice memory ≡ done (answer, after.memory)) × awake after
+        × NeverFaults program (running [ at_node (root (next answer)) callers ] after)
+        × (perform_plain target 0 o choice world ≡ done (answer, after))
+  next_state o next callers one silent world no_sleeper same fine =
+      let (choice, may) = memory_answers target o world.memory one in
+      let (answer, after, is, awake', rest, performed_it) = remembering o next callers world choice silent no_sleeper may fine in
+      (choice, answer, after, subst (λ mm. perform_memory target o choice mm ≡ done (answer, after.memory)) same is, awake', rest, performed_it)
+
+  pub first : {n : ℕ} → Fin (suc n)
+  first {n} = (0, native.Nat.zero-lt-suc n)
+
+  pub no_way : {left : Option ℕ} {thread : Thread} {memory : Memory} → left ≡ none → SettlesIn seeking left thread memory
+      → (world : World) → awake world → world.memory ≡ memory → NeverFaults program (running [ thread ] world) → ⊥
+  no_way free (late is) _ _ _ _ = absurd (none-ne-some _ (sym free ∙ is))
+  no_way _ (gives_value never) _ _ _ _ = never
+  no_way free (goes_back {value} {caller} {callers} {memory} rest) world no_sleeper same fine =
+      no_way {thread = at_node (root (caller value)) callers} {memory = memory} free rest world no_sleeper same (never_later program (turn _ world no_sleeper (moves (returns _ _ _))) fine)
+  no_way _ faults world no_sleeper _ fine = ends_there fine (turn _ world no_sleeper (halts _ faulted refl))
+  no_way free (picks on (fin n) next {callers} {memory} each) world no_sleeper same fine =
+      no_way {thread = at_node (root (next first)) callers} {memory = memory} (still_free free on) (each first) world no_sleeper same (never_later program (turn _ world no_sleeper (moves (chooses _ _ _ first))) fine)
+  no_way free (picks on ω next {callers} {memory} each) world no_sleeper same fine =
+      no_way {thread = at_node (root (next 0)) callers} {memory = memory} (still_free free on) (each 0) world no_sleeper same (never_later program (turn _ world no_sleeper (moves (chooses _ _ _ 0))) fine)
+  no_way free (enters on invocation next {callers} {memory} inner) world no_sleeper same fine =
+      no_way {thread = at_node (root (enter program invocation)) (next ∷ callers)} {memory = memory} (still_free free on) inner world no_sleeper same (never_later program (turn _ world no_sleeper (moves (calls _ _ _))) fine)
+  no_way free (aborts kind next taken) world no_sleeper _ fine =
+      no_abort kind taken (ends_there fine (turn _ world no_sleeper (halts _ (aborted kind) refl)))
+  no_way free (has_room room next {callers} {memory} rest) world no_sleeper same fine =
+      no_way {thread = at_node (root (next tt)) callers} {memory = memory} free rest world no_sleeper same (never_later program (turn _ world no_sleeper (moves (reserves _ _ _))) fine)
+  no_way free (remembers (allocate_stack size align) next {callers} silent asks _ each) world no_sleeper same fine =
+      let (address, met, answer, later, is) = fine.1 _ (no_steps _) asks.0 asks.1 in
+      let (answer', after, is', awake', fine', _) = remembering (allocate_stack size align) next callers world address silent no_sleeper
+        (subst⁻¹ Answers is gives_one) fine in
+      no_way {thread = at_node (root (next answer')) callers} {memory = after.memory} free
+        (each address answer' after.memory met
+          (subst (λ mm. perform_memory target (allocate_stack size align) address mm ≡ done (answer', after.memory)) same is'))
+        after awake' refl fine'
+  no_way free (remembers (load p size align) next {callers} _ _ _ each) world no_sleeper same fine =
+      let (choice, answer, after, is, awake', fine', _) = next_state (load p size align) next callers tt tt world no_sleeper same fine in
+      no_way {thread = at_node (root (next answer)) callers} {memory = after.memory} free (each choice answer after.memory tt is) after awake' refl fine'
+  no_way free (remembers (store p size align bytes) next {callers} _ _ _ each) world no_sleeper same fine =
+      let (choice, answer, after, is, awake', fine', _) = next_state (store p size align bytes) next callers tt tt world no_sleeper same fine in
+      no_way {thread = at_node (root (next answer)) callers} {memory = after.memory} free (each choice answer after.memory tt is) after awake' refl fine'
+  no_way free (remembers (free_stack p size) next {callers} _ _ _ each) world no_sleeper same fine =
+      let (choice, answer, after, is, awake', fine', _) = next_state (free_stack p size) next callers tt tt world no_sleeper same fine in
+      no_way {thread = at_node (root (next answer)) callers} {memory = after.memory} free (each choice answer after.memory tt is) after awake' refl fine'
+  no_way free (remembers (find_static id) next {callers} _ _ _ each) world no_sleeper same fine =
+      let (choice, answer, after, is, awake', fine', _) = next_state (find_static id) next callers tt tt world no_sleeper same fine in
+      no_way {thread = at_node (root (next answer)) callers} {memory = after.memory} free (each choice answer after.memory tt is) after awake' refl fine'
+  no_way free (remembers _ _ never _ _ _) _ _ _ _ = absurd never

@@ -1,0 +1,102 @@
+#![targets("x86_64-linux", "vspa2")]
+
+// Enums as values, through the VSPA backend's UNPROVED route
+// (docs/BACKEND.md). Each root takes at most two words; tests/backend runs it on the ISS
+// against a Lean copy (`VspaModel/Backend/Test.lean`, `rattleRefs`).
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Idle,
+    Run,
+    Stop,
+}
+
+fn mode_of(x: u32) -> Mode {
+    if x == 0 {
+        Mode::Idle
+    } else if x < 10 {
+        Mode::Run
+    } else {
+        Mode::Stop
+    }
+}
+
+/// A C-like enum: built in a callee, returned in one word, matched.
+pub fn mode_code(a: u32, b: u32) -> u32 {
+    let m = match mode_of(a) {
+        Mode::Idle => 1,
+        Mode::Run => 2,
+        Mode::Stop => 3,
+    };
+    m * 16 + b
+}
+
+/// `Option<u32>` from checked arithmetic.
+pub fn checked_or(a: u32, b: u32) -> u32 {
+    match a.checked_add(b) {
+        Some(c) => c,
+        None => 0,
+    }
+}
+
+fn half_if_even(x: u32) -> Option<u32> {
+    if x % 2 == 0 { Some(x / 2) } else { None }
+}
+
+/// An `Option<u32>` of our own: returned through memory (two words), taken apart with `if let`.
+pub fn opt_use(a: u32, b: u32) -> u32 {
+    let h = if let Some(h) = half_if_even(a) { h + 1 } else { 7 };
+    h ^ b
+}
+
+#[derive(Clone, Copy)]
+enum Shape {
+    Dot,
+    Line(u32),
+    Rect(u32, u32),
+}
+
+fn shape_of(a: u32, b: u32) -> Shape {
+    if a % 3 == 0 {
+        Shape::Dot
+    } else if a % 3 == 1 {
+        Shape::Line(b)
+    } else {
+        Shape::Rect(a, b)
+    }
+}
+
+/// An enum with payloads of different sizes (three words: variant and two).
+pub fn shape_area(a: u32, b: u32) -> u32 {
+    match shape_of(a, b) {
+        Shape::Dot => 1,
+        Shape::Line(l) => l.wrapping_add(2),
+        Shape::Rect(w, h) => w.wrapping_mul(3).wrapping_sub(h),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pair {
+    a: u32,
+    b: u32,
+}
+
+fn make_pair(x: u32, y: u32) -> Pair {
+    Pair { a: x ^ 5, b: y }
+}
+
+/// A struct returned from a call, a tuple too.
+pub fn pair_use(a: u32, b: u32) -> u32 {
+    let p = make_pair(a, b);
+    let (x, y) = swap2(p.a, p.b);
+    x.wrapping_sub(y)
+}
+
+fn swap2(a: u32, b: u32) -> (u32, u32) {
+    (b, a)
+}
+
+fn main() -> u8 {
+    let x = mode_code(4, 1) ^ checked_or(1, 2) ^ opt_use(6, 0) ^ shape_area(5, 3) ^ pair_use(3, 2);
+    (x & 0xff) as u8
+}

@@ -26,7 +26,7 @@ use codegen::define::define;
 use codegen::{
     BuildError, Named, Wanted, covers_signature, define_body, define_pointee as define_extras,
 };
-use layout::Layouts;
+use layout::{Layouts, Word};
 use mir::{Function, List, PackedFunction, Ty};
 use object::{Code, Contents, Declaration, Definition, Symbol};
 use pool::Pool;
@@ -234,6 +234,10 @@ fn define_pointee<'s>(
     }
 {
     let (id, header) = (shown.id(), shown.item().get());
+    // This builder makes code for x86-64 alone.
+    if !layouts.word().is(Word::Bits64) || !lender.target_word().is(Word::Bits64) {
+        return Err(BuildError::OtherTarget);
+    }
     if let Err(missing) = layouts.load(&header.generics, lender) {
         return Err(BuildError::Missing(missing.0));
     }

@@ -1,0 +1,484 @@
+-- The AnTT twin of the driver's MIR and its interpreter: `VspaModel/Backend/Mir.lean`,
+-- `Words.lean` (`apply`, `applyUnary`) and `Commands.lean` (`canApplyB`, `loadValue`,
+-- `storeEffect`), transcribed constructor for constructor (docs/TRANSLATION.md). The two are
+-- the trusted seam of option E, and `tests/` compares them by running both.
+--
+-- A word is a native ℕ below 2 ^ 32 and a half-word one below 2 ^ 16. Locals and memory
+-- (half-words) are functions from ℕ.
+
+from Prim.Native.Nat use Ordering, bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Prim.Native.String use String, compare
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from RattleLanguage.Options use bind
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- ## Words
+
+abbrev pub Word : Type 0
+Word = ℕ
+
+abbrev pub word_size : ℕ
+word_size = 4294967296
+
+pub data Width : Type 0 where
+  bits8 bits16 bits32 : Width
+
+abbrev pub width_bits : Width → ℕ
+width_bits bits8 = 8
+width_bits bits16 = 16
+width_bits bits32 = 32
+
+pub data Unary : Type 0 where
+  zero_extend sign_extend_from : Width → Unary
+
+pub data Binary : Type 0 where
+  add subtract multiply divide remainder : Binary
+  land lor lxor shift_left shift_right shift_right_signed : Binary
+  is_equal is_below is_less : Binary
+
+abbrev pub bit : Bool → Word
+bit true = 1
+bit false = 0
+
+-- `a.slt b`: the order of the patterns with the top bit flipped.
+abbrev pub flip_top : Word → ℕ
+flip_top a = (a + 2147483648) % word_size
+
+-- `a.sshiftRight k` for `k < 32`: the complement shifted, complemented.
+abbrev pub shift_signed : Word → ℕ → Word
+shift_signed a k =
+    pick (ltb a 2147483648) (a / 2 ^ k) (word_size - 1 - (word_size - 1 - a) / 2 ^ k)
+
+abbrev pub apply_unary : Unary → Word → Word
+apply_unary (zero_extend w) a = a % 2 ^ width_bits w
+apply_unary (sign_extend_from w) a =
+    let t = a % 2 ^ width_bits w in
+    pick (ltb t (2 ^ width_bits w / 2)) t (t + word_size - 2 ^ width_bits w)
+
+abbrev pub apply : Binary → Word → Word → Word
+apply add a b = (a + b) % word_size
+apply subtract a b = (a + word_size - b) % word_size
+apply multiply a b = (a * b) % word_size
+apply divide a b = a / b
+apply remainder a b = a % b
+apply land a b = bit_and a b
+apply lor a b = bit_or a b
+apply lxor a b = Prim.Native.Nat.bit_xor a b
+apply shift_left a b = (a * 2 ^ (b % 32)) % word_size
+apply shift_right a b = a / 2 ^ (b % 32)
+apply shift_right_signed a b = shift_signed a (b % 32)
+apply is_equal a b = bit (eqb a b)
+apply is_below a b = bit (ltb a b)
+apply is_less a b = bit (ltb (flip_top a) (flip_top b))
+
+abbrev pub can_apply : Binary → Word → Bool
+can_apply divide b = pick (eqb b 0) false true
+can_apply remainder b = pick (eqb b 0) false true
+can_apply _ _ = true
+
+-- ## Memory, in half-words
+
+abbrev pub Mem : Type 0
+Mem = ℕ → ℕ
+
+abbrev pub upd_mem : Mem → (i v : ℕ) → Mem
+upd_mem m i v j = pick (eqb j i) v (m j)
+
+abbrev pub read_word : Mem → (h : ℕ) → Word
+read_word m h = m (h - h % 2 + 1) * 65536 + m (h - h % 2)
+
+abbrev pub write_word : Mem → (h : ℕ) → Word → Mem
+write_word m h v = upd_mem (upd_mem m (h - h % 2) (v % 65536)) (h - h % 2 + 1) (v / 65536 % 65536)
+
+abbrev pub byte_view : Mem → (b : ℕ) → ℕ
+byte_view m b = m (b / 2) / 2 ^ (8 * (b % 2)) % 256
+
+abbrev pub set_byte : (h k : ℕ) → Word → ℕ
+set_byte h k v =
+    pick (eqb k 0) (bit_or (bit_and h 65280) (v % 256)) (bit_or (bit_and h 255) (v % 256 * 256))
+
+abbrev pub load_value : Mem → Width → Word → Word
+load_value m bits8 p = byte_view m p
+load_value m bits16 p = m (p / 2)
+load_value m bits32 p = read_word m (p / 2)
+
+abbrev pub store_effect : Mem → Width → (p x : Word) → Mem
+store_effect m bits8 p x = upd_mem m (p / 2) (set_byte (m (p / 2)) (p % 2) x)
+store_effect m bits16 p x = upd_mem m (p / 2) (x % 65536)
+store_effect m bits32 p x = write_word m (p / 2) x
+
+-- ## The language
+
+pub data Operand : Type 0 where
+  loc : ℕ → Operand
+  const : Word → Operand
+
+pub data Rvalue : Type 0 where
+  copy : Operand → Rvalue
+  unary : Unary → Operand → Rvalue
+  binary : Binary → (a b : Operand) → Rvalue
+  load : Width → Operand → Rvalue
+  -- `use` in Lean (a reserved word here). The byte address of local `l`'s frame word.
+  addr_of : ℕ → Rvalue
+  -- The same address, where the `w` words from it on, those of the locals from `k` down, hold an array (`Marks.antt`). Lean's MIR has only `addr_of`.
+  block_at : (k w : ℕ) → Rvalue
+
+pub data CArg : Type 0 where
+  int ptr : CArg
+
+-- A routine outside Rattle: its symbol, its arguments' kinds, and what the interpreter takes as
+-- its meaning: the result and the half-words it writes, in order. A routine without a result
+-- (`result = false`, C `void`) leaves the call's destination alone (`put`).
+pub record Foreign : Type 0 where
+  pub sym : String
+  pub kinds : List CArg
+  pub sem : List Word → Mem → Word × List (ℕ × ℕ)
+  pub result : Bool
+  -- Lean's `pre`, decided: the precondition the routine's contract has on its arguments. Lean's may also read the memory; none of the four here does.
+  pub pre : List Word → Bool
+
+abbrev pub apply_writes : Mem → List (ℕ × ℕ) → Mem
+apply_writes m [] = m
+apply_writes m (w ∷ ws) = apply_writes (upd_mem m w.0 w.1) ws
+
+pub data Callee : Type 0 where
+  fn : String → Callee
+  foreign : Foreign → Callee
+
+-- Lean's `List Stmt`, as a type of its own: AnTT takes no nested recursion.
+mutual
+  pub data Stmt : Type 0 where
+    assign : ℕ → Rvalue → Stmt
+    store : Width → (p v : Operand) → Stmt
+    call : ℕ → Callee → List Operand → Stmt
+    cond : Operand → (a b : Stmts) → Stmt
+    block loop : Stmts → Stmt
+    exit : ℕ → Stmt
+    ret : Operand → Stmt
+    abort : Stmt
+
+  pub data Stmts : Type 0 where
+    snil : Stmts
+    scons : Stmt → Stmts → Stmts
+
+infixr 20 ◌⸴◌
+pattern abbrev pub ◌⸴◌ : Stmt → Stmts → Stmts
+first ⸴ rest = scons first rest
+
+abbrev pub sappend : Stmts → Stmts → Stmts
+sappend snil b = b
+sappend (scons s rest) b = scons s (sappend rest b)
+
+pub record Fn : Type 0 where
+  pub name : String
+  pub params : ℕ
+  pub locals : ℕ
+  pub body : Stmts
+
+abbrev pub Program : Type 0
+Program = List Fn
+
+abbrev pub same_name : String → String → Bool
+same_name a b = elim (compare a b) [ Ordering.eq ↦ true | _ ↦ false ]
+
+abbrev pub find_fn : Program → String → Option Fn
+find_fn [] _ = none
+find_fn (f ∷ rest) name = pick (same_name f.name name) (some f) (find_fn rest name)
+
+-- ## The interpreter
+
+abbrev pub Locals : Type 0
+Locals = ℕ → Word
+
+abbrev pub val : Locals → Operand → Word
+val e (loc i) = e i
+val _ (const v) = v
+
+abbrev pub stack_top0 : ℕ
+stack_top0 = 1073741824
+
+abbrev pub frame_addr : (top l : ℕ) → Word
+frame_addr top l = (top - 4 * (l + 2)) % word_size
+
+-- The callee's frame top: the caller's `top`, the callee's frame, and `k` words for the arguments
+-- from the 7th on, passed on the stack (`Mir.lean`'s `calleeTop`; a call passes
+-- `k = length args - 6`, which stops at 0).
+abbrev pub callee_top : (top locals k : ℕ) → ℕ
+callee_top top locals k = top + 4 * (locals + 3) + 4 * k
+
+abbrev pub eval_rvalue : Locals → Mem → (top : ℕ) → Rvalue → Option Word
+eval_rvalue _ _ top (addr_of l) = some (frame_addr top l)
+eval_rvalue _ _ top (block_at k _) = some (frame_addr top k)
+eval_rvalue e _ _ (copy o) = some (val e o)
+eval_rvalue e _ _ (unary op o) = some (apply_unary op (val e o))
+eval_rvalue e _ _ (binary op a b) =
+    pick (can_apply op (val e b)) (some (apply op (val e a) (val e b))) none
+eval_rvalue e m _ (load w p) = some (load_value m w (val e p))
+
+pub data Res : Type 0 where
+  done : Res
+  exits : ℕ → Res
+  returns : Word → Res
+  aborts : Res
+
+abbrev pub Out : Type 0
+Out = Res × Locals × Mem
+
+abbrev pub set_l : Locals → (l : ℕ) → Word → Locals
+set_l e l v i = pick (eqb i l) v (e i)
+
+-- A callee's locals: the arguments, then 0.
+-- `Foreign.put`: the locals after a call of `g` into local `l` with result `v`.
+abbrev pub put : Foreign → Locals → (l : ℕ) → Word → Locals
+put g e l v = pick g.result (set_l e l v) e
+
+abbrev pub entry_locals : Locals → List Operand → Locals
+entry_locals e args i = elim (get_elem? args i) [ some o ↦ val e o | none ↦ 0 ]
+
+-- After a `block` or a `cond`'s branch: go on with `k`, or pass the end on.
+abbrev pub after_block : Option Out → (Locals → Mem → Option Out) → Option Out
+after_block (some (done, e, m)) k = k e m
+after_block (some (exits zero, e, m)) k = k e m
+after_block (some (exits (suc d), e, m)) _ = some (exits d, e, m)
+after_block r _ = r
+
+abbrev pub after_cond : Option Out → (Locals → Mem → Option Out) → Option Out
+after_cond (some (done, e, m)) k = k e m
+after_cond r _ = r
+
+-- ## Which routines a run may call
+
+-- The routines outside Rattle that a run may call, each with the half words that it reads (Lean's `Foreign.reads`). A call of any other one is stuck.
+abbrev pub Kernels : Type 0
+Kernels = Foreign → Option (List ℕ → List ℕ)
+
+abbrev pub all_in : (G : ℕ → Bool) → List ℕ → Bool
+all_in _ [] = true
+all_in G (h ∷ rest) = G h && all_in G rest
+
+abbrev pub written : List (ℕ × ℕ) → List ℕ
+written [] = []
+written (w ∷ rest) = w.0 ∷ written rest
+
+-- What Lean's `execG` asks at a call of a routine: its precondition, and that the run may touch what it reads and writes.
+abbrev pub may_call : (kernels : Kernels) → (G : ℕ → Bool) → (g : Foreign) → List Word → Mem → Bool
+may_call kernels G g args m =
+    g.pre args && (elim (kernels g) [ some reads ↦ all_in G (reads args) | none ↦ false ] && all_in G (written (g.sem args m).1))
+
+-- ## How a run is watched
+
+-- `as_is`: as Lean's `Mir.exec` runs. `checked`: a call of a routine outside Rattle runs only where its `pre` holds. `hunting own kernels G`: the
+-- run looks for the first step that Lean's guarded `execG` refuses, and ends there in `aborts`; so an access outside the half words
+-- `G` ends it, and a panic (which is a result of `execG`) gives nothing. A callee may also touch the words of its own arrays, `own name top`.
+-- `left`, if there is one, is how many more rounds of loops and calls the hunt makes, one inside or after the other: it ends in `aborts`
+-- where it is about to make one too many. `known` is the table of the routines outside Rattle that it may call, as `may_call` asks; without
+-- one, it ends at every such call. If `fresh` holds, the hunt also ends where the run reads what nobody wrote (Lean's `execU`): a callee's own
+-- arrays begin with `unwritten`, a number that no half word holds, and a load or a routine that meets it ends the hunt.
+-- `fenced checks own G`: a hunt that knows every routine and has no bound. It ends at a routine only where that changes a half word outside `G`. It
+-- says what a call leaves alone (`Fence.antt`); `checks` is whether it is for a run that is `checked`.
+pub data Mode : Type 0 where
+  as_is checked : Mode
+  hunting : (own : String → (top : ℕ) → ℕ → Bool) (known : Option Kernels) (G : ℕ → Bool) (left : Option ℕ) (fresh : Bool) → Mode
+  fenced : (checks : Bool) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) → Mode
+
+abbrev pub is_checked : Mode → Bool
+is_checked as_is = false
+is_checked (fenced checks _ _) = checks
+is_checked _ = true
+
+-- Whether a hunt has no bound.
+abbrev pub is_endless : Option ℕ → Bool
+is_endless none = true
+is_endless (some _) = false
+
+-- And knows kernels.
+abbrev pub is_seeking_in : Option Kernels → Option ℕ → Bool
+is_seeking_in (some _) left = is_endless left
+is_seeking_in none _ = false
+
+-- Whether the soundness theorems speak of a run's kernels: where their preconditions are checked and there is no bound.
+abbrev pub has_kernels : Mode → Bool
+has_kernels as_is = false
+has_kernels checked = true
+has_kernels (fenced checks _ _) = checks
+has_kernels (hunting _ known _ left _) = is_seeking_in known left
+
+-- Such a hunt is for one run of Rattle's, whose blocks lie where the proof asks (`Ending.Asks`).
+abbrev pub is_seeking : Mode → Bool
+is_seeking (hunting _ known _ left _) = is_seeking_in known left
+is_seeking _ = false
+
+abbrev pub is_hunting : Mode → Bool
+is_hunting (hunting _ _ _ _ _) = true
+is_hunting (fenced _ _ _) = true
+is_hunting _ = false
+
+abbrev pub left_of : Mode → Option ℕ
+left_of (hunting _ _ _ left _) = left
+left_of _ = none
+
+abbrev pub fewer : Option ℕ → Option ℕ
+fewer (some (suc k)) = some k
+fewer (some zero) = some zero
+fewer none = none
+
+abbrev pub no_more : Option ℕ → Bool
+no_more (some zero) = true
+no_more _ = false
+
+abbrev pub is_late : Mode → Bool
+is_late chk = no_more (left_of chk)
+
+-- The loop of `for_below` (Translate.antt), which copies or fills a known number of words. It is part of one step of Rattle's, and its rounds do not count.
+abbrev pub counted : Stmts → Bool
+counted (assign _ (binary is_below (loc _) (const _)) ⸴ (cond (loc _) snil (exit (suc zero) ⸴ snil) ⸴ _)) = true
+counted _ = false
+
+-- The next round of a loop with body `b`: whether it is one too many, and how it runs.
+abbrev pub is_due : Mode → Stmts → Bool
+is_due chk b = is_late chk && not (counted b)
+
+abbrev pub charged : Mode → Stmts → Mode
+charged (hunting own kernels G left fresh) b = hunting own kernels G (pick (counted b) left (fewer left)) fresh
+charged chk _ = chk
+
+-- Lean's `wordOk` and `storeOk`: an access of 32 bits touches both halves of the word that its address is in, a narrower one its half word.
+abbrev pub may_touch : (G : ℕ → Bool) → Width → (address : ℕ) → Bool
+may_touch G bits32 p = let h = p / 2 in G (h - h % 2) && G (h - h % 2 + 1)
+may_touch G _ p = G (p / 2)
+
+-- What a half word holds that nobody wrote.
+abbrev pub unwritten : ℕ
+unwritten = word_size
+
+-- Whether a load gives what was written. (An address of 32 bits: the sum of both halves is below 2^32 only if each is.)
+abbrev pub is_known : Width → Mem → (address : ℕ) → Bool
+is_known bits32 m p = ltb (read_word m (p / 2)) word_size
+is_known bits16 m p = ltb (m (p / 2)) word_size
+is_known bits8 m p = ltb (m (p / 2)) word_size
+
+abbrev pub wants_known : Mode → Bool
+wants_known (hunting _ _ _ _ fresh) = fresh
+wants_known _ = false
+
+-- A load that the hunt stops at for what it finds there.
+abbrev pub is_unread : Mode → Mem → Width → (address : ℕ) → Bool
+is_unread chk m w p = wants_known chk && not (is_known w m p)
+
+abbrev pub all_known : Mem → List ℕ → Bool
+all_known _ [] = true
+all_known m (h ∷ rest) = ltb (m h) word_size && all_known m rest
+
+-- Whether the hunt finds what the routine reads written.
+abbrev pub finds : Bool → Kernels → Foreign → List Word → Mem → Bool
+finds true kernels g args m = elim (kernels g) [ some reads ↦ all_known m (reads args) | none ↦ false ]
+finds false _ _ _ _ = true
+
+-- An access that the hunt stops at.
+abbrev pub is_off : Mode → Width → (address : ℕ) → Bool
+is_off (hunting _ _ G _ _) w p = not (may_touch G w p)
+is_off (fenced _ _ G) w p = not (may_touch G w p)
+is_off _ _ _ = false
+
+-- Whether the writes `ws` change half words of `G` only.
+abbrev pub stays_in : (G : ℕ → Bool) → Mem → List (ℕ × ℕ) → Bool
+stays_in G m ws = all_in (λ h. G h || eqb (apply_writes m ws h) (m h)) (written ws)
+
+-- A call of a routine outside Rattle that the hunt stops at.
+abbrev pub bars : Mode → Foreign → List Word → Mem → Bool
+bars (hunting _ (some kernels) G _ fresh) g args m = not (may_call kernels G g args m && finds fresh kernels g args m)
+bars (hunting _ none _ _ _) _ _ _ = true
+bars (fenced checks _ G) g args m = (not checks || g.pre args) && not (stays_in G m (g.sem args m).1)
+bars _ _ _ _ = false
+
+abbrev pub strays : Mode → Locals → Mem → Rvalue → Bool
+strays chk e m (load w p) = is_off chk w (val e p) || is_unread chk m w (val e p)
+strays _ _ _ (addr_of _) = false
+strays _ _ _ (block_at _ _) = false
+strays _ _ _ (copy _) = false
+strays _ _ _ (unary _ _) = false
+strays _ _ _ (binary _ _ _) = false
+
+-- A store that the hunt stops at. One of a byte into a half word that nobody wrote passes here, and the half word counts as written, though its
+-- other byte is not: what a hunt says of written words is for programs without such stores (`HuntU.AllRead`).
+abbrev pub misses : Mode → Mem → Width → (address : ℕ) → Bool
+misses chk m w p = is_off chk w p
+
+-- The memory that a callee begins with: in such a hunt its own arrays are unwritten.
+abbrev pub wiped : Mode → String → (top : ℕ) → Mem → Mem
+wiped (hunting own _ _ _ true) name top m = λ h. pick (own name top h) unwritten (m h)
+wiped _ _ _ m = m
+
+abbrev pub panicked : Mode → Out → Option Out
+panicked (hunting _ _ _ _ _) _ = none
+panicked (fenced _ _ _) _ = none
+panicked _ o = some o
+
+abbrev pub grown : Mode → String → (top : ℕ) → Mode
+grown (hunting own kernels G left fresh) name top = hunting own kernels (λ h. G h || own name top h) (fewer left) fresh
+grown (fenced checks own G) name top = fenced checks own (λ h. G h || own name top h)
+grown chk _ _ = chk
+
+-- After a call of a program function: its result into the caller's local, or its panic. (`execG` refuses a callee that runs off its end.)
+abbrev pub after_call : Mode → Option Out → Locals → (Word → Mem → Option Out) → Option Out
+after_call _ none _ _ = none
+after_call _ (some (returns v, _, m)) _ k = k v m
+after_call _ (some (aborts, _, m)) e _ = some (aborts, e, m)
+after_call chk (some (_, _, m)) e _ = pick (is_hunting chk) (some (aborts, e, m)) none
+
+abbrev pub exec_with : (chk : Mode) → Program → (fuel top : ℕ) → Stmts → Locals → Mem → Option Out
+exec_with chk _ zero _ _ _ _ = none
+exec_with chk _ (suc _) _ snil e m = some (done, e, m)
+exec_with chk prog (suc f) top (assign l rv ⸴ rest) e m =
+    pick (strays chk e m rv) (some (aborts, e, m)) (bind (eval_rvalue e m top rv) λ v. exec_with chk prog f top rest (set_l e l v) m)
+exec_with chk prog (suc f) top (store w p v ⸴ rest) e m =
+    pick (misses chk m w (val e p)) (some (aborts, e, m)) (exec_with chk prog f top rest e (store_effect m w (val e p) (val e v)))
+exec_with chk prog (suc f) top (call l (fn name) args ⸴ rest) e m = bind (find_fn prog name) λ g.
+    after_call chk
+      (pick (is_late chk) (some (aborts, entry_locals e args, wiped chk name (callee_top top g.locals (length args - 6)) m))
+        (exec_with (grown chk name (callee_top top g.locals (length args - 6))) prog f (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) (wiped chk name (callee_top top g.locals (length args - 6)) m))) e
+      λ v m'. exec_with chk prog f top rest (set_l e l v) m'
+exec_with chk prog (suc f) top (call l (foreign g) args ⸴ rest) e m =
+    let r = g.sem (map (val e) args) m in
+    pick (bars chk g (map (val e) args) m) (some (aborts, e, m))
+      (pick (is_checked chk) (pick (g.pre (map (val e) args)) (exec_with chk prog f top rest (put g e l r.0) (apply_writes m r.1)) none)
+        (exec_with chk prog f top rest (put g e l r.0) (apply_writes m r.1)))
+exec_with chk prog (suc f) top (cond o a b ⸴ rest) e m =
+    after_cond (exec_with chk prog f top (pick (eqb (val e o) 0) b a) e m) λ e' m'. exec_with chk prog f top rest e' m'
+exec_with chk prog (suc f) top (block b ⸴ rest) e m =
+    after_block (exec_with chk prog f top b e m) λ e' m'. exec_with chk prog f top rest e' m'
+exec_with chk prog (suc f) top (loop b ⸴ rest) e m =
+    after_block (exec_with chk prog f top b e m) λ e' m'.
+      pick (is_due chk b) (some (aborts, e', m')) (exec_with (charged chk b) prog f top (loop b ⸴ rest) e' m')
+exec_with chk _ (suc _) _ (exit d ⸴ _) e m = some (exits d, e, m)
+exec_with chk _ (suc _) _ (ret o ⸴ _) e m = some (returns (val e o), e, m)
+exec_with chk _ (suc _) _ (abort ⸴ _) e m = panicked chk (aborts, e, m)
+
+-- The twin as Lean's `Mir.exec` runs it: a routine outside Rattle runs whatever its arguments.
+abbrev pub exec : Program → (fuel top : ℕ) → Stmts → Locals → Mem → Option Out
+exec = exec_with as_is
+
+-- The run the soundness theorem covers for calls of routines outside Rattle: one that stops (`none`)
+-- at a call whose arguments miss the routine's precondition `pre`.
+abbrev pub exec_checked : Program → (fuel top : ℕ) → Stmts → Locals → Mem → Option Out
+exec_checked = exec_with checked
+
+-- Calls `name` with `args`: its result and the memory after it.
+abbrev pub run : Program → (fuel : ℕ) → String → List Word → Mem → Option (Word × Mem)
+run prog fuel name args m =
+    elim (exec prog fuel stack_top0 (call 0 (fn name) (map const args) ⸴ snil) (λ _. 0) m) [
+      | some r ↦ elim r.0 [ done ↦ some (r.1 0, r.2) | _ ↦ none ]
+      | none ↦ none
+    ]
+
+-- The run of a callee's body, or the end of a hunt that has no call left.
+abbrev pub enter_with : Mode → Program → (n : ℕ) → (name : String) (top : ℕ) → Stmts → Locals → Mem → Option Out
+enter_with chk prog n name top code e m = pick (is_late chk) (some (aborts, e, wiped chk name top m)) (exec_with (grown chk name top) prog n top code e (wiped chk name top m))
+
+-- The next round of a loop with body `b`, or the end of a hunt that has no round left.
+abbrev pub round_with : Mode → Program → (n top : ℕ) → (b : Stmts) → Stmts → Locals → Mem → Option Out
+round_with chk prog n top b code e m = pick (is_due chk b) (some (aborts, e, m)) (exec_with (charged chk b) prog n top code e m)

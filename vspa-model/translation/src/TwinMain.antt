@@ -1,0 +1,298 @@
+-- The twin of the message program's `main`, as the backend has it once the two calls of the platform are code (docs/TRANSLATION.md): the
+-- message lies at `at`, and the answer is a call of a routine `c`. From any memory that holds the message, its guarded run ends, and Rattle's
+-- `main` has a run for the same message that answers with what `c` gets: the same request and status, and the bytes that the twin's memory holds
+-- then (`main_twin`). Of `c` this asks no more than where it writes, so it holds of the one that stores the reply and of one that stores nothing.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Call, Op
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, int
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use Starts, State, Steps, halted, returned
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.Fuel use told_le
+from VspaTranslation.MainReturn use main_answers
+from VspaTranslation.MainRuns use Message, answered, received_log
+from VspaTranslation.MainTwin use TwinHas, message_answers, nth, nth_small
+from VspaTranslation.Message use message_prog, message_run_fn, message_run_need
+from VspaTranslation.MessageAnswers use Fits, its_program, message_main
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use all_in, may_call, written, may_touch, ◌⸴◌
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Sent use IsSent
+from VspaTranslation.Settles use AllPlain, Small, small_at, small_load, small_set, trusts_from, words_of_run
+from VspaTranslation.Shapes use only_returns, same_run
+from VspaTranslation.Told use Kernels, Told, exec_told, or_stuck, stuck, told_call
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond as pick, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (at reply : ℕ) (c : V.Foreign) where
+  -- The answer and the end.
+  abbrev answering : V.Stmts
+  answering = V.call 8 (V.foreign c) (V.const reply ∷ V.loc 6 ∷ V.loc 7 ∷ V.const 0 ∷ []) ⸴ (V.assign 8 (V.copy (V.const 0)) ⸴ (V.ret (V.const 0) ⸴ V.snil))
+
+  -- From the call of `run` on.
+  abbrev calling : V.Stmts
+  calling = V.call 7 (V.fn "run") (V.loc 0 ∷ []) ⸴ answering
+
+  abbrev pub main_fn : V.Fn
+  main_fn = record {
+    name = "main"; params = 0; locals = 11;
+    body = V.assign 0 (V.copy (V.const at)) ⸴ (V.assign 3 (V.copy (V.const 8320)) ⸴ (V.assign 4 (V.binary V.is_equal (V.loc 3) (V.const 8320)) ⸴
+        (V.assign 5 (V.binary V.lxor (V.loc 4) (V.const 1)) ⸴ (V.cond (V.loc 5) (V.ret (V.const 1) ⸴ V.snil) V.snil ⸴
+        (V.assign 10 (V.binary V.shift_left (V.const 0) (V.const 2)) ⸴ (V.assign 10 (V.binary V.add (V.loc 0) (V.loc 10)) ⸴
+        (V.assign 6 (V.load V.bits32 (V.loc 10)) ⸴ calling)))))))
+  }
+
+  abbrev pub image : V.Program
+  image = main_fn ∷ (message_run_fn ∷ [])
+
+  -- The call of `main`, from outside.
+  abbrev pub entering : V.Stmts
+  entering = V.call 0 (V.fn "main") [] ⸴ V.snil
+
+-- What is asked of the image and of its memory: the message lies at a multiple of 4, whole, and outside of the part `lo … hi` of the stack that is
+-- for the two functions; the run may touch it. `c` may be called, reads nothing and writes only where the run may (`G`): nothing is said of
+-- where `main` itself reads or writes besides the message.
+pub record ImageHas (message : List ℕ) (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem) : Type 0 where
+  pub lo : ℕ
+  pub hi : ℕ
+  pub whole : at % 4 ≡ 0
+  pub ends : at + 8320 ≤ 4294967296
+  pub holds : (i : ℕ) → i < 4160 → m (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+  pub allowed : (i : ℕ) → i < 4160 → G (at / 2 + i) ≡ true
+  pub clear : (at + 8320 ≤ lo) ⊎ (hi ≤ at)
+  pub above : lo ≤ top + 64
+  pub fits : top + 56 + message_run_need "run" ≤ hi
+  pub below : hi ≤ 4294967296
+  pub even : top % 4 ≡ 0
+  pub small : (h : ℕ) → m h < 65536
+  pub known : (reads : List ℕ → List ℕ) × (kernels c ≡ some reads) × ((request status : ℕ) → reads (reply ∷ request ∷ status ∷ 0 ∷ []) ≡ [])
+  pub may : (request status : ℕ) → c.pre (reply ∷ request ∷ status ∷ 0 ∷ []) ≡ true
+  pub writes : (request status : ℕ) (m : V.Mem) → all_in G (written (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) m).1) ≡ true
+
+or_more : (G H : ℕ → Bool) (hs : List ℕ) → all_in G hs ≡ true → all_in (λ h. G h || H h) hs ≡ true
+or_more G H [] _ = refl
+or_more G H (h ∷ rest) ok = by_test (G h)
+    (λ yes'. rw yes' (or_more G H rest (rw yes' at ok)))
+    (λ no'. absurd (cc only (rw no' at ok)))
+
+mod _ (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (top : ℕ) (m : V.Mem) where
+  abbrev code : V.Program
+  code = image at reply c
+
+  -- The address that the first word is loaded from.
+  abbrev from : ℕ
+  from = V.apply V.add at (V.apply V.shift_left 0 2)
+
+  abbrev e4 : V.Locals
+  e4 = V.set_l (V.set_l (V.set_l (V.set_l (λ _. 0) 0 at) 3 8320) 4 1) 5 0
+
+  abbrev e6 : V.Locals
+  e6 = V.set_l (V.set_l (V.set_l e4 10 0) 10 from) 6 (V.load_value m V.bits32 from)
+
+  to_call : (G : ℕ → Bool) (n : ℕ) → may_touch G V.bits32 from ≡ true
+      → exec_told kernels own code G (suc (suc (suc (suc (suc (suc (suc (suc (suc n))))))))) top (main_fn at reply c).body (λ _. 0) m
+        ≡ exec_told kernels own code G (suc n) top (calling at reply c) e6 m
+  to_call G n ok = 
+      λ i. or_stuck (pick (ok i) (some (V.load_value m V.bits32 from)) none)
+        λ v. exec_told kernels own code G (suc n) top (calling at reply c) (V.set_l (V.set_l (V.set_l e4 10 0) 10 from) 6 v) m
+
+  -- And from the call of `run` to the end, if that returns `v`: then `c` is called, with a memory that is `run`'s.
+  from_call : (G : ℕ → Bool) (n v : ℕ) (e' : V.Locals) (m' : V.Mem)
+      → exec_told kernels own code (λ h. G h || own "run" (V.callee_top top message_run_fn.locals 0) h) (suc (suc (suc n))) (V.callee_top top message_run_fn.locals 0) message_run_fn.body
+          (V.entry_locals e6 (V.loc 0 ∷ [])) m ≡ inr (V.returns v, e', m')
+      → may_call kernels G c (reply ∷ V.load_value m V.bits32 from ∷ v ∷ 0 ∷ []) m' ≡ true
+      → (last : V.Locals) × (exec_told kernels own code G (suc (suc (suc (suc n)))) top (calling at reply c) e6 m
+          ≡ inr (V.returns 0, last, V.apply_writes m' (c.sem (reply ∷ V.load_value m V.bits32 from ∷ v ∷ 0 ∷ []) m').1))
+  from_call G n v e' m' ran ok =
+      let its : List ℕ = reply ∷ V.load_value m V.bits32 from ∷ v ∷ 0 ∷ [] in
+      let e7 : V.Locals = V.set_l e6 7 v in
+      let m2 : V.Mem = V.apply_writes m' (c.sem its m').1 in
+      let last : V.Locals = V.set_l (V.put c e7 8 (c.sem its m').0) 8 0 in
+      (last, (λ i. told_call (ran i) e6 λ v m'. exec_told kernels own code G (suc (suc (suc n))) top (answering at reply c) (V.set_l e6 7 v) m')
+        ∙ λ i. pick (ok i) (inr (V.returns 0, last, m2)) (inl stuck))
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value)
+    (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign)
+    (its_receive : system_calls "vspa_receive" ≡ some receive) (its_complete : system_calls "vspa_complete" ≡ some complete)
+    (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first
+      → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first)
+    (first : State) (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first)
+    (message : List ℕ) (its_message : Message message)
+    (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+    (its : ImageHas message at reply c kernels G top m) where
+  abbrev program : Program
+  program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign
+
+  -- The first word of the message, as the twin reads it: the request's number.
+  abbrev pub request : ℕ
+  request = V.load_value m V.bits32 at
+
+  -- The twin's run of `main` ends with 0 and with what `c` leaves of `run`'s memory, and Rattle's `main` ends with 0 too, with the same request
+  -- and status, and has sent the bytes that `run`'s memory holds where the message was. The status is a word, and that memory holds half words.
+  pub record Answers (e : V.Locals) : Type 0 where
+    pub fuel : ℕ
+    pub status : ℕ
+    pub after_run : V.Mem
+    pub word : status < 4294967296
+    pub halves : (h : ℕ) → after_run h < 65536
+    pub ends : exec_told kernels own (image at reply c) G fuel top (entering at reply c) e m
+      ≡ inr (V.done, V.set_l e 0 0, V.apply_writes after_run (c.sem (reply ∷ request ∷ status ∷ 0 ∷ []) after_run).1)
+    pub sent : List ℕ
+    pub is_sent : IsSent 4160 after_run (at / 2) sent
+    pub steps : Steps program first (halted (returned (int M.u8 (pos 0))) (received_log message ++ answered request status sent))
+
+  -- The stack where `main` runs, and where `run` does.
+  abbrev in_main : ℕ
+  in_main = V.callee_top top 11 0
+
+  -- What `main` may touch.
+  abbrev Gm : ℕ → Bool
+  Gm h = G h || own "main" in_main h
+
+  abbrev locals6 : V.Locals
+  locals6 = e6 at reply c kernels own in_main m
+
+  from_is : from at reply c kernels own in_main m ≡ at
+  from_is = omega (its.ends)
+
+  twin : TwinHas message Gm locals6 (V.loc 0) in_main m
+  twin = record {
+    at = at; lo = its.lo; hi = its.hi; points = refl; whole = its.whole; ends = its.ends; holds = its.holds;
+    allowed = λ i lt. rw (its.allowed i lt) refl;
+    clear = its.clear; above = omega (its.above); fits = omega (its.fits); below = its.below; even = omega (its.even)
+  }
+
+  tiny : Small locals6 m
+  tiny =
+      let none_yet : Small (λ _. 0) m = record { locals = λ _. omega; halves = its.small } in
+      let four = small_set 5 0 (small_set 4 1 (small_set 3 8320 (small_set 0 at none_yet (omega (its.ends))) omega) omega) omega in
+      let two = small_set 10 (from at reply c kernels own in_main m) (small_set 10 0 four omega) omega in
+      small_set 6 (V.load_value m V.bits32 (from at reply c kernels own in_main m)) two (small_load V.bits32 (from at reply c kernels own in_main m) two)
+
+  may_load : may_touch Gm V.bits32 (from at reply c kernels own in_main m) ≡ true
+  unfolding twin
+  may_load =
+      subst⁻¹ (λ p. may_touch Gm V.bits32 p ≡ true) from_is
+        (both (twin.allowed 0 omega) (twin.allowed 1 omega) (omega (its.whole)) (omega (its.whole)))
+    where
+      both : {h k : ℕ} → Gm (at / 2 + 0) ≡ true → Gm (at / 2 + 1) ≡ true → h ≡ at / 2 + 0 → k ≡ at / 2 + 1 → Gm h && Gm k ≡ true
+      both a b h_is k_is = rw (ap Gm h_is ∙ a, ap Gm k_is ∙ b) refl
+
+  pub main_twin : (e : V.Locals) → Answers e
+  unfolding twin
+  main_twin e =
+      let (n, (r, e', m'), ran) = message_answers more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts
+        message its_message Gm locals6 (V.loc 0) in_main m twin kernels own tiny refl in
+      let (v, returns_v) = only_returns kernels own message_prog Gr n in_run message_run_fn.body (V.entry_locals locals6 (V.loc 0 ∷ [])) m (r, e', m') refl refl ran in
+      let ran_v = ran ∙ ap (λ r. inr (r, e', m')) returns_v in
+      let answer = main_answers more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive safe first starts
+        message its_message Gm locals6 (V.loc 0) in_main m twin kernels own n v e' m' ran_v its_complete in
+      let in_image = sym (same_run kernels own message_prog (image at reply c) Gr (suc (suc (suc n))) 0 in_run message_run_fn.body (V.entry_locals locals6 (V.loc 0 ∷ [])) m refl)
+        ∙ told_le kernels own message_prog n (suc (suc (suc n))) omega Gr in_run message_run_fn.body (V.entry_locals locals6 (V.loc 0 ∷ [])) m (λ never. absurd (cc only (ran_v, never)))
+        ∙ ran_v in
+      let (last, at_end) = from_call at reply c kernels own in_main m Gm n v e' m' in_image (may v m') in
+      let whole = to_call at reply c kernels own in_main m Gm (suc (suc (suc n))) may_load ∙ at_end in
+      let its_words : AllPlain message_prog = ((refl, trusts_from message_run_fn.body tt), tt) in
+      let (word, halves) = words_of_run kernels own message_prog its_words n Gr in_run message_run_fn.body (V.entry_locals locals6 (V.loc 0 ∷ [])) m v e' m'
+        its_words.0 (small_at (V.loc 0 ∷ []) tiny refl) ran_v in
+      record {
+        fuel = suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc (suc n))))))))))));
+        status = v; after_run = m'; word = word; halves = halves;
+        ends = (λ i. told_call (whole i) e λ v m'. inr (V.done, V.set_l e 0 v, m'))
+          ∙ ap (λ p. inr (V.done, V.set_l e 0 0, V.apply_writes m' (c.sem (reply ∷ V.load_value m V.bits32 p ∷ v ∷ 0 ∷ []) m').1)) from_is;
+        sent = answer.sent; is_sent = answer.is_sent; steps = answer.steps
+      }
+    where
+      in_run : ℕ
+      in_run = V.callee_top in_main message_run_fn.locals 0
+
+      Gr : ℕ → Bool
+      Gr h = Gm h || own "run" in_run h
+
+      may : (v : ℕ) (m' : V.Mem) → may_call kernels Gm c (reply ∷ V.load_value m V.bits32 (from at reply c kernels own in_main m) ∷ v ∷ 0 ∷ []) m' ≡ true
+      may v m' =
+          let (reads, known, nothing) = its.known in
+          let w : ℕ = V.load_value m V.bits32 (from at reply c kernels own in_main m) in
+          rw (its.may w v, known, nothing w v, or_more G (own "main" in_main) (written (c.sem (reply ∷ w ∷ v ∷ 0 ∷ []) m').1) (its.writes w v m')) refl
+
+  -- So the twin's run is never stuck, with any fuel, and whenever it ends, it ends like that: more fuel changes nothing.
+  pub main_never_stuck : (e : V.Locals) (n : ℕ) → exec_told kernels own (image at reply c) G n top (entering at reply c) e m ≡ inl stuck → ⊥
+  main_never_stuck e n is =
+      let one = main_twin e in
+      let run : ℕ → Told = λ n. exec_told kernels own (image at reply c) G n top (entering at reply c) e m in
+      let left : run (n + one.fuel) ≡ run n = told_le kernels own (image at reply c) n (n + one.fuel) omega G top (entering at reply c) e m (λ never. absurd (cc only (is, never))) in
+      let right : run (n + one.fuel) ≡ run one.fuel =
+        told_le kernels own (image at reply c) one.fuel (n + one.fuel) omega G top (entering at reply c) e m (λ never. absurd (cc only (one.ends, never))) in
+      cc only (is, left, right, one.ends)
+
+-- What is asked can be had, for every message: with the message at 4096 and the reply behind it, for a routine that stores the reply and for one
+-- that stores nothing. In the second case the run may not touch the reply.
+mod _ (message : List ℕ) (its_message : Message message) where
+  abbrev pub in_message : ℕ → Bool
+  in_message h = leb 2048 h && leb (suc h) 6208
+
+  abbrev pub there : V.Mem
+  there h = nth message (2 * (h - 2048)) + 256 * nth message (2 * (h - 2048) + 1)
+
+  -- `result`, `status` and `request`, a word each, the lower half first.
+  abbrev stores : List ℕ → V.Mem → V.Word × List (ℕ × ℕ)
+  stores (reply ∷ request ∷ status ∷ result ∷ []) _ =
+      let h : ℕ = reply / 2 in
+      (0, (h, result % 65536) ∷ (h + 1, result / 65536) ∷ (h + 2, status % 65536) ∷ (h + 3, status / 65536) ∷ (h + 4, request % 65536) ∷ (h + 5, request / 65536) ∷ [])
+  stores _ _ = (0, [])
+
+  abbrev aligned_reply : List ℕ → Bool
+  aligned_reply (reply ∷ _) = eqb (reply % 4) 0
+  aligned_reply [] = true
+
+  abbrev kinds : List V.CArg
+  kinds = V.ptr ∷ V.int ∷ V.int ∷ V.int ∷ []
+
+  abbrev loud : V.Foreign
+  loud = record { sym = "rattle_complete"; kinds = kinds; sem = stores; result = false; pre = aligned_reply }
+
+  abbrev pub quiet : V.Foreign
+  quiet = record { sym = "rattle_complete"; kinds = kinds; sem = λ _ _. (0, []); result = false; pre = aligned_reply }
+
+  abbrev pub reads_nothing : Kernels
+  reads_nothing _ = some (λ _. [])
+
+  its_half : (h : ℕ) → there h < 65536
+  its_half h = omega (nth_small message (2 * (h - 2048)) its_message.bytes, nth_small message (2 * (h - 2048) + 1) its_message.bytes)
+
+  in_it : (i : ℕ) → i < 4160 → in_message (4096 / 2 + i) ≡ true
+  in_it i lt = grind_qf only lt
+
+  pub loud_there : ImageHas message 4096 12416 loud reads_nothing (λ h. in_message h || (leb 6208 h && leb (suc h) 6214)) V.stack_top0 there
+  loud_there = record {
+    lo = V.stack_top0; hi = V.stack_top0 + 1024; whole = refl; ends = omega;
+    holds = λ i _. ap (λ j. nth message (2 * j) + 256 * nth message (2 * j + 1)) omega;
+    allowed = λ i lt. rw (in_it i lt) refl;
+    clear = inl omega; above = omega; fits = omega; below = omega; even = refl; small = its_half;
+    known = ((λ _. []), refl, λ _ _. refl); may = λ _ _. refl; writes = λ _ _ _. refl
+  }
+
+  pub quiet_there : ImageHas message 4096 12416 quiet reads_nothing in_message V.stack_top0 there
+  quiet_there = record {
+    lo = V.stack_top0; hi = V.stack_top0 + 1024; whole = refl; ends = omega;
+    holds = λ i _. ap (λ j. nth message (2 * j) + 256 * nth message (2 * j + 1)) omega;
+    allowed = λ i lt. in_it i lt;
+    clear = inl omega; above = omega; fits = omega; below = omega; even = refl; small = its_half;
+    known = ((λ _. []), refl, λ _ _. refl); may = λ _ _. refl; writes = λ _ _ _. refl
+  }

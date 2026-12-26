@@ -1,0 +1,211 @@
+-- `resolve` (FromRattle's `Cx.resolve`) against Rattle's environment of a function's terms: where
+-- Rattle gives a generic type a concrete one, it gives the resolved type the same.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use
+    Term, Ty, array_term, const_term, impl_term, type_term
+from RattleLanguage.Target use Target
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Types use Declarations, instantiate, part_of
+from RattleLanguage.Types use Concrete, Environment, a_const, add_terms, concrete_term, concrete_type, lookup
+from RattleLists.Elements use at_back, still_at
+from VspaTranslation.Translate use resolve
+from native.List use get_elem?, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  nil_right : (xs : List A) → xs ++ [] ≡ xs
+  nil_right [] = refl
+  nil_right (x ∷ rest) = ap (λ it. x ∷ it) (nil_right rest)
+
+  one_then : (xs ys : List A) (x : A) → (xs ++ [ x ]) ++ ys ≡ xs ++ (x ∷ ys)
+  one_then [] _ _ = refl
+  one_then (y ∷ rest) ys x = ap (λ it. y ∷ it) (one_then rest ys x)
+
+  then_assoc : (xs ys zs : List A) → (xs ++ ys) ++ zs ≡ xs ++ (ys ++ zs)
+  then_assoc [] _ _ = refl
+  then_assoc (y ∷ rest) ys zs = ap (λ it. y ∷ it) (then_assoc rest ys zs)
+
+-- A lookup in a prefix of an environment is one in the whole.
+pub lookup_front : (front back : Environment) (i : ℕ) (C : Concrete)
+    → lookup front i ≡ some C → lookup (front ++ back) i ≡ some C
+lookup_front front back i C is =
+    let (found, at, inner) = bind_found (get_elem? front i) (λ it. it) is in
+    rw (still_at front back i at) inner
+
+mod _ (target : Target) where
+  -- A type that is concrete in a prefix of an environment is the same in the whole.
+  pub concrete_front : (front back : Environment) (ty : Ty) (C : Concrete)
+      → concrete_type target front ty ≡ some C → concrete_type target (front ++ back) ty ≡ some C
+  concrete_front front back Ty.unit _ is = is
+  concrete_front front back Ty.bool _ is = is
+  concrete_front front back Ty.usize _ is = is
+  concrete_front front back Ty.isize _ is = is
+  concrete_front front back Ty.raw_pointer _ is = is
+  concrete_front front back Ty.non_null _ is = is
+  concrete_front front back (Ty.int _) _ is = is
+  concrete_front front back (Ty.float _) _ is = is
+  concrete_front front back (Ty.maybe_nan _) _ is = is
+  concrete_front front back (Ty.named _) _ is = is
+  concrete_front front back (Ty.array ty count) C is =
+      let (el, el_is, made) = bind_found (concrete_type target front ty) _ is in
+      rw (concrete_front front back ty el el_is) made
+  concrete_front front back (Ty.simd ty count) C is =
+      let (el, el_is, made) = bind_found (concrete_type target front ty) _ is in
+      rw (concrete_front front back ty el el_is) made
+  concrete_front front back (Ty.maybe_uninit ty) C is =
+      let (el, el_is, made) = bind_found (concrete_type target front ty) _ is in
+      rw (concrete_front front back ty el el_is) made
+  concrete_front front back (Ty.generic i) C is = lookup_front front back i C is
+
+  mod _ (part : Concrete → ℕ → Option Concrete) where
+    -- The terms only add to the environment.
+    pub adds : (terms : List Term) (earlier : Environment)
+        → (rest : Environment) × (add_terms target part terms earlier ≡ earlier ++ rest)
+    adds [] earlier = ([], sym (nil_right earlier))
+    adds (t ∷ ts) earlier =
+        let x = concrete_term target part earlier t in
+        let (rest, is) = adds ts (earlier ++ [ x ]) in
+        (x ∷ rest, is ∙ one_then earlier rest x)
+
+    -- The value of term `j`, which only sees the terms before it.
+    pub term_at : (terms : List Term) (earlier : Environment) (j : ℕ) (t : Term)
+        → get_elem? terms j ≡ some t
+        → (front back : Environment)
+          × (add_terms target part terms earlier ≡ front ++ back)
+          × (lookup (add_terms target part terms earlier) (length earlier + j)
+              ≡ concrete_term target part front t)
+    term_at [] _ _ _ never = absurd (cc only never)
+    term_at (t0 ∷ ts) earlier zero t has =
+        let x = concrete_term target part earlier t0 in
+        let (rest, is) = adds ts (earlier ++ [ x ]) in
+        let whole : add_terms target part (t0 ∷ ts) earlier ≡ earlier ++ (x ∷ rest) =
+          is ∙ one_then earlier rest x in
+        let at : get_elem? (earlier ++ (x ∷ rest)) (length earlier + 0) ≡ some x = at_back earlier (x ∷ rest) 0 in
+        let same : t0 ≡ t = some-injective _ _ has in
+        (earlier, x ∷ rest, whole,
+         subst⁻¹ (λ env. lookup env (length earlier + zero) ≡ concrete_term target part earlier t) whole
+           (rw at (ap (concrete_term target part earlier) same)))
+    term_at (t0 ∷ ts) earlier (suc j) t has =
+        let x = concrete_term target part earlier t0 in
+        let (front, back, whole, at) = term_at ts (earlier ++ [ x ]) j t has in
+        let longer : length (earlier ++ [ x ]) + j ≡ length earlier + suc j = length_one earlier x j in
+        (front, back, whole, subst (λ i. lookup (add_terms target part ts (earlier ++ [ x ])) i ≡ concrete_term target part front t) longer at)
+      where
+        length_one : (xs : Environment) (y : Option Concrete) (k : ℕ)
+            → length (xs ++ [ y ]) + k ≡ length xs + suc k
+        length_one [] _ k = omega
+        length_one (_ ∷ rest) y k = omega only (length_one rest y k)
+
+    -- The same, from no earlier values.
+    pub term_at0 : (terms : List Term) (j : ℕ) (t : Term)
+        → get_elem? terms j ≡ some t
+        → (front back : Environment)
+          × (add_terms target part terms [] ≡ front ++ back)
+          × (lookup (add_terms target part terms []) j ≡ concrete_term target part front t)
+    term_at0 terms j t has =
+        let (front, back, whole, at) = term_at terms [] j t has in
+        let same : length {A = Option Concrete} [] + j ≡ j = omega in
+        (front, back, whole, rw same at at)
+
+    -- Where Rattle has a concrete type, the resolved type is that type.
+    pub resolve_sound : (terms : List Term) (f : ℕ) (ty : Ty) (C : Concrete)
+        → concrete_type target (add_terms target part terms []) ty ≡ some C
+        → concrete_type target (add_terms target part terms []) (resolve terms f ty) ≡ some C
+    resolve_sound terms zero ty C is = is
+    resolve_sound terms (suc f) (Ty.generic k) C is = by_found (resolve_sound terms f) (get_elem? terms k) refl
+      where
+        env : Environment
+        env = add_terms target part terms []
+
+        by_found : ((ty : Ty) (D : Concrete) → concrete_type target env ty ≡ some D
+              → concrete_type target env (resolve terms f ty) ≡ some D)
+            → (found : Option Term) → get_elem? terms k ≡ found
+            → concrete_type target env (resolve terms (suc f) (Ty.generic k)) ≡ some C
+        by_found _ none has = rw has is
+        by_found ih (some (type_term ty')) has =
+            let (front, back, whole, at) = term_at0 terms k (type_term ty') has in
+            let inner : concrete_type target front ty' ≡ some C = sym at ∙ is in
+            let whole_ty : concrete_type target env ty' ≡ some C =
+              subst⁻¹ (λ e. concrete_type target e ty' ≡ some C) whole
+                (concrete_front front back ty' C inner) in
+            rw has (ih ty' C whole_ty)
+        by_found ih (some (array_term e n)) has = by_count (get_elem? terms n) refl
+          where
+            by_count : (count : Option Term) → get_elem? terms n ≡ count
+                → concrete_type target env (resolve terms (suc f) (Ty.generic k)) ≡ some C
+            by_count none has_n = rw (has, has_n) is
+            by_count (some (const_term len)) has_n =
+                let (front, back, whole, at) = term_at0 terms k (array_term e n) has in
+                let inner = sym at ∙ is in
+                let (T, t_is, r1) = bind_found (lookup front e) _ inner in
+                let (N, n_is, r2) = bind_found (bind (lookup front n) RattleLanguage.Types.as_const) _ r1 in
+                let (X, x_is, as_n) = bind_found (lookup front n) _ n_is in
+                let made : RattleLanguage.Types.array_of T N ≡ C = some-injective _ _ r2 in
+                let (front2, back2, whole2, at2) = term_at0 terms n (const_term len) has_n in
+                let x_env : lookup env n ≡ some X =
+                  subst⁻¹ (λ en. lookup en n ≡ some X) whole (lookup_front front back n X x_is) in
+                let (_, x_const) = only_if_found _ _ (sym at2 ∙ x_env) in
+                let n_len : N ≡ len = some-injective _ _ (sym as_n ∙ ap RattleLanguage.Types.as_const (sym x_const)) in
+                let t_env : concrete_type target env (Ty.generic e) ≡ some T =
+                  subst⁻¹ (λ en. lookup en e ≡ some T) whole (lookup_front front back e T t_is) in
+                let el = ih (Ty.generic e) T t_env in
+                rw (has, has_n) (rw el (ap some (ap (RattleLanguage.Types.array_of T) (sym n_len) ∙ made)))
+            by_count (some _) has_n = rw (has, has_n) is
+        by_found _ (some _) has = rw has is
+    resolve_sound terms (suc f) _ C is = is
+
+-- In a context of Rattle's, the types of a function's terms resolve as Rattle has them, and its constants are theirs.
+abbrev pub Resolves : Context → List Term → Type 0
+Resolves context terms =
+    ((f : ℕ) (ty : Ty) (C : Concrete) → concrete context ty ≡ some C
+      → concrete context (resolve terms f ty) ≡ some C)
+    × ((k n : ℕ) → get_elem? terms k ≡ some (const_term n) → (C : Concrete) → lookup context.environment k ≡ some C → C ≡ a_const n)
+
+pub context_resolves : (declarations : Declarations) (fd : Function) (ctx : Context)
+    → context_of declarations fd [] ≡ some ctx → Resolves ctx fd.generics.terms
+context_resolves declarations fd ctx found =
+    let (env, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = env }) ctx =
+      some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). Resolves it fd.generics.terms) same
+      (subst (λ en. Resolves (record { declarations = declarations; environment = en }) fd.generics.terms) env_is
+        (resolve_sound declarations.target (part_of declarations declarations.limits.max_type_depth)
+          fd.generics.terms,
+         λ k n has C at.
+          let (_, _, _, entry) = term_at0 declarations.target (part_of declarations declarations.limits.max_type_depth)
+            fd.generics.terms k (const_term n) has in
+          sym (only_if_found _ _ (sym entry ∙ at)).1))
+
+-- Without terms nothing is resolved.
+pub resolves_none : (context : Context) → Resolves context []
+resolves_none context = (alone context, λ _ _ never. absurd (none-ne-some _ never))
+  where
+    alone : (context : Context) (f : ℕ) (ty : Ty) (C : Concrete) → concrete context ty ≡ some C → concrete context (resolve [] f ty) ≡ some C
+    alone context zero ty C is = is
+    alone context (suc f) (Ty.generic k) C is = is
+    alone context (suc f) _ C is = is
+
+-- The witness that a function's terms name is one of the impl they name.
+pub context_witness : (declarations : Declarations) (fd : Function) (ctx : Context) → context_of declarations fd [] ≡ some ctx
+    → (j id : ℕ) (indices : List ℕ) → get_elem? fd.generics.terms j ≡ some (impl_term id indices)
+    → (witness : Concrete) → lookup ctx.environment j ≡ some witness
+    → (arguments : RattleLanguage.Types.GenericArgs) × (witness ≡ RattleLanguage.Types.witness_of id arguments)
+context_witness declarations fd ctx found j id indices has witness at =
+    let (env, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = env }) ctx =
+      some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    let part = part_of declarations declarations.limits.max_type_depth in
+    let (front, _, _, entry) = term_at0 declarations.target part fd.generics.terms j (impl_term id indices) has in
+    let at1 : lookup (add_terms declarations.target part fd.generics.terms []) j ≡ some witness =
+      subst⁻¹ (λ en. lookup en j ≡ some witness) (env_is ∙ ap (λ (it : Context). it.environment) same) at in
+    let (arguments, _, is) = bind_found (traverse (lookup front) indices) _ (sym entry ∙ at1) in
+    (_, sym (some-injective _ _ is))

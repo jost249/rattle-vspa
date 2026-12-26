@@ -129,7 +129,8 @@ types-impl-Types-a-array-invariant_of-self known = record {
       let new = record known.fields_of-self.table { nodes = known.borrow-handle.new } in
       (has_meanings known.fields_of-self.items.now new
           known.ranges-returned-self-table-nodes.self-table-nodes-facts,
-        λ m (has, explains). known.invariant_of-self.invariant.1 m (has, (it.step.at m explains).0),
+        λ m (has, explains, word).
+          known.invariant_of-self.invariant.1 m (has, (it.step.at m explains).0, word),
         still_closed (Tends-grow it.step.keeps (it.closed refl))
           known.invariant_of-self.invariant.2);
 }
@@ -363,7 +364,8 @@ types-impl-Types-a-simd-invariant_of-self known = record {
       let new = record known.fields_of-self.table { nodes = known.borrow-handle.new } in
       (has_meanings known.fields_of-self.items.now new
           known.ranges-returned-self-table-nodes.self-table-nodes-facts,
-        λ m (has, explains). known.invariant_of-self.invariant.1 m (has, (it.step.at m explains).0),
+        λ m (has, explains, word).
+          known.invariant_of-self.invariant.1 m (has, (it.step.at m explains).0, word),
         still_closed (Tends-grow it.step.keeps (it.closed refl))
           known.invariant_of-self.invariant.2);
 }

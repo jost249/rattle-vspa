@@ -568,6 +568,9 @@ where
         return None;
     }
 
+    if !own::lengths_fit(&s.b.terms, &function.generics) {
+        return None;
+    }
     let first_item = s.b.terms.items.len();
     own::read(&mut s.b.terms, &function.generics);
     lender.lend_items(&mut s.b.terms, first_item);

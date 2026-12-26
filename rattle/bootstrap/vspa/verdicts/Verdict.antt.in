@@ -1,0 +1,63 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/reference/tests/Verdict.antt.in, changed.
+-- Modified for the VSPA route: the target is a parameter, and the case's crate uses only core.
+
+-- run.sh adds a case's source and its target to this, and evaluates it beside stage 0's modules.
+
+from Build.Crate_app use value as last_library
+from Build.Every use value as every
+from Prim.Native.String use ◌++◌
+from RattleLanguage.Target use Target
+from RattleReference.Checks.Constants use check_constant
+from RattleReference.Checks.Impls use check_item
+from RattleReference.Encoding.Constants use is_constant
+from RattleReference.Names.Crates use Crate, add_crate
+from RattleReference.Names.Items use Item, Items, since
+from RattleReference.Names.Queries use has_written_body
+from RattleReference.Prelude use
+    Bool, List, Result, String, Text, [], accepted, done, false, for_each, pure, refused, text, true,
+    try_flat_map, when, ◌&&◌, ◌>>=◌, ◌>>◌, ◌∷◌
+from RattleReference.Prelude.Failures use Failure
+from RattleReference.Program.Definitions use define
+from RattleReference.Types use fuel
+from RattleReference.Program.Targets use vspa2, x86_64
+from RattleStage0 use items_of
+
+-- Only the checks of `define` that refuse, without the translation.
+abbrev checks : Target → Items → Item → Result Unit
+checks target items owner = do
+  check_item target items owner
+  when (is_constant owner && has_written_body owner) (check_constant target items fuel [] owner)
+
+abbrev crate_of : String → (dependencies : List Text) → Text → Crate
+crate_of name dependencies source =
+    record { name = text name; dependencies = dependencies; files = [ ([], source) ] }
+
+-- The case's crate, or a crate `lib` and then the case's, which may use it.
+abbrev crates_of : (lib source : Text) → List Crate
+crates_of [] source = [ crate_of "case" [ text "core" ] source ]
+crates_of lib source =
+    [ crate_of "lib" [ text "core" ] lib, crate_of "case" [ text "core", text "lib" ] source ]
+
+abbrev add_all : Items → List Crate → Result Items
+add_all items [] = pure items
+add_all items (first ∷ rest) = add_crate items first >>= λ more. add_all more rest
+
+-- With `only_checks`, the verdict of `checks`; else that of `define`, which runs them first.
+abbrev verdict : (only_checks : Bool) → Target → (lib source : Text) → String
+verdict only_checks target lib source =
+    let library = items_of every.earlier last_library in
+    let defined = add_all library (crates_of lib source) >>= λ items. elim only_checks [
+      | true ↦ for_each (since library.count items) (checks target items)
+      | false ↦ try_flat_map (since library.count items) (define target items) >> done
+    ] in
+    elim (defined tt) [
+      | accepted _ ↦ "valid"
+      | refused (Failure.invalid reason) ↦ "invalid: " ++ reason
+      | refused (Failure.undecided reason) ↦ "undecided: " ++ reason
+      | refused Failure.no_fuel ↦ "no_fuel"
+      | refused _ ↦ "internal_error"
+    ]
+
+abbrev pub value : String

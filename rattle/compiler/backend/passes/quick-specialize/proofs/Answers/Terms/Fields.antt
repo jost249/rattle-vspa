@@ -6,11 +6,12 @@ mod Fields {𝓁} ⦃this_target : ThisTarget⦄ where
 pub mod Looking
 pub mod LaidProofs
 pub mod Handles
-from Prim.Native.Nat use suc, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.base_slices.specs.Lemmas.Items use found_in
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 from Rattle.layout.specs.Lemmas.Functions use ids_are_sound
 from Rattle.layout.specs.Soundness use field_type
+from Rattle.layout.specs.Word use target_of
 use Rattle.specializer.crate.needs {𝓁} as goal
 from Rattle.specializer.crate.proofs.Borrows {𝓁} use ended_at
 from Rattle.specializer.specs.Internal.Terms.Handles use KeepsFound
@@ -40,6 +41,7 @@ from Rattle.specializer.specs.Types.Terms use Terms
 from Rattle.specializer.specs.Valid.Terms use IsValidTerms
 from Rattle.specializer.types use terms-Kind as Kind, terms-fields-laid-Laid as Laid
 from RattleLanguage.Options use is_some
+from RattleLanguage.Target use max_type_size
 from RattleLanguage.Types use Concrete, Declarations
 from RattleLemmas.Options use IfSome
 from RattleLemmas.Proofs.Rules use bounds, bounds as rules, elements
@@ -89,9 +91,9 @@ terms-fields-bound_if_laid_out-returns-clause-steps known =
             fitted_before grows.graph known.args.ty known.bound_within.result fits));
     }
 
-pub terms-fields-can_be_held-returns-then-room-height-clause-steps :
-    goal.terms-fields-can_be_held-returns-then-room-height-clause-steps-goal
-terms-fields-can_be_held-returns-then-room-height-clause-steps known =
+pub terms-fields-can_be_held-returns-then-room-is_small_room-clause-steps :
+    goal.terms-fields-can_be_held-returns-then-room-is_small_room-clause-steps-goal
+terms-fields-can_be_held-returns-then-room-is_small_room-clause-steps known =
     let low = known.has_layout.ensures.value grind_qf in
     rw (ended_at known.args.terms known.end-terms)
       let knowledge : ¬ (known.bound_if_laid_out-found.result.height ≡ no_index) =
@@ -99,8 +101,12 @@ terms-fields-can_be_held-returns-then-room-height-clause-steps known =
         steps_to known.bound_if_laid_out-found.ensures.steps
           λ declarations _ last grows (bounded, fits) valued _.
             let (own, has) = is_there _ valued in
+            let small = known.is_small_room.ensures.value grind_qf in
+            let fit : 16 * known.bound_if_laid_out-found.result.room
+                ≤ max_type_size declarations.target =
+              rw (known.word-word.ensures.value, ← last.lists.is_for_target) at small in
             let (_, laid_out, _) =
-              (fits knowledge grind_qf own has).at (suc declarations.limits.max_type_depth)
+              (fits knowledge grind_qf fit own has).at (suc declarations.limits.max_type_depth)
                 (grind_qf (known.max_type_depth-most.ensures.value declarations last)) in
             (own, still_value grows.graph known.args.ty has, ap is_some laid_out, bounded knowledge)
 
@@ -574,7 +580,7 @@ one_more : (declarations : Declarations) (old now : Terms) (more : List (Option 
       × Grows old (record now { laid.shapes = more })
 one_more declarations old now more own table grows keeps is =
     let (last, further) =
-      with_handles declarations now (record now { laid.shapes = more }) refl table
+      with_handles declarations now (record now { laid.shapes = more }) refl table refl
         (λ _ _ it. it, table.can_load) table.handles
         (one_more_found _ now.laid.shapes more own keeps is table.laid.0, table.laid.1) in
     (last, grows_trans grows further)
@@ -614,8 +620,8 @@ terms-fields-look_up-returns-clause-steps known =
                 finds = finds;
               }) in
           (kept.0, kept.1, (value, has,
-            known.note_found.ensures.value declarations handle value id made.0.lists.is_for_x86
-              made.0.can_load found.2 finds));
+            known.note_found.ensures.value declarations handle value id
+              (made.0.lists.is_for_target ∙ ap target_of (sym made.0.layouts_word)) made.0.can_load found.2 finds));
     })
 
 pub terms-fields-variant_count-returns-then-not-eq-clause-steps :

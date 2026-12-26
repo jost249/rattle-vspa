@@ -1,0 +1,499 @@
+-- Stack arrays of T1 (`with_storage` of an array of numbers): their layout, the twin's address of
+-- their run of frame words, and the block map with one more entry while their body runs.
+
+from Prim.Native.Nat use ◌/◌, min, bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌^◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Shape
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Term, Ty, i32, u32
+from RattleLanguage.Target use bits32
+from RattleLanguage.Types use Concrete, array_of
+from RattleLists.Cases use by_test
+from VspaTranslation.Touches use Spans, Touches
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Translate use array_words, num_word, resolve
+from native.Bits use bit_not, bit_and-bit_not-add, bit_and-two-pow-sub-one, bit_not_of_lt
+from native.Nat use mul_left_comm
+from std.Bool use Bool, false, not, true, ◌&&◌
+from native.Bool use ltb
+from std.Bool use cond as pick
+from std.List use List
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length, length-set
+from RattleLists.Elements use is_below
+from RattleLanguage.Value use Pointer, Value, bool, int, ptr, uninit, unit
+from RattleMemory.Memory use Block, Memory
+from VspaTranslation.Relation use unpacked
+from VspaTranslation.Relation use Base, Ends, wide_kept, wide_map
+from VspaTranslation.Relation use
+    DeadKept, Holds, KeepsBetween, Low, Map, Mirror, Reach, Rel, dead_kept_changed, dead_kept_refl, old_id, reach_kept,
+    slot_map, still_slot
+from VspaTranslation.Blocks use Changes
+from VspaTranslation.Frames use Mark, Calls, Clear, Room, clear_within
+from Prim.Native.String use String
+from RattleLanguage.Bytes use end_of, is_inside, range
+from VspaTranslation.Translate use Cx, Word
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Target use Target
+use VspaTranslation.Mir as V
+
+-- `p & 0xFFFFFF80` rounds a word down to a line of 128 bytes.
+pub line_down : (y : ℕ) → y < 4294967296 → bit_and y 4294967168 ≡ y - y % 128
+line_down y small =
+    let whole = bit_and-bit_not-add 32 y 127 in
+    let mask : bit_not 32 127 ≡ 4294967168 = bit_not_of_lt 32 127 omega in
+    let low : bit_and y 127 ≡ y % 128 = bit_and-two-pow-sub-one 7 y in
+    omega (rw (mask, low) at whole, small)
+
+-- The same for any power of two, here four times `suc gap`.
+pub down_to : (gap k y : ℕ) → 4 * suc gap ≡ 2 ^ k → 4 * suc gap ≤ 65536 → y < 4294967296
+    → bit_and y (4294967296 - 4 * suc gap) ≡ y - y % (4 * suc gap)
+down_to gap k y power small below =
+    let whole = bit_and-bit_not-add 32 y (4 * suc gap - 1) in
+    let mask : bit_not 32 (4 * suc gap - 1) ≡ 4294967296 - 4 * suc gap = bit_not_of_lt 32 (4 * suc gap - 1) (omega small) ∙ omega small in
+    let low : bit_and y (4 * suc gap - 1) ≡ y % (4 * suc gap) =
+      subst⁻¹ (λ a. bit_and y (a - 1) ≡ y % a) power (bit_and-two-pow-sub-one k y) in
+    omega (rw (mask, low) at whole, below)
+
+-- What is at a multiple of an alignment that is a multiple of 4 is at one of 4.
+pub at_fourth : (x a : ℕ) → x % a ≡ 0 → a % 4 ≡ 0 → x % 4 ≡ 0
+at_fourth x a at four = native.Nat.mod-eq-zero_of_dvd 4 (native.Nat.dvd_trans 4 (native.Nat.dvd_of_mod-eq-zero 4 four) (native.Nat.dvd_of_mod-eq-zero a at))
+
+-- A number's word type has 4 bytes, aligned at 4.
+pub num_layout : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → (ty : Ty) → num_word ty ≡ true → (C : Concrete) → concrete context ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L
+    → (L.size ≡ 4) × (L.align ≡ 4)
+num_layout _ _ _ _ _ _ _ zero _ never = absurd (cc only never)
+num_layout context narrow aligned (Ty.int u32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    let made = sym (some-injective _ _ at) in
+    (ap (λ (x : Layout). x.size) made, ap (λ (x : Layout). x.align) made ∙ omega aligned)
+num_layout context narrow aligned (Ty.int i32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    let made = sym (some-injective _ _ at) in
+    (ap (λ (x : Layout). x.size) made, ap (λ (x : Layout). x.align) made ∙ omega aligned)
+num_layout context narrow aligned Ty.usize _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    let made = sym (some-injective _ _ at) in
+    (rw narrow at (ap (λ (x : Layout). x.size) made), rw narrow at (ap (λ (x : Layout). x.align) made) ∙ omega aligned)
+num_layout _ _ _ _ never _ _ _ _ _ = absurd (cc only never)
+
+-- The layout of an array of `cnt` elements of `w` words each.
+array_depth : (context : Context) (C : Concrete) (L : Layout) (n : ℕ) (el : Ty) (cnt : ℕ) (T : Concrete) → concrete context el ≡ some T → array_of T cnt ≡ C
+    → (w : ℕ) → cnt * w ≡ n
+    → ((d' : ℕ) (LT : Layout) → layout_within context.declarations d' T ≡ some LT
+        → (LT.size ≡ 4 * w) × (LT.align ≡ 4))
+    → (d : ℕ) → layout_within context.declarations d C ≡ some L → (L.size ≡ 4 * n) × (L.align ≡ 4)
+array_depth context C L n el cnt T T_is C_is w n_is elem zero never = absurd (none-ne-some _ never)
+array_depth context C L n el cnt T T_is C_is w n_is elem (suc d') lay' =
+    let lay2 : layout_within context.declarations (suc d') (array_of T cnt) ≡ some L =
+      subst (λ x. layout_within context.declarations (suc d') x ≡ some L) (sym C_is) lay' in
+    let (shape, shaped, made) = bind_found _ _ lay2 in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is = sym (some-injective _ _ made) in
+    let sh0_eq = some-injective _ _ arr in
+    let (lt_size, lt_align) = elem d' LT lt_is in
+    (ap (λ (x : Layout). x.size) L_is ∙ ap (λ (x : Shape). x.size) (sym sh_is)
+           ∙ ap (λ (x : Shape). x.size) (sym sh0_eq) ∙ ap (λ x. cnt * x) lt_size ∙ mul_left_comm cnt 4 w
+           ∙ ap (λ x. 4 * x) n_is,
+         ap (λ (x : Layout). x.align) L_is ∙ ap (λ (x : Shape). x.align) (sym sh_is)
+           ∙ ap (λ (x : Shape). x.align) (sym sh0_eq) ∙ lt_align)
+
+-- The same, once `ty` is resolved, from what it gives of the elements' arrays.
+array_resolved : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → (terms : List Term) → Resolves context terms
+    → (f : ℕ) (ty : Ty) (n : ℕ) → array_words terms (suc f) ty ≡ some n
+    → (C : Concrete) → concrete context ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L
+    → ((el : Ty) (w : ℕ) → array_words terms f el ≡ some w → (T : Concrete) → concrete context el ≡ some T
+        → (d' : ℕ) (LT : Layout) → layout_within context.declarations d' T ≡ some LT
+        → (LT.size ≡ 4 * w) × (LT.align ≡ 4))
+    → (r : Ty) → resolve terms 8 ty ≡ r → (L.size ≡ 4 * n) × (L.align ≡ 4)
+array_resolved context narrow aligned terms resolves f ty n words C is d L lay ih (Ty.array el cnt) at =
+    let words' : bind (pick (num_word (resolve terms 8 el)) (some 1) (array_words terms f el))
+          (λ w. only_if (ltb (cnt * w) 1048576) (cnt * w)) ≡ some n = rw at at words in
+    let found_r : concrete context (Ty.array el cnt) ≡ some C = rw at at (resolves.0 8 ty C is) in
+    let (T, T_is, C_made) = bind_found (concrete context el) _ found_r in
+    let C_is : array_of T cnt ≡ C = some-injective _ _ C_made in
+    let (w, w_is, only) = bind_found (pick (num_word (resolve terms 8 el)) (some 1) (array_words terms f el)) _ words' in
+    let (_, n_is) = only_if_found _ _ only in
+    array_depth context C L n el cnt T T_is C_is w n_is (by_test (num_word (resolve terms 8 el))
+      (λ yes. λ d' LT lt.
+        let one : some 1 ≡ some w = rw yes at w_is in
+        let (size4, align4) = num_layout context narrow aligned (resolve terms 8 el) yes T
+          (resolves.0 8 el T T_is) d' LT lt in
+        (size4 ∙ omega (some-injective _ _ one), align4))
+      (λ no. λ d' LT lt. ih el w (rw no at w_is) T T_is d' LT lt)) d lay
+array_resolved context narrow aligned terms resolves f ty n words C is d L lay ih _ at =
+    absurd (none-ne-some _ (rw at at words))
+
+-- An array of `n` words (`array_words`) has `4 n` bytes, aligned at 4.
+pub array_layout : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → (terms : List Term) → Resolves context terms
+    → (f : ℕ) (ty : Ty) (n : ℕ) → array_words terms f ty ≡ some n
+    → (C : Concrete) → concrete context ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L
+    → (L.size ≡ 4 * n) × (L.align ≡ 4)
+array_layout _ _ _ _ _ zero _ _ never _ _ _ _ _ = absurd (none-ne-some _ never)
+array_layout context narrow aligned terms resolves (suc f) ty n words C is d L lay =
+    array_resolved context narrow aligned terms resolves f ty n words C is d L lay
+      (λ el w ww T TT d' LT lt. array_layout context narrow aligned terms resolves f el w ww T TT d' LT lt)
+      (resolve terms 8 ty) refl
+
+-- ## The map with the array's entry
+
+-- `bm` with an entry for block `id`.
+abbrev pub with_entry : Map → ℕ → ℕ × ℕ × ℕ → Map
+with_entry bm id entry i = pick (eqb i id) (some entry) (bm i)
+
+pub entry_at : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) → with_entry bm id entry id ≡ some entry
+entry_at bm id entry = rw ((eqb-eq-true_iff id id).1 refl) refl
+
+pub entry_other : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (i : ℕ) → (i ≡ id → ⊥)
+    → with_entry bm id entry i ≡ bm i
+entry_other bm id entry i differs = rw ((eqb-eq-false_iff i id).1 differs) refl
+
+-- Whether `i` is `id`, as a sum.
+pub same_or_not : (i id : ℕ) → (i ≡ id) ⊎ (i ≡ id → ⊥)
+same_or_not i id = by_test (eqb i id)
+  (λ yes. inl ((eqb-eq-true_iff i id).0 yes))
+  (λ no. inr ((eqb-eq-false_iff i id).0 no))
+
+mod _ {bm : Map} {id : ℕ} {entry : ℕ × ℕ × ℕ} where
+  -- A value of the old map, under the new one: no older pointer reaches the new block.
+  pub low_added : {memory : Memory} → bm id ≡ none → length memory ≤ id
+      → (x : Value) (w : ℕ) → Low bm x w → Reach bm memory x → Low (with_entry bm id entry) x w
+  low_added _ _ (ptr _) _ (inl it) _ = inl it
+  low_added free _ (ptr _) _ (inr (inl (id', rs, tb, te, has, at, modeq))) _ =
+      let differs : id' ≡ id → ⊥ = λ same. cc only (sym free ∙ subst (λ i. bm i ≡ some (rs, tb, te)) same at) in
+      inr (inl (id', rs, tb, te, has, entry_other bm id entry id' differs ∙ at, modeq))
+  low_added {memory} free fresh (ptr _) _ (inr (inr (id', has, none'))) reach =
+      let (b, found, _) = reach id' has none' in
+      let differs : id' ≡ id → ⊥ = λ same. absurd (omega (is_below memory id' found, same, fresh)) in
+      inr (inr (id', has, entry_other bm id entry id' differs ∙ none'))
+  low_added _ _ (int _ _) _ it _ = it
+  low_added _ _ (bool _) _ it _ = it
+  low_added _ _ unit _ it _ = it
+  low_added _ _ _ _ it _ = it
+
+  pub reach_added : {memory later : Memory} (x : Value) → DeadKept memory later
+      → Reach bm memory x → Reach (with_entry bm id entry) later x
+  reach_added (ptr _) kept reach = λ id' has none'. elim (same_or_not id' id) [
+    | inl same ↦ absurd (none-ne-some _ (sym none' ∙ subst (λ i. with_entry bm id entry i ≡ some entry) (sym same) (entry_at bm id entry)))
+    | inr differs ↦
+        let (b, found, dead) = reach id' has (sym (entry_other bm id entry id' differs) ∙ none') in
+        (b, kept id' b found dead, dead)
+  ]
+  reach_added _ _ reach = reach
+
+  -- A value of the new map, under the old one, once the block is dead.
+  pub low_removed : bm id ≡ none → (x : Value) (w : ℕ) → Low (with_entry bm id entry) x w → Low bm x w
+  low_removed _ (ptr _) _ (inl it) = inl it
+  low_removed free (ptr _) _ (inr (inl (id', rs, tb, te, has, at, modeq))) = elim (same_or_not id' id) [
+    | inl same ↦ inr (inr (id', has, subst (λ i. bm i ≡ none) (sym same) free))
+    | inr differs ↦ inr (inl (id', rs, tb, te, has, sym (entry_other bm id entry id' differs) ∙ at, modeq))
+  ]
+  low_removed free (ptr _) _ (inr (inr (id', has, none'))) = elim (same_or_not id' id) [
+    | inl same ↦ inr (inr (id', has, subst (λ i. bm i ≡ none) (sym same) free))
+    | inr differs ↦ inr (inr (id', has, sym (entry_other bm id entry id' differs) ∙ none'))
+  ]
+  low_removed _ _ _ it = it
+
+  pub reach_removed : {memory : Memory} → (b : Block) → get_elem? memory id ≡ some b → b.live ≡ false
+      → (x : Value) → Reach (with_entry bm id entry) memory x → Reach bm memory x
+  reach_removed {memory} b at dead (ptr _) reach = λ id' has none'. elim (same_or_not id' id) [
+    | inl same ↦ (b, subst (λ i. get_elem? memory i ≡ some b) (sym same) at, dead)
+    | inr differs ↦ reach id' has (entry_other bm id entry id' differs ∙ none')
+  ]
+  reach_removed _ _ _ _ reach = reach
+
+  pub holds_added : {memory : Memory} → bm id ≡ none → length memory ≤ id
+      → (k : Word) (v : Option Value) (w : ℕ) → Holds bm k v w
+      → ((x : Value) → v ≡ some x → Reach bm memory x) → Holds (with_entry bm id entry) k v w
+  holds_added _ _ _ none _ it _ = it
+  holds_added free fresh k (some x) w (is, low) reach = (is, low_added free fresh x w low (reach x refl))
+
+  pub holds_removed : bm id ≡ none → (k : Word) (v : Option Value) (w : ℕ)
+      → Holds (with_entry bm id entry) k v w → Holds bm k v w
+  holds_removed _ _ none _ it = it
+  holds_removed free k (some x) w (is, low) = (is, low_removed free x w low)
+
+  -- The relation of a statement under the map with the entry, for a block that is not yet there.
+  pub rel_added : {context : Context} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      → Rel context bm base c locals memory e → bm id ≡ none → length memory ≤ id
+      → Rel context (with_entry bm id entry) base c locals memory e
+  rel_added {context} {base} {c} {locals} {memory} {e} rel free fresh = record {
+    words = λ l k is. holds_added free fresh k (locals l) (e l) (rel.words l k is) (rel.reach l k is);
+    reach = λ l k is x at. reach_added x (dead_kept_refl memory) (rel.reach l k is x at);
+    slots = λ p s sp.
+      let sl = rel.slots p s sp in
+      slot_map context sl refl sl.in_memory sl.stores λ i k x _ (is, low, reach).
+        (is, low_added free fresh x (e i) low reach, reach_added x (dead_kept_refl memory) reach);
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = λ q sq is_q a at_q id' has.
+      let (id'', has'', below) = old_id context rel q sq is_q a at_q in
+      let differs : id' ≡ id → ⊥ = λ same. absurd (omega (some-injective _ _ (sym has ∙ has''), below, same, fresh)) in
+      entry_other bm id entry id' differs ∙ rel.unmapped q sq is_q a at_q id' has;
+    wides = λ l ws at. wide_map ws (unpacked (c.trees l) (locals l)) (λ i k x _ (is, low, reach). (is, low_added free fresh x (e i) low reach, reach_added x (dead_kept_refl memory) reach)) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+
+  -- The relation under the map without the entry, once its block is dead.
+  pub rel_removed : {context : Context} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      → Rel context (with_entry bm id entry) base c locals memory e → bm id ≡ none
+      → (b : Block) → get_elem? memory id ≡ some b → b.live ≡ false
+      → Rel context bm base c locals memory e
+  rel_removed {context} {base} {c} {locals} {memory} {e} rel free b at dead = record {
+    words = λ l k is. holds_removed free k (locals l) (e l) (rel.words l k is);
+    reach = λ l k is x at'. reach_removed b at dead x (rel.reach l k is x at');
+    slots = λ p s sp.
+      let sl = rel.slots p s sp in
+      slot_map context sl refl sl.in_memory sl.stores λ i k x _ (is, low, reach).
+        (is, low_removed free x (e i) low, reach_removed b at dead x reach);
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = λ q sq is_q a at_q id' has. elim (same_or_not id' id) [
+      | inl same ↦ subst (λ i. bm i ≡ none) (sym same) free
+      | inr differs ↦ sym (entry_other bm id entry id' differs) ∙ rel.unmapped q sq is_q a at_q id' has
+    ];
+    wides = λ l ws at'. wide_map ws (unpacked (c.trees l) (locals l)) (λ i k x _ (is, low, reach). (is, low_removed free x (e i) low, reach_removed b at dead x reach)) (rel.wides l ws at');
+    pins = rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+
+-- Where a byte inside a kept block lies in the twin's memory: inside the entry's range.
+pub twin_range : (r t u x h : ℕ) (b : Block) → b.addresses.start ≡ r → is_inside (range x 1) b.addresses ≡ true
+    → x + t ≡ h + r → end_of b.addresses + t ≤ u + r → (t ≤ h) × (h < u)
+twin_range r t u x h b st ins eq en =
+    let lo : b.addresses.start ≤ x = grind_qf only ins in
+    let hi : x + 1 ≤ end_of b.addresses = grind_qf only ins in
+    (omega (st, lo, eq), omega (hi, eq, en))
+
+-- A key of the map whose entry is the array's.
+pub entry_is : (bm : Map) (id i : ℕ) (rs tb te rs' tb' te' : ℕ) → i ≡ id
+    → with_entry bm id (rs, tb, te) i ≡ some (rs', tb', te')
+    → (rs ≡ rs') × (tb ≡ tb') × (te ≡ te')
+entry_is bm id i rs tb te rs' tb' te' same at =
+    let pair : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs, tb, te) (rs', tb', te') =
+      some-injective _ _ (sym (subst (λ j. with_entry bm id (rs, tb, te) j ≡ some (rs, tb, te)) (sym same)
+        (entry_at bm id (rs, tb, te))) ∙ at) in
+    (ap (λ (it : ℕ × ℕ × ℕ). it.0) pair, ap (λ (it : ℕ × ℕ × ℕ). it.1) pair, ap (λ (it : ℕ × ℕ × ℕ). it.2) pair)
+
+-- The array's block, live and with no bytes yet, gets its entry; it is clear of the other entries.
+pub mirror_added : (bm : Map) (id : ℕ) (m : V.Mem) (memory : Memory) (rs tb te : ℕ)
+    → Mirror bm m memory → Clear bm tb te
+    → (b : Block) → get_elem? memory id ≡ some b → b.addresses.start ≡ rs → tb % 4 ≡ rs % 4
+    → end_of b.addresses + tb ≤ te + rs → Ends tb te → b.live ≡ true
+    → ((x : ℕ) → b.contents x ≡ uninit)
+    → Mirror (with_entry bm id (rs, tb, te)) m memory
+mirror_added bm id m memory rs tb te (fits, apart, mirror) clear b0 has st al en tp live empty =
+    (λ i rs' tb' te' at. elim (same_or_not i id) [
+       | inl same ↦
+           let (r_is, t_is, e_is) = entry_is bm id i rs tb te rs' tb' te' same at in
+           (b0, subst (λ j. get_elem? memory j ≡ some b0) (sym same) has, st ∙ r_is,
+            omega (al, r_is, t_is), omega (en, r_is, t_is, e_is), (omega (tp, e_is), omega (tp, t_is), omega (tp, e_is)), live)
+       | inr differs ↦ fits i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differs) ∙ at)
+     ],
+     λ i i' r1 t1 u1 r2 t2 u2 a1 a2 a b fa fb la lb h x x' e1 e2 ia ib.
+       elim (same_or_not i id) [
+         | inl same ↦ elim (same_or_not i' id) [
+             | inl same' ↦ same ∙ sym same'
+             | inr differs' ↦
+                 let (r_is, t_is, e_is) = entry_is bm id i rs tb te r1 t1 u1 same a1 in
+                 let a_is : b0 ≡ a = some-injective _ _ (sym has ∙ subst (λ j. get_elem? memory j ≡ some a) same fa) in
+                 let (lo1, hi1) = twin_range r1 t1 u1 x h a
+                   (subst (λ (it : Block). it.addresses.start ≡ r1) a_is (st ∙ r_is)) ia e1
+                   (subst (λ (it : Block). end_of it.addresses + t1 ≤ u1 + r1) a_is (omega (en, r_is, t_is, e_is))) in
+                 let at2 = sym (entry_other bm id (rs, tb, te) i' differs') ∙ a2 in
+                 let (b', found', st', _, en', _, _) = fits i' r2 t2 u2 at2 in
+                 let b_is : b' ≡ b = some-injective _ _ (sym found' ∙ fb) in
+                 let (lo2, hi2) = twin_range r2 t2 u2 x' h b
+                   (subst (λ (it : Block). it.addresses.start ≡ r2) b_is st') ib e2
+                   (subst (λ (it : Block). end_of it.addresses + t2 ≤ u2 + r2) b_is en') in
+                 elim (clear i' r2 t2 u2 at2) [
+                   | inl below ↦ absurd (omega (below, lo1, hi1, lo2, hi2, t_is, e_is))
+                   | inr above ↦ absurd (omega (above, lo1, hi1, lo2, hi2, t_is, e_is))
+                 ]
+           ]
+         | inr differs ↦ elim (same_or_not i' id) [
+             | inl same' ↦
+                 let (r_is, t_is, e_is) = entry_is bm id i' rs tb te r2 t2 u2 same' a2 in
+                 let b_is : b0 ≡ b = some-injective _ _ (sym has ∙ subst (λ j. get_elem? memory j ≡ some b) same' fb) in
+                 let (lo2, hi2) = twin_range r2 t2 u2 x' h b
+                   (subst (λ (it : Block). it.addresses.start ≡ r2) b_is (st ∙ r_is)) ib e2
+                   (subst (λ (it : Block). end_of it.addresses + t2 ≤ u2 + r2) b_is (omega (en, r_is, t_is, e_is))) in
+                 let at1 = sym (entry_other bm id (rs, tb, te) i differs) ∙ a1 in
+                 let (a', found', st', _, en', _, _) = fits i r1 t1 u1 at1 in
+                 let a_is : a' ≡ a = some-injective _ _ (sym found' ∙ fa) in
+                 let (lo1, hi1) = twin_range r1 t1 u1 x h a
+                   (subst (λ (it : Block). it.addresses.start ≡ r1) a_is st') ia e1
+                   (subst (λ (it : Block). end_of it.addresses + t1 ≤ u1 + r1) a_is en') in
+                 elim (clear i r1 t1 u1 at1) [
+                   | inl below ↦ absurd (omega (below, lo1, hi1, lo2, hi2, t_is, e_is))
+                   | inr above ↦ absurd (omega (above, lo1, hi1, lo2, hi2, t_is, e_is))
+                 ]
+             | inr differs' ↦
+                 apart i i' r1 t1 u1 r2 t2 u2
+                   (sym (entry_other bm id (rs, tb, te) i differs) ∙ a1)
+                   (sym (entry_other bm id (rs, tb, te) i' differs') ∙ a2) a b fa fb la lb h x x' e1 e2 ia ib
+           ]
+       ],
+     λ j rs' tb' te' at b found lb h k x x0 p0 lt eq ins cx. elim (same_or_not j id) [
+       | inl same ↦
+           let b_is : b0 ≡ b = some-injective _ _ (sym has ∙ subst (λ i. get_elem? memory i ≡ some b) same found) in
+           absurd (cc only (sym (empty x) ∙ ap (λ (it : Block). it.contents x) b_is ∙ cx))
+       | inr differs ↦ mirror j rs' tb' te' (sym (entry_other bm id (rs, tb, te) j differs) ∙ at) b found lb h k x x0 p0 lt eq ins cx
+     ])
+
+-- Without the entry: the other blocks' `Mirror` stays.
+pub mirror_removed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (m : V.Mem) (memory : Memory)
+    → bm id ≡ none → Mirror (with_entry bm id entry) m memory → Mirror bm m memory
+mirror_removed bm id entry m memory free (fits, apart, mirror) =
+    (λ i rs tb te at. fits i rs tb te (lift i (rs, tb, te) at),
+     λ i i' r1 t1 u1 r2 t2 u2 a1 a2. apart i i' r1 t1 u1 r2 t2 u2 (lift i (r1, t1, u1) a1) (lift i' (r2, t2, u2) a2),
+     λ j rs tb te at. mirror j rs tb te (lift j (rs, tb, te) at))
+  where
+    lift : (i : ℕ) (it : ℕ × ℕ × ℕ) → bm i ≡ some it → with_entry bm id entry i ≡ some it
+    lift i it at =
+      let differs : i ≡ id → ⊥ = λ same. cc only (sym free ∙ subst (λ j. bm j ≡ some it) same at) in
+      entry_other bm id entry i differs ∙ at
+
+-- `KeepsBetween` under the map with the entry, and back without it, for a block above `base`.
+pub between_added : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (base : ℕ) (a b : Memory)
+    → KeepsBetween bm base a b → KeepsBetween (with_entry bm id entry) base a b
+between_added bm id entry base a b (longer, same, there) =
+    (longer, (λ i none' below. elim (same_or_not i id) [
+      | inl at ↦ absurd (none-ne-some _ (sym none' ∙ subst (λ j. with_entry bm id entry j ≡ some entry) (sym at) (entry_at bm id entry)))
+      | inr differs ↦ same i (sym (entry_other bm id entry i differs) ∙ none') below
+    ]), there)
+
+pub between_removed : (bm : Map) (id : ℕ) (entry : ℕ × ℕ × ℕ) (base : ℕ) (a b : Memory) → base ≤ id
+    → KeepsBetween (with_entry bm id entry) base a b → KeepsBetween bm base a b
+between_removed bm id entry base a b above (longer, same, there) =
+    (longer, (λ i free below.
+      let differs : i ≡ id → ⊥ = λ at. absurd (omega (at, above, below)) in
+      same i (entry_other bm id entry i differs ∙ free) below), there)
+
+-- A free of a block keeps the relation (the blocks of slots keep their bytes).
+pub rel_freed : {context : Context} {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory later : Memory}
+    {e : V.Locals} {pointer : Pointer} {size : ℕ}
+    → Rel context bm base c locals memory e
+    → (it : Changes memory pointer size later (λ old new. new.contents ≡ old.contents))
+    → it.old.live ≡ true
+    → Rel context bm base c locals later e
+rel_freed {context} {bm} {base} {c} {locals} {memory} {later} {e} rel it live = record {
+  words = rel.words;
+  reach = λ l k is y at. reach_kept y (dead_kept_changed it live) (rel.reach l k is y at);
+  slots = λ q t sq.
+    still_slot context it (rel.slots q t sq) (λ _. it.is_new) (dead_kept_changed it live);
+  blocks_apart = rel.blocks_apart;
+  above = rel.above;
+  unmapped = rel.unmapped;
+  wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (locals l)) (dead_kept_changed it live) (λ _ _. refl) (rel.wides l ws at);
+  pins = rel.pins;
+  base_in = subst (λ mm. base.0 ≤ length mm) it.is_set (rw (length-set memory it.id it.new) rel.base_in);
+  narrow = rel.narrow;
+  little = rel.little;
+  aligned = rel.aligned;
+  out_same = rel.out_same;
+}
+
+-- ## The twin's stack with the array's entry
+
+pub clear_added : (bm : Map) (id rs tb te lo hi : ℕ) → Clear bm lo hi → (te ≤ lo) ⊎ (hi ≤ tb)
+    → Clear (with_entry bm id (rs, tb, te)) lo hi
+clear_added bm id rs tb te lo hi clear apart i rs' tb' te' at = elim (same_or_not i id) [
+  | inl same ↦
+      let (r_is, t_is, e_is) = entry_is bm id i rs tb te rs' tb' te' same at in
+      elim apart [ | inl below ↦ inl (omega (below, e_is)) | inr above ↦ inr (omega (above, t_is)) ]
+  | inr differs ↦ clear i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differs) ∙ at)
+]
+
+-- The words of an array of the frame are the hunt's to touch, so the block that lies there is one that it may touch.
+pub touches_added : (chk : V.Mode) (bm : Map) (id rs tb te x w : ℕ) → Touches chk bm → Spans chk x w → x % 4 ≡ 0 → x ≤ tb → te ≤ x + 4 * w → (V.is_seeking chk ≡ true → tb % 4096 ≡ rs % 4096)
+    → Touches chk (with_entry bm id (rs, tb, te))
+touches_added V.as_is _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
+touches_added V.checked _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
+touches_added (V.hunting own kernels G left fresh) bm id rs tb te x w touches spans even low high lies = λ i rs' tb' te' at. elim (same_or_not i id) [
+  | inl same ↦
+      let (r_is, t_is, e_is) = entry_is bm id i rs tb te rs' tb' te' same at in
+      (λ seeks. subst (λ r. tb' % 4096 ≡ r % 4096) r_is (subst (λ t. t % 4096 ≡ rs % 4096) t_is (lies seeks)), λ h lo hi.
+      let j : ℕ = (2 * h - x) / 4 in
+      let a : ℕ = x + 4 * j in
+      let j_is : 4 * j + (2 * h - x) % 4 ≡ 2 * h - x = omega refl in
+      by_test (G h) (λ yes. yes) (λ no.
+        absurd (spans j (omega (j_is, lo, hi, low, high, t_is, e_is)) (one_shut G a h (omega (even)) (omega (j_is, lo, low, t_is)) (omega (j_is, lo, low, t_is)) no))))
+  | inr differs ↦ touches i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differs) ∙ at)
+]
+  where
+    either_way : (b : Bool) → not (b && false) ≡ true
+    either_way true = refl
+    either_way false = refl
+    one_shut : (G : ℕ → Bool) (a h : ℕ) → a % 4 ≡ 0 → a ≤ 2 * h → 2 * h < a + 4 → G h ≡ false → V.is_off (V.hunting own kernels G left fresh) V.bits32 a ≡ true
+    one_shut G a h even low high shut = by_test (eqb h (a / 2 - a / 2 % 2))
+      (λ yes. let is : a / 2 - a / 2 % 2 ≡ h = sym ((eqb-eq-true_iff _ _).0 yes) in rw (is, shut) refl)
+      (λ no.
+        let is : a / 2 - a / 2 % 2 + 1 ≡ h = omega ((eqb-eq-false_iff _ _).0 no, even, low, high) in
+        rw (is, shut) (either_way (G (a / 2 - a / 2 % 2))))
+touches_added (V.fenced checks own G) bm id rs tb te x w touches spans even low high _ = λ i rs' tb' te' at. elim (same_or_not i id) [
+  | inl same ↦
+      let (r_is, t_is, e_is) = entry_is bm id i rs tb te rs' tb' te' same at in
+      λ h lo hi.
+      let j : ℕ = (2 * h - x) / 4 in
+      let a : ℕ = x + 4 * j in
+      let j_is : 4 * j + (2 * h - x) % 4 ≡ 2 * h - x = omega refl in
+      by_test (G h) (λ yes. yes) (λ no.
+        absurd (spans j (omega (j_is, lo, hi, low, high, t_is, e_is)) (one_shut G a h (omega (even)) (omega (j_is, lo, low, t_is)) (omega (j_is, lo, low, t_is)) no)))
+  | inr differs ↦ touches i rs' tb' te' (sym (entry_other bm id (rs, tb, te) i differs) ∙ at)
+]
+  where
+    either_way : (b : Bool) → not (b && false) ≡ true
+    either_way true = refl
+    either_way false = refl
+    one_shut : (G : ℕ → Bool) (a h : ℕ) → a % 4 ≡ 0 → a ≤ 2 * h → 2 * h < a + 4 → G h ≡ false → V.is_off (V.fenced checks own G) V.bits32 a ≡ true
+    one_shut G a h even low high shut = by_test (eqb h (a / 2 - a / 2 % 2))
+      (λ yes. let is : a / 2 - a / 2 % 2 ≡ h = sym ((eqb-eq-true_iff _ _).0 yes) in rw (is, shut) refl)
+      (λ no.
+        let is : a / 2 - a / 2 % 2 + 1 ≡ h = omega ((eqb-eq-false_iff _ _).0 no, even, low, high) in
+        rw (is, shut) (either_way (G (a / 2 - a / 2 % 2))))
+
+-- The array's body: the array's run `[tb, tb + 4 n)` lies between the body's temporaries and the
+-- statement's.
+pub room_array : {chk : V.Mode} {need : String → ℕ} (bm : Map) (lo top next n pad r1 : ℕ) (code body : V.Stmts) (id rs tb x w : ℕ)
+    → Spans chk x w → x % 4 ≡ 0 → x ≤ tb → tb + 4 * n ≤ x + 4 * w → Room chk bm need lo top next r1 code → ((h : Mark) → Calls h body → Calls h code)
+    → next + n + pad ≤ r1
+    → top - 4 * (next + n + pad + 1) ≤ tb → tb + 4 * n + 4 * (next + 1) ≤ top → (V.is_seeking chk ≡ true → tb % 4096 ≡ rs % 4096)
+    → Room chk (with_entry bm id (rs, tb, tb + 4 * n)) need lo top (next + n + pad) r1 body
+room_array {chk} {need} bm lo top next n pad r1 code body id rs tb x w spans even_x low_x high_x room within grow low high lies = record {
+  hi = room.hi;
+  hi_le = room.hi_le;
+  below = clear_added bm id rs tb (tb + 4 * n) lo (top - 4 * (next + n + pad + 1))
+    (clear_within (omega) (omega (room.fits, grow)) room.below) (inr low);
+  above = clear_added bm id rs tb (tb + 4 * n) top room.hi room.above (inl (omega high));
+  fits = room.fits;
+  small = room.small;
+  even = room.even;
+  touches = touches_added chk bm id rs tb (tb + 4 * n) x w room.touches spans even_x low_x high_x lies;
+  calls = λ h it. room.calls h (within h it);
+}

@@ -1,0 +1,86 @@
+-- Two trees that differ only where the first one comes to a fault: there the second may do an operation that `Stops` names. Said up to every
+-- depth, which is enough for a run, since a run is finite.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleTrees.Node use Arity, Choice, Node, Signature, choose, fault, fin, graft, op, ret
+from RattleTrees.Proofs.Tree use again, iterate_unfold, root-bind, root-node
+from RattleTrees.Tree use Tree, iterate, node, pure, root, ◌>>=◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst⁻¹
+
+mod _ {E : Signature} {A : Type 0} where
+  -- Whatever is chosen, a fault is next.
+  pub data Doomed : Node E A (Tree E A) → Type 0 where
+    now : Doomed fault
+    later : {arity : Arity} (next : Choice arity → Tree E A) → ((choice : Choice arity) → Doomed (root (next choice))) → Doomed (choose arity next)
+
+mod _ {E : Signature} (Stops : E.Operation → Type 0) where
+  pub data Nodes {A : Type 0} (Then : Tree E A → Tree E A → Type 0) : (first second : Node E A (Tree E A)) → Type 0 where
+    both_return : (a : A) → Nodes Then (ret a) (ret a)
+    both_fault : Nodes Then fault fault
+    both_choose : (arity : Arity) (f g : Choice arity → Tree E A) → ((choice : Choice arity) → Then (f choice) (g choice)) → Nodes Then (choose arity f) (choose arity g)
+    both_do : (o : E.Operation) (f g : E.Answer o → Tree E A) → ((answer : E.Answer o) → Then (f answer) (g answer)) → Nodes Then (op o f) (op o g)
+    stops : (first : Node E A (Tree E A)) (o : E.Operation) (g : E.Answer o → Tree E A) → Stops o → Doomed first → Nodes Then first (op o g)
+
+  abbrev pub Alike : {A : Type 0} → ℕ → Tree E A → Tree E A → Type 0
+  Alike zero _ _ = Unit
+  Alike (suc n) t u = Nodes (Alike n) (root t) (root u)
+
+  mod _ {A : Type 0} where
+    pub nodes_same : (n : ℕ) → ((t : Tree E A) → Alike n t t) → (x : Node E A (Tree E A)) → Nodes (Alike n) x x
+    nodes_same n same (ret a) = both_return a
+    nodes_same n same fault = both_fault
+    nodes_same n same (choose arity next) = both_choose arity next next λ choice. same (next choice)
+    nodes_same n same (op o next) = both_do o next next λ answer. same (next answer)
+
+    pub alike_same : (n : ℕ) (t : Tree E A) → Alike n t t
+    alike_same zero _ = tt
+    alike_same (suc n) t = nodes_same n (alike_same n) (root t)
+
+    pub nodes_less : {R S : Tree E A → Tree E A → Type 0} → ((t u : Tree E A) → R t u → S t u) → {x y : Node E A (Tree E A)} → Nodes R x y → Nodes S x y
+    nodes_less less (both_return a) = both_return a
+    nodes_less less both_fault = both_fault
+    nodes_less less (both_choose arity f g rest) = both_choose arity f g λ choice. less _ _ (rest choice)
+    nodes_less less (both_do o f g rest) = both_do o f g λ answer. less _ _ (rest answer)
+    nodes_less less (stops first o g is doomed) = stops first o g is doomed
+
+    pub alike_less : (n : ℕ) (t u : Tree E A) → Alike (suc n) t u → Alike n t u
+    alike_less zero _ _ _ = tt
+    alike_less (suc n) t u it = nodes_less (alike_less n) it
+
+    pub alike_nodes : (n : ℕ) {x y : Node E A (Tree E A)} → Nodes (Alike n) x y → Alike (suc n) (node x) (node y)
+    alike_nodes n {x} {y} it = subst⁻¹ (λ v. Nodes (Alike n) v (root (node y))) (root-node x) (subst⁻¹ (λ v. Nodes (Alike n) x v) (root-node y) it)
+
+  mod _ {A B : Type 0} where
+    doomed_bind : (f : A → Tree E B) {x : Node E A (Tree E A)} → Doomed x → Doomed (graft (λ a. root (f a)) (λ t. t >>= f) x)
+    doomed_bind f now = now
+    doomed_bind f (later next each) = later (λ choice. next choice >>= f)
+        λ choice. subst⁻¹ (λ v. Doomed v) (root-bind (next choice) f) (doomed_bind f (each choice))
+
+    pub alike_bind : (n : ℕ) (t u : Tree E A) (f g : A → Tree E B) → Alike n t u → ((a : A) → Alike n (f a) (g a)) → Alike n (t >>= f) (u >>= g)
+    alike_bind zero _ _ _ _ _ _ = tt
+    alike_bind (suc n) t u f g it next =
+        subst⁻¹ (λ v. Nodes (Alike n) v (root (u >>= g))) (root-bind t f)
+          (subst⁻¹ (λ v. Nodes (Alike n) (graft (λ a. root (f a)) (λ t. t >>= f) (root t)) v) (root-bind u g)
+            (by_nodes (λ t' u' it'. alike_bind n t' u' f g it' λ a. alike_less n (f a) (g a) (next a)) it))
+      where
+        by_nodes : ((t u : Tree E A) → Alike n t u → Alike n (t >>= f) (u >>= g)) → {x y : Node E A (Tree E A)} → Nodes (Alike n) x y
+            → Nodes (Alike n) (graft (λ a. root (f a)) (λ t. t >>= f) x) (graft (λ a. root (g a)) (λ t. t >>= g) y)
+        by_nodes _ (both_return a) = next a
+        by_nodes _ both_fault = both_fault
+        by_nodes deeper (both_choose arity h k rest) = both_choose arity _ _ λ choice. deeper (h choice) (k choice) (rest choice)
+        by_nodes deeper (both_do o h k rest) = both_do o _ _ λ answer. deeper (h answer) (k answer) (rest answer)
+        by_nodes _ (stops first o k is doomed) = stops _ o _ is (doomed_bind f doomed)
+
+  -- Two loops with alike bodies: each round takes a step, so the depth pays for the rounds.
+  pub alike_iterate : {A B : Type 0} (body body' : A → Tree E (A ⊎ B)) → ((n : ℕ) (a : A) → Alike n (body a) (body' a))
+      → (n : ℕ) (a : A) → Alike n (iterate body a) (iterate body' a)
+  alike_iterate body body' each zero _ = tt
+  alike_iterate {A = A} {B = B} body body' each (suc n) a =
+      subst⁻¹ (λ t. Alike (suc n) t (iterate body' a)) (iterate_unfold body a)
+        (subst⁻¹ (λ u. Alike (suc n) (body a >>= again body) u) (iterate_unfold body' a)
+          (alike_bind (suc n) (body a) (body' a) (again body) (again body') (each (suc n) a) (round (alike_iterate body body' each n))))
+    where
+      round : ((a : A) → Alike n (iterate body a) (iterate body' a)) → (r : A ⊎ B) → Alike (suc n) (again body r) (again body' r)
+      round deeper (inl next) = alike_nodes n (both_choose (fin 0) _ _ λ _. deeper next)
+      round _ (inr b) = alike_same (suc n) (pure b)

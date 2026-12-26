@@ -407,7 +407,7 @@ mod _ (old typed middle : Reader) (first second : Builder) (pointer : ℕ) (home
           let (layout, found_layout, extent) = fits.is_sound.layout may.shape own describes in
           let (other, is_other, form) =
             has_type.0.has_form it.context has_type.1 on_x86 fits.is_sound in
-          let same = some-injective other own (sym (rw on_x86 at is_other) ∙ is_own) in
+          let same = some-injective other own (sym is_other ∙ is_own) in
           (layout, rw (is_other, same) found_layout,
             omega only (rw (same, found_layout) at form.size),
             may.has_align ∙ ap (λ (each : Extent). each.align) (sym extent))

@@ -1,0 +1,15 @@
+# That code is a script, so a program that calls the kernels may be optimized.
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+antt_library(
+    name = "tame",
+    folder = "c_kernels/tame",
+    deps = [
+        "//kernel_code",
+        "@rattle//compiler/backend/passes/common/theory",
+        "@rattle//logic/semantics/denotation",
+        "@rattle//logic/semantics/integers",
+        "@rattle//logic/semantics/language",
+        "@rattle//logic/semantics/trees",
+    ],
+)

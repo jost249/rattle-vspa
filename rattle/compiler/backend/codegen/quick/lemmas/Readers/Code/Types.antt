@@ -61,18 +61,14 @@ from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- ## Scalars
 
-pub is_for_x86 :
-    {core : Core} {program : Program} → Holds core program → program.declarations.target ≡ x86_64
-is_for_x86 ready = ready.table.lists.is_for_x86
-
 pub scalar_is : (s : Handle) (program : Program) (term : ℕ) (ty : Mir.Ty) (own : Concrete)
     → CanServe s program
     → get_elem? scalars term ≡ some ty
-    → concrete_type x86_64 [] ty ≡ some own
+    → concrete_type program.declarations.target [] ty ≡ some own
     → (reading_of s).value term ≡ some own
 scalar_is s _ term ty _ ready found is_own =
     ap (λ meant. meant >>= as_value) (scalar_means (terms_in s) ready.table closed term ty found).1
-    ∙ rw (is_for_x86 ready, is_own)
+    ∙ rw is_own
 
 mod _ (declarations : Declarations) (for_x86 : declarations.target ≡ x86_64) where
   mod _ (ty : Written-Type) where
@@ -115,16 +111,17 @@ mod _ (declarations : Declarations) (for_x86 : declarations.target ≡ x86_64) w
 
 pub follows_lasting : (own : Buffers) (s : Handle) (program : Program)
     → CanServe s program
+    → program.declarations.target ≡ x86_64
     → AreLasting own.types
     → IsFollowing own s program
-follows_lasting _ s program ready last term known found = elim (last term known found) [
+follows_lasting _ s program ready x86 last term known found = elim (last term known found) [
   | inl empty ↦ inl empty
   | inr (_, ty, is_scalar, form) ↦ rw form (
       by_test (is_kept ty)
         (λ kept.
           let (own, is_own, has) =
-            (kept_is_right ty kept).1 program.declarations [] (is_for_x86 ready) in
-          inr (own, scalar_is s program term (ty_of ty) own ready is_scalar is_own, has))
+            (kept_is_right ty kept).1 program.declarations [] x86 in
+          inr (own, scalar_is s program term (ty_of ty) own ready is_scalar (rw x86 is_own), has))
         λ other. inl (other_is_empty ty other))
 ]
 
@@ -162,6 +159,22 @@ mod _ {old new : State} {term : ℕ} {Claim : Declarations → Concrete → Type
         record { holds = (own, has, implies source.program own (ready, has) claim) };
   }
 
+  -- The same, for a claim that holds for x86-64 alone.
+  pub looks_less_x86 : {Other : Declarations → Concrete → Type 0}
+      → ((program : Program) (own : Concrete)
+          → CanServe new.s program × ((reading_of new.s).value term ≡ some own)
+          → program.declarations.target ≡ x86_64
+          → Claim program.declarations own
+          → Other program.declarations own)
+      → LooksUp old new term Other
+  looks_less_x86 implies = record {
+    keeps = looks.keeps;
+    reads = reads_less looks.reads λ source about _ did.
+        let (own, has, claim) = did.holds in
+        let ready = (looks.reads.is_kept.each source.program about.is_ready).0 in
+        record { holds = (own, has, implies source.program own (ready, has) source.is_for_x86 claim) };
+  }
+
   -- It may decline afterwards.
   pub looks_and_tests : {Other : Declarations → Concrete → Type 0} (test : Bool)
       → (test ≡ true
@@ -193,7 +206,7 @@ finds_remembered old term known found which = record {
   keeps = refl;
   reads = record {
     is_kept = kept_as_is old.s;
-    follows = λ _ _ follows. follows;
+    follows = λ _ _ _ follows. follows;
     same = (refl, refl);
     was_supported = λ is. is;
     claim = λ source about _ _.
@@ -214,7 +227,7 @@ finds_remembered old term known found which = record {
             | inr (own, has, form) ↦ (own, has,
                 (elim which [
                   | inl has_bytes ↦
-                      form_is_type declarations (is_for_x86 about.is_ready) _ own form has_bytes
+                      form_is_type declarations source.is_for_x86 _ own form has_bytes
                   | inr first ↦
                       let empty = rw (same_found (rw first at has) is_unit) at form in
                       rw (empty.form, empty.size)
@@ -230,13 +243,14 @@ mod _ (old : State) (s : Handle) (l : Lowerer) (term : ℕ) (shape : prelude-Opt
     (finds : Types.FindsType (terms_in s).layouts old.r.l l shape ty) where
   has_form : (program : Program)
       → CanServe old.s program
+      → program.declarations.target ≡ x86_64
       → l.is_supported ≡ true
       → (own : Concrete) × ((reading_of s).value term ≡ some own)
         × IsFormOf program.declarations own ty
-  has_form program ready is =
+  has_form program ready x86 is =
       let (_, is_id, each) = finds.has_form is in
       let (own, has, stands) = rw is_id at (lays_out.shape program ready) in
-      (own, has, each program.declarations own (is_for_x86 ready) stands)
+      (own, has, each program.declarations own x86 stands)
 
   pub finds_laid_out : (doubles : ℕ) (types : List Known)
       → (types ≡ old.r.own.types)
@@ -247,7 +261,7 @@ mod _ (old : State) (s : Handle) (l : Lowerer) (term : ℕ) (shape : prelude-Opt
     keeps = ap (λ own. record old.r { l = own; own.types = types }) finds.checks.keeps;
     reads = record {
       is_kept = lays_out.is_kept;
-      follows = λ program ready follows other entry found.
+      follows = λ program ready x86 follows other entry found.
           let still =
             still_follows old.r.own (specializer_in old.s) (specializer_in s) program ready
               (lays_out.is_kept.each program ready).1.grows follows other entry in
@@ -256,13 +270,13 @@ mod _ (old : State) (s : Handle) (l : Lowerer) (term : ℕ) (shape : prelude-Opt
             | inr (is, remembers) ↦ elim (remembers other entry found) [
               | inl before ↦ still before
               | inr (inl empty) ↦ inl empty
-              | inr (inr (here, same)) ↦ rw (here, ← same) (inr (has_form program ready is))
+              | inr (inr (here, same)) ↦ rw (here, ← same) (inr (has_form program ready x86 is))
             ]
           ];
       same = (refl, refl);
       was_supported = finds.checks.was_supported;
       claim = λ source about is _.
-          let (own, has, form) = has_form source.program about.is_ready is in
+          let (own, has, form) = has_form source.program about.is_ready source.is_for_x86 is in
           record { holds = (own, has, (finds.checks.claim is, form)) };
     };
   }
@@ -306,7 +320,7 @@ looks_in_vain old s is_kept = record {
   keeps = refl;
   reads = record {
     is_kept = is_kept;
-    follows = λ program ready.
+    follows = λ program ready _.
         still_follows old.r.own (specializer_in old.s) (specializer_in s) program ready
           (is_kept.each program ready).1.grows;
     same = (refl, refl);
@@ -324,7 +338,7 @@ finds_shape old s _ shape lays_out = record {
   keeps = refl;
   reads = record {
     is_kept = lays_out.is_kept;
-    follows = λ program ready.
+    follows = λ program ready _.
         still_follows old.r.own (specializer_in old.s) (specializer_in s) program ready
           (lays_out.is_kept.each program ready).1.grows;
     same = (refl, refl);
@@ -384,13 +398,13 @@ mod _ {old new : State} {term : ℕ} where
       → FindsType old new term ty
       → FindsAlign old new term (max ty.size 1)
   align_of_scalar ty is_scalar finds =
-      looks_less finds λ program own (ready, has) (_, form) layout found.
+      looks_less_x86 finds λ program own (ready, has) for_x86 (_, form) layout found.
         let (written, is_listed) = at_below scalars term is_scalar in
         let (kind, is_kind) =
           is_concrete written (passes_at is_plain scalars term refl is_listed) in
-        let same =
-          same_found has (scalar_is new.s program term written _ ready is_listed is_kind) in
-        let for_x86 = is_for_x86 ready in
+        let at_target : concrete_type program.declarations.target [] written ≡ some (scalar kind) =
+          rw for_x86 is_kind in
+        let same = same_found has (scalar_is new.s program term written _ ready is_listed at_target) in
         rw (form.size, size_of_layout program.declarations own layout found)
           (scalar_align program.declarations for_x86 kind layout
             (sym (on_x86 program.declarations for_x86 kind) ∙ rw same at found))
@@ -416,7 +430,7 @@ finds_field old s _ variant index found places = record {
   keeps = refl;
   reads = record {
     is_kept = places.is_kept;
-    follows = λ program ready.
+    follows = λ program ready _.
         still_follows old.r.own (specializer_in old.s) (specializer_in s) program ready
           (places.is_kept.each program ready).1.grows;
     same = (refl, refl);
@@ -428,7 +442,7 @@ finds_field old s _ variant index found places = record {
           holds = (own, has,
               rw is_it (
                 field_is source.program.declarations own variant index offset
-                  (is_for_x86 about.is_ready) placed));
+                  source.is_for_x86 placed));
         };
   };
 }

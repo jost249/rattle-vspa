@@ -21,6 +21,8 @@ from Rattle.layout.specs.Types.MemoContents use Contents
 from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.specs.Types.Shape use Shape
 from Rattle.layout.specs.Types.ShapeElements use Elements
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, error-Error as Error, layouts-Home as Home, layouts-Kind as Kind,
     memo-Contents as Contents-variants
@@ -52,6 +54,10 @@ extent_of_id id = as_extent id.layout
 unfoldable pub kind_of_id : ShapeId → Kind
 kind_of_id id = id.kind
 
+-- The width of the words of the target that the layouts are for.
+abbrev pub word_of : Layouts → Word
+word_of layouts = layouts.table.kept.memo.word
+
 mod _ (layouts : Layouts) where
   unfoldable pub memo_at : (owner : Option ℕ) → Option Memo
   memo_at None = Some layouts.table.kept.memo
@@ -76,7 +82,7 @@ mod _ (layouts : Layouts) where
   id_at home = elim (scalar_at home.ty) [
     | Some ty ↦
         Some
-          (record { home = home; kind = Kind.Scalar ty; layout = layout_with (scalar_extent ty) })
+          (record { home = home; kind = Kind.Scalar ty; layout = layout_with (scalar_extent (word_of layouts) ty) })
     | None ↦ and_then (id_of_entry home) (entry_at home)
   ]
 
@@ -125,7 +131,7 @@ mod _ (layouts : Layouts) where
   id_of_handle (Err _) = None
 
   unfoldable pub id_of_type : Ty → Option ShapeId
-  id_of_type ty = id_of_handle (handle_for layouts.environment ty)
+  id_of_type ty = id_of_handle (handle_for (word_of layouts) layouts.environment ty)
 
   unfoldable pub id_of_field : ShapeId → (variant index : ℕ) → Option ShapeId
   id_of_field id variant index = elim (shape_at id.home) [
@@ -158,6 +164,7 @@ pub record Reaches (layouts : Layouts) (program : Declarations) (home : Home) (t
   pub memo : Memo
   pub has_memo : memo_at layouts home.owner ≡ Some memo
   pub records : Records program memo.entries home.ty ty
+  pub on_target : program.target ≡ target_of (word_of layouts)
 
 -- The id is what these layouts give for its type.
 abbrev pub IsCurrent : Layouts → ShapeId → Type 0

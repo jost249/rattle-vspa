@@ -1,0 +1,121 @@
+-- Copied from rattle/compiler/backend/passes/common/theory/src/Proofs/Hiding/Memories.antt, 2026-12-25 (tools/copies.json): the parts that `Lasting.antt` needs,
+-- of lists, results and accesses.
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Bytes use is_inside, overlap, range
+from RattleLanguage.Options use any
+from RattleLanguage.Value use BlockId, Pointer, no_provenance, to_block
+from RattleMemory.Memory use Block, Memory, access
+from RattleMemory.Result use Result, done, impossible, require, required, undefined, ◌>>=◌, ◌>>◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, ◌≡◌
+
+mod _ {A : Type 0} where
+  pub set_same : (list : List A) (i : ℕ) (a b : A)
+      → get_elem? list i ≡ some a
+      → get_elem? (set list i b) i ≡ some b
+  set_same [] _ a _ never = absurd (none-ne-some a never)
+  set_same (_ ∷ _) zero _ _ _ = refl
+  set_same (_ ∷ rest) (suc i) a b p = set_same rest i a b p
+
+  pub set_other :
+      (list : List A) (i j : ℕ) (a : A) → ¬ (j ≡ i) → get_elem? (set list i a) j ≡ get_elem? list j
+  set_other [] _ _ _ _ = refl
+  set_other (_ ∷ _) zero zero _ differs = absurd (differs refl)
+  set_other (_ ∷ _) zero (suc _) _ _ = refl
+  set_other (_ ∷ _) (suc _) zero _ _ = refl
+  set_other (_ ∷ rest) (suc i) (suc j) a differs = set_other rest i j a λ p. differs (ap suc p)
+
+  pub snoc_old : (list : List A) (i : ℕ) (a b : A)
+      → get_elem? list i ≡ some a
+      → get_elem? (list ++ [ b ]) i ≡ some a
+  snoc_old [] _ a _ never = absurd (none-ne-some a never)
+  snoc_old (_ ∷ _) zero _ _ p = p
+  snoc_old (_ ∷ rest) (suc i) a b p = snoc_old rest i a b p
+
+abbrev pub OnDone : {A : Type 0} → (A → Type 0) → Result A → Type 0
+OnDone P (done a) = P a
+OnDone _ _ = Unit
+
+pub record IfDone {A : Type 0} (P : A → Type 0) (r : Result A) : Type 0 where
+  pub out : OnDone P r
+
+mod _ {A : Type 0} {P : A → Type 0} where
+  pub if_done : {r : Result A} {a : A} → IfDone P r → r ≡ done a → P a
+  if_done it p = subst (OnDone P) p it.out
+
+  pub after_check :
+      (check : Result (Unit {0})) {r : Result A} → (Unit {0} → IfDone P r) → IfDone P (check >> r)
+  after_check (done _) h = h tt
+  after_check undefined _ = record { out = tt }
+  after_check impossible _ = record { out = tt }
+
+  pub either_done : (b : Bool) (a : A) {r : Result A}
+      → (b ≡ true → P a)
+      → (b ≡ false → IfDone P r)
+      → IfDone P (cond b (done a) r)
+  either_done true _ h _ = record { out = h refl }
+  either_done false _ _ h = h refl
+
+  pub after_block : (memory : Memory) (id : BlockId) (f : Block → Result A) (found : Option Block)
+      → get_elem? memory id ≡ found
+      → ((old : Block) → get_elem? memory id ≡ some old → IfDone P (f old))
+      → IfDone P (required found >>= f)
+  after_block _ _ _ none _ _ = record { out = tt }
+  after_block _ _ _ (some old) p h = h old p
+
+accessed : (memory : Memory) (pointer : Pointer) (size : ℕ)
+    → IfDone
+        (λ (it : BlockId × Block).
+          (pointer.provenance ≡ to_block it.0) × (get_elem? memory it.0 ≡ some it.1))
+        (access memory pointer size)
+accessed memory record { address = address; provenance = to_block id } size =
+    after_block memory id _ _ refl λ old p.
+      let last = require (not (any (overlap (range address size)) old.holes)) in
+      after_check (require (old.live && is_inside (range address size) old.addresses))
+        {r = last >> done (id, old)}
+        λ _. after_check last {r = done (id, old)} λ _. record { out = (refl, p) }
+accessed _ _ _ = record { out = tt }
+
+pub after_access :
+    {A : Type 0} {P : A → Type 0} (memory : Memory) (pointer : Pointer) (size : ℕ)
+    (f : BlockId × Block → Result A)
+    → ((id : BlockId) (old : Block)
+        → pointer.provenance ≡ to_block id
+        → get_elem? memory id ≡ some old
+        → IfDone P (f (id, old)))
+    → IfDone P (access memory pointer size >>= f)
+after_access {P} memory pointer size f h = by_result _ (accessed memory pointer size)
+  where
+    by_result : (r : Result (BlockId × Block))
+        → IfDone
+            (λ (it : BlockId × Block).
+              (pointer.provenance ≡ to_block it.0) × (get_elem? memory it.0 ≡ some it.1))
+            r
+        → IfDone P (r >>= f)
+    by_result (done x) it = h x.0 x.1 it.out.0 it.out.1
+    by_result undefined _ = record { out = tt }
+    by_result impossible _ = record { out = tt }
+
+-- Two numbers are the same or not (an own paragraph of this copy: `same_or_not` of Hiding/Extending.antt).
+pub same_or_not : (a b : ℕ) → (a ≡ b) ⊎ ¬ (a ≡ b)
+same_or_not a b = by_test _ refl
+  where
+    by_test : (test : Bool) → eqb a b ≡ test → (a ≡ b) ⊎ ¬ (a ≡ b)
+    by_test true p = inl ((eqb-eq-true_iff a b).0 p)
+    by_test false p = inr ((eqb-eq-false_iff a b).0 p)
+
+-- The two parts of a run that is done (an own paragraph of this copy: `done_parts` of Discipline/Sleepers.antt).
+pub done_parts : {A B : Type 0} (first : Result A) (next : A → Result B) {b : B}
+    → (first >>= next) ≡ done b
+    → (a : A) × (first ≡ done a) × (next a ≡ done b)
+done_parts (done a) _ p = (a, refl, p)
+done_parts undefined _ never = absurd (grind_qf only never)
+done_parts impossible _ never = absurd (grind_qf only never)

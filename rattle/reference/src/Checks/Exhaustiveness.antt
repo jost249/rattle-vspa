@@ -6,7 +6,7 @@
 use RattleLanguage.Options
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Value use is_signed, width
-from RattleReference.Elaboration.Builder use Build, Steps, all_items
+from RattleReference.Elaboration.Builder use Build, Steps, all_items, the_target
 from RattleReference.Elaboration.Fields use variant_types, variants_with
 from RattleReference.Elaboration.Places use Place, is_owned, type_at
 from RattleReference.Encoding.Constants use bits_of
@@ -64,7 +64,7 @@ variant_case column (wanted, types) =
 abbrev number_cases : (count negatives : ℕ) (column : List Pattern) → Build (List Case)
 number_cases count negatives column = do
   let rank : Tree (Sort.maybe Sort.expr) → ℕ → Build ℕ = λ end otherwise. elim end [
-    | present it ↦ do pure (((← lift (bits_of (← all_items) it)) + negatives) % count)
+    | present it ↦ do pure (((← lift (bits_of (← the_target) (← all_items) it)) + negatives) % count)
     | _ ↦ pure otherwise
   ]
   (spans : List (ℕ × ℕ)) ← try_map column (elim [

@@ -1,0 +1,89 @@
+#![targets("x86_64-linux", "vspa2")]
+//! Where a packet begins: the preamble of a Wi-Fi packet repeats after 16 samples. For 384 places the program gives the sum of 16 products of samples that are 16 apart,
+//! and for 416 places the energy of the 16 samples from there on. Where the signal repeats, the size of the first is the geometric mean of the energies at the place
+//! and 16 places later; for noise it is much less. The program does not decide: the processor that sent the samples compares.
+//!
+//! The message is lines of 32 words. The first holds the request's number. Then come 18 lines of samples and a line with 16 weights for the sums, two in a word, all equal
+//! for a plain sum. The rest is room: 14 lines for the products, 12 for their sums, 15 for the energies of single samples, and 13 for their sums.
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use kernel_cmul_conj::CmulConj;
+use kernel_fir16::Fir16;
+use kernel_lag16::Lag16;
+use line_kernels::{Line, Room, apply2};
+use vspa_host::message;
+
+const INPUTS: usize = 20;
+const FRONT: usize = 46;
+const LINES: usize = 74;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+
+/// The sums of the products of samples 16 apart, in the last 12 lines of `front`. The filter uses 13 lines of products and loads one more.
+#[total]
+#[inline(never)]
+fn repeats(front: &mut [Line])
+    requires { length front.old ≡ 46 }
+    ensures { length front.new ≡ 46 }
+    ensures { specs.Repeats (specs.words_of front.old) (specs.words_of front.new) }
+{
+    let (inputs, rest) = front.split_at_mut(INPUTS);
+    let (products, sums) = rest.split_at_mut(14);
+    let samples = &inputs[1..18];
+    let weights = &inputs[19..20];
+    apply2::<Lag16>(&mut products[..13], samples, samples, 13);
+    apply2::<Fir16>(sums, products, weights, 12);
+}
+
+/// The energies, in the last 13 lines.
+#[total]
+#[inline(never)]
+fn energies(message: &mut [Line])
+    requires { length message.old ≡ 74 }
+    ensures { length message.new ≡ 74 }
+    ensures { specs.Energies (specs.words_of message.old) (specs.words_of message.new) }
+{
+    let (inputs, rest) = message.split_at_mut(FRONT);
+    let (squares, sums) = rest.split_at_mut(15);
+    let samples = &inputs[1..19];
+    let weights = &inputs[19..20];
+    apply2::<CmulConj>(&mut squares[..14], samples, samples, 14);
+    apply2::<Fir16>(sums, squares, weights, 13);
+}
+
+#[total]
+#[inline(never)]
+fn measure(message: &mut [Line; LINES])
+    ensures { specs.Measured (specs.words_of message.old) (specs.words_of message.new) }
+{
+    let (front, _) = message.split_at_mut(FRONT);
+    repeats(front);
+    energies(message);
+}
+
+/// The kernels need the message as lines. It gives the request's number.
+#[total]
+fn answer(room: &mut Room<WORDS>) -> u32
+    requires { (words : List ℕ) × (room.old.words ≡ Some words) }
+    ensures { specs.Answers room.old.words result room.new.words }
+{
+    let lines = room.lines::<LINES>();
+    let request = lines[0].words[0];
+    measure(lines);
+    request
+}
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+{
+    let mut room = Room::<WORDS> { words: MaybeUninit::uninit(), lines: [] };
+    if !message::receive(&mut room.words) {
+        return 1;
+    }
+    let request = answer(&mut room);
+    message::complete(request, DONE, 0, unsafe { room.words.assume_init_mut() });
+    0
+}

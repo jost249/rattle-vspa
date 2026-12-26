@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the two calls say of a program's log.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+pub from RattleDenotation.Platform use Exchange, SystemRequest
+from RattleDescriptions.Io.Sessions use Log, OfLastStep, OwnStep
+from RattleGenerated.Prelude use Option, Some
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- For `always io`: the function's own calls meet the claim.
+abbrev pub Own {κ} : (Claim : List Exchange → Type κ) → Log → Type κ
+Own Claim = OfLastStep (OwnStep Claim)
+
+-- The words are little-endian.
+abbrev pub word_of : (a b c d : ℕ) → ℕ
+word_of a b c d = a + 256 * (b + 256 * (c + 256 * d))
+
+abbrev pub words_in : (count : ℕ) (bytes : List ℕ) → List ℕ
+words_in zero _ = []
+words_in (suc count) bytes =
+    word_of (get_or bytes 0 0) (get_or bytes 1 0) (get_or bytes 2 0) (get_or bytes 3 0)
+    ∷ words_in count (drop 4 bytes)
+
+abbrev pub bytes_of_word : (word : ℕ) → List ℕ
+bytes_of_word word =
+    [ word % 256, word / 256 % 256, word / 65536 % 256, word / 16777216 % 256 ]
+
+abbrev pub bytes_of : (words : List ℕ) → List ℕ
+bytes_of [] = []
+bytes_of (word ∷ rest) = bytes_of_word word ++ bytes_of rest
+
+abbrev pub Asks : SystemRequest → (before after : List Exchange) → Exchange → Type 0
+Asks request before after call = (call.request ≡ request) × (before ++ [ call ] ≡ after)
+
+abbrev pub for_room : (count : ℕ) → SystemRequest
+for_room count = record { name = "vspa_receive"; arguments = [ 4 * count ]; sent = [] }
+
+abbrev pub Receives : (count : ℕ) (before after : List Exchange) → Type 0
+Receives count before after = (call : Exchange) × Asks (for_room count) before after call
+
+-- Whether the call gave a whole message. It may also answer with an error.
+abbrev pub is_message : (count : ℕ) (result : ℤ) → Bool
+is_message count (pos size) = eqb size (4 * count)
+is_message _ (negsuc _) = false
+
+-- What the call left. If it gave no message, the room may have any part of one.
+abbrev pub Holds : (count : ℕ) → Exchange → (room : Option (List ℕ)) → Type 0
+Holds count call room =
+    cond (is_message count call.result)
+      ((length (get_or call.received 0 []) ≡ 4 * count)
+        × (room ≡ Some (words_in count (get_or call.received 0 []))))
+      (Unit {0})
+
+abbrev pub Filled :
+    (count : ℕ) (before after : List Exchange) (room : Option (List ℕ)) (result : ℤ) → Type 0
+Filled count before after room result =
+    (call : Exchange) × Asks (for_room count) before after call × (result ≡ call.result)
+    × Holds count call room
+
+abbrev pub Received :
+    (count : ℕ) (before after : List Exchange) (room : Option (List ℕ)) (result : Bool) → Type 0
+Received count before after room result =
+    (call : Exchange) × Asks (for_room count) before after call
+    × (result ≡ is_message count call.result)
+    × Holds count call room
+
+abbrev pub with_answer : (request status result : ℕ) (message : List ℕ) → SystemRequest
+with_answer request status result message = record {
+  name = "vspa_complete";
+  arguments = [ request, status, result, 4 * length message ];
+  sent = [ bytes_of message ];
+}
+
+abbrev pub Completes :
+    (request status result : ℕ) (message : List ℕ) (before after : List Exchange) → Type 0
+Completes request status result message before after =
+    (call : Exchange) × Asks (with_answer request status result message) before after call

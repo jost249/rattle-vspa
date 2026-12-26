@@ -1,0 +1,216 @@
+-- A `LineProgram` on both sides, up to its answer: `main` receives a message, calls its function with it, which calls the hand-written kernels, and sends the bytes back.
+-- Where `main` makes its call, the twin has the same message (`TwinBlock.alike`), so the twin's function ends (`callee_twin_ends`), and then `main` has sent the bytes that
+-- the twin's memory holds (`main_answers`).
+
+from VspaTranslation.LinesRuns use done_status
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesRuns as R
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.Calm use is_kernel
+use VspaTranslation.KernelList as KL
+from VspaTranslation.KernelList use AllWork, Kernel, both_each, each_kernel, ids
+from VspaTranslation.KernelsOk use IsKernel
+from VspaTranslation.LineRoutines use Works
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use FunctionId, u32, Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use scalar, Concrete
+from RattleLanguage.Value use Value, bool, int, ptr
+from RattleLists.Cases use same_some
+from RattleMachine.Machine use Starts, State, Steps, first_step, halted, moves, no_steps, returned, running
+from RattleMachine.Thread use Caller, Computation, at_node, calls
+from RattleMachine.World use World, sent_numbers
+from RattleMemory.Memory use Memory, pointer_into
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use bind-pure
+from RattleTrees.Tree use pure, root, ◌>>=◌
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.Inked use Good, IsNumber, Numbers, function_inks, Inks
+from VspaTranslation.Kept use strict, watch_of
+from VspaTranslation.MainBack use Back, returns_so, sent_back
+from VspaTranslation.MainTwin use nth_there
+from VspaTranslation.MainWalk use Message, P, answered, received_log, on_chip
+use VspaTranslation.Mir as V
+from VspaTranslation.Own use own_of
+from VspaTranslation.Places use load_is
+from VspaTranslation.Reached use Safe, never_faults_on, steps_on
+from VspaTranslation.Sent use IsSent
+from VspaTranslation.Settles use Small, plain_ops
+from VspaTranslation.Steps use Returned
+from VspaTranslation.Told use Kernels, Told, exec_told, told_exec
+from VspaTranslation.Translate use u32w
+from VspaTranslation.Trees use Gives
+from VspaTranslation.TableList use all_at
+from VspaTranslation.TwinBlock use Alike, AlikeWith, TwinHas, alike_with
+from VspaTranslation.TwinTables use AllHave, Beside, HasAll, all_there, have, have_tested, tables_left, tested_have
+from VspaTranslation.Walk use NeverFaults, turn
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (p : LineProgram) where
+  abbrev size : ℕ
+  size = L.size p
+
+  abbrev count : ℕ
+  count = p.count
+
+  abbrev callee_mir : Function
+  callee_mir = L.callee_mir p
+
+  abbrev callee_fn : V.Fn
+  callee_fn = C.callee_fn p
+
+  abbrev line_prog : V.Program
+  line_prog = C.line_prog p
+
+  abbrev need : ℕ
+  need = C.callee_need p p.callee
+
+  -- What is asked of the numbers.
+  pub record Bytes : Type 0 where
+    pub some_bytes : 0 < 2 * p.count
+    pub few_bytes : 2 * p.count < 2147483648
+
+  mod _ (sizes : Bytes) (works : AllWork p.kernels) (shown : C.Translated p) (rest : Program) (checks : L.Checks p rest)
+      (shows : (first : State) (fine : NeverFaults (on_chip (L.line_program p rest)) first) (at : ℕ) (even : at % 128 ≡ 0) → R.Facts p sizes.some_bytes sizes.few_bytes (L.line_program p rest) first fine at even)
+      (fits : L.Fits p rest) (its_receive : rest.system_calls "vspa_receive" ≡ some receive)
+      (first : State) (starts : Starts (L.line_program p rest) (L.main_call p) first) (placed : L.Placed p rest starts) (safe : Safe {program = L.line_program p rest} first)
+      (message : List ℕ) (its_message : Message size message) (at : ℕ) (even : at % 128 ≡ 0) where
+    abbrev program : Program
+    program = L.line_program p rest
+
+    pub fine : NeverFaults program first
+    fine = L.never_faults_here p rest works checks fits first starts safe
+
+    pub main : R.Called p sizes.some_bytes sizes.few_bytes program first fine at even message
+    main = R.comes_to_call p sizes.some_bytes sizes.few_bytes program first fine at even (shows first fine at even) its_receive starts safe message its_message
+
+    abbrev world : World
+    world = main.call.world
+
+    abbrev arguments : List Value
+    arguments = ptr (P main.id main.a) ∷ []
+
+    abbrev body : Computation
+    body = denotation program.declarations callee_mir [] arguments (scalar M.unit)
+
+    -- What `main` does after the call.
+    abbrev pub goes_on_with : Value → Computation
+    goes_on_with = R.after_call p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a (R.nine p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a main.call.v1 main.call.v2 main.call.v3 main.call.v4 main.call.v9)
+      (R.to_the_end p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a)
+
+    abbrev caller : Caller
+    caller value = pure value >>= goes_on_with
+
+    called : Steps program first (running [ at_node (op (inr (R.its_call p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a)) caller) (pure ∷ []) ] world)
+    called = R.calls_it p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a main.call.v1 main.call.v2 main.call.v3 main.call.v4 main.call.v9 world (R.to_the_end p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a) (pure ∷ []) main.call.steps
+
+    entered : Steps program first (running [ at_node (root body) (caller ∷ (pure ∷ [])) ] world)
+    entered =
+          subst (λ t. Steps program first (running [ at_node (root t) (caller ∷ (pure ∷ [])) ] world)) (checks.enters arguments)
+            (steps_on called (first_step (turn program _ world main.call.holds.0.still (moves (calls _ _ _))) (no_steps _)))
+
+    filled : Numbers (2 * count) main.id main.a world.memory
+    filled =
+        let (its, holds) = main.call.holds in
+        record {
+          block = its.block; there = its.there; placed = its.placed;
+          filled = λ i lt. subst⁻¹ IsNumber (holds i lt ∙ nth_there message i (subst⁻¹ (λ n. i < n) its_message.count lt)) tt
+        }
+
+    mod _ (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) (twin : TwinHas count need at message G e x top m)
+        (tables : HasAll m G twin.lo twin.hi p.tables) (beside : Beside at size p.tables) (kernels : Kernels) (known : KL.InTable kernels p.kernels) where
+      -- Rattle's memory has the tables where `main` calls, so the map has them beside the message.
+      with_them : AlikeWith count need program message its_message main.id main.a (received_log size message) world main.call.holds at main.near G e x top m twin p.tables
+      with_them = alike_with count need program message its_message main.id main.a (received_log size message) world main.call.holds at main.near G e x top m twin p.tables shown.apart
+        (all_there program refl refl omega (L.defs p) (λ id d is. rw is refl) (L.main_call p) first starts safe called p.tables shown.tables placed.among placed.near) tables beside
+
+      abbrev both_have : Alike count need arguments world G e (x ∷ []) top m
+      both_have = with_them.its
+
+      there : both_have.blocks main.id ≡ some (suc main.a, at, at + 2 * count)
+      there = with_them.block_there
+
+      abbrev pub in_callee : ℕ
+      in_callee = V.callee_top top callee_fn.locals 0
+
+      -- The twin's run of the function.
+      abbrev pub runs : (fuel : ℕ) → Told
+      runs n = exec_told kernels (own_of line_prog) line_prog (λ h. G h || own_of line_prog p.callee in_callee h) n in_callee callee_fn.body (V.entry_locals e (x ∷ [])) m
+
+      pub callee_twin_ends : Small e m → plain_ops (x ∷ []) ≡ true → (n : ℕ) × (o : V.Out) × (runs n ≡ inr o)
+      callee_twin_ends =
+          C.callee_ends p works shown program refl refl omega (λ id d is. rw is refl) {kernels = kernels} known checks.there G both_have.blocks both_have.lo both_have.hi arguments (scalar M.unit) e (x ∷ []) top
+            m world both_have.args both_have.kept with_them.statics both_have.mirror both_have.covers both_have.residues both_have.clear both_have.above both_have.fits both_have.below both_have.even omega
+            pure (caller ∷ (pure ∷ [])) main.call.holds.0.still
+            (subst⁻¹ (λ t. NeverFaults program (running [ at_node (root t) (caller ∷ (pure ∷ [])) ] world)) (bind-pure body) (never_faults_on entered fine))
+
+      mod _ (n v : ℕ) (e' : V.Locals) (m' : V.Mem) (ran : runs n ≡ inr (V.returns v, e', m')) where
+        -- The message's first word, which `main` read before the call, is the one that the twin reads.
+        its_first : main.call.v9 ≡ int u32 (pos (V.load_value m V.bits32 at))
+        its_first =
+            let (bytes, loads, decodes) = main.call.loaded in
+            (load_is program.declarations.target refl refl omega u32w both_have.blocks m world.memory (pointer_into main.id (R.from p sizes.some_bytes sizes.few_bytes program first fine at even main.a)) at bytes main.call.v9
+              both_have.mirror (inr (inl (main.id, suc main.a, at, at + 2 * count, refl, there, ap (λ n. n % 4294967296) (sums at main.a))))
+              (λ id is gone. absurd (none-ne-some _ (sym gone ∙ ap both_have.blocks (sym (same_some is)) ∙ there)))
+              (omega (twin.ends)) loads decodes (inl refl)).0
+          where
+            sums : (n a : ℕ) → n + suc a ≡ suc a + 0 + 0 + 0 + n
+            sums n a = omega
+
+        -- What `main` sends as its answer, and that it returns 0 then.
+        pub record Answered : Type 0 where
+          pub sent : List ℕ
+          pub is_sent : IsSent count m' (at / 2) sent
+          pub tables_left : AllHave m' p.tables
+          pub steps : Steps program first (halted (returned (int M.u8 (pos 0))) (received_log size message ++ answered size (V.load_value m V.bits32 at) done_status sent))
+
+        -- The twin's memory has the tables after the function, whatever Rattle's run gives. `main` can be told so, as it is told of the message's bytes: by a test.
+        tables_still : (value : Value) (later : Memory) → Returned both_have.blocks v m' world.memory value later → have m' p.tables ≡ true
+        tables_still value later (_, _, _, _, _, keeps, mirror) =
+            have_tested m' p.tables (tables_left {m = m} {G = G} {lo = with_them.its.lo} {hi = with_them.its.hi} p.tables p.tables both_have.blocks with_them.in_twin with_them.in_rattle (all_at p.tables shown.apart) with_them.statics keeps mirror)
+
+        back : Back program first fine count (omega (sizes.some_bytes)) main.id main.a at (omega (sizes.some_bytes)) both_have.blocks there v m' world (λ _. have m' p.tables) tables_still (received_log size message) body goes_on_with
+        back =
+            returns_so program first fine count (omega (sizes.some_bytes)) main.id main.a at (omega (sizes.some_bytes)) both_have.blocks there v m' world (λ _. have m' p.tables) tables_still (received_log size message) body gives
+              (function_inks program main.id refl (is_kernel (ids p.kernels)) good callee_mir shown.inks arguments (scalar M.unit))
+              main.call.holds.0.still main.call.holds.0.traced filled (R.its_call p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a) (checks.enters arguments) goes_on_with called
+          where
+            CallsWell : FunctionId → Type 0
+            CallsWell = Good program main.id refl (is_kernel (ids p.kernels))
+
+            good_one : (k : Kernel) → Works k.1 → IsKernel program k.1.code k.0 → CallsWell k.0
+            good_one k its (code, no_mir) =
+                inr (no_mir, subst⁻¹ (λ (code : List Value → Concrete → Computation). (n : ℕ) (values : List Value) (result : Concrete) → Inks program main.id n (λ _. Unit) (root (code values result)))
+                  code (its.inks program main.id))
+
+            good : (f : FunctionId) → is_kernel (ids p.kernels) f ≡ true → CallsWell f
+            good = each_kernel CallsWell p.kernels (both_each {A = λ k. Works k.1} {B = λ k. IsKernel program k.1.code k.0} {D = λ k. CallsWell k.0} good_one p.kernels works checks.there)
+
+            Passes : Value → Type 0
+            Passes value = value ≡ bool true
+
+            gives : Gives (watch_of program (strict Passes)) body world.memory (Returned both_have.blocks v m' world.memory)
+            gives = C.callee_sound p works shown program Passes refl refl omega (λ id d is. rw is refl) {kernels = kernels} known checks.there both_have.blocks n arguments (scalar M.unit) e (x ∷ []) top
+              m v e' m' world.memory both_have.args both_have.kept with_them.statics both_have.mirror both_have.lo both_have.hi both_have.clear both_have.above both_have.fits both_have.below both_have.even
+              (told_exec kernels (own_of line_prog) line_prog _ n _ _ _ _ _ ran)
+
+        pub main_answers : rest.system_calls "vspa_complete" ≡ some complete → Answered
+        main_answers its_complete =
+            let end : R.AtEnd p sizes.some_bytes sizes.few_bytes program first fine at even main.id main.a _ _ _ = R.its_end p sizes.some_bytes sizes.few_bytes program first fine at even (shows first fine at even) its_complete main.id main.a main.call.v1 main.call.v2 main.call.v3 main.call.v4 main.call.v9 (V.load_value m V.bits32 at)
+              its_first back.value back.later back.still back.steps in
+            let its_back = sent_back program first fine count (omega (sizes.some_bytes)) main.id main.a at (omega (sizes.some_bytes)) both_have.blocks there v m' world (λ _. have m' p.tables) tables_still (received_log size message) body back in
+            record {
+              sent = sent_numbers size end.bytes λ _. 0;
+              tables_left = tested_have m' p.tables (its_back end.bytes end.loads).0;
+              is_sent = (its_back end.bytes end.loads).1;
+              steps = subst (λ trace. Steps program first (halted (returned (int M.u8 (pos 0))) (trace ++ answered size (V.load_value m V.bits32 at) done_status (sent_numbers size end.bytes λ _. 0)))) back.traced end.steps
+            }

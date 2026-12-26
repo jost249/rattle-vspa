@@ -1,0 +1,144 @@
+-- `product` of the crate `line_message` (tests/agree/fixtures/line_kernels, function 1): `conj(h) * (conj(s) * x)` over 16 lines, one call of
+-- `own_cmul_conj` through the safe `apply2`, as the specializer leaves it. **Its guarded run is never stuck, reads nothing that was not written, and ends
+-- with a result, where Rattle's never faults** (`product_ends`): the theorems about the four kernels hold for a kernel over lines (`LineKernels.antt`)
+-- with its table. Nothing here knows how the kernel's output comes about.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaCode.Kernels use line_code
+from VspaTranslation.ExecU use exec_u, u_result, without
+from VspaTranslation.Footprint use WritesFit
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.HuntU use AllRead
+from VspaTranslation.KernelAnswers use answered
+from VspaTranslation.KernelHunts use kernels_hunted
+from VspaTranslation.KernelReads use reads_from
+from VspaTranslation.Kernels use line_count
+from VspaTranslation.KernelsOk use HasCode, IsKernel, lines
+from VspaTranslation.Kept use NoOwn, sought
+from VspaTranslation.LineKernels use cmul_conj_k, cmul_conj_known, cmul_conj_proper, cmul_conj_table, line_fits, line_words, own_cmul_conj
+from VspaTranslation.NotStuck use Covers
+from VspaTranslation.NotStuckU use Readable, not_stuck_u
+from VspaTranslation.Own use own_of, own_within, owns_own
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Settles use AllPlain, Small, plain_ops, trusts_from
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Touches use Residues
+from VspaTranslation.Translate use Decls, translate_fn
+from VspaTranslation.Walk use NeverFaults
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+abbrev pub product_types : Decls
+product_types = record { defs = λ _. none; outs = λ _. none; drops = λ _ _ _. none; bare = true; loose = false; small_arrays = false; tables = λ _. none }
+
+abbrev names : FunctionId → Option String
+names _ = none
+
+abbrev pub foreigns : FunctionId → Option V.Foreign
+foreigns id = pick (eqb id 2) (some cmul_conj_k) none
+
+abbrev footprint : FunctionId → List ℕ → List (ℕ × ℕ)
+footprint _ args = (0, 128 * line_count own_cmul_conj args) ∷ []
+
+abbrev pub product_mir : Function
+product_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.non_null ∷ M.non_null ∷ M.non_null ∷ []; result = M.unit; variables = M.unit ∷ []; body = M.seq (M.call 3 (M.function 2 []) (M.copy 0 ∷ M.copy 1 ∷ M.copy 2 ∷ M.constant (M.int M.u32) 16 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip)}
+
+abbrev pub product_fn : V.Fn
+product_fn = record { name = "product"; params = 3; locals = 4; body = V.scons (V.call 3 (V.foreign cmul_conj_k) (V.loc 0 ∷ V.loc 1 ∷ V.loc 2 ∷ V.const 16 ∷ [])) (V.scons (V.ret (V.const 0)) V.snil) }
+
+pub product_translates : translate_fn product_types foreigns names "product" product_mir ≡ some product_fn
+product_translates = refl
+
+abbrev pub product_prog : V.Program
+product_prog = [ product_fn ]
+
+abbrev pub product_need : String → ℕ
+product_need _ = 4 * (product_fn.locals + 3) + 4 * (product_fn.params - 6)
+
+its_kernel : (id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g → (id ≡ 2) × (cmul_conj_k ≡ g)
+its_kernel id g has = by_test (eqb id 2)
+    (λ yes. ((eqb-eq-true_iff id 2).0 yes, some-injective _ _ (rw yes at has)))
+    (λ other. absurd (none-ne-some _ (rw other at has)))
+
+its_code : (program : Program) → IsKernel program (line_code own_cmul_conj) 2 → (id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g
+    → HasCode cmul_conj_table g (program.foreign id) (footprint id) × (program.functions id ≡ none)
+its_code program (code, no_mir) id g has =
+    let (id_is, g_is) = its_kernel id g has in
+    (subst (λ g. HasCode cmul_conj_table g (program.foreign id) (footprint id)) g_is
+       (subst⁻¹ (λ id. HasCode cmul_conj_table cmul_conj_k (program.foreign id) (footprint 2)) id_is
+         (subst⁻¹ (λ code. HasCode cmul_conj_table cmul_conj_k code (footprint 2)) code (lines "own_cmul_conj" own_cmul_conj cmul_conj_proper refl))),
+     subst⁻¹ (λ id. program.functions id ≡ none) id_is no_mir)
+
+its_writes : (id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g → (args : List ℕ) (m : V.Mem) → g.pre args ≡ true
+    → WritesFit args (footprint id args) m (g.sem args m).1
+its_writes id g has =
+    subst (λ (g : V.Foreign). (args : List ℕ) (m : V.Mem) → g.pre args ≡ true → WritesFit args (footprint id args) m (g.sem args m).1) (its_kernel id g has).1
+      (line_fits "own_cmul_conj" own_cmul_conj)
+
+product_reads : AllRead cmul_conj_table product_prog
+product_reads = (reads_from {kernels = cmul_conj_table} product_fn.body refl (cmul_conj_known, tt), tt)
+
+product_words : AllPlain product_prog
+product_words = ((refl, trusts_from product_fn.body (line_words "own_cmul_conj" own_cmul_conj, tt)), tt)
+
+-- What is asked of a call: the premises on the arguments and the room, and `Readable`, that the twin's memory was written where Rattle's holds bytes.
+pub product_ends : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK product_types.defs program.declarations) → IsKernel program (line_code own_cmul_conj) 2
+    → (G W : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm → Residues bm → Readable W bm world.memory
+    → Clear bm lo hi → lo ≤ top + 8 → top + product_need "product" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0 → length xs ≤ 3
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations product_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top product_fn.locals (length xs - 6) in
+      Small e m → plain_ops xs ≡ true
+      → (n : ℕ) × (o : V.Out) × (R : ℕ → Bool) × (exec_u cmul_conj_table (own_of product_prog) product_prog
+          (λ h. G h || own_of product_prog "product" its h) (without G W (own_of product_prog "product" its)) n its product_fn.body
+          (V.entry_locals e xs) m ≡ inr (o.0, o.1, o.2, R))
+product_ends program narrow little aligned defs_ok kernel G W bm lo hi values result e xs top m world args kept mirror covers residues reads
+      clear lo_le up hi_le even count next callers awake fine small plain_xs =
+    let its : ℕ = V.callee_top top product_fn.locals (length xs - 6) in
+    let (n, o, ran) =
+      answered program product_prog product_types names narrow little aligned product_need foreigns footprint cmul_conj_table
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+        refl its_writes (its_code program kernel) product_words 0
+        G bm lo hi "product" product_mir product_fn product_translates refl (need_at_of product_need "product" product_fn refl) refl
+        values result e xs (V.const 0) top m world (plain_args args) (kept, no_statics bm world.memory) mirror covers residues tt clear lo_le up hi_le even tt next callers awake fine small plain_xs in
+    let (R, is) = u_result cmul_conj_table (own_of product_prog) product_prog (λ h. G h || own_of product_prog "product" its h)
+      (without G W (own_of product_prog "product" its)) n its product_fn.body (V.entry_locals e xs) m o
+      (not_stuck_u program product_prog product_types names narrow little aligned product_need cmul_conj_table (own_of product_prog)
+        foreigns footprint
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+        refl (owns_own product_prog) (own_within product_prog) refl product_reads its_writes
+        (kernels_hunted program sought product_prog product_types foreigns names narrow little aligned product_need footprint
+          (own_of product_prog) (λ _. false) true (its_code program kernel))
+        n G W bm lo hi "product" product_mir product_fn product_translates refl (need_at_of product_need "product" product_fn refl)
+        values result e xs (V.const 0) top m world (plain_args args) (kept, no_statics bm world.memory) mirror covers residues reads tt clear lo_le up hi_le even tt count next callers awake fine) ran in
+    (n, o, R, is)

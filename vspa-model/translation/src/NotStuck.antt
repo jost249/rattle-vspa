@@ -1,0 +1,691 @@
+-- The twin is never stuck where Rattle's run never faults (`not_stuck`), for code that never divides by what may be 0 (`clean_program`).
+-- `not_stuck` is for programs that call their own functions only, `not_stuck_in` also for those that call kernels. Arrays in the frame are covered: `own` says which words of its frame each function
+-- may touch (`Touches.Owns`; `Own.own_of` is Lean's choice). So are results in memory (`not_stuck_any`).
+--
+-- A run that is stuck is one that the hunt (`Mir.hunting`) ends at the same step, with a panic (`catches`). The soundness theorem holds of a
+-- hunt as of any run: Rattle's tree then gives no value and asks for no abort (`Sound.fn_sound`). Such a tree faults on every path
+-- (`Walk.no_way`).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌/◌, ◌<◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use FunctionId
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLists.Cases use both_true, by_test, none_or_some
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.Trees use Gives, Run
+from VspaTranslation.Results use OutFits, Shape, operands, shape_of, tag_shape, word_shape, words_shape
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Kept use NoOwn, sought, strict, Outcomes, at_floor, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use ForeignRuns, NeedOK, ProgOK, WritesIn, bodies_at, fn_sound, Wide, shape_sound
+from VspaTranslation.Told use Kernels, Told, exec_told, out_of_fuel, stuck, told_block, told_call, told_cond
+from VspaTranslation.Touches use Owns, Residues, Touches, enters_grown
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, no_foreigns, translate_with, fn_arity, split_fn, translate_fn
+from VspaTranslation.Walk use NeverFaults, no_way
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Nat use mod-lt
+from native.List use length
+from std.Bool use cond as pick
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The code covered
+
+-- What `clean` knows of a test against 0: nothing, that `f` holds 1 if `b` is 0 and else 0, or that `b` isn't 0. The twin tests a divisor before it
+-- divides by it (`Translate.mul_check`, and `div` and `rem` in `binary_code`), or adds the test to it, so that 0 becomes 1 (`signed_check`).
+pub data Test : Type 0 where
+  unknown : Test
+  tests : (f b : ℕ) → Test
+  nonzero : (b : ℕ) → Test
+
+-- What it knows at a place of the code: nothing, or a test and which locals hold a product, and so a number below 2^32.
+pub data Fact : Type 0 where
+  nothing : Fact
+  knowing : Test → (words : List ℕ) → Fact
+
+abbrev pub Passed : Test → V.Locals → Type 0
+Passed unknown _ = Unit
+Passed (tests f b) e = e f ≡ V.bit (eqb (e b) 0)
+Passed (nonzero b) e = eqb (e b) 0 ≡ false
+
+abbrev pub Words : List ℕ → V.Locals → Type 0
+Words [] _ = Unit
+Words (b ∷ rest) e = (e b < V.word_size) × Words rest e
+
+abbrev pub Holds : Fact → V.Locals → Type 0
+Holds nothing _ = Unit
+Holds (knowing test words) e = Passed test e × Words words e
+
+-- After an assignment to `l` of something else.
+abbrev pub forget_test : Test → (l : ℕ) → Test
+forget_test unknown _ = unknown
+forget_test (tests f b) l = pick (eqb f l || eqb b l) unknown (tests f b)
+forget_test (nonzero b) l = pick (eqb b l) unknown (nonzero b)
+
+abbrev pub forget_word : List ℕ → (l : ℕ) → List ℕ
+forget_word [] _ = []
+forget_word (b ∷ rest) l = pick (eqb b l) (forget_word rest l) (b ∷ forget_word rest l)
+
+abbrev pub forget : Fact → (l : ℕ) → Fact
+forget nothing _ = nothing
+forget (knowing test words) l = knowing (forget_test test l) (forget_word words l)
+
+abbrev pub among : ℕ → List ℕ → Bool
+among _ [] = false
+among l (b ∷ rest) = eqb b l || among l rest
+
+abbrev pub test_of : Fact → Test
+test_of nothing = unknown
+test_of (knowing test _) = test
+
+abbrev pub words_in : Fact → List ℕ
+words_in nothing = []
+words_in (knowing _ words) = words
+
+-- What a local is after it: the test of a local against 0, a product, or a word with its own test against 0 added.
+pub data Noted : Type 0 where
+  other product raised : Noted
+  against : ℕ → Noted
+
+-- `l := l + f`, where `f` is the test of `l` and `l` is a word.
+abbrev pub raises : Test → List ℕ → (l x y : ℕ) → Bool
+raises (tests f b) words l x y = eqb b l && (eqb x l && (eqb y f && among l words))
+raises _ _ _ _ _ = false
+
+abbrev pub sort_of : Fact → (l : ℕ) → V.Binary → (x y : V.Operand) → Noted
+sort_of _ _ V.is_equal (V.loc b) (V.const zero) = against b
+sort_of _ _ V.multiply _ _ = product
+sort_of known l V.add (V.loc x) (V.loc y) = pick (raises (test_of known) (words_in known) l x y) raised other
+sort_of _ _ _ _ _ = other
+
+abbrev pub noted : Fact → (l : ℕ) → Noted → Fact
+noted known l other = forget known l
+noted known l product = knowing (forget_test (test_of known) l) (l ∷ forget_word (words_in known) l)
+noted known l raised = knowing (nonzero l) (forget_word (words_in known) l)
+noted known l (against b) = knowing (pick (eqb b l) unknown (tests l b)) (forget_word (words_in known) l)
+
+abbrev pub assigned : Fact → (l : ℕ) → V.Rvalue → Fact
+assigned known l (V.binary op x y) = noted known l (sort_of known l op x y)
+assigned known l _ = forget known l
+
+-- Where `t` is 0.
+abbrev pub test_is_zero : Test → V.Operand → Test
+test_is_zero (tests f b) (V.loc l) = pick (eqb f l) (nonzero b) (tests f b)
+test_is_zero test _ = test
+
+abbrev pub if_zero : Fact → V.Operand → Fact
+if_zero nothing _ = nothing
+if_zero (knowing test words) t = knowing (test_is_zero test t) words
+
+-- `Translate.panic_if`: the code goes on only where the test is 0.
+abbrev pub is_panic : (a b : V.Stmts) → Bool
+is_panic (V.scons V.abort V.snil) V.snil = true
+is_panic _ _ = false
+
+abbrev pub after : Fact → V.Stmt → Fact
+after known (V.assign l rv) = assigned known l rv
+after known (V.store _ _ _) = known
+after known (V.cond t a b) = pick (is_panic a b) (if_zero known t) nothing
+after _ _ = nothing
+
+abbrev pub is_nonzero : Fact → ℕ → Bool
+is_nonzero (knowing (nonzero b) _) l = eqb b l
+is_nonzero _ _ = false
+
+-- `op` gives a word whatever the operand `b` holds, as far as `known` tells.
+abbrev pub never_fails : Fact → V.Binary → V.Operand → Bool
+never_fails _ op (V.const k) = V.can_apply op k
+never_fails known op (V.loc l) = V.can_apply op 0 || is_nonzero known l
+
+abbrev pub clean_rvalue : Fact → V.Rvalue → Bool
+clean_rvalue known (V.binary op _ b) = never_fails known op b
+clean_rvalue _ _ = true
+
+-- `there` says which names have a function.
+abbrev mutual
+  pub clean_from : (there : String → Bool) → Fact → V.Stmts → Bool
+  clean_from _ _ V.snil = true
+  clean_from there known (V.scons s rest) = clean_one there known s && clean_from there (after known s) rest
+
+  pub clean_one : (there : String → Bool) → Fact → V.Stmt → Bool
+  clean_one _ known (V.assign _ rv) = clean_rvalue known rv
+  clean_one _ _ (V.store _ _ _) = true
+  clean_one there _ (V.call _ (V.fn name) _) = there name
+  clean_one _ _ (V.call _ (V.foreign _) _) = true
+  clean_one there known (V.cond t a b) = clean_from there known a && clean_from there (if_zero known t) b
+  clean_one there _ (V.block b) = clean_from there nothing b
+  clean_one there _ (V.loop b) = clean_from there nothing b
+  clean_one _ _ (V.exit _) = true
+  clean_one _ _ (V.ret _) = true
+  clean_one _ _ V.abort = true
+
+abbrev pub clean : (there : String → Bool) → V.Stmts → Bool
+clean there code = clean_from there nothing code
+
+abbrev pub has_fn : V.Program → String → Bool
+has_fn prog name = is_some (V.find_fn prog name)
+
+abbrev pub all_clean : (prog fns : V.Program) → Bool
+all_clean _ [] = true
+all_clean prog (g ∷ rest) = clean (has_fn prog) g.body && all_clean prog rest
+
+abbrev pub clean_program : V.Program → Bool
+clean_program prog = all_clean prog prog
+
+pub found_clean : (prog fns : V.Program) (name : String) (g : V.Fn) → all_clean prog fns ≡ true → V.find_fn fns name ≡ some g → clean (has_fn prog) g.body ≡ true
+found_clean prog [] name g _ never = absurd (none-ne-some _ never)
+found_clean prog (f ∷ rest) name g ok is =
+    let (here, there) = both_true _ _ ok in
+    by_test (V.same_name f.name name)
+      (λ yes. subst (λ (it : Option V.Fn). of_found it) (rw yes at is) here)
+      (λ no. found_clean prog rest name g there (rw no at is))
+  where
+    of_found : Option V.Fn → Type 0
+    of_found (some it) = clean (has_fn prog) it.body ≡ true
+    of_found none = Unit
+
+self : (a : ℕ) → eqb a a ≡ true
+self a = (eqb-eq-true_iff a a).1 refl
+
+other_local : (e : V.Locals) (b l v : ℕ) → eqb b l ≡ false → V.set_l e l v b ≡ e b
+other_local e b l v apart = rw apart refl
+
+own_local : (e : V.Locals) (l v : ℕ) → V.set_l e l v l ≡ v
+own_local e l v = rw (self l) refl
+
+-- A test of others stays, one of `l` goes.
+kept_or_gone : (test : Test) (own : Bool) (e : V.Locals) → (own ≡ false → Passed test e) → Passed (pick own unknown test) e
+kept_or_gone _ true _ _ = tt
+kept_or_gone _ false _ is = is refl
+
+neither : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+neither false _ is = (refl, is)
+neither true _ never = absurd (cc only never)
+
+test_kept : (test : Test) (e : V.Locals) (l v : ℕ) → Passed test e → Passed (forget_test test l) (V.set_l e l v)
+test_kept unknown _ _ _ _ = tt
+test_kept (tests f b) e l v is = kept_or_gone (tests f b) (eqb f l || eqb b l) (V.set_l e l v) λ apart.
+    let (f_apart, b_apart) = neither (eqb f l) (eqb b l) apart in
+    other_local e f l v f_apart ∙ is ∙ ap (λ (x : ℕ). V.bit (eqb x 0)) (sym (other_local e b l v b_apart))
+test_kept (nonzero b) e l v is = kept_or_gone (nonzero b) (eqb b l) (V.set_l e l v) λ apart.
+    subst⁻¹ (λ (x : ℕ). eqb x 0 ≡ false) (other_local e b l v apart) is
+
+one_kept : (b : ℕ) (rest : List ℕ) (e : V.Locals) (l v : ℕ) → e b < V.word_size → Words rest (V.set_l e l v)
+    → Words (pick (eqb b l) rest (b ∷ rest)) (V.set_l e l v)
+one_kept b rest e l v here there = go (eqb b l) refl
+  where
+    go : (own : Bool) → eqb b l ≡ own → Words (pick own rest (b ∷ rest)) (V.set_l e l v)
+    go true _ = there
+    go false apart = (subst⁻¹ (λ (x : ℕ). x < V.word_size) (other_local e b l v apart) here, there)
+
+words_kept : (words : List ℕ) (e : V.Locals) (l v : ℕ) → Words words e → Words (forget_word words l) (V.set_l e l v)
+words_kept [] _ _ _ _ = tt
+words_kept (b ∷ rest) e l v (here, there) = one_kept b (forget_word rest l) e l v here (words_kept rest e l v there)
+
+pub forgotten : (known : Fact) (e : V.Locals) (l v : ℕ) → Holds known e → Holds (forget known l) (V.set_l e l v)
+forgotten nothing _ _ _ _ = tt
+forgotten (knowing test words) e l v (passed, small) = (test_kept test e l v passed, words_kept words e l v small)
+
+test_holds : (known : Fact) (e : V.Locals) → Holds known e → Passed (test_of known) e
+test_holds nothing _ _ = tt
+test_holds (knowing _ _) _ holds = holds.0
+
+words_hold : (known : Fact) (e : V.Locals) → Holds known e → Words (words_in known) e
+words_hold nothing _ _ = tt
+words_hold (knowing _ _) _ holds = holds.1
+
+is_word : (words : List ℕ) (e : V.Locals) (l : ℕ) → Words words e → among l words ≡ true → e l < V.word_size
+is_word [] _ _ _ never = absurd (cc only never)
+is_word (b ∷ rest) e l (here, there) is = by_test (eqb b l)
+    (λ yes. subst (λ (i : ℕ). e i < V.word_size) ((eqb-eq-true_iff b l).0 yes) here)
+    (λ no. is_word rest e l there (rw no at is))
+
+-- 0 becomes 1, and any other word stays.
+raised_nonzero : (x : ℕ) → x < V.word_size → eqb ((x + V.bit (eqb x 0)) % V.word_size) 0 ≡ false
+raised_nonzero x small = by_test (eqb x 0)
+    (λ yes. subst⁻¹ (λ (y : ℕ). eqb ((y + V.bit (eqb y 0)) % V.word_size) 0 ≡ false) ((eqb-eq-true_iff x 0).0 yes) refl)
+    (λ no. subst⁻¹ (λ (y : ℕ). eqb y 0 ≡ false) (ap (λ (b : Bool). (x + V.bit b) % V.word_size) no ∙ stays) no)
+  where
+    stays : (x + 0) % V.word_size ≡ x
+    stays = omega small
+
+raised_is : (test : Test) (words : List ℕ) (e : V.Locals) (l x y : ℕ) → raises test words l x y ≡ true → Passed test e → Words words e
+    → eqb ((e x + e y) % V.word_size) 0 ≡ false
+raised_is (tests f b) words e l x y is passed small =
+    let (b_is, more) = both_true (eqb b l) _ is in
+    let (x_is, last) = both_true (eqb x l) _ more in
+    let (y_is, there) = both_true (eqb y f) _ last in
+    let x_at : e x ≡ e l = ap e ((eqb-eq-true_iff x l).0 x_is) in
+    let y_at : e y ≡ V.bit (eqb (e l) 0) = ap e ((eqb-eq-true_iff y f).0 y_is) ∙ passed ∙ ap (λ (i : ℕ). V.bit (eqb (e i) 0)) ((eqb-eq-true_iff b l).0 b_is) in
+    subst⁻¹ (λ (z : ℕ). eqb (z % V.word_size) 0 ≡ false) (λ i. x_at i + y_at i) (raised_nonzero (e l) (is_word words e l small there))
+raised_is unknown _ _ _ _ _ never _ _ = absurd (cc only never)
+raised_is (nonzero _) _ _ _ _ _ never _ _ = absurd (cc only never)
+
+-- What the sort of an assignment says of the value `v`.
+abbrev Says : Noted → V.Locals → (v : ℕ) → Type 0
+Says other _ _ = Unit
+Says product _ v = v < V.word_size
+Says raised _ v = eqb v 0 ≡ false
+Says (against b) e v = v ≡ V.bit (eqb (e b) 0)
+
+sort_says : (known : Fact) (e : V.Locals) (l : ℕ) (op : V.Binary) (x y : V.Operand) → Holds known e
+    → Says (sort_of known l op x y) e (V.apply op (V.val e x) (V.val e y))
+sort_says _ _ _ V.is_equal (V.loc _) (V.const zero) _ = refl
+sort_says _ e _ V.multiply x y _ = mod-lt (V.val e x * V.val e y) {m = V.word_size} omega
+sort_says known e l V.add (V.loc x) (V.loc y) holds = go (raises (test_of known) (words_in known) l x y) refl
+  where
+    go : (is : Bool) → raises (test_of known) (words_in known) l x y ≡ is → Says (pick is raised other) e ((e x + e y) % V.word_size)
+    go false _ = tt
+    go true is = raised_is (test_of known) (words_in known) e l x y is (test_holds known e holds) (words_hold known e holds)
+sort_says _ _ _ _ _ _ _ = tt
+
+noted_holds : (known : Fact) (e : V.Locals) (l v : ℕ) (sort : Noted) → Holds known e → Says sort e v → Holds (noted known l sort) (V.set_l e l v)
+noted_holds known e l v other holds _ = forgotten known e l v holds
+noted_holds known e l v product holds small =
+    (test_kept (test_of known) e l v (test_holds known e holds), (subst⁻¹ (λ (x : ℕ). x < V.word_size) (own_local e l v) small, words_kept (words_in known) e l v (words_hold known e holds)))
+noted_holds known e l v raised holds is =
+    (subst⁻¹ (λ (x : ℕ). eqb x 0 ≡ false) (own_local e l v) is, words_kept (words_in known) e l v (words_hold known e holds))
+noted_holds known e l v (against b) holds is =
+    (kept_or_gone (tests l b) (eqb b l) (V.set_l e l v) λ apart. own_local e l v ∙ is ∙ ap (λ (x : ℕ). V.bit (eqb x 0)) (sym (other_local e b l v apart)),
+      words_kept (words_in known) e l v (words_hold known e holds))
+
+pub assigned_holds : (known : Fact) (e : V.Locals) (l : ℕ) (op : V.Binary) (x y : V.Operand) → Holds known e
+    → Holds (noted known l (sort_of known l op x y)) (V.set_l e l (V.apply op (V.val e x) (V.val e y)))
+assigned_holds known e l op x y holds = noted_holds known e l _ (sort_of known l op x y) holds (sort_says known e l op x y holds)
+
+zero_passed : (known : Test) (e : V.Locals) (t : V.Operand) → Passed known e → eqb (V.val e t) 0 ≡ true → Passed (test_is_zero known t) e
+zero_passed unknown _ (V.loc _) _ _ = tt
+zero_passed unknown _ (V.const _) _ _ = tt
+zero_passed (nonzero _) _ (V.loc _) is _ = is
+zero_passed (nonzero _) _ (V.const _) is _ = is
+zero_passed (tests _ _) _ (V.const _) is _ = is
+zero_passed (tests f b) e (V.loc l) is off = by_test (eqb f l)
+    (λ yes. rw yes (by_test (eqb (e b) 0) (λ gone. absurd (one_is_not (e l) (ap e (sym ((eqb-eq-true_iff f l).0 yes)) ∙ is ∙ ap V.bit gone) off)) (λ no. no)))
+    (λ no. rw no is)
+  where
+    one_is_not : (x : ℕ) → x ≡ 1 → eqb x 0 ≡ true → ⊥
+    one_is_not x is never = cc only (subst (λ (v : ℕ). eqb v 0 ≡ true) is never)
+
+pub zero_holds : (known : Fact) (e : V.Locals) (t : V.Operand) → Holds known e → eqb (V.val e t) 0 ≡ true → Holds (if_zero known t) e
+zero_holds nothing _ _ _ _ = tt
+zero_holds (knowing test _) e t (passed, small) off = (zero_passed test e t passed off, small)
+
+-- `cond t [abort] []`.
+pub the_panic : (a b : V.Stmts) → is_panic a b ≡ true → (a ≡ V.scons V.abort V.snil) × (b ≡ V.snil)
+the_panic (V.scons V.abort V.snil) V.snil _ = (refl, refl)
+the_panic _ _ never = absurd (cc only never)
+
+applies : (op : V.Binary) (x : ℕ) → eqb x 0 ≡ false → V.can_apply op x ≡ true
+applies V.divide x is = rw is refl
+applies V.remainder x is = rw is refl
+applies _ _ _ = refl
+
+any_word : (op : V.Binary) (x : ℕ) → V.can_apply op 0 ≡ true → V.can_apply op x ≡ true
+any_word V.divide _ never = absurd (cc only never)
+any_word V.remainder _ never = absurd (cc only never)
+any_word _ _ is = is
+
+is_the_nonzero : (known : Fact) (e : V.Locals) (l : ℕ) → Holds known e → is_nonzero known l ≡ true → eqb (e l) 0 ≡ false
+is_the_nonzero (knowing (nonzero b) _) e l (is, _) same = subst (λ i. eqb (e i) 0 ≡ false) ((eqb-eq-true_iff b l).0 same) is
+is_the_nonzero _ _ _ _ never = absurd (cc only never)
+
+pub always : (known : Fact) (op : V.Binary) (e : V.Locals) (b : V.Operand) → Holds known e → never_fails known op b ≡ true → V.can_apply op (V.val e b) ≡ true
+always _ _ _ (V.const _) _ is = is
+always known op e (V.loc l) holds is = by_test (V.can_apply op 0)
+    (λ yes. any_word op (e l) yes)
+    (λ no. applies op (e l) (is_the_nonzero known e l holds (rw no at is)))
+
+-- ## Storage in Rattle
+
+-- Whether a body asks for stack storage (`with_storage`): only there can Rattle's machine want for a place (`Walk.HasPlace`). The
+-- agreement test prints it for each program.
+abbrev mutual
+  pub wants_storage : R.Body → Bool
+  wants_storage R.skip = false
+  wants_storage (R.seq first rest) = one_wants first || wants_storage rest
+
+  pub one_wants : R.Statement → Bool
+  one_wants (R.with_storage _ _ _) = true
+  one_wants (R.with_witness _ _ _ _ body) = wants_storage body
+  one_wants (R.cond _ a b) = wants_storage a || wants_storage b
+  one_wants (R.switch _ arms) = arms_want arms
+  one_wants (R.block body) = wants_storage body
+  one_wants (R.loop body) = wants_storage body
+  one_wants _ = false
+
+  pub arms_want : R.Arms → Bool
+  arms_want (R.arm _ body rest) = wants_storage body || arms_want rest
+  arms_want (R.otherwise body) = wants_storage body
+
+-- ## The hunt ends where a run is stuck
+
+-- A hunt that ended with a panic: at a step where the run is stuck, or with no round or call left.
+abbrev pub Aborted : Option V.Out → Type 0
+Aborted r = (e : V.Locals) × (m : V.Mem) × (r ≡ some (V.aborts, e, m))
+
+-- What the hunt `r` gives for the run `t`: a panic where that is stuck, and else the same end, or a panic for want of rounds and calls.
+-- Nothing is said of a run without fuel or one that panics.
+abbrev pub Caught : Told → Option V.Out → Type 0
+Caught (inl stuck) r = Aborted r
+Caught (inl out_of_fuel) _ = Unit
+Caught (inr (V.aborts, _, _)) _ = Unit
+Caught (inr o) r = (r ≡ some o) ⊎ Aborted r
+
+-- A hunt that ended with a panic says enough of any run.
+pub aborted_caught : (t : Told) {r : Option V.Out} → Aborted r → Caught t r
+aborted_caught (inl stuck) it = it
+aborted_caught (inl out_of_fuel) _ = tt
+aborted_caught (inr (V.aborts, _, _)) _ = tt
+aborted_caught (inr (V.done, _, _)) it = inr it
+aborted_caught (inr (V.exits _, _, _)) it = inr it
+aborted_caught (inr (V.returns _, _, _)) it = inr it
+
+pub aborted_block : {r : Option V.Out} (k : V.Locals → V.Mem → Option V.Out) → Aborted r → Aborted (V.after_block r k)
+aborted_block _ (e, m, is) = (e, m, rw is refl)
+
+pub aborted_cond : {r : Option V.Out} (k : V.Locals → V.Mem → Option V.Out) → Aborted r → Aborted (V.after_cond r k)
+aborted_cond _ (e, m, is) = (e, m, rw is refl)
+
+pub aborted_call : (chk : V.Mode) {r : Option V.Out} (e : V.Locals) (k : ℕ → V.Mem → Option V.Out) → Aborted r → Aborted (V.after_call chk r e k)
+aborted_call _ e _ (_, m, is) = (e, m, rw is refl)
+
+-- `knows`: whether the hunt knows the kernels, too. If not, it ends at each of their calls.
+abbrev pub table_if : Bool → Kernels → Option Kernels
+table_if knows kernels = pick knows (some kernels) none
+
+mod _ (knows : Bool) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) where
+  caught_block : (t : Told) (r : Option V.Out) (k : V.Locals → V.Mem → Told) (k' : V.Locals → V.Mem → Option V.Out)
+      → Caught t r → ((e : V.Locals) (m : V.Mem) → Caught (k e m) (k' e m)) → Caught (told_block t k) (V.after_block r k')
+  caught_block (inl stuck) r k k' it _ = aborted_block k' it
+  caught_block (inl out_of_fuel) _ _ _ _ _ = tt
+  caught_block (inr (V.done, e, m)) r k k' (inl is) more = rw is (more e m)
+  caught_block (inr (V.done, e, m)) r k k' (inr it) _ = aborted_caught (k e m) (aborted_block k' it)
+  caught_block (inr (V.exits zero, e, m)) r k k' (inl is) more = rw is (more e m)
+  caught_block (inr (V.exits zero, e, m)) r k k' (inr it) _ = aborted_caught (k e m) (aborted_block k' it)
+  caught_block (inr (V.exits (suc d), e, m)) r k k' (inl is) _ = inl (rw is refl)
+  caught_block (inr (V.exits (suc d), e, m)) r k k' (inr it) _ = inr (aborted_block k' it)
+  caught_block (inr (V.returns v, e, m)) r k k' (inl is) _ = inl (rw is refl)
+  caught_block (inr (V.returns v, e, m)) r k k' (inr it) _ = inr (aborted_block k' it)
+  caught_block (inr (V.aborts, _, _)) _ _ _ _ _ = tt
+
+  caught_cond : (t : Told) (r : Option V.Out) (k : V.Locals → V.Mem → Told) (k' : V.Locals → V.Mem → Option V.Out)
+      → Caught t r → ((e : V.Locals) (m : V.Mem) → Caught (k e m) (k' e m)) → Caught (told_cond t k) (V.after_cond r k')
+  caught_cond (inl stuck) r k k' it _ = aborted_cond k' it
+  caught_cond (inl out_of_fuel) _ _ _ _ _ = tt
+  caught_cond (inr (V.done, e, m)) r k k' (inl is) more = rw is (more e m)
+  caught_cond (inr (V.done, e, m)) r k k' (inr it) _ = aborted_caught (k e m) (aborted_cond k' it)
+  caught_cond (inr (V.exits d, e, m)) r k k' (inl is) _ = inl (rw is refl)
+  caught_cond (inr (V.exits d, e, m)) r k k' (inr it) _ = inr (aborted_cond k' it)
+  caught_cond (inr (V.returns v, e, m)) r k k' (inl is) _ = inl (rw is refl)
+  caught_cond (inr (V.returns v, e, m)) r k k' (inr it) _ = inr (aborted_cond k' it)
+  caught_cond (inr (V.aborts, _, _)) _ _ _ _ _ = tt
+
+  caught_call : (G : ℕ → Bool) (left : Option ℕ) (t : Told) (r : Option V.Out) (e : V.Locals) (k : ℕ → V.Mem → Told) (k' : ℕ → V.Mem → Option V.Out)
+      → Caught t r → ((v : ℕ) (m : V.Mem) → Caught (k v m) (k' v m)) → Caught (told_call t e k) (V.after_call (V.hunting own (table_if knows kernels) G left false) r e k')
+  caught_call G left (inl stuck) r e k k' it _ = aborted_call (V.hunting own (table_if knows kernels) G left false) e k' it
+  caught_call G left (inl out_of_fuel) _ _ _ _ _ _ = tt
+  caught_call G left (inr (V.returns v, _, m)) r e k k' (inl is) more = rw is (more v m)
+  caught_call G left (inr (V.returns v, _, m)) r e k k' (inr it) _ = aborted_caught (k v m) (aborted_call (V.hunting own (table_if knows kernels) G left false) e k' it)
+  caught_call G left (inr (V.done, _, m)) r e k k' (inl is) _ = (e, m, rw is refl)
+  caught_call G left (inr (V.done, _, m)) r e k k' (inr it) _ = aborted_call (V.hunting own (table_if knows kernels) G left false) e k' it
+  caught_call G left (inr (V.exits _, _, m)) r e k k' (inl is) _ = (e, m, rw is refl)
+  caught_call G left (inr (V.exits _, _, m)) r e k k' (inr it) _ = aborted_call (V.hunting own (table_if knows kernels) G left false) e k' it
+  caught_call G left (inr (V.aborts, _, _)) _ _ _ _ _ _ = tt
+
+  -- Where the hunt does not stop, the run may make the call.
+  allowed : (k : Bool) (G : ℕ → Bool) (left : Option ℕ) (g : V.Foreign) (ws : List ℕ) (m : V.Mem)
+      → V.bars (V.hunting own (table_if k kernels) G left false) g ws m ≡ false → V.may_call kernels G g ws m ≡ true
+  allowed false _ _ _ _ _ never = absurd (cc only never)
+  allowed true G _ g ws m passes = by_test (V.may_call kernels G g ws m) (λ yes. yes) (λ no. absurd (cc only (rw no at passes)))
+
+  -- `panic_if`: what follows runs only where the test is 0.
+  at_panic : (G : ℕ → Bool) (left : Option ℕ) (n top : ℕ) (t : V.Operand) (rest : V.Stmts) (e : V.Locals) (m : V.Mem)
+      → (eqb (V.val e t) 0 ≡ true → Caught (exec_told kernels own prog G n top rest e m) (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog n top rest e m))
+      → Caught (exec_told kernels own prog G (suc n) top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e m)
+          (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog (suc n) top (V.cond t (V.abort ⸴ V.snil) V.snil ⸴ rest) e m)
+  at_panic G left zero _ _ _ _ _ _ = tt
+  at_panic G left (suc n) top t rest e m more = by_test (eqb (V.val e t) 0) (λ off. rw off (more off)) (λ on. rw on tt)
+
+  mod _ (all : clean_program prog ≡ true) where
+    pub catches_from : (G : ℕ → Bool) (left : Option ℕ) (n top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) (known : Fact) → clean_from (has_fn prog) known code ≡ true → Holds known e
+        → Caught (exec_told kernels own prog G n top code e m) (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog n top code e m)
+    catches_from G left zero _ _ _ _ _ _ _ = tt
+    catches_from G left (suc n) _ V.snil e m _ _ _ = inl refl
+    catches_from G left (suc n) top (V.assign l (V.load w p) ⸴ rest) e m known ok holds = by_test (V.may_touch G w (V.val e p))
+      (λ yes. rw yes (catches_from G left n top rest _ m _ ok (forgotten known e l _ holds)))
+      (λ no. rw no (e, m, refl))
+    catches_from G left (suc n) top (V.assign l (V.addr_of _) ⸴ rest) e m known ok holds = catches_from G left n top rest _ m _ ok (forgotten known e l _ holds)
+    catches_from G left (suc n) top (V.assign l (V.block_at _ _) ⸴ rest) e m known ok holds = catches_from G left n top rest _ m _ ok (forgotten known e l _ holds)
+    catches_from G left (suc n) top (V.assign l (V.copy x) ⸴ rest) e m known ok holds = catches_from G left n top rest _ m _ ok (forgotten known e l _ holds)
+    catches_from G left (suc n) top (V.assign l (V.unary op x) ⸴ rest) e m known ok holds = catches_from G left n top rest _ m _ ok (forgotten known e l _ holds)
+    catches_from G left (suc n) top (V.assign l (V.binary op x y) ⸴ rest) e m known ok holds =
+        let (here, there) = both_true _ _ ok in
+        rw (always known op e y holds here) (catches_from G left n top rest _ m _ there (assigned_holds known e l op x y holds))
+    catches_from G left (suc n) top (V.store w p v ⸴ rest) e m known ok holds = by_test (V.may_touch G w (V.val e p))
+      (λ yes. rw yes (catches_from G left n top rest e _ known ok holds))
+      (λ no. rw no (e, m, refl))
+    catches_from G left (suc n) top (V.call l (V.fn name) args ⸴ rest) e m known ok holds =
+        let (here, there) = both_true _ _ ok in
+        elim (none_or_some (V.find_fn prog name)) [
+          | inl none_is ↦ absurd (cc only (rw none_is at here))
+          | inr (g, is) ↦
+              let its : ℕ = V.callee_top top g.locals (length args - 6) in
+              rw is (caught_call G left _ _ e _ _
+                (by_test (V.no_more left)
+                  (λ yes. aborted_caught _ (V.entry_locals e args, m, rw yes refl))
+                  (λ no. rw no (catches_from (λ h. G h || own name its h) (V.fewer left) n its g.body (V.entry_locals e args) m nothing (found_clean prog prog name g all is) tt)))
+                (λ v m'. catches_from G left n top rest (V.set_l e l v) m' nothing there tt))
+        ]
+    catches_from G left (suc n) top (V.call l (V.foreign g) args ⸴ rest) e m known ok holds =
+        let ws : List ℕ = map (V.val e) args in
+        by_test (V.bars (V.hunting own (table_if knows kernels) G left false) g ws m)
+          (λ barred. aborted_caught _ (e, m, rw barred refl))
+          (λ passes.
+            let may : V.may_call kernels G g ws m ≡ true = allowed knows G left g ws m passes in
+            let r : ℕ × List (ℕ × ℕ) = g.sem ws m in
+            rw (passes, may, (both_true (g.pre ws) _ may).0) (catches_from G left n top rest (V.put g e l r.0) (V.apply_writes m r.1) nothing (both_true true _ ok).1 tt))
+    catches_from G left (suc n) top (V.cond t a b ⸴ rest) e m known ok holds =
+        let (here, there) = both_true _ _ ok in
+        let (in_a, in_b) = both_true _ _ here in
+        by_test (is_panic a b)
+          (λ yes.
+            let (a_is, b_is) = the_panic a b yes in
+            subst⁻¹ (λ a. Caught (exec_told kernels own prog G (suc n) top (V.cond t a b ⸴ rest) e m) (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog (suc n) top (V.cond t a b ⸴ rest) e m)) a_is
+              (subst⁻¹ (λ b. Caught (exec_told kernels own prog G (suc n) top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e m)
+                  (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog (suc n) top (V.cond t (V.abort ⸴ V.snil) b ⸴ rest) e m)) b_is
+                (at_panic G left n top t rest e m λ off. catches_from G left n top rest e m _ (rw yes at there) (zero_holds known e t holds off))))
+          (λ no. caught_cond _ _ _ _
+            (by_test (eqb (V.val e t) 0)
+              (λ off. rw off (catches_from G left n top b e m _ in_b (zero_holds known e t holds off)))
+              (λ on. rw on (catches_from G left n top a e m _ in_a holds)))
+            (λ e' m'. catches_from G left n top rest e' m' nothing (rw no at there) tt))
+    catches_from G left (suc n) top (V.block b ⸴ rest) e m known ok holds =
+        let (here, there) = both_true _ _ ok in
+        caught_block _ _ _ _ (catches_from G left n top b e m nothing here tt) (λ e' m'. catches_from G left n top rest e' m' nothing there tt)
+    catches_from G left (suc n) top (V.loop b ⸴ rest) e m known ok holds =
+        caught_block _ _ _ _ (catches_from G left n top b e m nothing (both_true _ _ ok).0 tt) (λ e' m'.
+          by_test (V.is_due (V.hunting own (table_if knows kernels) G left false) b)
+            (λ yes. aborted_caught _ (e', m', rw yes refl))
+            (λ no. rw no (catches_from G (pick (V.counted b) left (V.fewer left)) n top (V.loop b ⸴ rest) e' m' nothing ok tt)))
+    catches_from G left (suc n) _ (V.exit _ ⸴ _) _ _ _ _ _ = inl refl
+    catches_from G left (suc n) _ (V.ret _ ⸴ _) _ _ _ _ _ = inl refl
+    catches_from G left (suc n) _ (V.abort ⸴ _) _ _ _ _ _ = tt
+
+    pub catches : (G : ℕ → Bool) (left : Option ℕ) (n top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → clean (has_fn prog) code ≡ true
+        → Caught (exec_told kernels own prog G n top code e m) (V.exec_with (V.hunting own (table_if knows kernels) G left false) prog n top code e m)
+    catches G left n top code e m ok = catches_from G left n top code e m nothing ok tt
+
+-- ## The theorem
+
+-- `G` has the half words of the blocks that the twin keeps.
+abbrev pub Covers : (G : ℕ → Bool) → Map → Type 0
+Covers G bm = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → G h ≡ true
+
+pub covered : (knows : Bool) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (bm : Map) → Covers G bm → (knows ≡ true → Residues bm)
+    → Touches (V.hunting own (table_if knows kernels) G none false) bm
+covered false _ _ _ _ covers _ = λ id rs tb te at. (λ never. absurd (cc only never), covers id rs tb te at)
+covered true _ _ _ _ covers residues = λ id rs tb te at. (λ _. residues refl id rs tb te at, covers id rs tb te at)
+
+-- `G` has the half words of the result's words at `a`.
+abbrev pub Allows : (G : ℕ → Bool) → Shape → (a : ℕ) → Type 0
+Allows G (words_shape n _) a = (h : ℕ) → a ≤ 2 * h → 2 * h + 2 ≤ a + 4 * n → G h ≡ true
+Allows _ (tag_shape _) _ = Unit
+Allows _ word_shape _ = Unit
+
+-- The address of a result in memory is a multiple of 4.
+abbrev pub Even : Shape → (a : ℕ) → Type 0
+Even (words_shape _ _) a = a % 4 ≡ 0
+Even (tag_shape _) _ = Unit
+Even word_shape _ = Unit
+
+pub made_even : (s : Shape) {bm : Map} {lo hi params args a : ℕ} → OutFits s bm lo hi params args a → Even s a
+made_even (words_shape _ _) fits = fits.1
+made_even (tag_shape _) _ = tt
+made_even word_shape _ = tt
+
+-- So the hunt lets them pass.
+mod _ (program : Program) (Returns : Outcomes) (prog : V.Program) (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (own : String → (top : ℕ) → ℕ → Bool) (known : Option Kernels) (left : Option ℕ) (G : ℕ → Bool) (name : String) (top : ℕ) where
+  pub wide_open : (s : Shape) (a : ℕ) → Even s a → Allows G s a
+      → Wide program Returns prog (V.hunting own known (λ h. G h || own name top h) left false) types foreigns names narrow little aligned need (V.hunting own known (λ h. G h || own name top h) left false) s a
+  wide_open (words_shape n _) a even allows = λ i lt off.
+      let h : ℕ = (a + 4 * i) / 2 in
+      let first : G (h - h % 2) ≡ true = allows (h - h % 2) (omega even) (omega (even, lt)) in
+      let second : G (h - h % 2 + 1) ≡ true = allows (h - h % 2 + 1) (omega even) (omega (even, lt)) in
+      absurd (cc only (rw (first, second) at off))
+  wide_open (tag_shape _) _ _ _ = tt
+  wide_open word_shape _ _ _ = tt
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) where
+  -- A stuck run is hunted, and Rattle's tree would then have nowhere to go.
+  stuck_breaks : (knows : Bool) → clean_program prog ≡ true → (n : ℕ) (G : ℕ → Bool) (name : String) (g : V.Fn) → V.find_fn prog name ≡ some g
+      → (its : ℕ) (e : V.Locals) (m : V.Mem) (tree : Run Value) (world : World)
+      → ((e' : V.Locals) (m' : V.Mem) → V.exec_with (V.hunting own (table_if knows kernels) G none false) prog n its g.body e m ≡ some (V.aborts, e', m')
+          → Gives (watch_of program sought) tree world.memory (λ _ _. ⊥))
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program (running [ at_node (root (tree >>= next)) callers ] world)
+      → exec_told kernels own prog G n its g.body e m ≡ inl stuck → ⊥
+  stuck_breaks knows clean_all n G name g found its e m tree world gives next callers awake fine is =
+      let (e', m', ran) = subst (λ t. Caught t (V.exec_with (V.hunting own (table_if knows kernels) G none false) prog n its g.body e m)) is
+        (catches knows kernels own prog clean_all G none n its g.body e m (found_clean prog prog name g clean_all found)) in
+      no_way program refl ((gives e' m' ran).then next callers λ _ _ never. absurd never) world awake refl fine
+
+  -- At every fuel, the run of a translated function is not stuck, if Rattle's run of the function, called from anywhere, never faults. The
+  -- memories, the arguments and the stack are as in `translation_sound`. `own` gives each function the words of its arrays (`Own.antt`). For a
+  -- function that returns a word; `not_stuck_any` has the others.
+  pub not_stuck : ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true
+      → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_with types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+        exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+  not_stuck ok needs_ok owns clean_all n G bm lo hi name fd g tr found needs values result e xs top m world args kept mirror covers
+      clear lo_le up hi_le even =
+      let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+      let hunt : V.Mode = V.hunting own none (λ h. G h || own name its h) none false in
+      let every = bodies_at program sought prog hunt types no_foreigns names narrow little aligned need ok needs_ok ((owns, λ never. absurd (cc only never)), (λ never. absurd (cc only never)), λ _. refl) (λ _ _. [])
+        (λ _ _ never. absurd (none-ne-some _ never)) (λ _ _ never. absurd (none-ne-some _ never)) (refl, λ never. absurd (cc only never)) n 0 in
+      stuck_breaks false clean_all n (λ h. G h || own name its h) name g found its (V.entry_locals e xs) m (denotation program.declarations fd [] values result) world
+        λ e' m' ran.
+          fn_sound program sought prog hunt types no_foreigns names narrow little aligned need (ok.2, λ _. refl) n every bm lo name fd g tr needs
+            values result e xs top m (V.aborts, e', m') world.memory args kept mirror (enters_grown (V.hunting own none G none false) prog name its bm g (owns, λ never. absurd (cc only never)) found (covered false kernels own G bm covers λ never. absurd (cc only never))) hi clear lo_le up hi_le even ran
+            (λ never. absurd (cc only never))
+
+  -- The mode of a hunt, as far as a kernel's part of the theorem speaks of it: that does not depend on what the hunt may touch.
+  abbrev pub at_kernels : Bool → V.Mode
+  at_kernels knows = V.hunting own (table_if knows kernels) (λ _. false) none false
+
+  any_reach : (knows : Bool) (G : ℕ → Bool) (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ))
+      → ForeignRuns program sought prog (at_kernels knows) types foreigns names narrow little aligned need footprint
+      → ForeignRuns program sought prog (V.hunting own (table_if knows kernels) G none false) types foreigns names narrow little aligned need footprint
+  any_reach false _ _ _ it = it
+  any_reach true _ _ _ it = it
+
+  -- For a function with a result of any shape, as `function_sound` speaks of it: `out` is the operand with the address where a struct, an enum
+  -- with fields or an array is wanted. `G` allows the words there. And for a program that calls kernels (`knows`), if each keeps to the
+  -- half words of `kernels` (`Sound.ForeignRuns`, proved for the four kernels in `KernelHunts.antt`). Then the blocks that the caller
+  -- keeps must lie as Rattle's modulo 4096 (`Residues`), as a kernel may ask for an address that is a multiple of up to that.
+  pub not_stuck_in : (knows : Bool) (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ))
+      → ProgOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true
+      → WritesIn program sought prog (at_kernels knows) types foreigns names narrow little aligned need footprint
+      → ForeignRuns program sought prog (at_kernels knows) types foreigns names narrow little aligned need footprint
+      → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_fn types foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm → (knows ≡ true → Residues bm)
+      → Allows G (shape_of types fd) (V.val e out)
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → OutFits (shape_of types fd) bm lo hi (fn_arity types (split_fn types fd)) (length xs) (V.val e out)
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let ys : List V.Operand = operands (shape_of types fd) xs out in
+        let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+        exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e ys) m ≡ inl stuck → ⊥
+  not_stuck_in knows foreigns footprint ok needs_ok owns clean_all writes runs n G bm lo hi name fd g tr found needs values result e xs out top m world args kept mirror covers residues
+      allows clear lo_le up hi_le even fits =
+      let ys : List V.Operand = operands (shape_of types fd) xs out in
+      let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+      let hunt : V.Mode = V.hunting own (table_if knows kernels) (λ h. G h || own name its h) none false in
+      let every = bodies_at program sought prog hunt types foreigns names narrow little aligned need ok needs_ok ((owns, λ never. absurd (cc only never)), (λ never. absurd (cc only never)), λ _. refl) footprint writes
+        (any_reach knows (λ h. G h || own name its h) foreigns footprint runs)
+        (refl, λ _. refl) n lo in
+      stuck_breaks knows clean_all n (λ h. G h || own name its h) name g found its (V.entry_locals e ys) m (denotation program.declarations fd [] values result) world
+        λ e' m' ran.
+          shape_sound program (at_floor lo sought) prog hunt types foreigns names narrow little aligned need (ok.2, λ _. refl) n every bm lo hi name fd g tr refl needs
+            values result e xs out top m (V.aborts, e', m') world.memory args kept mirror (enters_grown (V.hunting own (table_if knows kernels) G none false) prog name its bm g (owns, λ never. absurd (cc only never)) found (covered knows kernels own G bm covers residues))
+            (wide_open program (at_floor lo sought) prog types foreigns names narrow little aligned need own (table_if knows kernels) none G name its (shape_of types fd) (V.val e out) (made_even (shape_of types fd) fits) allows)
+            clear lo_le up hi_le even fits ran (λ never. absurd (cc only never))
+
+  -- The same for a program without kernels.
+  pub not_stuck_any : ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true
+      → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_fn types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Allows G (shape_of types fd) (V.val e out)
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → OutFits (shape_of types fd) bm lo hi (fn_arity types (split_fn types fd)) (length xs) (V.val e out)
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let ys : List V.Operand = operands (shape_of types fd) xs out in
+        let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+        exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e ys) m ≡ inl stuck → ⊥
+  not_stuck_any ok needs_ok owns clean_all n G bm lo hi name fd g tr found needs values result e xs out top m world args kept mirror covers =
+      not_stuck_in false no_foreigns (λ _ _. []) ok needs_ok owns clean_all (λ _ _ never. absurd (none-ne-some _ never)) (λ _ _ never. absurd (none-ne-some _ never))
+        n G bm lo hi name fd g tr found needs values result e xs out top m world args kept mirror covers (λ never. absurd (cc only never))

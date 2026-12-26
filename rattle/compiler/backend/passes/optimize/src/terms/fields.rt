@@ -36,7 +36,7 @@ use super::kinds::{array_length, inside_uninit, length_of};
 use super::{Environment, Head, TermId, Terms, mix};
 use crate::passes::common::is_same_type;
 use crate::table::{Span, nth, try_u32};
-use layout::{ItemMap, Kind, Layouts, ShapeId};
+use layout::{ItemMap, Kind, Layouts, ShapeId, Word};
 use mir::{Declaration, Generics, List, Projection, TermIndex, Ty, TypeDefinition};
 
 impl<'a> Terms<'a> {
@@ -436,6 +436,13 @@ pub fn load_size<'a>(
               → IfSome result (HasSize (with_terms c terms) (generic index)))
     }
 {
+    // The terms are for an x86-64 program so far.
+    if !items.word().is(Word::Bits64) {
+        return None;
+    }
+    if !layouts.word().is(Word::Bits64) {
+        return None;
+    }
     match layouts.load(generics, &mut items) {
         Ok(()) => size_in(layouts, index),
         Err(_) => None,

@@ -3,7 +3,7 @@
 
 -- What is kept of a type's fields is what MIR gives it.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.layout.specs.Lemmas.Terms use from_args-to_args
 from Rattle.layout.specs.Shape use at_field
 from Rattle.layout.specs.Soundness use element_type, field_type
@@ -29,7 +29,7 @@ from Rattle.specializer.specs.Lemmas.Terms.Lists use
     at_below, at_within, by_cases, found, in_at, is_below, is_there, long_traversed, none_beyond,
     not_none, same_found, span_long, traversed_at
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use as_valued
-from Rattle.specializer.specs.Lemmas.Terms.Plain use found_each, instance_fits
+from Rattle.specializer.specs.Lemmas.Terms.Plain use found_each, instance_fits, laid_anywhere
 from Rattle.specializer.specs.Lemmas.Terms.Recipes use environment_is, mean_at
 from Rattle.specializer.specs.Lemmas.Terms.Writing use
     array_parts, named_parts, scalar_form, simd_parts
@@ -40,6 +40,7 @@ from Rattle.specializer.types use
 from RattleLanguage.Layout use layout_of
 from RattleLanguage.Options use all, bind, is_some, traverse, ◌>>=◌
 from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use max_type_size
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Types use
     Concrete, Declarations, array_of, concrete_type, instance_of, simd_of, to_args, variants_of
@@ -48,12 +49,22 @@ from RattleLists.Elements use mapped_from
 from RattleTables.Table use IsIn
 from RattleUsable.Conditions use Each
 from native.Decide use ℕ_discrete
-from native.List use get_elem?, get_elem? as slice_get, length, length-map
+from native.List use drop, get_elem?, get_elem? as slice_get, length, length-map, take
+from native.Nat use mul-le-mul_left
 from std.Bool use false, true, true≢false
 from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, Option as Maybe, none, none as None, some, some as Some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+not_empty : {A : Type 0} {a : A} (xs : List A) → IsIn a xs → 0 < length xs
+not_empty [] never = absurd never
+not_empty (_ ∷ _) _ = omega
+
+short_take : {A : Type 0} (n : ℕ) (xs : List A) → length (take n xs) ≤ n
+short_take zero _ = omega
+short_take (suc _) [] = omega
+short_take (suc n) (_ ∷ rest) = omega only (short_take n rest)
 
 pub is_numbered : (terms : Terms) ⦃valid-terms : IsValidTerms terms⦄ (ty : ℕ) (number : Maybe ℕ)
     → IsBounded (graph_of terms) terms.shapes ty
@@ -417,9 +428,17 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
     pub named_fits : {height room : ℕ}
         → definition.repr ≡ Mir.default_repr
         → AllFit declarations (graph_of terms) (within terms.arguments shape.fields) height room
-        → room * shape.fields.len + 1 < 2 ^ 32
+        → 16 * (room * shape.fields.len + 1) ≤ max_type_size declarations.target
         → Fits declarations (height + 1) (room * shape.fields.len + 1) whole
     named_fits {height} {room} plain fit small =
+        let each_fits = λ (field : ℕ) (ty : Concrete)
+            (is_in : IsIn field (within terms.arguments shape.fields))
+            (has : value_of terms field ≡ some ty).
+          let filled : 0 < length (within terms.arguments shape.fields) = not_empty _ is_in in
+          let short = short_take shape.fields.len (drop shape.fields.start terms.arguments) in
+          let wider : room * 1 ≤ room * shape.fields.len =
+            mul-le-mul_left room (omega only (filled, short)) in
+          fit.each field ty is_in has (omega only (wider, small)) in
         let spans = within terms.variants shape.variants in
         let long = span_long terms.variants shape.variants it.recipe.is_inside in
         let P = Fits declarations height room in
@@ -431,9 +450,9 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
                 omega only
                   (long, it.recipe.has_length, is_below definition.variants variant there)) in
               rw (same_found there (written variant span listed).1)
-                (typed_variant variant span listed P fit.each) in
+                (typed_variant variant span listed P each_fits) in
         rw opened.is_instance (
-          instance_fits declarations table.lists.is_for_x86 it.head.item (to_args opened.values)
+          instance_fits declarations _ table.lists.is_for_target it.head.item (to_args opened.values)
             definition types shape.fields.len it.recipe.is_declared plain
             (ap (variants_of declarations) (sym opened.is_instance) ∙ opened.variants ∙ has_types)
             (omega only (long_traversed (traverse typed) definition.variants has_types,
@@ -516,6 +535,6 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
             let (value, values, has, _, made) =
               closed_value table.is_graph term head there is_closed (rw (is_scalar it)) in
             let (_, form, laid_out) = scalar_form node.payload value (rw (is_scalar it) at made) in
-            (value, has, rw (form, table.lists.is_for_x86) laid_out);
+            (value, has, rw form (laid_anywhere declarations.target _ laid_out));
       },
         λ it. inl (head, there, is_scalar it))

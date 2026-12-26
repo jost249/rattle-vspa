@@ -1,0 +1,385 @@
+-- `*q := a` for a block `a` of `u32` words (an array local the twin keeps as frame words, `Held`):
+-- Rattle encodes the array value and stores its `4 n` bytes at `q` in one store; the twin's
+-- `copy_loop` copies the block's words to `q`'s run, a kept block, which the frame words lie apart
+-- from.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_body, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, end_of, is_inside, overwrite, range
+from RattleLanguage.Layout use Layout, layout_of, layout_within
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use bind, repeat, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, a_const, array_of, instance_of, maybe_uninit_of, scalar, simd_of, witness_of
+from RattleTrees.Node use ret
+from RattleLanguage.Value use Pointer, Value, aggregate, no_provenance, ptr, to_values, unit
+from RattleLists.Cases use by_test
+from VspaTranslation.Written use Written
+from VspaTranslation.BlockStep use run_written
+from RattleMemory.Memory use Block, Memory, block_id, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.Touches use Lies
+from VspaTranslation.ArrayValues use
+    array_encode, count_of, elem_words_found, fields_bytes, first_field, num_word_layout, repeat_no_nan
+from VspaTranslation.Blocks use after_store, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Fills use mirror_filled
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use encoded_has_type, local_found, no_nan, operand_reads
+from VspaTranslation.Places use four_aligned, pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use
+    Base, Frame, base_of, DeadKept, Good, Holds, pins_other, KeepsBetween, Low, Map, Mirror, Reach, Rel, Slot, between_trans, called, dead_kept_set, retype,
+    word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use OutOk, Sane, words_from
+from VspaTranslation.Stores use set_between, stored_bytes, stored_writable
+from VspaTranslation.Translate use Cx, Word, boolw, elem_words, i32w, nnw, raww, unitw, kind_of, local_of, operand_of, resolve, u32w, usizew
+from VspaTranslation.Trees use
+    Acts, Before, Claim, Does, Gives, Run, Runs, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+from RattleLanguage.Bytes use from_offset, read_number
+from RattleLanguage.Layout.Shapes use decode_fields, elements
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use BlockId
+from RattleMemory.Memory use load_bytes
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Copies use
+    array_decode, copied_bytes, copy_as_write, fields_no_nan, loaded_words, mirror_written, twin_apart, write_mem
+from VspaTranslation.FillStep use rel_other
+from VspaTranslation.Loops use copy_mem
+from VspaTranslation.Held use Keeps, WritesKept, keeps_set, writes_copy
+from VspaTranslation.Operands use local_found
+from VspaTranslation.Relation use Pins
+from VspaTranslation.Trees use finishes, runs_seq
+from std.Logic use ◌⊎◌
+
+from Prim.Native.Nat use ◌%◌
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.List use map
+from vspa.Vspa.Kernels use upto
+from RattleLanguage.Syntax use u32
+from VspaTranslation.Copies use read_write_other
+from VspaTranslation.Decoded use decoded_words, held_words, unwrapped, value_words
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Held use Held, InKept, block_same, block_words
+from VspaTranslation.KernelWrites use map_upto_ext
+from VspaTranslation.Translate use is_u32, u32_array
+
+from RattleDenotation.Denotation use or_fault
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Layout.Shapes use encode_fields
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use IntTy
+from RattleLanguage.Value use Values, to_bits, has_nan, int, next_value, no_values
+from RattleTrees.Node use choose
+from RattleTrees.Tree use node
+from VspaTranslation.ArrayValues use array_encode_at, array_is
+from VspaTranslation.BlockStep use mirror_off, read_written, write_off
+from VspaTranslation.Stores use overwrite_in, overwrite_out, stored_writable
+from VspaTranslation.Decoded use u32_layout, value_word, values_list
+from VspaTranslation.Held use held_writes
+from VspaTranslation.Trees use choosing
+from Prim.Native.Nat use ◌^◌
+from RattleDenotation.Expressions use needed_align
+from RattleDenotation.Expressions use holds_of
+from RattleTrees.Node use ω
+from std.Bool use cond
+from std.Path use ap₂
+
+-- What `u32`'s layout writes: a `u32` value below 2^32, as its digits.
+pub u32_encodes : (target : Target) → target.endianness ≡ little_endian → (z : ℕ) (v : Value) (E : Bytes)
+    → (int_layout target u32).encode z v ≡ some E
+    → (v ≡ int u32 (pos (value_word v))) × (value_word v < 4294967296) × ((j : ℕ) → E j ≡ digits (value_word v) no_provenance j)
+u32_encodes target little z (int R.u32 (pos x)) E enc =
+    let (fits_x, made) = only_if_found _ _ enc in
+    let small : x < 4294967296 = grind_qf only fits_x in
+    let bits : to_bits u32 (pos x) ≡ x = grind_qf only small in
+    let made' : digits x no_provenance ≡ E = rw (little, bits) at made in
+    (refl, small, λ j. sym (ap (λ (b : Bytes). b j) made'))
+u32_encodes target little z (int R.u32 (negsuc x)) E enc =
+    let (fits_x, _) = only_if_found _ _ enc in absurd (grind_qf only fits_x)
+u32_encodes target little z _ E never = absurd (none-ne-some _ never)
+
+-- An array of `u32` values, as its layout writes them: element `i`'s bytes are the digits of its
+-- number, which is below 2^32.
+pub encoded_fields : (target : Target) → target.endianness ≡ little_endian → (z : ℕ) (xs : ℕ → ℕ)
+    → (cnt s start : ℕ) (vals : Values) (B : Bytes)
+    → encode_fields z (elements (int_layout target u32) start cnt) vals ≡ some B
+    → values_list value_word vals ≡ map xs (upto s cnt)
+    → (i : ℕ) → i < cnt → (xs (s + i) < 4294967296)
+      × ((j : ℕ) → j < 4 → B (start + 4 * i + j) ≡ digits (xs (s + i)) no_provenance j)
+unfolding upto
+encoded_fields target little z xs zero s start vals B enc words i never = absurd (omega never)
+encoded_fields target little z xs (suc cnt) s start no_values B enc words i lt = absurd (none-ne-some _ enc)
+encoded_fields target little z xs (suc cnt) s start (next_value v0 rest_vals) B enc words i lt =
+    let L : Layout = int_layout target u32 in
+    let (first, f_is, e1) = bind_found (L.encode (z / 256 ^ start) v0) _ enc in
+    let (rest, r_is, e2) = bind_found (encode_fields z (elements L (start + 4) cnt) rest_vals) _ e1 in
+    let B_is : overwrite (range start 4) first rest ≡ B = some-injective _ _ e2 in
+    let (_, small0, digit0) = u32_encodes target little (z / 256 ^ start) v0 first f_is in
+    let head_is : value_word v0 ≡ xs s = ap (head_or 0) words in
+    let tail_is : values_list value_word rest_vals ≡ map xs (upto (suc s) cnt) = ap tail_of words in
+    by_zero i
+      (λ i0.
+        let x_is : xs (s + i) ≡ value_word v0 = ap xs (omega i0) ∙ sym head_is in
+        (omega (x_is, small0),
+         λ j lj. sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+           ∙ overwrite_in start 4 (start + 4 * i + j) first rest (omega i0) (omega (i0, lj))
+           ∙ ap first (omega i0) ∙ digit0 j ∙ ap (λ y. digits y no_provenance j) (sym x_is)))
+      (λ i' i_is.
+        let (small, digit) = encoded_fields target little z xs cnt (suc s) (start + 4) rest_vals rest r_is tail_is i' (omega (lt, i_is)) in
+        let at : suc s + i' ≡ s + i = omega i_is in
+        (subst (λ k. xs k < 4294967296) at small,
+         λ j lj. sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+           ∙ overwrite_out start 4 (start + 4 * i + j) first rest (inr (omega i_is))
+           ∙ ap rest (omega i_is) ∙ digit j lj ∙ ap (λ k. digits (xs k) no_provenance j) at))
+  where
+    by_zero : {G : Type 0} (i : ℕ) → (i ≡ 0 → G) → ((i' : ℕ) → i ≡ suc i' → G) → G
+    by_zero zero z _ = z refl
+    by_zero (suc i') _ s' = s' i' refl
+    head_or : ℕ → List ℕ → ℕ
+    head_or d [] = d
+    head_or d (x ∷ _) = x
+    tail_of : List ℕ → List ℕ
+    tail_of [] = []
+    tail_of (_ ∷ rest) = rest
+
+-- A word is written mod 2^32.
+pub write_word_mod : (m : V.Mem) (h v : ℕ) → V.write_word m h v ≡ V.write_word m h (v % 4294967296)
+write_word_mod m h v =
+    let lo : v % 65536 ≡ (v % 4294967296) % 65536 = omega refl in
+    let hi : v / 65536 % 65536 ≡ (v % 4294967296) / 65536 % 65536 = omega refl in
+    ap₂ (λ x y. V.upd_mem (V.upd_mem m (h - h % 2) x) (h - h % 2 + 1) y) lo hi
+
+pub write_mem_mod : (m : V.Mem) (d : ℕ) (xs : ℕ → ℕ) (n : ℕ)
+    → write_mem m d xs n ≡ write_mem m d (λ i. xs i % 4294967296) n
+write_mem_mod m d xs zero = refl
+write_mem_mod m d xs (suc n) =
+    write_word_mod (write_mem m d xs n) ((d + 4 * n) / 2) (xs n)
+      ∙ ap (λ (y : V.Mem). V.write_word y ((d + 4 * n) / 2) (xs n % 4294967296)) (write_mem_mod m d xs n)
+
+-- An array of `u32` that its layout writes is itself, and no struct around one.
+pub array_flat : (target : Target) → target.endianness ≡ little_endian → (z n start : ℕ) (own : Concrete) (vals : Values) (bytes : Bytes)
+    → encode_fields z (elements (int_layout target u32) start n) vals ≡ some bytes → (x : Value) → x ≡ aggregate own 0 vals → unwrapped x ≡ x
+array_flat target little z zero start own no_values bytes _ x x_is = subst⁻¹ (λ y. unwrapped y ≡ y) x_is refl
+array_flat target little z zero start own (next_value _ _) bytes never _ _ = absurd (none-ne-some _ never)
+array_flat target little z (suc n) start own no_values bytes never _ _ = absurd (none-ne-some _ never)
+array_flat target little z (suc n) start own (next_value v rest) bytes is x x_is =
+    let (first, f_is, _) = bind_found ((int_layout target u32).encode (z / 256 ^ start) v) _ is in
+    subst⁻¹ (λ y. unwrapped y ≡ y) x_is
+      (subst⁻¹ (λ w. unwrapped (aggregate own 0 (next_value w rest)) ≡ aggregate own 0 (next_value w rest)) (u32_encodes target little (z / 256 ^ start) v first f_is).0 refl)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- Whatever bits the NaNs of a value about to be stored get.
+  pub any_nans : (value : Option Value) (memory : Memory) (Post : Claim ℕ) → ((z : ℕ) → Post z memory)
+      → Gives W (choose_nans value) memory Post
+  any_nans value memory Post each = by_test (holds_of value has_nan)
+      (λ yes. subst⁻¹ (λ b. Gives W (cond b (node (choose ω pure)) (pure 0)) memory Post) yes
+        (choosing W ω pure λ z. at_once W z (each z)))
+      (λ no. subst⁻¹ (λ b. Gives W (cond b (node (choose ω pure)) (pure 0)) memory Post) no (at_once W 0 (each 0)))
+
+  -- `*q := a` for the block `a`: the twin's `copy_mem` from the block to the run at `q`.
+  pub store_block : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty : Ty) (lq n b : ℕ) (m : V.Mem) (Post : Claim Flow)
+      → Good c next → Rel context bm base c locals memory e → Sane' m memory → Resolves context c.terms
+      → Held c ftop bm locals m → 4 * (next + 1) ≤ ftop → ftop ≤ 4294967296
+      → c.blocks a ≡ some (b, n)
+      → local_of c q ≡ some lq → elem_words c.terms ty ≡ some n → u32_array c.terms ty ≡ true
+      → (Lies bm (e lq) n → V.frame_addr ftop b + 4 * n ≤ 4294967296 → Written m (V.frame_addr ftop b) n → (later : Memory)
+          → Rel context bm base c locals later e → Sane' (copy_mem m (V.frame_addr ftop b) (e lq) n) later
+          → Held c ftop bm locals (copy_mem m (V.frame_addr ftop b) (e lq) n) → Post (normally locals) later)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty) (R.copy a)) locals) memory Post
+  store_block {c} {next} {locals} {memory} {e} a q ty lq n b m Post good rel kept resolves held top_room top_small at_block
+      local_q words_q is_words more =
+      let place = R.deref (R.copy q) ty in
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      let (el, resolved, nw, nonzero, small_n) = elem_words_found c.terms ty n words_q in
+      let el_u32 : is_u32 (resolve c.terms 8 el) ≡ true = rw resolved at is_words in
+      let el_is : resolve c.terms 8 el ≡ Ty.int u32 = u32_only _ el_u32 in
+      let d : ℕ = context.declarations.limits.max_type_depth in
+      let (al_b, clear_b, words_b) = held a b n at_block in
+      let (b_lt, n_le) = good.block_below a b n at_block in
+      let fa : ℕ = V.frame_addr ftop b in
+      let fa_def : fa ≡ (ftop - 4 * (b + 2)) % 4294967296 = refl in
+      let fa_is : fa ≡ ftop - 4 * (b + 2) = omega (fa_def, top_small, b_lt, top_room) in
+      let room_b : fa + 4 * n ≤ 4294967296 = omega (fa_is, top_small, b_lt, n_le, top_room) in
+      let xs : ℕ → ℕ = λ i. V.read_word m ((fa + 4 * i) / 2) in
+      let ys : ℕ → ℕ = λ i. xs i % 4294967296 in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context locals place (R.copy a) nans) >>= λ _. pure (normally locals) in
+      in_turn W {first = choose_nans (read context locals (R.copy a))} {second = K}
+        (any_nans (read context locals (R.copy a)) memory (λ nans later. Gives W (K nans) later Post) λ z.
+          in_turn W (by_action W
+            (acts_on W (bind (read context locals (R.copy q)) as_pointer) _ λ P found.
+              let (v, at_q, as_p) = bind_found (locals q) as_pointer found in
+              let v_is : v ≡ ptr P = pointer_of v P as_p in
+              let (is_v, low) = rw at_q at (rel.words q kq kind_q) in
+              let (_, _, small_q) = pointer_word kq P (e q) (subst (λ y. IsWord kq y (e q)) v_is is_v) in
+              let small : e lq < 4294967296 = subst⁻¹ (λ i. e i < 4294967296) same_q small_q in
+              let low_P : Low bm (ptr P) (e lq) =
+                subst⁻¹ (λ i. Low bm (ptr P) (e i)) same_q (subst (λ y. Low bm y (e q)) v_is low) in
+              let reach_P : Reach bm memory (ptr P) = subst (Reach bm memory) v_is (rel.reach q kq kind_q v at_q) in
+              acts_on W (concrete context ty) _ λ own found_own.
+                acts_with_layout W context own _ λ L found_L.
+                  acts_on W (bind (read context locals (R.copy a)) (L.encode z)) _ λ bytes found_b.
+                    let (x, read_x, encoded) = bind_found (read context locals (R.copy a)) (L.encode z) found_b in
+                    let own_r : concrete context (Ty.array el n) ≡ some own =
+                      subst (λ t. concrete context t ≡ some own) resolved (resolves.0 8 ty own found_own) in
+                    let (T, T_is, own_made) = bind_found (concrete context el) _ own_r in
+                    let own_is : array_of T n ≡ own = some-injective _ _ own_made in
+                    let T_u : some (scalar (Ty.int u32)) ≡ some T =
+                      subst (λ t. concrete context t ≡ some T) el_is (resolves.0 8 el T T_is) in
+                    let lay : layout_within context.declarations (suc d) (array_of (scalar (Ty.int u32)) n) ≡ some L =
+                      subst⁻¹ (λ t. layout_within context.declarations (suc d) (array_of t n) ≡ some L)
+                        (some-injective _ _ T_u)
+                        (subst⁻¹ (λ o. layout_of context.declarations o ≡ some L) own_is found_L) in
+                    let (own', vals, x_is) = array_is context.declarations d (scalar (Ty.int u32)) n z L lay x bytes encoded in
+                    let (LT, lt_is, _, fields, size_L, align_L) =
+                      array_encode_at context.declarations d (scalar (Ty.int u32)) n z L lay own' vals bytes
+                        (subst (λ y. L.encode z y ≡ some bytes) x_is encoded) in
+                    let LT_is : LT ≡ int_layout target u32 = u32_layout context.declarations d LT lt_is in
+                    let L4 : L.size ≡ 4 * n = size_L ∙ ap (λ (l : Layout). n * l.size) LT_is ∙ omega refl in
+                    let align4 : L.align ≡ 4 = align_L ∙ ap (λ (l : Layout). l.align) LT_is ∙ four_aligned target rel.aligned in
+                    let words_x : values_list value_word vals ≡ map ys (upto 0 n) =
+                      ap value_words (sym x_is) ∙ sym (ap value_words (array_flat target rel.little z n 0 own' vals bytes
+                          (subst (λ (l : Layout). encode_fields z (elements l 0 n) vals ≡ some bytes) LT_is fields) x x_is)) ∙ (words_b x read_x).0
+                        ∙ map_upto_ext (λ i. V.read_word m (fa / 2 + 2 * i) % 4294967296) ys 0 n
+                            (λ i _ _. let at : fa / 2 + 2 * i ≡ (fa + 4 * i) / 2 = omega al_b in
+                              ap (λ h. V.read_word m h % 4294967296) at) in
+                    let each : (i : ℕ) → i < n → (ys i < 4294967296)
+                        × ((j : ℕ) → j < 4 → bytes (4 * i + j) ≡ digits (ys i) no_provenance j) = λ i li.
+                      let (small_i, digit_i) = encoded_fields target rel.little z ys n 0 0 vals bytes
+                        (subst (λ (l : Layout). encode_fields z (elements l 0 n) vals ≡ some bytes) LT_is fields) words_x i li in
+                      let at : 0 + i ≡ i = omega refl in
+                      (subst (λ k. ys k < 4294967296) at small_i,
+                       λ j lj. ap bytes (omega refl) ∙ digit_i j lj ∙ ap (λ k. digits (ys k) no_provenance j) at) in
+                    acting W _ (tt, λ choice answer later performed.
+                      let (changed, stored_now, back) =
+                        done_first (store_bytes memory P L.size L.align bytes)
+                          (λ changed. done (tt, changed)) performed in
+                      let at_later : changed ≡ later =
+                        ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                      let (aligned, id, old, (has_id, has_old), live, inside, set_is) =
+                        stored_at memory P L.size L.align bytes changed (omega (L4, nonzero)) stored_now in
+                      let even : P.address % 4 ≡ 0 = subst (λ y. P.address % y ≡ 0) align4 aligned in
+                      let inside4n : is_inside (range P.address (4 * n)) old.addresses ≡ true =
+                        subst (λ y. is_inside (range P.address y) old.addresses ≡ true) L4 inside in
+                      let (rs, tb, te, at_bm, twin, al) =
+                        twin_at bm memory P (e lq) (4 * n) id old kept.2.0 low_P reach_P small has_id has_old live
+                          inside4n (omega nonzero) in
+                      let (b', found', start', _, end', te_le, _) = kept.2.0 id rs tb te at_bm in
+                      let b_is : b' ≡ old = some-injective _ _ (sym found' ∙ has_old) in
+                      let start_o : old.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+                      let end_o : end_of old.addresses + tb ≤ te + rs =
+                        subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+                      let in_lo : old.addresses.start ≤ P.address = grind_qf only inside4n in
+                      let in_hi : P.address + 4 * n ≤ end_of old.addresses = grind_qf only inside4n in
+                      let room : e lq + 4 * n ≤ 4294967296 = omega (start_o, end_o, in_lo, in_hi, twin, te_le) in
+                      let d4 : e lq % 4 ≡ 0 = omega (twin, al, even) in
+                      let apart : (fa + 4 * n ≤ e lq) ⊎ (e lq + 4 * n ≤ fa) = elim (clear_b id rs tb te at_bm) [
+                        | inl below ↦ inr (omega (below, start_o, end_o, in_lo, in_hi, twin))
+                        | inr above ↦ inl (omega (above, start_o, in_lo, twin)) ] in
+                      let mirror' = mirror_written bm m memory P (e lq) ys no_provenance bytes id old n kept.2 low_P reach_P
+                        room has_id has_old live even inside4n rs tb te at_bm (λ i li. (each i li).0)
+                        (λ i j li lj. (each i li).1 j lj) n (omega refl) in
+                      let mems : set memory id (record old { contents = overwrite (range P.address (4 * n)) bytes old.contents })
+                          ≡ changed =
+                        ap (λ y. set memory id (record old { contents = overwrite (range P.address y) bytes old.contents }))
+                          (sym L4) ∙ set_is in
+                      let copied1 : copy_mem m fa (e lq) n ≡ write_mem m (e lq) xs n =
+                        copy_as_write m fa (e lq) n al_b d4 apart n (omega refl) in
+                      let reduced : write_mem m (e lq) xs n ≡ write_mem m (e lq) ys n = write_mem_mod m (e lq) xs n in
+                      let copied : copy_mem m fa (e lq) n ≡ write_mem m (e lq) ys n = copied1 ∙ reduced in
+                      let mirror'' : Mirror bm (copy_mem m fa (e lq) n) changed =
+                        subst⁻¹ (λ mm. Mirror bm mm changed) copied (subst (Mirror bm (write_mem m (e lq) ys n)) mems mirror') in
+                      let between : (b : ℕ) → KeepsBetween bm b memory changed = λ b.
+                        subst (KeepsBetween bm b memory) set_is (set_between bm b memory id _ rs tb te at_bm has_old refl refl
+                          (stored_writable memory P L.size L.align bytes changed id old (omega (L4, nonzero)) stored_now has_id has_old)) in
+                      elim (after_store memory P L.size L.align bytes changed stored_now) [
+                        | inl (empty, _) ↦ absurd (omega (empty, L4, nonzero))
+                        | inr it ↦
+                            let dead : DeadKept memory changed =
+                              subst (DeadKept memory) set_is (dead_kept_set memory id old _ has_old live) in
+                            let rel' = called context rel (between (length memory)) dead in
+                            let kept' : Sane' (copy_mem m fa (e lq) n) changed =
+                              (kept_changed it kept.0, between_trans kept.1 (between base.0), mirror'') in
+                            let held' : Held c ftop bm locals (copy_mem m fa (e lq) n) =
+                              held_writes c ftop bm locals m (copy_mem m fa (e lq) n) held
+                                (writes_copy bm m fa (e lq) n id rs tb te at_bm d4
+                                  (omega (twin, start_o, in_lo)) (omega (twin, end_o, in_hi))) in
+                            subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Gives W (pure (normally locals)) it Post))
+                              at_later (kept'.0, λ _ _. at_once W _ (more (room, id, rs, tb, te, at_bm, omega (start_o, in_lo, twin), omega (start_o, end_o, in_lo, in_hi, twin), d4) room_b (words_b x read_x).1 changed rel' kept' held'))
+                      ]))))
+    where
+      u32_only : (t : Ty) → is_u32 t ≡ true → t ≡ Ty.int u32
+      u32_only (Ty.int R.u32) _ = refl
+      u32_only _ never = absurd (cc only never)
+
+  -- `return a` of the block `a`, for an array result at `r`: the twin's `copy_mem` from the block to `r`
+  -- leaves the words of `a`'s value there, and the kept blocks as they were.
+  pub return_block : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory}
+      (a : Local) (n b r : ℕ) (m : V.Mem) (x : Value)
+      → Good c next → Sane' m memory → Held c ftop bm locals m → Returns.floor + 4 * (next + 1) ≤ ftop → ftop ≤ 4294967296
+      → c.blocks a ≡ some (b, n) → locals a ≡ some x
+      → OutOk Returns.floor bm ftop r n
+      → (V.frame_addr ftop b + 4 * n ≤ 4294967296) × Written m (V.frame_addr ftop b) n × Written (copy_mem m (V.frame_addr ftop b) r n) r n
+        × (held_words x ≡ words_from (copy_mem m (V.frame_addr ftop b) r n) r n)
+        × Sane' (copy_mem m (V.frame_addr ftop b) r n) memory
+  return_block {c} {next} {locals} {memory} a n b r m x good kept held top_room top_small at_block at_a (al_r, room_r, clear_r, out) =
+      let (al_b, clear_b, words_b) = held a b n at_block in
+      let (b_lt, n_le) = good.block_below a b n at_block in
+      let fa : ℕ = V.frame_addr ftop b in
+      let fa_def : fa ≡ (ftop - 4 * (b + 2)) % 4294967296 = refl in
+      let fa_is : fa ≡ ftop - 4 * (b + 2) = omega (fa_def, top_small, b_lt, top_room) in
+      let room_b : fa + 4 * n ≤ 4294967296 = omega (fa_is, top_small, b_lt, n_le, top_room) in
+      let apart : (fa + 4 * n ≤ r) ⊎ (r + 4 * n ≤ fa) = elim out [
+        | inl below ↦ inr (omega (below, fa_is, b_lt, top_room))
+        | inr above ↦ inl (omega (above, fa_is, b_lt, n_le, top_room)) ] in
+      let xs : ℕ → ℕ = λ i. V.read_word m ((fa + 4 * i) / 2) in
+      let copied : copy_mem m fa r n ≡ write_mem m r xs n = copy_as_write m fa r n al_b al_r apart n (omega refl) in
+      let words : held_words x ≡ words_from (write_mem m r xs n) r n =
+        (words_b x at_a).0 ∙ map_upto_ext (λ i. V.read_word m (fa / 2 + 2 * i) % 4294967296)
+          (λ i. V.read_word (write_mem m r xs n) (r / 2 + 2 * i)) 0 n
+          (λ i _ lt.
+            let at : fa / 2 + 2 * i ≡ (fa + 4 * i) / 2 = omega al_b in
+            ap (λ h. V.read_word m h % 4294967296) at ∙ sym (read_written m r xs n i al_r (omega lt))) in
+      let mirror' : Mirror bm (write_mem m r xs n) memory =
+        mirror_off bm m (write_mem m r xs n) memory (λ h (id', rs', tb', te', at', t_lo, t_hi).
+          write_off m r xs n h al_r (elim (clear_r id' rs' tb' te' at') [
+            | inl below ↦ inl (omega (below, t_hi))
+            | inr above ↦ inr (omega (above, t_lo)) ])) kept.2 in
+      (room_b, (words_b x at_a).1, subst⁻¹ (λ mm. Written mm r n) copied (run_written m r n xs al_r),
+       subst⁻¹ (λ mm. held_words x ≡ words_from mm r n) copied words,
+       subst⁻¹ (λ mm. Sane' mm memory) copied (kept.0, kept.1, mirror'))

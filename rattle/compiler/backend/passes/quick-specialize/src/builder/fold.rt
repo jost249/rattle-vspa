@@ -8,7 +8,7 @@
 ghost { from Rattle.mir.specs.Meaning use binary_op_of };
 ghost {
   from Rattle.specializer.specs.Internal.Folding use
-    IsBinary, IsCast, IsConstant, IsInteger, IsUnary, scalar_in, wrapped
+    IsBinary, IsCast, IsConstant, IsInteger, IsScalarAt, IsUnary, scalar_in, word_width, wrapped
 };
 ghost { from Rattle.specializer_rules.specs.Folding use binary_bits };
 ghost { from RattleLemmas.Options use IfSome, MatchOption };
@@ -25,14 +25,15 @@ pub struct Integer {
 }
 
 impl Integer {
+    /// `usize` and `isize` have the width of the target's words.
     #[never_panics]
-    pub fn of(ty: Ty) -> Option<Integer>
-        ensures { IfSome result λ it. IsInteger it × (it.ty ≡ ty) }
+    pub fn of(ty: Ty, word: layout::Word) -> Option<Integer>
+        ensures { IfSome result λ it. IsInteger it × (it.ty ≡ ty) × IsScalarAt word it }
     {
         let (width, is_signed) = match ty {
             Ty::Bool => (1, false),
-            Ty::Usize => (64, false),
-            Ty::Isize => (64, true),
+            Ty::Usize => (bits_of_word(word), false),
+            Ty::Isize => (bits_of_word(word), true),
             Ty::Int(int) => (int.width(), int.is_signed()),
             _ => return None,
         };
@@ -152,6 +153,16 @@ impl Integer {
         } else {
             None
         }
+    }
+}
+
+#[total]
+fn bits_of_word(word: layout::Word) -> u32
+    ensures { result ≡ word_width word }
+{
+    match word {
+        layout::Word::Bits32 => 32,
+        layout::Word::Bits64 => 64,
     }
 }
 

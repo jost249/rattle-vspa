@@ -1,0 +1,219 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Parts are from rattle/compiler/cli/listing/src/terms.rt, changed.
+
+//! Writes quoted MIR as `antt nf` prints it, with small numbers for the ids.
+
+use antt::{Fields, Term};
+use base::ItemId;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Function,
+    Type,
+    Impl,
+    Static,
+    Other,
+}
+
+/// The ids named so far, numbered from 1 in the order in which the text names them.
+#[derive(Drop)]
+pub struct Numbers {
+    known: HashMap<u64, u32>,
+    order: Vec<(Kind, ItemId)>,
+    given: usize,
+}
+
+impl Numbers {
+    pub fn new() -> Self {
+        Numbers { known: HashMap::new(), order: Vec::new(), given: 0 }
+    }
+
+    pub fn number(&mut self, kind: Kind, id: ItemId) -> u32 {
+        if let Some(it) = self.known.get(&id.to_bits()) {
+            return *it;
+        }
+        self.order.push((kind, id));
+        let number = self.order.len() as u32;
+        self.known.insert(id.to_bits(), number);
+        number
+    }
+
+    /// Each id once, also those that are numbered between two calls.
+    pub fn next(&mut self) -> Option<(u32, Kind, ItemId)> {
+        let (kind, id) = *self.order.get(self.given)?;
+        self.given += 1;
+        Some((self.given as u32, kind, id))
+    }
+}
+
+/// Which argument of a constructor of MIR is an id, and of what: `quote` writes these.
+fn id_argument(constructor: &str) -> Option<(usize, Kind)> {
+    match constructor {
+        "function" | "function_constant" | "c_function_pointer" => Some((0, Kind::Function)),
+        "named_term" => Some((0, Kind::Type)),
+        "impl_term" => Some((0, Kind::Impl)),
+        "static_pointer" | "static_constant" | "in_static" => Some((0, Kind::Static)),
+        "thread_local_pointer" => Some((0, Kind::Other)),
+        "method" | "with_witness" | "forwarded" => Some((1, Kind::Other)),
+        "read_constant" => Some((2, Kind::Other)),
+        _ => None,
+    }
+}
+
+/// How tightly the place of a term binds.
+#[derive(Clone, Copy)]
+enum Place {
+    Whole,
+    Element,
+    Argument,
+}
+
+#[derive(Clone, Copy)]
+enum Next<'a> {
+    Term(&'a Term, Place),
+    Id(&'a Term, Kind),
+    Fields(&'a Fields),
+    Methods(&'a Term),
+    Text(&'static str),
+}
+
+/// `some` of the term, with a newline.
+pub fn some(term: &Term, numbers: &mut Numbers) -> Result<String, String> {
+    let mut out = String::from("some ");
+    write(&mut out, term, numbers)?;
+    out.push('\n');
+    Ok(out)
+}
+
+/// A loop, since a body nests as deeply as it is long.
+fn write(out: &mut String, term: &Term, numbers: &mut Numbers) -> Result<(), String> {
+    let mut waiting = vec![Next::Term(term, Place::Argument)];
+    while let Some(next) = waiting.pop() {
+        match next {
+            Next::Text(text) => out.push_str(text),
+            Next::Id(Term::Number(bits), kind) => {
+                let number = numbers.number(kind, ItemId::from_bits(*bits));
+                out.push_str(&format!("{number}"));
+            }
+            Next::Id(_, _) => return Err(String::from("error: an id isn't a number")),
+            Next::Fields(Fields::Empty) => out.push('}'),
+            Next::Fields(Fields::Field(name, value, rest)) => {
+                out.push_str(&format!("{} = ", name.as_str()));
+                waiting.push(Next::Fields(&**rest));
+                if let Fields::Field(..) = &**rest {
+                    waiting.push(Next::Text("; "));
+                }
+                waiting.push(match name.as_str() {
+                    "methods" => Next::Methods(&**value),
+                    "trait" | "id" => Next::Id(&**value, Kind::Other),
+                    _ => Next::Term(&**value, Place::Whole),
+                });
+            }
+            Next::Methods(list) => match spine(list).1.as_slice() {
+                [method, rest] => {
+                    let Term::Pair(function, arguments) = *method else {
+                        return Err(String::from("error: a method isn't a pair"));
+                    };
+                    out.push('(');
+                    waiting.extend([
+                        Next::Methods(*rest),
+                        Next::Text(") ∷ "),
+                        Next::Term(&**arguments, Place::Whole),
+                        Next::Text(", "),
+                        Next::Id(&**function, Kind::Function),
+                    ]);
+                }
+                _ => waiting.push(Next::Term(list, Place::Whole)),
+            },
+            Next::Term(Term::Number(n), _) => out.push_str(&format!("{n}")),
+            Next::Term(Term::WideNumber(n), _) => out.push_str(&format!("{n}")),
+            Next::Term(Term::Record(fields), _) => {
+                out.push_str("record {");
+                waiting.push(Next::Fields(&**fields));
+            }
+            Next::Term(Term::Pair(first, second), _) => {
+                out.push('(');
+                waiting.extend([
+                    Next::Text(")"),
+                    Next::Term(&**second, Place::Whole),
+                    Next::Text(", "),
+                    Next::Term(&**first, Place::Whole),
+                ]);
+            }
+            Next::Term(term, place) => write_applied(out, term, place, &mut waiting)?,
+        }
+    }
+    Ok(())
+}
+
+fn write_applied<'a>(
+    out: &mut String,
+    term: &'a Term,
+    place: Place,
+    waiting: &mut Vec<Next<'a>>,
+) -> Result<(), String> {
+    let (Some(name), arguments) = spine(term) else {
+        return Err(String::from("error: quoted MIR has a form that this doesn't know"));
+    };
+    if let ("cons", [first, rest]) = (name, arguments.as_slice()) {
+        if let Place::Whole = place {} else {
+            out.push('(');
+            waiting.push(Next::Text(")"));
+        }
+        waiting.extend([
+            Next::Term(*rest, Place::Whole),
+            Next::Text(" ∷ "),
+            Next::Term(*first, Place::Element),
+        ]);
+        return Ok(());
+    }
+    if let ("nil", []) = (name, arguments.as_slice()) {
+        out.push_str("[]");
+        return Ok(());
+    }
+
+    let id = id_argument(name);
+    let is_inner = if let Place::Argument = place { !arguments.is_empty() } else { false };
+    if is_inner {
+        out.push('(');
+        waiting.push(Next::Text(")"));
+    }
+    if is_mir(term) {
+        out.push_str("M.");
+    }
+    out.push_str(name);
+    for (index, argument) in arguments.iter().enumerate().rev() {
+        waiting.push(match id {
+            Some((at, kind)) if at == index => Next::Id(*argument, kind),
+            _ => Next::Term(*argument, Place::Argument),
+        });
+        waiting.push(Next::Text(" "));
+    }
+    Ok(())
+}
+
+/// The name at the head of an application, and the arguments.
+fn spine(mut term: &Term) -> (Option<&str>, Vec<&Term>) {
+    let mut arguments = Vec::new();
+    while let Term::Apply(head, argument) = term {
+        arguments.push(&**argument);
+        term = &**head;
+    }
+    arguments.reverse();
+    match term {
+        Term::Global(_, name) => (Some(name.as_str()), arguments),
+        _ => (None, arguments),
+    }
+}
+
+fn is_mir(mut term: &Term) -> bool {
+    while let Term::Apply(head, _) = term {
+        term = &**head;
+    }
+    let Term::Global(path, _) = term else {
+        return false;
+    };
+    path.names().iter().any(|it| it.as_str() == "Syntax")
+}

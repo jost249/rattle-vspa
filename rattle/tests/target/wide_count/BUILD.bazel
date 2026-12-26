@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# An array of 2^33 units has no bytes, so it fits every target, but its length doesn't fit a
+# 32-bit `usize`. At x86_64 it builds and runs; with `--//bazel:target=vspa2` it is refused.
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "interpreter_test")
+
+rattle_binary(
+    name = "wide_count",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["//library/std"],
+)
+
+interpreter_test(
+    name = "wide_count_interpreter_test",
+    size = "small",
+    output = "expected.txt",
+    program = ":wide_count",
+    tags = ["manual"],
+)

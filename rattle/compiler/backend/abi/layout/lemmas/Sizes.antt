@@ -30,6 +30,7 @@ from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.specs.Types.Shape use Shape
 from Rattle.layout.specs.Types.ShapeParts use Parts
 from Rattle.layout.specs.Types.Table use Table
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, concrete-Node as Node, memo-Contents as Contents-variants,
     shape-Parts as Parts-variants, types-View as View, variant-Field as Field,
@@ -55,38 +56,44 @@ from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
 pub shown_scalar_size : (known : Known) (handle : Concrete) (ty : Ty)
     → Shows known handle (View.Scalar ty)
-    → size_in known handle ≡ Some (scalar_size ty)
+    → size_in known handle ≡ Some (scalar_size known.memo.word ty)
 shown_scalar_size _ _ _ shown = rw shown
 
 -- For `Concrete::scalar`.
-pub scalar_has_size : (known : Known) (handle : Concrete) (ty : Ty)
+pub scalar_has_size : (known : Known) (handle : Concrete) (word : Word) (ty : Ty)
     → is_scalar ty ≡ true
-    → handle.index ≡ scalar_index ty
-    → size_in known handle ≡ Some (scalar_size (resolved ty))
+    → handle.index ≡ scalar_index word ty
+    → size_in known handle ≡ Some (scalar_size known.memo.word (resolved word ty))
 unfolding scalar_at
-scalar_has_size _ _ (Ty.Term _) never _ = absurd (cc only never)
-scalar_has_size _ _ (Ty.Int IntTy.U8) _ same = rw same
-scalar_has_size _ _ (Ty.Float Format.Binary32) _ same = rw same
-scalar_has_size _ _ (Ty.MaybeNan Format.Binary32) _ same = rw same
-scalar_has_size _ _ _ _ same = rw same
+scalar_has_size _ _ _ (Ty.Term _) never _ = absurd (cc only never)
+scalar_has_size _ _ Word.Bits32 (Ty.Int IntTy.U8) _ same = rw same
+scalar_has_size _ _ Word.Bits32 (Ty.Float Format.Binary32) _ same = rw same
+scalar_has_size _ _ Word.Bits32 (Ty.MaybeNan Format.Binary32) _ same = rw same
+scalar_has_size _ _ Word.Bits32 _ _ same = rw same
+scalar_has_size _ _ Word.Bits64 (Ty.Int IntTy.U8) _ same = rw same
+scalar_has_size _ _ Word.Bits64 (Ty.Float Format.Binary32) _ same = rw same
+scalar_has_size _ _ Word.Bits64 (Ty.MaybeNan Format.Binary32) _ same = rw same
+scalar_has_size _ _ Word.Bits64 _ _ same = rw same
 
-extent_has_size : (ty : Ty) → is_resolved ty ≡ true → (scalar_extent ty).size ≡ scalar_size ty
+extent_has_size : (word : Word) (ty : Ty)
+    → is_resolved ty ≡ true → (scalar_extent word ty).size ≡ scalar_size word ty
 unfolding scalar_extent
-extent_has_size Ty.Usize never = absurd (cc only never)
-extent_has_size Ty.Isize never = absurd (cc only never)
-extent_has_size (Ty.Term _) never = absurd (cc only never)
-extent_has_size (Ty.Int IntTy.U8) _ = refl
-extent_has_size (Ty.Float Format.Binary32) _ = refl
-extent_has_size (Ty.MaybeNan Format.Binary32) _ = refl
-extent_has_size _ _ = refl
+extent_has_size _ Ty.Usize never = absurd (cc only never)
+extent_has_size _ Ty.Isize never = absurd (cc only never)
+extent_has_size _ (Ty.Term _) never = absurd (cc only never)
+extent_has_size _ (Ty.Int IntTy.U8) _ = refl
+extent_has_size _ (Ty.Float Format.Binary32) _ = refl
+extent_has_size _ (Ty.MaybeNan Format.Binary32) _ = refl
+extent_has_size _ _ _ = refl
 
 pub scalar_is_sized : (memo : Memo) (handle : Concrete) (extent : Extent)
     → is_some (scalar_at handle) ≡ true
-    → ((own : Ty) → scalar_at handle ≡ Some own → extent ≡ scalar_extent own)
+    → ((own : Ty) → scalar_at handle ≡ Some own → extent ≡ scalar_extent memo.word own)
     → size_for memo handle ≡ Some extent.size
-scalar_is_sized _ handle _ has same = elim (split_found (scalar_at handle)) [
+scalar_is_sized memo handle _ has same = elim (split_found (scalar_at handle)) [
   | inl missing ↦ absurd (cc only (rw missing at has))
-  | inr (own, is) ↦ rw (is, same own is, extent_has_size own (scalar_at_is_resolved handle own is))
+  | inr (own, is) ↦
+      rw (is, same own is, extent_has_size memo.word own (scalar_at_is_resolved handle own is))
 ]
 
 -- ---- Fields

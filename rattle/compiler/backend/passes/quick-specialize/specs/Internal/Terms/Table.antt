@@ -3,17 +3,18 @@
 
 -- What `Terms` keeps true.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.layout.specs.Internal.Forming use IsFrom
-from Rattle.layout.specs.Internal.Functions use Denotes, Finds, IsRightIn
+from Rattle.layout.specs.Internal.Functions use Denotes, Finds, IsRightIn, word_of
 from Rattle.layout.specs.Types.Layouts use Layouts
-from Rattle.layout.types use concrete-Concrete as Handles-Concrete
+from Rattle.layout.types use concrete-Concrete as Handles-Concrete, word-Word as Word
 from Rattle.limits.specs.TheConstants use MAX_EVALUATION_DEPTH
 from Rattle.mir.specs.Meaning use term_of
 pub from Rattle.specializer.specs.Internal.Terms.Ids use IsInside, IsPlaced, IsSpan, no_index
 from Rattle.specializer.specs.Internal.Terms.Meaning use
     AreIn, Gives, Graph, Head, Mean, as_callee, bound_by, called, closed, has_meaning, has_record,
-    is_reduced, is_wrapper, meant, method_by, names_item, nothing, reduced, scalars, scope_at,
+    is_reduced, is_wrapper, meant, method_by, names_item, nothing, reduced, scalar_payload, scalars,
+    scope_at,
     terms_at, value_in, valued
 from Rattle.specializer.specs.Internal.Terms.Offsets use HasOffset
 from Rattle.specializer.specs.Internal.Terms.Plain use Fits
@@ -29,6 +30,7 @@ from Rattle.specializer.types use
 from Rattle.std_lemmas.specs.Maps use get
 from RattleLanguage.Options use all, is_some, traverse, ◌>>=◌
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use max_type_size
 from RattleLanguage.Types use Concrete, Declarations, Environment, concrete_type, lookup
 from RattleLanguage.Value use Callee
 from RattleLemmas.Options use IfSome
@@ -95,12 +97,14 @@ pub record IsFormed (graph : Graph) (term : ℕ) (head : Head) : Type 0 where
 
 pub record IsGraph (graph : Graph) : Type 0 where
   pub each : (term : ℕ) (head : Head) → get_elem? graph term ≡ some head → IsFormed graph term head
+  -- The width of the target's words, for which the scalars mean what they do.
+  pub word : Word
   pub has_scalars : (term : ℕ)
       → term < length scalars
       → get_elem? graph term
         ≡ some (record {
           kind = Kind.Scalar;
-          payload = term;
+          payload = scalar_payload word term;
           item = 0;
           arguments = [];
           is_open = false;
@@ -108,6 +112,12 @@ pub record IsGraph (graph : Graph) : Type 0 where
   pub has_nothing :
       get_elem? graph nothing
       ≡ some (record { kind = Kind.Array; payload = 0; item = 0; arguments = []; is_open = true })
+  -- Where words have 32 bits, a constant has no high half.
+  pub alone : word ≡ Word.Bits32
+      → (term : ℕ) (head : Head)
+      → get_elem? graph term ≡ some head
+      → head.kind ≡ Kind.Const
+      → head.arguments ≡ []
 
 abbrev pub HasKind : Graph → (term : ℕ) → (Kind → Type 0) → Type 0
 HasKind graph term P = (head : Head) × (get_elem? graph term ≡ some head) × P head.kind
@@ -168,6 +178,7 @@ abbrev pub FitsIf : Declarations → Graph → (term : ℕ) → Bound → Type 0
 FitsIf declarations graph term bound =
     ¬ (bound.height ≡ no_index)
     → ¬ (bound.room ≡ no_index)
+    → 16 * bound.room ≤ max_type_size declarations.target
     → (ty : Concrete) → value_in closed graph term ≡ some ty
     → Fits declarations bound.height bound.room ty
 
@@ -395,6 +406,7 @@ pub record IsTable (declarations : Declarations) (terms : Terms) : Type 0 where
   pub lists : Lends terms.noted.library declarations
   pub are_placed : (node : Node) → IsIn node terms.nodes → IsPlaced terms.arguments terms.items node
   pub is_graph : IsGraph (graph_of terms)
+  pub graph_word : is_graph.word ≡ terms.noted.library.word
   pub remembers : (term : ℕ) (node : Node)
       → get_elem? terms.nodes term ≡ some node
       → Remembers declarations (graph_of terms) term node (head_of terms node)
@@ -417,6 +429,7 @@ pub record IsTable (declarations : Declarations) (terms : Terms) : Type 0 where
           (graph_of terms)
           terms.arguments terms.variants terms.shapes terms.layouts shape
   pub can_load : IsRightIn terms.layouts declarations
+  pub layouts_word : word_of terms.layouts ≡ terms.noted.library.word
   pub handles : AreHandles declarations (graph_of terms) terms.layouts terms.handles
   pub laid : AreLaid declarations (graph_of terms) terms.layouts terms.laid
   pub output : AreListed terms.output

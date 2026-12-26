@@ -190,10 +190,7 @@ mod _ {pass : Lowering} {it : Run} {graph : Graph} (fits : Fits it graph pass) {
         let is_scalar : own ≡ scalar (ty_of is_word.own) =
           rw is_word.is_scalar at (fits.is_sound.kind is_word.shape own describes) in
         rw (← same_type fits (operand_of source) closed, ← is_ty)
-          (ap (λ (target : Target). concrete_type target it.context.environment (ty_of ty))
-              (is_for_x86 it)
-            ∙ is_own
-            ∙ ap some is_scalar)
+          (is_own ∙ ap some is_scalar)
 
     pub word_value : IsWordValue value
     word_value =

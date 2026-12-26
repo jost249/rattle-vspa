@@ -1,0 +1,24 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from native.List use length
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+unfoldable pub shuf192t_half : (h k : ℕ) (a : List ℕ) → ℕ
+shuf192t_half h k a =
+    O.smad O.f32_one (K.unh (K.half a (192 * k + (h / 2 + h % 2 * (88 + 16 * ((h / 16 + 1) % 2)))))) 0
+
+-- Word `g` of the output.
+unfoldable pub shuf192t_word : (n : ℕ) (a : List ℕ) (g : ℕ) → ℕ
+shuf192t_word n a g =
+    K.hfx (shuf192t_half (2 * (g % 96)) (g / 96) a)
+    + K.hfx (shuf192t_half (2 * (g % 96) + 1) (g / 96) a) * 2 ^ 16
+
+abbrev pub shuf192t : (n : ℕ) (a : List ℕ) → List ℕ
+shuf192t n a = F.words (shuf192t_word n a) (32 * (3 * n))
+
+pub shuf192t_long : (n : ℕ) (a : List ℕ) → length (shuf192t n a) ≡ 32 * (3 * n)
+shuf192t_long n a = F.words_long _ _

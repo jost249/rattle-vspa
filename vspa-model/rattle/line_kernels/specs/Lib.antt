@@ -1,0 +1,58 @@
+-- What the kernels ask for, and what they leave.
+pub from Rattle.kernel_words.specs use Bytes, Share, Spells, lent_at, words_at
+pub mod Lemmas
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.line_kernels.types use Line
+from native.List use length, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+from vspa.Vspa.Kernels use zipped
+
+-- All of them are byte addresses. `lines`, `first` and `second`: how many lines the kernel writes, and loads of each input.
+pub record LinesReq (y a b n lines first second : ℕ) : Type 0 where
+  pub pos : 0 < n
+  pub bound : n ≤ 65536
+  pub y_line : y % 128 ≡ 0
+  pub a_line : a % 128 ≡ 0
+  pub b_line : b % 128 ≡ 0
+  pub a_apart : (a + 128 * first ≤ y) ⊎ (y + 128 * lines ≤ a)
+  pub b_apart : (b + 128 * second ≤ y) ⊎ (y + 128 * lines ≤ b)
+
+-- The same for a kernel with one input, and for one with three.
+pub record LinesReq1 (y a n lines first : ℕ) : Type 0 where
+  pub pos : 0 < n
+  pub bound : n ≤ 65536
+  pub y_line : y % 128 ≡ 0
+  pub a_line : a % 128 ≡ 0
+  pub a_apart : (a + 128 * first ≤ y) ⊎ (y + 128 * lines ≤ a)
+
+pub record LinesReq3 (y a b c n lines first second third : ℕ) : Type 0 where
+  pub pos : 0 < n
+  pub bound : n ≤ 65536
+  pub y_line : y % 128 ≡ 0
+  pub a_line : a % 128 ≡ 0
+  pub b_line : b % 128 ≡ 0
+  pub c_line : c % 128 ≡ 0
+  pub a_apart : (a + 128 * first ≤ y) ⊎ (y + 128 * lines ≤ a)
+  pub b_apart : (b + 128 * second ≤ y) ⊎ (y + 128 * lines ≤ b)
+  pub c_apart : (c + 128 * third ≤ y) ⊎ (y + 128 * lines ≤ c)
+
+pub zipped_long : (f : ℕ → ℕ → ℕ) (count : ℕ) (xs ys : List ℕ) → count ≤ length xs → count ≤ length ys
+    → length (zipped f count xs ys) ≡ count
+zipped_long _ zero _ _ _ _ = refl
+zipped_long _ (suc _) [] _ h _ = absurd (omega h)
+zipped_long _ (suc _) (_ ∷ _) [] _ h = absurd (omega h)
+zipped_long f (suc count) (x ∷ xs) (y ∷ ys) h k = ap (λ n. suc n) (zipped_long f count xs ys (omega h) (omega k))
+
+-- The words of lines that lie side by side.
+abbrev pub words_of : List Line → List ℕ
+words_of [] = []
+words_of (line ∷ rest) = line.words ++ words_of rest
+
+-- What lies past the words used makes no difference.
+pub zipped_first : (f : ℕ → ℕ → ℕ) (count : ℕ) (xs ys : List ℕ) → zipped f count xs ys ≡ zipped f count (take count xs) (take count ys)
+zipped_first _ zero _ _ = refl
+zipped_first _ (suc _) [] _ = refl
+zipped_first _ (suc _) (_ ∷ _) [] = refl
+zipped_first f (suc count) (x ∷ xs) (y ∷ ys) = ap (f x y ∷◌) (zipped_first f count xs ys)

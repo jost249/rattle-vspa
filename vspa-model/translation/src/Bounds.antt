@@ -1,0 +1,67 @@
+-- The twin's words stay 32-bit: every operator of the twin takes words below 2 ^ 32 to a word
+-- below 2 ^ 32, the arithmetic ones and `shift_left` by reducing modulo 2 ^ 32 as `BitVec 32`
+-- does in `Words.lean`. Where the proof relates a twin local to a Rattle value, `IsWord`
+-- (`Values.antt`) carries the bound, and the operator lemmas there (`and_u32`, `or_u32`, `shl_u32`,
+-- …) prove it again of the result; `apply_lt` here is the same fact for every operator.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from VspaTranslation.Mir use
+    Binary, Unary, Width, add, apply, apply_unary, bit, divide, flip_top, is_below, is_equal,
+    is_less, land, lor, lxor, multiply, remainder, shift_left, shift_right, shift_right_signed,
+    shift_signed, sign_extend_from, subtract, width_bits, word_size, zero_extend, bits8, bits16, bits32
+from VspaTranslation.Values use bit_or_lt
+from native.Bits use bit_and-le_left, bit_xor-div-two-pow, zero-bit_xor
+from native.Bool use ltb
+from native.Nat use div-eq_of_lt, div-le_self, mod-le, mod-lt
+from std.Bool use Bool, false, true
+from std.Bool use cond as pick
+from RattleLists.Cases use by_test
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bit_le : (b : Bool) → bit b ≤ 1
+bit_le true = omega
+bit_le false = omega
+
+pub xor_lt : (a b : ℕ) → a < 4294967296 → b < 4294967296 → bit_xor a b < 4294967296
+xor_lt a b lt_a lt_b =
+    let high : bit_xor a b / 2 ^ 32 ≡ 0 =
+      bit_xor-div-two-pow 32 a b
+      ∙ ap (λ n. bit_xor n (b / 2 ^ 32)) (div-eq_of_lt lt_a)
+      ∙ ap (λ n. bit_xor 0 n) (div-eq_of_lt lt_b)
+      ∙ zero-bit_xor 0 in
+    omega high
+
+pub signed_lt : (a k : ℕ) → a < 4294967296 → shift_signed a k < 4294967296
+signed_lt a k lt = by_test (ltb a 2147483648)
+    (λ small. rw small (omega (div-le_self a (2 ^ k), lt)))
+    (λ large. rw large omega)
+
+pub apply_lt : (op : Binary) (a b : ℕ) → a < word_size → b < word_size → apply op a b < word_size
+apply_lt add a b _ _ = mod-lt (a + b) {m = word_size} omega
+apply_lt subtract a b _ _ = mod-lt (a + word_size - b) {m = word_size} omega
+apply_lt multiply a b _ _ = mod-lt (a * b) {m = word_size} omega
+apply_lt divide a b lt _ = omega (div-le_self a b, lt)
+apply_lt remainder a b lt _ = omega (mod-le a b, lt)
+apply_lt land a b lt _ = omega (bit_and-le_left a b, lt)
+apply_lt lor a b lt_a lt_b = bit_or_lt a b lt_a lt_b
+apply_lt lxor a b lt_a lt_b = xor_lt a b lt_a lt_b
+apply_lt shift_left a b _ _ = mod-lt (a * 2 ^ (b % 32)) {m = word_size} omega
+apply_lt shift_right a b lt _ = omega (div-le_self a (2 ^ (b % 32)), lt)
+apply_lt shift_right_signed a b lt _ = signed_lt a (b % 32) lt
+apply_lt is_equal a b _ _ = omega (bit_le (native.Bool.eqb a b))
+apply_lt is_below a b _ _ = omega (bit_le (ltb a b))
+apply_lt is_less a b _ _ = omega (bit_le (ltb (flip_top a) (flip_top b)))
+
+pub apply_unary_lt : (op : Unary) (a : ℕ) → apply_unary op a < word_size
+apply_unary_lt (zero_extend bits8) a = omega (mod-lt a {m = 256} omega)
+apply_unary_lt (zero_extend bits16) a = omega (mod-lt a {m = 65536} omega)
+apply_unary_lt (zero_extend bits32) a = mod-lt a {m = 4294967296} omega
+apply_unary_lt (sign_extend_from bits8) a =
+    let low = mod-lt a {m = 256} omega in
+    by_test (ltb (a % 256) 128) (λ yes. rw yes omega) (λ no_. rw no_ omega)
+apply_unary_lt (sign_extend_from bits16) a =
+    let low = mod-lt a {m = 65536} omega in
+    by_test (ltb (a % 65536) 32768) (λ yes. rw yes omega) (λ no_. rw no_ omega)
+apply_unary_lt (sign_extend_from bits32) a =
+    let low = mod-lt a {m = 4294967296} omega in
+    by_test (ltb (a % 4294967296) 2147483648) (λ yes. rw yes omega) (λ no_. rw no_ omega)

@@ -1,0 +1,160 @@
+-- The operators without their check (`Translate.bare_op`): where Rattle's `strict` operator has a value, the twin's operator gives its word.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use gives
+from RattleDenotation.Expressions use gives_in
+from RattleLanguage.Operators use binary_mode, binary_value, unary_value
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value
+from VspaTranslation.Arith use adds_i32, adds_u32, divs_u32, muls_u32, neg_i32, neg_u32, rems_u32, subs_i32, subs_u32
+use VspaTranslation.Mir as V
+from VspaTranslation.SignedOps use muls_i32, shl_i32
+from VspaTranslation.SmallOps use add_small, mul_small, neg_small, shr_small, sub_small
+from VspaTranslation.Translate use Word, bare_mode, bare_neg, bare_op, i16s, i8s, i32w, is_pointer, of_ints, of_words, smallw, u16s, u8s, u32w, usizew
+from VspaTranslation.Values use IsWord, shl_u32, shr_i32, shr_u32
+from std.Bool use false, true
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+-- What an operator without its check does.
+abbrev pub Bare : R.BinaryOp → Word → V.Binary → Type 0
+Bare op k o =
+    (kz : Word) × (is_pointer kz ≡ false) × ((z : Value) → gives_in (binary_mode op) z ≡ gives z)
+      × ((x y : ℕ) (ky : Word) (a b z : Value) → IsWord k a x → IsWord ky b y → binary_value op a b ≡ some z → IsWord kz z (V.apply o x y))
+
+only_strict : (m : R.Mode) (r : Option V.Binary) (o : V.Binary) → bare_mode m r ≡ some o → (m ≡ R.strict) × (r ≡ some o)
+only_strict R.strict r o is = (refl, is)
+only_strict R.wrapping r o never = absurd (none-ne-some _ never)
+only_strict R.saturating r o never = absurd (none-ne-some _ never)
+only_strict R.any_nan r o never = absurd (none-ne-some _ never)
+
+add_ok : (k : Word) (o : V.Binary) → of_ints k (some V.add) (some V.add) ≡ some o → Bare (R.add R.strict) k o
+add_ok u32w o is = subst (Bare (R.add R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. adds_u32 ky x y a b z ia ib f)
+add_ok usizew o is = subst (Bare (R.add R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. adds_u32 ky x y a b z ia ib f)
+add_ok i32w o is = subst (Bare (R.add R.strict) i32w) (some-injective _ _ is) (i32w, refl, (λ _. refl), λ x y ky a b z ia ib f. adds_i32 ky x y a b z ia ib f)
+add_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+add_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+add_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+add_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+add_ok (smallw u16s) o is = subst (Bare (R.add R.strict) (smallw u16s)) (some-injective _ _ is) (smallw u16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (add_small u16s ky x y a b z ia ib f).0)
+add_ok (smallw u8s) o is = subst (Bare (R.add R.strict) (smallw u8s)) (some-injective _ _ is) (smallw u8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (add_small u8s ky x y a b z ia ib f).0)
+add_ok (smallw i16s) o is = subst (Bare (R.add R.strict) (smallw i16s)) (some-injective _ _ is) (smallw i16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (add_small i16s ky x y a b z ia ib f).0)
+add_ok (smallw i8s) o is = subst (Bare (R.add R.strict) (smallw i8s)) (some-injective _ _ is) (smallw i8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (add_small i8s ky x y a b z ia ib f).0)
+
+sub_ok : (k : Word) (o : V.Binary) → of_ints k (some V.subtract) (some V.subtract) ≡ some o → Bare (R.sub R.strict) k o
+sub_ok u32w o is = subst (Bare (R.sub R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. subs_u32 ky x y a b z ia ib f)
+sub_ok usizew o is = subst (Bare (R.sub R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. subs_u32 ky x y a b z ia ib f)
+sub_ok i32w o is = subst (Bare (R.sub R.strict) i32w) (some-injective _ _ is) (i32w, refl, (λ _. refl), λ x y ky a b z ia ib f. subs_i32 ky x y a b z ia ib f)
+sub_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+sub_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+sub_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+sub_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+sub_ok (smallw u16s) o is = subst (Bare (R.sub R.strict) (smallw u16s)) (some-injective _ _ is) (smallw u16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (sub_small u16s ky x y a b z ia ib f).0)
+sub_ok (smallw u8s) o is = subst (Bare (R.sub R.strict) (smallw u8s)) (some-injective _ _ is) (smallw u8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (sub_small u8s ky x y a b z ia ib f).0)
+sub_ok (smallw i16s) o is = subst (Bare (R.sub R.strict) (smallw i16s)) (some-injective _ _ is) (smallw i16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (sub_small i16s ky x y a b z ia ib f).0)
+sub_ok (smallw i8s) o is = subst (Bare (R.sub R.strict) (smallw i8s)) (some-injective _ _ is) (smallw i8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (sub_small i8s ky x y a b z ia ib f).0)
+
+mul_ok : (k : Word) (o : V.Binary) → of_ints k (some V.multiply) (some V.multiply) ≡ some o → Bare (R.mul R.strict) k o
+mul_ok u32w o is = subst (Bare (R.mul R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. muls_u32 ky x y a b z ia ib f)
+mul_ok usizew o is = subst (Bare (R.mul R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. muls_u32 ky x y a b z ia ib f)
+mul_ok i32w o is = subst (Bare (R.mul R.strict) i32w) (some-injective _ _ is) (i32w, refl, (λ _. refl), λ x y ky a b z ia ib f. muls_i32 ky x y a b z ia ib f)
+mul_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+mul_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+mul_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+mul_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+mul_ok (smallw u16s) o is = subst (Bare (R.mul R.strict) (smallw u16s)) (some-injective _ _ is) (smallw u16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (mul_small u16s ky x y a b z ia ib f).0)
+mul_ok (smallw u8s) o is = subst (Bare (R.mul R.strict) (smallw u8s)) (some-injective _ _ is) (smallw u8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (mul_small u8s ky x y a b z ia ib f).0)
+mul_ok (smallw i16s) o is = subst (Bare (R.mul R.strict) (smallw i16s)) (some-injective _ _ is) (smallw i16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (mul_small i16s ky x y a b z ia ib f).0)
+mul_ok (smallw i8s) o is = subst (Bare (R.mul R.strict) (smallw i8s)) (some-injective _ _ is) (smallw i8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (mul_small i8s ky x y a b z ia ib f).0)
+
+div_ok : (k : Word) (o : V.Binary) → of_words k (some V.divide) (none) ≡ some o → Bare (R.div R.strict) k o
+div_ok u32w o is = subst (Bare (R.div R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. divs_u32 ky x y a b z ia ib f)
+div_ok usizew o is = subst (Bare (R.div R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. divs_u32 ky x y a b z ia ib f)
+div_ok i32w o never = absurd (none-ne-some _ never)
+div_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+div_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+div_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+div_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+div_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) o never = absurd (none-ne-some _ never)
+div_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) o never = absurd (none-ne-some _ never)
+div_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) o never = absurd (none-ne-some _ never)
+div_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) o never = absurd (none-ne-some _ never)
+
+rem_ok : (k : Word) (o : V.Binary) → of_words k (some V.remainder) (none) ≡ some o → Bare (R.rem R.strict) k o
+rem_ok u32w o is = subst (Bare (R.rem R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. rems_u32 ky x y a b z ia ib f)
+rem_ok usizew o is = subst (Bare (R.rem R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. rems_u32 ky x y a b z ia ib f)
+rem_ok i32w o never = absurd (none-ne-some _ never)
+rem_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+rem_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+rem_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+rem_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+rem_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) o never = absurd (none-ne-some _ never)
+rem_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) o never = absurd (none-ne-some _ never)
+rem_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) o never = absurd (none-ne-some _ never)
+rem_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) o never = absurd (none-ne-some _ never)
+
+shl_ok : (k : Word) (o : V.Binary) → of_words k (some V.shift_left) (some V.shift_left) ≡ some o → Bare (R.shl R.strict) k o
+shl_ok u32w o is = subst (Bare (R.shl R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shl_u32 ky x y a b z ia ib f)
+shl_ok usizew o is = subst (Bare (R.shl R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shl_u32 ky x y a b z ia ib f)
+shl_ok i32w o is = subst (Bare (R.shl R.strict) i32w) (some-injective _ _ is) (i32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shl_i32 ky x y a b z ia ib f)
+shl_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+shl_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+shl_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+shl_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+shl_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) o never = absurd (none-ne-some _ never)
+shl_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) o never = absurd (none-ne-some _ never)
+shl_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) o never = absurd (none-ne-some _ never)
+shl_ok (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) o never = absurd (none-ne-some _ never)
+
+shr_ok : (k : Word) (o : V.Binary) → of_ints k (some V.shift_right) (some V.shift_right_signed) ≡ some o → Bare (R.shr R.strict) k o
+shr_ok u32w o is = subst (Bare (R.shr R.strict) u32w) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shr_u32 ky x y a b z ia ib f)
+shr_ok usizew o is = subst (Bare (R.shr R.strict) usizew) (some-injective _ _ is) (u32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shr_u32 ky x y a b z ia ib f)
+shr_ok i32w o is = subst (Bare (R.shr R.strict) i32w) (some-injective _ _ is) (i32w, refl, (λ _. refl), λ x y ky a b z ia ib f. shr_i32 ky x y a b z ia ib f)
+shr_ok VspaTranslation.Translate.boolw o never = absurd (none-ne-some _ never)
+shr_ok VspaTranslation.Translate.unitw o never = absurd (none-ne-some _ never)
+shr_ok VspaTranslation.Translate.nnw o never = absurd (none-ne-some _ never)
+shr_ok VspaTranslation.Translate.raww o never = absurd (none-ne-some _ never)
+shr_ok (smallw u16s) o is = subst (Bare (R.shr R.strict) (smallw u16s)) (some-injective _ _ is) (smallw u16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (shr_small u16s ky x y a b z ia ib f).0)
+shr_ok (smallw u8s) o is = subst (Bare (R.shr R.strict) (smallw u8s)) (some-injective _ _ is) (smallw u8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (shr_small u8s ky x y a b z ia ib f).0)
+shr_ok (smallw i16s) o is = subst (Bare (R.shr R.strict) (smallw i16s)) (some-injective _ _ is) (smallw i16s, refl, (λ _. refl), λ x y ky a b z ia ib f. (shr_small i16s ky x y a b z ia ib f).0)
+shr_ok (smallw i8s) o is = subst (Bare (R.shr R.strict) (smallw i8s)) (some-injective _ _ is) (smallw i8s, refl, (λ _. refl), λ x y ky a b z ia ib f. (shr_small i8s ky x y a b z ia ib f).0)
+
+pub bare_ok : (op : R.BinaryOp) (k : Word) (o : V.Binary) → bare_op op k ≡ some o → Bare op k o
+bare_ok (R.add m) k o is =
+    let (m_is, r) = only_strict m (of_ints k (some V.add) (some V.add)) o is in
+    subst⁻¹ (λ m. Bare (R.add m) k o) m_is (add_ok k o r)
+bare_ok (R.sub m) k o is =
+    let (m_is, r) = only_strict m (of_ints k (some V.subtract) (some V.subtract)) o is in
+    subst⁻¹ (λ m. Bare (R.sub m) k o) m_is (sub_ok k o r)
+bare_ok (R.mul m) k o is =
+    let (m_is, r) = only_strict m (of_ints k (some V.multiply) (some V.multiply)) o is in
+    subst⁻¹ (λ m. Bare (R.mul m) k o) m_is (mul_ok k o r)
+bare_ok (R.div m) k o is =
+    let (m_is, r) = only_strict m (of_words k (some V.divide) (none)) o is in
+    subst⁻¹ (λ m. Bare (R.div m) k o) m_is (div_ok k o r)
+bare_ok (R.rem m) k o is =
+    let (m_is, r) = only_strict m (of_words k (some V.remainder) (none)) o is in
+    subst⁻¹ (λ m. Bare (R.rem m) k o) m_is (rem_ok k o r)
+bare_ok (R.shl m) k o is =
+    let (m_is, r) = only_strict m (of_words k (some V.shift_left) (some V.shift_left)) o is in
+    subst⁻¹ (λ m. Bare (R.shl m) k o) m_is (shl_ok k o r)
+bare_ok (R.shr m) k o is =
+    let (m_is, r) = only_strict m (of_ints k (some V.shift_right) (some V.shift_right_signed)) o is in
+    subst⁻¹ (λ m. Bare (R.shr m) k o) m_is (shr_ok k o r)
+bare_ok _ _ _ never = absurd (none-ne-some _ never)
+
+pub neg_ok : (op : R.UnaryOp) (k : Word) → bare_neg op k ≡ true
+    → (op ≡ R.neg) × (is_pointer k ≡ false)
+      × ((x : ℕ) (a z : Value) → IsWord k a x → unary_value R.neg a ≡ some z → IsWord k z (V.apply V.subtract 0 x))
+neg_ok R.neg u32w _ = (refl, refl, λ x a z ia f. neg_u32 x a z ia f)
+neg_ok R.neg usizew _ = (refl, refl, λ x a z ia f. neg_u32 x a z ia f)
+neg_ok R.neg i32w _ = (refl, refl, λ x a z ia f. neg_i32 x a z ia f)
+neg_ok R.neg VspaTranslation.Translate.boolw never = absurd (cc only never)
+neg_ok R.neg VspaTranslation.Translate.unitw never = absurd (cc only never)
+neg_ok R.neg VspaTranslation.Translate.nnw never = absurd (cc only never)
+neg_ok R.neg VspaTranslation.Translate.raww never = absurd (cc only never)
+neg_ok R.neg (smallw u16s) _ = (refl, refl, λ x a z ia f. neg_small u16s x a z ia f)
+neg_ok R.neg (smallw u8s) _ = (refl, refl, λ x a z ia f. neg_small u8s x a z ia f)
+neg_ok R.neg (smallw i16s) _ = (refl, refl, λ x a z ia f. neg_small i16s x a z ia f)
+neg_ok R.neg (smallw i8s) _ = (refl, refl, λ x a z ia f. neg_small i8s x a z ia f)
+neg_ok _ _ never = absurd (cc only never)

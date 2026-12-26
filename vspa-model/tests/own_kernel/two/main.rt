@@ -1,0 +1,22 @@
+// The program of the own_kernel test `two` (tests/own_kernel/Makefile): it calls two kernels of another project.
+// two/ holds its specialized MIR.
+#![targets("x86_64-linux", "vspa2")]
+unsafe extern "C" {
+    #[link_name = "own_look"]
+    fn look(index: *const u32) -> u32;
+    /// `n` lines from `x` to `y`; the kernel reads five lines of `x` past them.
+    #[link_name = "own_copy"]
+    fn copy(y: *mut u32, x: *const u32, n: u32);
+}
+
+fn two(index: *const u32, y: *mut u32, x: *const u32) -> u32 {
+    unsafe { copy(y, x, 1) };
+    unsafe { look(index) }
+}
+
+fn main() -> u8 {
+    let index = 3u32;
+    let x = [0u32; 192];
+    let mut y = [0u32; 32];
+    (two(&raw const index, &raw mut y as *mut u32, &raw const x as *const u32) & 0xff) as u8
+}

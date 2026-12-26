@@ -19,7 +19,11 @@ ghost {
     CanUse, HasMore, HasTable, IsNode, IsPicked, IsPickedType, Leaves, Steps
 };
 ghost { from Rattle.specializer.specs.Internal.Terms.Table use graph_of, value_of };
-ghost { from RattleLanguage.Types use Environment, a_const, concrete_term, part_of };
+ghost { from Rattle.specializer.types use terms-Kind as Kind };
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from Rattle.layout.types use word-Word as Word };
+ghost { from Rattle.specializer.specs.Internal.Terms.Narrow use all_fit_words, fits_words };
+ghost { from RattleLanguage.Types use Environment, a_const, concrete_term, fits_usize, part_of };
 ghost { from RattleLemmas.Options use IfSome };
 ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from RattleTables.Table use IsIn };
@@ -37,6 +41,7 @@ use mir::{Element, Format, FunctionRef, GenericArg, Generics, IntTy, List, Term,
 /// Starts on an item, whose terms the functions below take.
 #[never_panics]
 pub(crate) fn read(terms: &mut Terms<'_>, generics: &Generics<'_>)
+    requires narrow { all_fit_words terms.old.noted.library.word generics.now.terms ≡ true }
     ensures steps {
         Steps terms.old terms.new λ declarations.
           Reads declarations (graph_of terms.new) (generics_of generics.now) terms.new.own
@@ -202,6 +207,7 @@ fn of_known(
     arguments: List<'_, GenericArg>,
 ) -> Option<TermId>
     requires { CanHead kind payload terms.old.items }
+    requires alone { ¬ (kind ≡ Kind.Const) }
     ensures steps {
         Steps terms.old terms.new λ _. IfSome result λ term.
           (front : List ℕ) × (back : List ℕ) × Picks terms.new.own first front
@@ -245,6 +251,7 @@ fn push_known(
 
 #[never_panics]
 fn read_term(terms: &mut Terms<'_>, term: Term<'_>) -> TermId
+    requires narrow { fits_words terms.old.noted.library.word term ≡ true }
     ensures steps {
         Steps terms.old terms.new λ declarations.
           MeansOwn declarations terms.new result λ depth environment. valued (
@@ -255,6 +262,7 @@ fn read_term(terms: &mut Terms<'_>, term: Term<'_>) -> TermId
     }
     ensures aside { terms.new.aside ≡ terms.old.aside }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures more { HasMore terms.old terms.new }
@@ -262,7 +270,12 @@ fn read_term(terms: &mut Terms<'_>, term: Term<'_>) -> TermId
 {
     match term {
         Term::Type(ty) => own_type(terms, ty),
-        Term::Const(number) => constant(terms, number),
+        Term::Const(number) => {
+            if !fits_word(number, terms.noted.library.word()) {
+                return NOTHING;
+            }
+            constant(terms, number)
+        }
         Term::Named(id, arguments) => {
             let item = terms.item(id);
             of_own(terms, Kind::Named, item, List::empty(), arguments)
@@ -312,6 +325,7 @@ fn of_own(
     more: List<'_, TermIndex>,
 ) -> TermId
     requires { CanHead kind payload terms.old.items }
+    requires alone { ¬ (kind ≡ Kind.Const) }
     ensures steps {
         Steps terms.old terms.new λ _.
           (front : List ℕ) × (back : List ℕ) × Picks terms.new.own first front
@@ -320,6 +334,7 @@ fn of_own(
     }
     ensures aside { terms.new.aside ≡ terms.old.aside }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures more { HasMore terms.old terms.new }
@@ -351,6 +366,8 @@ pub(crate) fn push_all(
 #[never_panics]
 fn counted(terms: &mut Terms<'_>, kind: Kind, element: Ty, count: u64) -> TermId
     requires { IsBare kind }
+    requires alone { ¬ (kind ≡ Kind.Const) }
+    requires narrow { terms.old.noted.library.word ≡ Word.Bits32 → count < 2 ^ 32 }
     ensures steps {
         Steps terms.old terms.new λ _.
           (first : ℕ) × (second : ℕ) × IsPickedType terms.new.own element first
@@ -359,6 +376,7 @@ fn counted(terms: &mut Terms<'_>, kind: Kind, element: Ty, count: u64) -> TermId
     }
     ensures aside { terms.new.aside ≡ terms.old.aside }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures more { HasMore terms.old terms.new }
@@ -368,19 +386,63 @@ fn counted(terms: &mut Terms<'_>, kind: Kind, element: Ty, count: u64) -> TermId
     terms.wrap(kind, &[element, count])
 }
 
+/// Whether a word of the target holds each array length of the item. Where words have 32 bits, an
+/// item with a longer array isn't read: the constant for its length wouldn't fit in one.
+#[never_panics]
+pub(crate) fn lengths_fit(terms: &Terms<'_>, generics: &Generics<'_>) -> bool
+    ensures { IsTrue result → all_fit_words terms.now.noted.library.word generics.now.terms ≡ true }
+{
+    let word = terms.noted.library.word();
+    for length in generics.terms.copy() {
+        if !length_fits(length, word) {
+            return false;
+        }
+    }
+    true
+}
+
+#[total]
+fn length_fits(term: Term<'_>, word: layout::Word) -> bool
+    ensures { result ≡ fits_words word term }
+{
+    match word {
+        layout::Word::Bits32 => match term {
+            Term::FixedArray(_, length) => length < 0x1_0000_0000,
+            _ => true,
+        },
+        layout::Word::Bits64 => true,
+    }
+}
+
+/// Whether a word of the target holds the number. Every `u64` fits on x86-64.
+#[total]
+fn fits_word(number: u64, word: layout::Word) -> bool
+    ensures { result ≡ fits_usize (target_of word) number }
+{
+    match word {
+        layout::Word::Bits32 => number < 0x1_0000_0000,
+        layout::Word::Bits64 => true,
+    }
+}
+
 #[never_panics]
 pub(crate) fn constant(terms: &mut Terms<'_>, number: u64) -> TermId
+    requires narrow { terms.old.noted.library.word ≡ Word.Bits32 → number < 2 ^ 32 }
     ensures steps {
         Steps terms.old terms.new λ _. value_of terms.new result ≡ some (a_const number)
     }
     ensures aside { terms.new.aside ≡ terms.old.aside }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures more { HasMore terms.old terms.new }
     ensures is_term { result < length terms.new.nodes }
 {
     let start = terms.pending.len();
+    if let layout::Word::Bits32 = terms.noted.library.word() {
+        return intern::intern(terms, Kind::Const, number as u32, start);
+    }
     let high = intern::intern(terms, Kind::Const, (number / 0x1_0000_0000) as u32, start);
     terms.pending.push(high);
     intern::intern(terms, Kind::Const, (number % 0x1_0000_0000) as u32, start)

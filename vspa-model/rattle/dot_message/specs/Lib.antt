@@ -1,0 +1,52 @@
+-- What the program does with a message of 41 lines: the request, 20 lines of `a`, 19 of `b`, and one for the sum.
+from Prim.Native.Nat use ℕ, ◌*◌
+from Rattle.kernel_dot_conj.specs use dot_conj
+pub from Rattle.line_kernels.specs use words_of
+from RattleGenerated.Prelude use Option, Some
+pub from Rattle.vspa_host.specs.Message use Own
+from Rattle.vspa_host.specs.Message use Exchange, for_room, is_message, with_answer, words_in
+from RattleDescriptions.Io.Sessions use Log, own_calls
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The result is there, and the request and the inputs are as they were.
+-- `unfoldable`, or each goal of `main` would write out the sums of `dot_conj 8`.
+unfoldable pub Correlated : (before after : List ℕ) → Type 0
+Correlated before after =
+    (take 32 (drop 1280 after) ≡ dot_conj 8 (take 640 (drop 32 before)) (take 608 (drop 672 before)))
+    × (take 1280 after ≡ take 1280 before)
+
+-- The room had a message, and has the answer now.
+abbrev pub Answers : (before : Option (List ℕ)) (request : ℕ) (after : Option (List ℕ)) → Type 0
+Answers before request after =
+    (old : List ℕ) × (new : List ℕ) × (before ≡ Some old) × (after ≡ Some new)
+    × (request ≡ get_or old 0 0) × Correlated old new
+
+-- It asks for a message once, and answers it at most once. It makes no other call.
+abbrev pub Asked : List Exchange → Type 0
+Asked log = (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1312)
+
+abbrev pub Declines : List Exchange → Type 0
+Declines log =
+    (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1312)
+    × (is_message 1312 asked.result ≡ false)
+
+abbrev pub Serves : List Exchange → Type 0
+Serves log =
+    (asked : Exchange) × (answer : Exchange) × (after : List ℕ)
+    × (log ≡ [ asked, answer ])
+    × (asked.request ≡ for_room 1312)
+    × (length (get_or asked.received 0 []) ≡ 4 * 1312)
+    × Correlated (words_in 1312 (get_or asked.received 0 [])) after
+    × (answer.request ≡ with_answer (get_or (words_in 1312 (get_or asked.received 0 [])) 0 0) 1 0 after)
+
+abbrev pub InOrder : List Exchange → Type 0
+InOrder log = Asked log ⊎ Serves log
+
+-- By the clause before, its own calls are all that it makes.
+abbrev pub Ends : (code : ℕ) → Log → Type 0
+Ends code log = cond (eqb code 0) (Serves (own_calls log)) (Declines (own_calls log))

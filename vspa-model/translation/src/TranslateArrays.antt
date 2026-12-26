@@ -1,0 +1,215 @@
+-- `translate` with FromRattle's arrays as values (docs/TRANSLATION.md, "Arrays as values"),
+-- for the agreement test only: no soundness theorem covers what this takes beyond `translate`.
+-- Over `translate_with` it adds
+-- - fused pairs into nested arrays (a chain of two fused locals, `a₁ := [x; n]; a₂ := [a₁; m];
+--   *q := a₂`, is `translate`'s `chain_code`, proved; it is used here as is);
+-- - blocks (`Cx.blocks`): an array local that is not fused and is mentioned gets a run of frame
+--   words, and its assignments, stores and returns are fill, tile or copy loops (`arrayStmt`);
+-- - with `fuse`, FromRattle's option `fuseTemps` first (a fill of a temporary moved into `*D` is a
+--   fill of `*D`);
+-- - an array result (`Cx.outPtr`): its address is a hidden last parameter, which the entry copies
+--   first, and `return a` of a block copies the block there and returns 0.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Prim.Native.String use String
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use Body, FunctionId, Local, Place, Statement, Term, Ty, deref, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from VspaTranslation.Mir use Fn, Stmts, add, remainder, sappend, shift_left, snil, ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.Marks use erase
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from VspaTranslation.Translate use
+    deep_words, slotted, slot_words,
+    Cx, Decls, Out, all_words, alloc, alloc_top, block_size, chain_code, fuse_temps, arity_ok, array_pad, array_words, bin, body_count, callee_of, copy_loop, copy_ok,
+    dest_of, field_operands, fill_loop, for_below, tile_loop, fresh_pointer, fused_in, fuses, local_of, one, operand_of, operands_of,
+    pinned_in, put_words, u32_row, body_storage, rvalue_code, slot_of, split_fn, enum_tagged, enum_whole, struct_whole, switch_code, idle_code, type_places, storage_code, static_at, store_code, with_slot, word_ty
+
+-- The blocks: for an array local, the local of its first word (the run's last) and its words.
+abbrev pub Blocks : Type 0
+Blocks = Local → Option (ℕ × ℕ)
+
+-- `Cx.arrayAt` for `*q` (`q` a pointer local, the array possibly nested) …
+abbrev pub place_at : Cx → (d : ℕ) → Place → Option (Stmts × ℕ)
+place_at c d (deref (R.copy q) ty) =
+    cond (is_some (c.storage q)) none
+      (bind (array_words c.terms 4 ty) λ n. bind (local_of c q) λ l. some (one (V.assign d (V.copy (V.loc l))), n))
+place_at _ _ _ = none
+
+-- … and for `copy a` of a block.
+abbrev pub block_at : Blocks → (d : ℕ) → R.Operand → Option (Stmts × ℕ)
+block_at bl d (R.copy a) = bind (bl a) λ b. some (one (V.assign d (V.addr_of b.0)), b.1)
+block_at _ _ _ = none
+
+abbrev pub is_block : Blocks → R.Operand → Bool
+is_block bl (R.copy a) = is_some (bl a)
+is_block _ _ = false
+
+-- Both arrays of a copy of the same words, then the loop.
+abbrev pub copy_code : (next : ℕ) → Option (Stmts × ℕ) → Option (Stmts × ℕ) → Option Out
+copy_code next to from = bind to λ t. bind from λ f.
+    cond (eqb f.1 t.1) (some (sappend t.0 (sappend f.0 (copy_loop next (next + 5) (next + 6) t.1)), next + 7)) none
+
+-- `arrayStmt`: an assignment of a block, a store of one, a return of one.
+abbrev pub block_assign : Cx → Blocks → (next : ℕ) → (Stmts × ℕ) → R.Rvalue → Option Out
+block_assign c bl next to (R.intrinsic (R.repeat _) (x ∷ [])) =
+    cond (is_block bl x)
+      (bind (block_at bl (next + 6) x) λ f.
+        some (sappend to.0 (sappend f.0 (tile_loop next (next + 5) (next + 6) f.1 to.1)), next + 7))
+      (bind (operand_of c x) λ v. some (sappend to.0 (fill_loop next (next + 5) v to.1), next + 7))
+block_assign c bl next to (R.load src) = copy_code next (some to) (place_at c (next + 6) src)
+block_assign c bl next to (R.operand src) = copy_code next (some to) (block_at bl (next + 6) src)
+block_assign c bl next to (R.construct _ zero os) =
+    bind (field_operands c (u32_row to.1) os) λ xs. some (sappend to.0 (put_words (next + 2) (next + 5) 0 xs), next + 7)
+block_assign _ _ _ _ _ = none
+
+abbrev pub array_stmt : Cx → Blocks → (out : Option (ℕ × ℕ)) → (next : ℕ) → Statement → Option Out
+array_stmt c bl out next (R.assign a rv) = bind (block_at bl (next + 5) (R.copy a)) λ to. block_assign c bl next to rv
+array_stmt c bl out next (R.store dst v) = copy_code next (place_at c (next + 5) dst) (block_at bl (next + 6) v)
+array_stmt c bl out next (R.return v) = bind out λ o. bind (block_at bl (next + 6) v) λ f.
+    cond (eqb f.1 o.1)
+      (some (sappend f.0 (sappend (copy_loop next o.0 (next + 6) o.1) (one (V.ret (V.const 0)))), next + 7))
+      none
+array_stmt _ _ _ _ _ = none
+
+-- `arrayValue`: a fused definition and its use: the use's array is a block or `*q`.
+abbrev pub use_at : Cx → Blocks → (d : ℕ) → Statement → Option (Stmts × ℕ)
+use_at c bl d (R.store dst _) = place_at c d dst
+use_at c bl d (R.assign a _) = block_at bl d (R.copy a)
+use_at _ _ _ _ = none
+
+abbrev pub use_copy_ok : Cx → Statement → Place → Bool
+use_copy_ok c (R.store dst _) src = copy_ok c dst src
+use_copy_ok _ _ _ = true
+
+abbrev pub value_code : Cx → Blocks → (next : ℕ) → Statement → Statement → Option Out
+value_code c bl next (R.assign _ (R.intrinsic (R.repeat _) (x ∷ []))) u =
+    bind (use_at c bl (next + 5) u) λ to. bind (operand_of c x) λ v.
+      some (sappend to.0 (fill_loop next (next + 5) v to.1), next + 7)
+value_code c bl next (R.assign _ (R.load src)) u =
+    cond (use_copy_ok c u src) (copy_code next (use_at c bl (next + 5) u) (place_at c (next + 6) src)) none
+value_code _ _ _ _ _ = none
+
+abbrev mutual
+  pub stmt_x : Cx → Blocks → Option (ℕ × ℕ) → (next : ℕ) → Statement → Option Out
+  stmt_x c bl o next (R.assign l rv) = elim (static_at c l rv) [
+    | some s ↦ some (one (V.assign s.0 (V.copy (V.const s.1))), next)
+    | none ↦ cond (is_some (bl l)) (array_stmt c bl o next (R.assign l rv)) (bind (dest_of c l) λ d. rvalue_code c d next rv)
+  ]
+  stmt_x c bl o next (R.store place v) =
+      cond (is_block bl v) (array_stmt c bl o next (R.store place v))
+        (bind (operand_of c v) λ x. store_code c next x (slot_of c place) place)
+  stmt_x c bl o next (R.with_storage p ty b) = elim (array_words c.terms 4 ty) [
+    | some n ↦ bind (local_of c p) λ pl. storage_code n (array_pad n) pl next (body_x c bl o (next + n + array_pad n) b)
+    | none ↦ bind (slotted c ty) λ s.
+        cond (fresh_pointer c p) (body_x (with_slot c p (next, s)) bl o (next + slot_words s) b) none
+  ]
+  stmt_x c bl o next (R.call l f args) =
+      bind (callee_of c f) λ callee. bind (operands_of c args) λ os. bind (dest_of c l) λ d.
+        cond (arity_ok callee os) (some (one (V.call d callee os), next)) none
+  stmt_x c bl o next (R.cond x a b) =
+      bind (operand_of c x) λ v. bind (body_x c bl o next a) λ ra. bind (body_x c bl o ra.1 b) λ rb.
+        some (one (V.cond v ra.0 rb.0), rb.1)
+  stmt_x c bl o next (R.block b) = bind (body_x c bl o next b) λ r. some (one (V.block r.0), r.1)
+  stmt_x c bl o next (R.loop b) = bind (body_x c bl o next b) λ r. some (one (V.loop r.0), r.1)
+  stmt_x c bl o next (R.exit d) = some (one (V.exit d), next)
+  stmt_x c bl o next (R.return v) =
+      cond (is_block bl v) (array_stmt c bl o next (R.return v)) (bind (operand_of c v) λ x. some (one (V.ret x), next))
+  stmt_x c bl o next (R.label _) = some (snil, next)
+  stmt_x c bl o next (R.abort _) = some (one V.abort, next)
+  stmt_x c bl o next R.unreachable = some (snil, next)
+  stmt_x c bl o next (R.switch (R.copy t) (R.arm (k ∷ []) skip (R.otherwise (R.exit d ⨾ skip)))) = switch_code c next t k d
+  stmt_x c bl o next (R.switch (R.copy t) (R.arm (k ∷ []) skip (R.otherwise skip))) = idle_code c next t k
+  stmt_x _ _ _ _ _ = none
+
+  pub body_x : Cx → Blocks → Option (ℕ × ℕ) → (next : ℕ) → Body → Option Out
+  body_x c bl o next skip = some (snil, next)
+  body_x c bl o next (s ⨾ skip) =
+      bind (stmt_x c bl o next s) λ a. bind (body_x c bl o a.1 skip) λ b. some (sappend a.0 b.0, b.1)
+  body_x c bl o next (s ⨾ (s2 ⨾ skip)) = cond (fuses c s)
+      (bind (value_code c bl next s s2) λ p. bind (body_x c bl o p.1 skip) λ b. some (sappend p.0 b.0, b.1))
+      (bind (stmt_x c bl o next s) λ a. bind (body_x c bl o a.1 (s2 ⨾ skip)) λ b. some (sappend a.0 b.0, b.1))
+  body_x c bl o next (s ⨾ (s2 ⨾ (s3 ⨾ rest))) = cond (fuses c s)
+      (cond (fuses c s2)
+        (bind (chain_code c next s s2 s3) λ p. bind (body_x c bl o p.1 rest) λ b. some (sappend p.0 b.0, b.1))
+        (bind (value_code c bl next s s2) λ p. bind (body_x c bl o p.1 (s3 ⨾ rest)) λ b. some (sappend p.0 b.0, b.1)))
+      (bind (stmt_x c bl o next s) λ a. bind (body_x c bl o a.1 (s2 ⨾ (s3 ⨾ rest))) λ b. some (sappend a.0 b.0, b.1))
+
+abbrev pub arrays_cx : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → R.Function → Cx
+arrays_cx types foreigns names f = record {
+    names = names;
+    foreigns = foreigns;
+    tys = f.parameters ++ f.variables;
+    storage = λ _. none;
+    structs = λ _. none;
+    places = type_places types.defs f.generics.terms;
+    tagged = enum_tagged types.defs f.generics.terms;
+    mixed = VspaTranslation.Translate.mixed_places types.defs f.generics.terms;
+    rooms = VspaTranslation.Translate.mixed_room types.defs f.generics.terms;
+    bytes = VspaTranslation.Translate.byte_enum types.defs f.generics.terms;
+    lines = VspaTranslation.Translate.line_of types.defs f.generics.terms;
+    wholes = struct_whole types.defs f.generics.terms;
+    deep = VspaTranslation.Translate.whole_tree types.defs f.generics.terms;
+    loose = types.loose;
+    tables = types.tables;
+    small_arrays = false;
+    grown = enum_whole types.defs f.generics.terms;
+    enums = λ _. none;
+    nests = VspaTranslation.Translate.deep_tree types.defs f.generics.terms;
+    nested = deep_words types.defs f.generics.terms;
+    outs = λ _. none;
+    bare = types.bare;
+    drops = λ _. none;
+    hidden = λ l. body_storage f.generics.terms l f.body;
+    in_frame = λ _. false;
+    terms = f.generics.terms;
+    fused = fused_in f.generics.terms (length f.parameters) (f.parameters ++ f.variables) f.body;
+    pinned = pinned_in (λ ty. is_some (array_words f.generics.terms 4 ty)) (length f.parameters) (f.parameters ++ f.variables)
+      (λ l. body_storage f.generics.terms l f.body) f.body;
+    blocks = λ _. none;
+    wide = λ _. none;
+    variants = λ _. none;
+    trees = λ _. none;
+    out = none;
+    tag = none;
+    orig = skip;  -- no sites: with `fuse` the body is fused already, without it FromRattle keeps them
+  }
+
+-- The body from `next` on, with the blocks (`alloc`, as `translate`'s) after it, and the entry code
+-- before it.
+abbrev pub arrays_fn : Cx → R.Function → (name : String) → (out : Option (ℕ × ℕ)) → (hidden next : ℕ) → Stmts
+    → Option Fn
+arrays_fn c f name out hidden next entry =
+    let size : Local → Ty → Option ℕ = block_size f.generics.terms (λ _. false) c.fused f.body in
+    let bl : Blocks = alloc size f.variables (length f.parameters) next in
+    let top : ℕ = alloc_top size f.variables (length f.parameters) next in
+    bind (body_x c bl out top f.body) λ r. some (record {
+      name = name;
+      params = length f.parameters + hidden;
+      locals = r.1;
+      body = erase (sappend entry r.0);
+    })
+
+-- `FromRattle.function` with arrays as values; an array result's address is parameter
+-- `length f.parameters`, copied first to local `params + variables`. With `fuse`, FromRattle's
+-- option `fuseTemps` (off by default), after the array locals are split (`split_fn`).
+abbrev pub translate_arrays : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (fuse : Bool) → (name : String) → R.Function → Option Fn
+translate_arrays types foreigns names fuse name f0 =
+    let s0 : R.Function = split_fn types f0 in
+    let f : R.Function = cond fuse (record s0 { body = fuse_temps s0.body }) s0 in
+    cond (all_words f.parameters)
+      (elim (array_words f.generics.terms 4 f.result) [
+        | some w ↦ arrays_fn (arrays_cx types foreigns names f) f name
+            (some (length f.parameters + length f.variables, w)) 1 (suc (length f.parameters + length f.variables))
+            (one (V.assign (length f.parameters + length f.variables) (V.copy (V.loc (length f.parameters)))))
+        | none ↦ cond (all_words (f.result ∷ []))
+            (arrays_fn (arrays_cx types foreigns names f) f name none 0 (length f.parameters + length f.variables) snil)
+            none
+      ])
+      none

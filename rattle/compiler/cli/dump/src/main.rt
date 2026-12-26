@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes the MIR of a program's functions, specialized as a build does it, as a folder of antt
+//! terms.
+//!
+//!     dump TARGET program|specialized|written OUTPUT LIBRARY-CRATES NAME=ROOT[,DEPENDENCY].. < SOURCES.tar
+//!
+//! See the README next to `src`. It has no spec, but what it writes comes from `pack`, which has one.
+
+#![targets("x86_64-linux")]
+
+mod folder;
+mod front;
+mod kernels;
+mod readback;
+mod terms;
+
+use antt::Term;
+use base::ItemId;
+use codegen::{Named, Unit};
+use folder::Folder;
+use kernels::Kernel;
+use layout::Word;
+use limits::CompilationConfig;
+use mir::{Declaration, PackedDeclaration, PackedFunction};
+use mir_library::Bodies;
+use pool::Pool;
+use readback::Ids;
+use specializer::{DEFAULT_FUEL, Hint, Policy};
+use specializing::pack;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::process::ExitCode;
+use terms::{Kind, Numbers};
+
+/// A reader has to refuse a folder with this file, unless its caller says that the contracts are proved.
+const MARKER: &str = "only for functions with proved contracts: bounds checks may be missing\n";
+
+const USAGE: &str = "usage: dump x86_64|vspa2 program|specialized|written OUTPUT LIBRARY-CRATES NAME=ROOT[,DEPENDENCY].. < SOURCES.tar";
+
+#[derive(Clone, Copy)]
+enum Form {
+    /// `main` and all that it still calls, specialized. This is for a program that runs as it is.
+    Program,
+    /// The functions that `main` calls, specialized, each on its own. `main` only names them.
+    Called,
+    /// The same functions as the front end wrote them.
+    Written,
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    cli::finish(run())
+}
+
+#[unconfined]
+fn run() -> Result<(), String> {
+    let mut words = Vec::new();
+    let mut arguments = std::env::args();
+    let _program = arguments.next_bytes();
+    while let Some(bytes) = arguments.next_bytes() {
+        match std::str::from_utf8(bytes) {
+            Ok(it) => words.push(it),
+            Err(_) => return Err(String::from("error: an argument isn't UTF-8")),
+        }
+    }
+    if words.len() < 5 {
+        return Err(String::from(USAGE));
+    }
+    let word = match words[0] {
+        "x86_64" => Word::Bits64,
+        "vspa2" => Word::Bits32,
+        _ => return Err(String::from(USAGE)),
+    };
+    let form = match words[1] {
+        "program" => Form::Program,
+        "specialized" => Form::Called,
+        "written" => Form::Written,
+        _ => return Err(String::from(USAGE)),
+    };
+
+    let mut input = Vec::new();
+    let Ok(_) = std::io::stdin().read_to_end(&mut input) else {
+        return Err(String::from("error: can't read the input"));
+    };
+    let pool = Pool::new(1);
+    let (units, bodies, kernels) = front::run(word, words[3], &words[4..], input.as_slice(), &pool)?;
+
+    let folder = Folder::new(words[2])?;
+    folder.write("target", &format!("{}\n", words[0]))?;
+    if !matches!(form, Form::Written) {
+        // This comes before any function, so that no folder lacks it, even one that is cut short.
+        folder.write("specialized", MARKER)?;
+    }
+    write_program(&units, &bodies, &kernels, word, form, &pool, &folder)
+}
+
+/// The items by their ids: those of the crates, or their versions.
+#[derive(Drop)]
+struct Program<'a> {
+    functions: HashMap<ItemId, &'a Named<PackedFunction>>,
+    /// The ids of the instances, which the crates don't have.
+    instances: HashSet<ItemId>,
+    declarations: HashMap<ItemId, &'a Named<PackedDeclaration>>,
+    kernels: HashMap<ItemId, &'a Kernel>,
+}
+
+impl<'a> Program<'a> {
+    /// It fails if a kernel's id is also that of a function with MIR: the proof about the
+    /// specialized program needs them apart.
+    fn new(
+        units: &'a [Unit],
+        versions: &'a [Named<PackedFunction>],
+        kernels: &'a [Kernel],
+    ) -> Result<Self, String> {
+        let mut all = Program {
+            functions: HashMap::new(),
+            instances: HashSet::new(),
+            declarations: HashMap::new(),
+            kernels: HashMap::new(),
+        };
+        for unit in units {
+            for it in unit.functions() {
+                all.functions.insert(it.id(), it);
+            }
+            for it in unit.declarations() {
+                all.declarations.insert(it.id(), it);
+            }
+        }
+        for it in versions {
+            if all.functions.insert(it.id(), it).is_none() {
+                all.instances.insert(it.id());
+            }
+        }
+        for it in kernels {
+            if all.functions.contains_key(&it.id) || all.kernels.insert(it.id, it).is_some() {
+                return Err(format!("error: the id of `{}` is taken", it.path.as_str()));
+            }
+        }
+        Ok(all)
+    }
+
+    fn function(&self, id: ItemId) -> Result<&'a Named<PackedFunction>, String> {
+        match self.functions.get(&id) {
+            Some(it) => Ok(*it),
+            None => Err(format!("error: a called function has no MIR: {}", id.to_bits())),
+        }
+    }
+
+    /// The ids of all items, none with a number.
+    fn ids(&self) -> Ids {
+        let mut ids = HashMap::new();
+        for id in self.functions.keys() {
+            ids.insert(id.to_bits(), None);
+        }
+        for id in self.kernels.keys() {
+            ids.insert(id.to_bits(), None);
+        }
+        for id in self.declarations.keys() {
+            ids.insert(id.to_bits(), None);
+        }
+        ids
+    }
+
+    /// The ending of its file, and its term.
+    fn declaration(&self, id: ItemId) -> Result<(&'static str, Term), String> {
+        let Some(&found) = self.declarations.get(&id) else {
+            return Err(format!("error: a declaration is missing: {}", id.to_bits()));
+        };
+        match found.item().get() {
+            Declaration::Type(own) => Ok(("type", quote::quote_type_definition(own))),
+            Declaration::Impl(own) => Ok(("impl", quote::quote_impl(own))),
+            Declaration::Static(own) => Ok(("static", quote::quote_static(own))),
+            _ => Err(format!("error: `{}` is no type, impl or static", found.name().as_str())),
+        }
+    }
+}
+
+#[unconfined]
+fn write_program(
+    units: &[Unit],
+    bodies: &[Bodies],
+    kernels: &[Kernel],
+    word: Word,
+    form: Form,
+    pool: &Pool,
+    folder: &Folder,
+) -> Result<(), String> {
+    let (main, called) = roots_of(units, kernels)?;
+    let (roots, versions) = match form {
+        Form::Program => (vec![main], versions_of(units, bodies, word, main, &[], pool)?),
+        Form::Called => {
+            let versions = versions_of(units, bodies, word, main, &called, pool)?;
+            (called, versions)
+        }
+        Form::Written => (called, Vec::new()),
+    };
+    let program = Program::new(units, &versions, kernels)?;
+
+    let mut numbers = Numbers::new();
+    let mut listed = String::new();
+    for root in &roots {
+        listed.push_str(&format!("{}\n", numbers.number(Kind::Function, *root)));
+    }
+    folder.write("roots", &listed)?;
+
+    let mut paths: HashMap<String, u32> = HashMap::new();
+    let (mut lines, mut types, mut impls) = (String::new(), String::new(), String::new());
+    let (mut statics, mut foreign) = (String::new(), String::new());
+    let mut written = Vec::new();
+    // `next` also gives what the terms written so far name.
+    while let Some((number, kind, id)) = numbers.next() {
+        written.push((number, kind, id));
+        match kind {
+            Kind::Function if let Some(kernel) = program.kernels.get(&id) => {
+                folder.write(&format!("{number}.mir"), "none\n")?;
+                folder.write(&format!("{number}.foreign"), &kernel.record.clone()?)?;
+                foreign.push_str(&format!("{number} {}\n", kernel.symbol.as_str()));
+                // No other function has this path: an item's path is its own, and an instance's ends in
+                // `::instance`.
+                lines.push_str(&format!("{number} {}\n", kernel.path.as_str()));
+            }
+            Kind::Function => {
+                let found = program.function(id)?;
+                let mut path = String::from(found.name().as_str());
+                if program.instances.contains(&id) {
+                    path.push_str("::instance");
+                }
+                let term = quote::quote_function(found.item());
+                folder.write(&format!("{number}.mir"), &terms::some(&term, &mut numbers)?)?;
+                lines.push_str(&format!("{number} {}\n", distinct(&mut paths, path)));
+            }
+            Kind::Type | Kind::Impl | Kind::Static => {
+                let (ending, term) = program.declaration(id)?;
+                let list = match kind {
+                    Kind::Type => &mut types,
+                    Kind::Impl => &mut impls,
+                    _ => &mut statics,
+                };
+                list.push_str(&format!("{number}\n"));
+                folder.write(&format!("{number}.{ending}"), &terms::some(&term, &mut numbers)?)?;
+            }
+            // Traits, thread locals: the terms only name them.
+            Kind::Other => {}
+        }
+    }
+    folder.write("ids", &ids_of(&written))?;
+    folder.write("functions", &lines)?;
+    folder.write("types", &types)?;
+    folder.write("impls", &impls)?;
+    if !statics.is_empty() {
+        folder.write("statics", &statics)?;
+    }
+    folder.write("foreign", &foreign)?;
+    check_folder(&program, &roots, &written, folder)
+}
+
+/// For each number, the id by which the compiler knows the item.
+fn ids_of(written: &[(u32, Kind, ItemId)]) -> String {
+    let mut lines = String::new();
+    for (number, _, id) in written {
+        lines.push_str(&format!("{number} {}\n", id.to_bits()));
+    }
+    lines
+}
+
+/// The functions that the specializer changed. The contract of `pack` is about just these: put in
+/// the place of the crates' own functions, they make a specialization of the program.
+fn versions_of(
+    units: &[Unit],
+    bodies: &[Bodies],
+    word: Word,
+    main: ItemId,
+    called: &[ItemId],
+    pool: &Pool,
+) -> Result<Vec<Named<PackedFunction>>, String> {
+    let mut hints = Vec::new();
+    for one in bodies {
+        for it in one.functions() {
+            hints.push((it.id, hint_of(it)));
+        }
+    }
+    let limits = CompilationConfig::default();
+    let policy = Policy::new(DEFAULT_FUEL);
+    match pack(units, &hints, main, called, policy, limits, word, pool) {
+        Ok(packed) => Ok(packed.functions),
+        Err(error) => Err(format!("error: the program can't be specialized: {error:?}")),
+    }
+}
+
+/// Reads the whole folder again and compares it with the program.
+#[unconfined]
+fn check_folder(
+    program: &Program<'_>,
+    wanted_roots: &[ItemId],
+    written: &[(u32, Kind, ItemId)],
+    folder: &Folder,
+) -> Result<(), String> {
+    let mut ids = program.ids();
+    let (mut functions, mut types, mut impls) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut texts, mut statics, mut foreign) = (Vec::new(), Vec::new(), Vec::new());
+    for (index, (number, kind, id)) in written.iter().enumerate() {
+        let before = ids.insert(id.to_bits(), Some(*number));
+        if *number as usize != index + 1 || matches!(before, Some(Some(_))) {
+            return Err(format!("error: the number {number} stands for no item, or for two"));
+        }
+        let (ending, term) = match *kind {
+            Kind::Function if program.kernels.contains_key(id) => {
+                functions.push(*number);
+                foreign.push(*number);
+                if folder.read(&format!("{number}.mir"))? != "none\n" {
+                    return Err(format!("error: {number}.mir isn't what was written"));
+                }
+                continue;
+            }
+            Kind::Function => {
+                functions.push(*number);
+                ("mir", quote::quote_function(program.function(*id)?.item()))
+            }
+            Kind::Type | Kind::Impl | Kind::Static => program.declaration(*id)?,
+            Kind::Other => continue,
+        };
+        match ending {
+            "type" => types.push(*number),
+            "impl" => impls.push(*number),
+            "static" => statics.push(*number),
+            _ => {}
+        }
+        texts.push((format!("{number}.{ending}"), term));
+    }
+    for (name, term) in &texts {
+        if let Err(why) = readback::check(&folder.read(name)?, term, &ids) {
+            return Err(format!("error: {name} isn't what it was made from: {why}"));
+        }
+    }
+
+    if folder.read("ids")? != ids_of(written) {
+        return Err(String::from("error: the file `ids` isn't what was written"));
+    }
+
+    let mut roots = Vec::new();
+    for root in wanted_roots {
+        match ids.get(&root.to_bits()) {
+            Some(Some(number)) => roots.push(*number),
+            _ => return Err(String::from("error: a root has no number")),
+        }
+    }
+    for (name, wanted) in [("functions", &functions), ("types", &types), ("impls", &impls), ("roots", &roots), ("foreign", &foreign)] {
+        if !readback::lists(&folder.read(name)?, wanted) {
+            return Err(format!("error: the file `{name}` lists other items than were written"));
+        }
+    }
+    if !statics.is_empty() && !readback::lists(&folder.read("statics")?, &statics) {
+        return Err(String::from("error: the file `statics` lists other items than were written"));
+    }
+    Ok(())
+}
+
+/// `main`, and the functions that it calls, in the order of its text.
+fn roots_of(units: &[Unit], kernels: &[Kernel]) -> Result<(ItemId, Vec<ItemId>), String> {
+    let Some(last) = units.last() else {
+        return Err(String::from("error: there is no crate"));
+    };
+    for it in last.functions() {
+        let Some((_, "main")) = it.name().as_str().split_once("::") else {
+            continue;
+        };
+        let (mut named, mut ids) = (Numbers::new(), Program::new(units, &[], kernels)?.ids());
+        let term = quote::quote_function(it.item());
+        let text = terms::some(&term, &mut named)?;
+        let mut roots = Vec::new();
+        while let Some((number, kind, id)) = named.next() {
+            ids.insert(id.to_bits(), Some(number));
+            if let Kind::Function = kind {
+                roots.push(id);
+            }
+        }
+        if let Err(why) = readback::check(&text, &term, &ids) {
+            return Err(format!("error: the text of `main` isn't what it was made from: {why}"));
+        }
+        if roots.is_empty() {
+            return Err(String::from("error: `main` calls no function"));
+        }
+        return Ok((it.id(), roots));
+    }
+    Err(String::from("error: the last crate has no `main`"))
+}
+
+/// The path, with a number if another function has it: the backend's symbols come from the paths.
+fn distinct(paths: &mut HashMap<String, u32>, path: String) -> String {
+    let count = match paths.get(&path) {
+        Some(before) => *before + 1,
+        None => 1,
+    };
+    paths.insert(path.clone(), count);
+    if count == 1 { path } else { format!("{path}_{count}") }
+}
+
+/// As `backend`'s `hint_of`, which a build uses.
+fn hint_of(it: &mir_library::Defined) -> Hint {
+    let Some(source) = &it.source else {
+        return Hint::Unmarked;
+    };
+    let own = source.summary.hint;
+    if own.is_always() {
+        Hint::Always
+    } else if own.is_inline || it.header.is_none() {
+        Hint::Inline
+    } else if own.is_never() {
+        Hint::Never
+    } else {
+        Hint::Unmarked
+    }
+}

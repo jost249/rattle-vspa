@@ -1,0 +1,47 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_fft256_3` (kernels/fft256_3), a line kernel that its author proved in Lean, for `line_kernels::apply2`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel2;
+
+unsafe extern "C" {
+    /// Pass 3 of 4 of `n` Fourier transforms of 256 complex samples: stages 5 and 6. It takes what pass 2 has written, and it writes single precision.
+    /// `b` has the factors, the first 10 lines of the table in kernels/fft256_1/fft256_table.h. An author calls `fft256` of rattle/fft256, which does all passes.
+    #[total]
+    #[link_name = "own_fft256_3"]
+    pub fn fft256_3_kernel(y: *mut u32, a: *const u32, b: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        requires { specs.LinesReq y.address a.address b.address n (16 * n) (16 * n) 10 }
+        requires { length into ≡ 32 * (16 * n) }
+        requires { length from_a ≡ 32 * (16 * n) }
+        requires { length from_b ≡ 32 * 10 }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.words_at y (specs.fft256_3 n from_a from_b) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b };
+}
+
+/// Pass 3 of 4 of the Fourier transforms of 256 samples.
+pub struct Fft2563;
+
+impl Kernel2 for Fft2563 {
+    ghost lines = { λ n. 16 * n };
+    ghost first = { λ n. 16 * n };
+    ghost second = { λ _. 10 };
+    ghost made = { specs.fft256_3 };
+    ghost long = { λ n a b _ _. specs.fft256_3_long n a b };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, n: u32) {
+        unsafe { fft256_3_kernel(y, a, b, n) }
+    }
+}

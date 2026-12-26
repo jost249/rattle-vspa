@@ -1,0 +1,63 @@
+-- The words that the kernels leave: how many, how large, and where the reversed ones are.
+mod ShownWords where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.c_kernels.specs use copied
+from native.List use get_or, get_or-map_of_lt, length, length-map, length-take_of_le, take
+from native.Nat use zero-add
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use copy_word, cp_half_lt, reversed, rev10, rev10_lt, rev10_rev10, upto
+
+abbrev pub Small : List ℕ → Type 0
+Small ws = (i : ℕ) → get_or ws i 0 < 4294967296
+
+pub small_map : (f : ℕ → ℕ) (ws : List ℕ) → ((w : ℕ) → f w < 4294967296) → Small (map f ws)
+small_map f [] each i = omega
+small_map f (w ∷ ws) each zero = each w
+small_map f (w ∷ ws) each (suc i) = small_map f ws each i
+
+-- ---- Copied
+
+copy_small : (w : ℕ) → copy_word w < 4294967296
+unfolding copy_word
+copy_small w =
+    omega
+      (cp_half_lt (w % 2 ^ 16) omega, cp_half_lt (w / 2 ^ 16 % 2 ^ 16) omega)
+
+pub copied_small : (n : ℕ) (from : List ℕ) → Small (copied n from)
+copied_small n from = small_map copy_word (take (32 * n) from) copy_small
+
+pub copied_long : (n : ℕ) (from : List ℕ) → length from ≡ 32 * (n + 5) → length (copied n from) ≡ 32 * n
+copied_long n from long =
+    length-map (take (32 * n) from) copy_word ∙ length-take_of_le (32 * n) from (omega only long)
+
+-- ---- Reversed
+
+pub upto_long : (s n : ℕ) → length (upto s n) ≡ n
+unfolding upto
+upto_long s zero = refl
+upto_long s (suc n) = ap suc (upto_long (suc s) n)
+
+pub upto_at : (s n i : ℕ) → i < n → get_or (upto s n) i 0 ≡ s + i
+unfolding upto
+upto_at s zero i below = absurd (omega only below)
+upto_at s (suc n) zero below = omega
+upto_at s (suc n) (suc i) below = upto_at (suc s) n i (omega only below) ∙ omega
+
+pub reversed_long : (from : List ℕ) → length (reversed from) ≡ 1024
+unfolding reversed
+reversed_long from = length-map (upto 0 1024) (λ g. get_or from (rev10 g) 0) ∙ upto_long 0 1024
+
+pub reversed_small : (from : List ℕ) → Small from → Small (reversed from)
+unfolding reversed
+reversed_small from small = small_map _ (upto 0 1024) λ g. small (rev10 g)
+
+-- Lean's `bitrevKernel.post`: word `rev10 g` of `dst` is word `g` of `src`.
+pub reversed_at : (from : List ℕ) (g : ℕ) → g < 1024 → get_or (reversed from) (rev10 g) 0 ≡ get_or from g 0
+unfolding reversed
+reversed_at from g below =
+    let place : rev10 g < 1024 = rev10_lt g below in
+    get_or-map_of_lt (upto 0 1024) 0 0 (rev10 g) (λ h. get_or from (rev10 h) 0)
+        (omega only (place, upto_long 0 1024))
+    ∙ ap (λ h. get_or from (rev10 h) 0) (upto_at 0 1024 (rev10 g) place ∙ zero-add (rev10 g))
+    ∙ ap (λ h. get_or from h 0) (rev10_rev10 g below)

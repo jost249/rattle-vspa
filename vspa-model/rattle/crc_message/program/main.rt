@@ -1,0 +1,6 @@
+mod kernels;
+
+fn main() -> u8 {
+    let message = [5u32; 64];
+    (kernels::crc32(&message, 3) & 0xff) as u8
+}

@@ -1,0 +1,9 @@
+# The AnTT mirror of the VSPA2 Lean model as a Bazel antt_library, for a crate's rattle_logic.
+# `folder` keeps the project file's relative mounts (../../antt/lib) valid in
+# the tree that Rattle's rules lay out, where antt's own libraries sit at antt/lib.
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+antt_library(
+    name = "vspa",
+    folder = "vspa-model/antt",
+)

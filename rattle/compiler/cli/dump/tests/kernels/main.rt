@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! C functions whose types cover what a call can pass.
+
+#![targets("x86_64-linux", "vspa2")]
+
+unsafe extern "C" {
+    /// `n` lines from `x` to `y`.
+    #[link_name = "pf_copy_sx"]
+    fn copy(y: *mut u32, x: *const u32, n: u32);
+
+    safe fn mixed(a: &mut [i16; 8], b: &i32, count: usize, is_last: bool, scale: f32) -> i64;
+
+    /// The backend can't pass it, and nothing calls it.
+    safe fn never_called(wide: u128);
+}
+
+fn both(y: &mut [u32; 64], x: &[u32; 64]) -> i64 {
+    unsafe { copy(y as *mut [u32; 64] as *mut u32, x as *const [u32; 64] as *const u32, 2) };
+    let mut a = [0i16; 8];
+    mixed(&mut a, &3, 5, true, 1.0)
+}
+
+fn main() -> u8 {
+    let x = [1u32; 64];
+    let mut y = [0u32; 64];
+    both(&mut y, &x) as u8
+}

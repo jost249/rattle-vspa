@@ -4,6 +4,7 @@
 -- The reading of a function's terms at its arguments.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌^◌
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.specs.Internal.Building use callee_at
 from Rattle.specializer.specs.Internal.Terms.Meaning use
     Graph, Head, Meant, Scope, as_callee, as_value, built, is_reduced, is_wrapper, meant, method_in,
@@ -121,13 +122,14 @@ mod _ (declarations : Declarations) where
 
     made_writes : (head : Head) (values : List Concrete) (it : Meant)
         → head.payload < 2 ^ 32
+        → (terms.noted.library.word ≡ Word.Bits32 → head.kind ≡ Kind.Const → values ≡ [])
         → AreWritable target values
         → built head values ≡ some it
         → IsWritable target it
-    made_writes head values (of_value value) small each made = rw table.lists.is_for_x86 (
-        built_writes head values value small
-          (rw table.lists.is_for_x86 at (as_arguments target values each)) made)
-    made_writes head values (of_callee callee) _ each made = by_kind head.kind made
+    made_writes head values (of_value value) small alone each made = rw table.lists.is_for_target (
+        built_writes terms.noted.library.word head values value small alone
+          (rw table.lists.is_for_target at (as_arguments target values each)) made)
+    made_writes head values (of_callee callee) _ _ each made = by_kind head.kind made
       where
         not_called : (found : Option Concrete) → ¬ (valued found ≡ some (of_callee callee))
         not_called none never = none-ne-some _ never
@@ -197,8 +199,13 @@ mod _ (declarations : Declarations) where
                 (λ argument p.
                   omega only (inside, (table.is_graph.each term head place).follows argument p))
                 found in
+            let alone :
+                terms.noted.library.word ≡ Word.Bits32 → head.kind ≡ Kind.Const → values ≡ [] =
+              λ narrow kind.
+                let bare = table.is_graph.alone (table.graph_word ∙ narrow) term head place kind in
+                sym (same_some (rw bare at found)) in
             by_test (is_reduced head.kind) (λ p. writes.1 head values it each (rw p at made))
-              λ p. made_writes head values it small each (rw p at made)
+              λ p. made_writes head values it small alone each (rw p at made)
 
         by_kind :
             Below limit

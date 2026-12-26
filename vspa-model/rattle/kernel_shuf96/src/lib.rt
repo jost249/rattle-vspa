@@ -1,0 +1,40 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_shuf96` (kernels/shuf96), a line kernel that its author proved in Lean, for `line_kernels::apply1`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel1;
+
+unsafe extern "C" {
+    /// Of each 96 half-words the first 48 go to the even places and the others to the odd ones, for `n` rounds of three lines, two such blocks each.
+    /// Four times one behind the other it turns 16 rows of 6 into columns: with that it undoes the interleaver of 802.11 for QPSK. A minus zero (0x8000) becomes 0x0000; every other half-word stays as it is.
+    #[total]
+    #[link_name = "own_shuf96"]
+    pub fn shuf96_kernel(y: *mut u32, a: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.LinesReq1 y.address a.address n (3 * n) (3 * n + 4) }
+        requires { length into ≡ 32 * (3 * n) }
+        requires { length from ≡ 32 * (3 * n + 4) }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share from held }
+        ensures* { specs.words_at y (specs.shuf96 n from) }
+        ensures* { specs.lent_at a share from held };
+}
+
+/// The first half of each 96 half-words to the even places, the second to the odd ones.
+pub struct Shuf96;
+
+impl Kernel1 for Shuf96 {
+    ghost lines = { λ n. 3 * n };
+    ghost first = { λ n. 3 * n + 4 };
+    ghost made = { specs.shuf96 };
+    ghost long = { λ n a _. specs.shuf96_long n a };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, n: u32) {
+        unsafe { shuf96_kernel(y, a, n) }
+    }
+}

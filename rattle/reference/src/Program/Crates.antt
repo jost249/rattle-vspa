@@ -8,6 +8,7 @@ from RattleDenotation.Platform use SystemCall
 from RattleDenotation.Program use Program
 from RattleLanguage.Limits use CompilationConfig
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use Target
 from RattleReference.Checks.Layouts use check_layouts
 from RattleReference.Names.Crates use Crate, add_crate, main_of
 from RattleReference.Names.Items use EffortConfig, a_function, own_arguments, since
@@ -20,21 +21,21 @@ from RattleReference.Program.Linking use Compiled, link, no_crates
 from RattleReference.Traits use normalize_fully, param_env
 from RattleReference.Types use leaf, of_scalar, same
 
-abbrev pub compile_crate : Compiled → Crate → Result Compiled
-compile_crate earlier crate = do
+abbrev pub compile_crate : Target → Compiled → Crate → Result Compiled
+compile_crate target earlier crate = do
   for_each crate.files λ file. require (not (has_forbidden file.1)) "a misleading character"
   items ← add_crate earlier.items crate
-  own ← try_flat_map (since earlier.items.count items) (define items)
+  own ← try_flat_map (since earlier.items.count items) (define target items)
   let crates : Compiled = record { items = items; definitions = own ++ earlier.definitions }
-  check_layouts (link (λ _. none) crates).declarations own
+  check_layouts (link target (λ _. none) crates).declarations own
   pure crates
 
-abbrev pub main_id : Compiled → Result Mir.FunctionId
-main_id crates = do
+abbrev pub main_id : Target → Compiled → Result Mir.FunctionId
+main_id target crates = do
   main ← main_of crates.items
   elim main.kind [
     | a_function f ↦ do
-      result ← normalize_fully (← param_env crates.items main.generics) (result_of main f)
+      result ← normalize_fully (← param_env target crates.items main.generics) (result_of main f)
       require
           (is_empty f.parameters
             && is_empty (own_arguments main)
@@ -45,16 +46,18 @@ main_id crates = do
     | _ ↦ invalid "main isn't a function"
   ]
 
-abbrev compile_all : Compiled → List Crate → Result Compiled
-compile_all earlier [] = pure earlier
-compile_all earlier (first ∷ rest) = do compile_all (← compile_crate earlier first) rest
+abbrev compile_all : Target → Compiled → List Crate → Result Compiled
+compile_all _ earlier [] = pure earlier
+compile_all target earlier (first ∷ rest) = do
+  compile_all target (← compile_crate target earlier first) rest
 
 -- Each crate comes after those that it uses. The first is core, and the last has `main`.
 abbrev pub compile :
-    CompilationConfig
+    Target
+    → CompilationConfig
     → EffortConfig
     → (system_calls : String → Option SystemCall) → List Crate
     → Result (Program × Mir.FunctionId)
-compile limits effort system_calls sources = do
-  crates ← compile_all (no_crates limits effort) sources
-  pure (link system_calls crates, (← main_id crates))
+compile target limits effort system_calls sources = do
+  crates ← compile_all target (no_crates limits effort) sources
+  pure (link target system_calls crates, (← main_id target crates))

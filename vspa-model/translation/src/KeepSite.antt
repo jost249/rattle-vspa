@@ -1,0 +1,35 @@
+-- A site of `fuseTemps` in a function with blocks (tests/agree/fixtures/blocks, written for the
+-- test): `keep_site` takes a pointer `q` to four words and `x : u32`, loads `a := *q`, writes
+-- `[x; 4]` to `*q` through a temporary as `fill_site` does, loads `b := *q` and returns 0. `a` and `b`
+-- are blocks (`Cx.blocks`), arrays the twin keeps as frame words; the site's temporary `T` and moved
+-- value `w` are none, as FromRattle allots the blocks after its own `fuseTemps`. If `translate` gave
+-- one of them a block, `site_of` would refuse the site and `keep_site_translates` fail. Its MIR, and
+-- FromRattle's `Fn` for it, as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use fn_blocks, no_types, translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub keep_site_mir : Function
+keep_site_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.generic 2 ∷ M.int M.u32 ∷ M.generic 2 ∷ M.non_null ∷ M.generic 2 ∷ M.generic 2 ∷ []; body = M.seq (M.assign 2 (M.load (M.deref (M.copy 0) (M.generic 2)))) (M.seq (M.with_storage 5 (M.generic 2) (M.seq (M.assign 3 (M.operand (M.copy 1))) (M.seq (M.assign 4 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 3 ∷ []))) (M.seq (M.store (M.deref (M.copy 5) (M.generic 2)) (M.copy 4)) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 6 (M.load (M.deref (M.copy 5) (M.generic 2)))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 2)) (M.copy 6)) (M.seq (M.exit 1) M.skip)))) (M.seq M.unreachable M.skip))) M.skip))))) (M.seq (M.assign 7 (M.load (M.deref (M.copy 0) (M.generic 2)))) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)))}
+
+abbrev pub keep_site_fn : V.Fn
+keep_site_fn = record { name = "keep_site"; params = 2; locals = 37; body = (V.scons (V.assign 21 (V.addr_of 11)) (V.scons (V.assign 22 (V.copy (V.loc 0))) (V.scons (V.assign 16 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 17 (V.binary V.is_below (V.loc 16) (V.const 4))) (V.scons (V.cond (V.loc 17) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 18 (V.binary V.shift_left (V.loc 16) (V.const 2))) (V.scons (V.assign 19 (V.binary V.add (V.loc 22) (V.loc 18))) (V.scons (V.assign 20 (V.load V.bits32 (V.loc 19))) (V.scons (V.assign 19 (V.binary V.add (V.loc 21) (V.loc 18))) (V.scons (V.store V.bits32 (V.loc 19) (V.loc 20)) (V.scons (V.assign 16 (V.binary V.add (V.loc 16) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.assign 3 (V.copy (V.loc 1))) (V.scons (V.assign 28 (V.copy (V.loc 0))) (V.scons (V.assign 27 (V.copy (V.loc 3))) (V.scons (V.assign 23 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 24 (V.binary V.is_below (V.loc 23) (V.const 4))) (V.scons (V.cond (V.loc 24) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 25 (V.binary V.shift_left (V.loc 23) (V.const 2))) (V.scons (V.assign 26 (V.binary V.add (V.loc 28) (V.loc 25))) (V.scons (V.store V.bits32 (V.loc 26) (V.loc 27)) (V.scons (V.assign 23 (V.binary V.add (V.loc 23) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.assign 35 (V.addr_of 15)) (V.scons (V.assign 36 (V.copy (V.loc 0))) (V.scons (V.assign 30 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 31 (V.binary V.is_below (V.loc 30) (V.const 4))) (V.scons (V.cond (V.loc 31) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 32 (V.binary V.shift_left (V.loc 30) (V.const 2))) (V.scons (V.assign 33 (V.binary V.add (V.loc 36) (V.loc 32))) (V.scons (V.assign 34 (V.load V.bits32 (V.loc 33))) (V.scons (V.assign 33 (V.binary V.add (V.loc 35) (V.loc 32))) (V.scons (V.store V.bits32 (V.loc 33) (V.loc 34)) (V.scons (V.assign 30 (V.binary V.add (V.loc 30) (V.const 1))) V.snil))))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil)))))))))))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub keep_site_translates : translate names "keep_site" keep_site_mir ≡ some keep_site_fn
+keep_site_translates = refl
+
+-- The blocks of `a` (local 2) and `b` (local 7), and none for the fill's `v` (4), `T` (5) and `w` (6).
+pub keep_site_blocks : (fn_blocks no_types keep_site_mir 2 ≡ some (11, 4)) × (fn_blocks no_types keep_site_mir 7 ≡ some (15, 4))
+    × (fn_blocks no_types keep_site_mir 4 ≡ none) × (fn_blocks no_types keep_site_mir 5 ≡ none) × (fn_blocks no_types keep_site_mir 6 ≡ none)
+keep_site_blocks = (refl, refl, refl, refl, refl)

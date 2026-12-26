@@ -1,0 +1,193 @@
+-- Types whose place is a run of `u32`, the other way: words in a place for such a type are a value of it.
+mod Made {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.kernel_words.specs.Lemmas.Worded {𝓁} use collected
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use U32, word_wide
+from RattleAssertions.Assertion {𝓁} use Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Shares use Share, whole
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Syntax use TypeDefinition
+from RattleLanguage.Types use Concrete, GenericArgs, instance_of
+from RattleLanguage.Value use Pointer, uninit
+from RattleOwnership.Builtin {𝓁} use DataOf, HasBuiltins, name_at, variant_concretes
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Meaning {𝓁} use place
+from RattleOwnership.Model use Model, left_of, listed, model_at, nil, number, pair, right_of, unlisted
+from RattleOwnership.Name {𝓁} use Name, concrete_of
+from RattleOwnership.Place {𝓁} use covers, remainder
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array, element_at, element_names
+from RattleOwnership.Values use HasLayout, HasVariants, IsPlace, IsValidTarget, field_pointer, fields_for, shape_for, type_size
+from RattleSep.Places.Arrays {𝓁} use array_size, element_layout
+from RattleSep.Places.Offsets {𝓁} use covered_covers, element_found, element_pointer, field_covered
+from RattleSep.Places.Runs {𝓁} use each_free
+from RattleSep.Places.Structs use struct_untagged
+from RattleSep.Places.Typing use array_variants, field_found, field_place, layout_is, the_variant
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.ObservedAtLevels use observed_always
+from RattleSpecs.Proofs.SepAssertion {𝓁} use add_emp, alone, along, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleStatements.Proofs.DataType {𝓁} use OwnsJust
+from RattleTriples.Locations use offset_by
+from RattleTriples.Memory {𝓁} use byte_at
+from RattleTypes.Builtin.Owned {𝓁} use fields_place_of
+from RattleTypes.Slice.Arrays {𝓁} use IsArrayAt, array_variant, places_array
+from RattleTypes.Slice.Elements {𝓁} use later_element, next_element, places, places_split, same_address, unlisted_listed
+from RattleTypes.Slice {𝓁} use HasSlices
+from native.Bool use ltb
+from native.List use drop, length, length-append, length-take_of_le, take, take-append-drop
+from std.Bool use Bool, cond, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Each `k` words are an element.
+abbrev pub made_all : (k : ℕ) (make : List Model → Model) (n : ℕ) → List Model → List Model
+made_all _ _ zero _ = []
+made_all k make (suc n) ms = make (take k ms) ∷ made_all k make n (drop k ms)
+
+pub made_count : (k : ℕ) (make : List Model → Model) (n : ℕ) (ms : List Model) → length (made_all k make n ms) ≡ n
+made_count _ _ zero _ = refl
+made_count k make (suc n) ms = ap suc (made_count k make n (drop k ms))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ where
+  pub record Made (T : Name) (count : ℕ) (words : Model → List Model) (make : List Model → Model) : Type (𝓁 + 1) where
+    pub size : IsValidTarget S.declarations.target → HasLayout (concrete_of T) → type_size (concrete_of T) ≡ 4 * count
+    pub shows : (ms : List Model) → length ms ≡ count → words (make ms) ≡ ms
+    pub makes : (p : Pointer) (ms : List Model)
+        → IsPlace (concrete_of T) p
+        → length ms ≡ count
+        → places U32 p ms ⊢ place T (make ms) p
+
+  pub made_word : Made U32 1 (λ m. [ m ]) (λ ms. model_at ms 0)
+  made_word = record {
+    size = λ _ _. word_wide;
+    shows = elim [
+      | [ m ] ↦ λ _. refl
+      | [] ↦ λ long. absurd (omega only long)
+      | _ ∷ _ ∷ _ ↦ λ long. absurd (omega only long)
+    ];
+    makes = λ p. elim [
+      | [ m ] ↦ λ _ _. first _
+      | [] ↦ λ _ long. absurd (omega only long)
+      | _ ∷ _ ∷ _ ↦ λ _ long. absurd (omega only long)
+    ];
+  }
+
+  mod _ {T : Name} {k : ℕ} {words : Model → List Model} {make : List Model → Model} (M : Made T k words make) where
+    rest_long : (n : ℕ) (ms : List Model) → length ms ≡ suc n * k → (length (take k ms) ≡ k) × (length (drop k ms) ≡ n * k)
+    rest_long n ms long =
+        let front = length-take_of_le k ms (omega only long) in
+        (front,
+          omega only (length-append (take k ms) (drop k ms), ap (λ (l : List Model). length l) (take-append-drop k ms), front, long))
+
+    all_shown : (n : ℕ) (ms : List Model) → length ms ≡ n * k → collected words (made_all k make n ms) ≡ ms
+    all_shown zero [] _ = refl
+    all_shown zero (_ ∷ _) long = absurd (omega only long)
+    all_shown (suc n) ms long =
+        let both = rest_long n ms long in
+        (λ i. M.shows (take k ms) both.0 i ++ all_shown n (drop k ms) both.1 i) ∙ take-append-drop k ms
+
+    all_made : (n : ℕ) (p : Pointer) (ms : List Model)
+        → ((i : ℕ) → i < n → IsPlace (concrete_of T) (element_at T p i))
+        → length ms ≡ n * k
+        → places U32 p ms ⊢ places T p (made_all k make n ms)
+    all_made zero p [] _ _ = itself
+    all_made zero p (_ ∷ _) _ long = absurd (omega only long)
+    all_made (suc n) p ms each long =
+        let both = rest_long n ms long in
+        let here : IsPlace (concrete_of T) p =
+          coe 0 1 (i. IsPlace (concrete_of T) (same_address p (element_at T p 0).address p.address omega i)) (each 0 omega) in
+        let wide = M.size here.valid_target here.has_layout in
+        let next : element_at U32 p (length (take k ms)) ≡ next_element T p =
+          same_address p (element_at U32 p (length (take k ms))).address (next_element T p).address
+            (omega only (wide, ap (length (take k ms) *◌) word_wide, both.0)) in
+        along (places U32 p) (sym (take-append-drop k ms))
+        ⨾ places_split U32 p (take k ms) (drop k ms)
+        ⨾ mono (M.makes p (take k ms) here both.0) (
+            along (λ r. places U32 r (drop k ms)) next
+            ⨾ all_made n (next_element T p) (drop k ms)
+                (λ i below. coe 0 1 (j. IsPlace (concrete_of T) (later_element T p i j)) (each (suc i) (omega only below))) both.1)
+
+    pub made_array : ⦃A : HasSlices⦄ (n : ℕ)
+        → Made (Array T n) (n * k) (λ m. collected words (unlisted m)) (λ ms. listed (made_all k make n ms))
+    made_array n = record {
+      size = λ valid laid.
+          (array_size valid laid).0 ∙ ap (n *◌) (M.size valid (element_layout laid)) ∙ (let e : n * (4 * k) ≡ 4 * (n * k) = grind in e);
+      shows = λ ms long. ap (collected words) (unlisted_listed (made_all k make n ms)) ∙ all_shown n ms long;
+      makes = λ p ms is long.
+          let elements = λ (i : ℕ) (below : i < n).
+            coe 0 1 (j. IsPlace (concrete_of T) (element_pointer is.valid_target is.has_layout i below p j))
+              (field_place is (the_variant (array_variants (concrete_of T) n) 0 refl) i (element_found (concrete_of T) n i below)) in
+          all_made n p ms elements long ⨾ places_array T (made_all k make n ms) is (made_count k make n ms);
+    }
+
+    -- A struct whose one field is such a type, starts where the struct does, and is all of it.
+    mod _ {c : Concrete} {hides : Bool} (declared : HasVariants c hides (variant_concretes (array_variant T 1)))
+        where
+      only_field_of : (p : Pointer) → IsPlace c p → IsPlace (concrete_of T) (field_pointer c 0 0 p)
+      unfolding element_names
+      only_field_of p is = field_place is (the_variant declared 0 refl) 0 refl
+
+    mod _ {c : Concrete} {hides : Bool} (declared : HasVariants c hides (variant_concretes (array_variant T 1)))
+        (untagged : (shape_for c).untagged ≡ some 0)
+        (at_start : (p : Pointer) → field_pointer c 0 0 p ≡ p) (sized : type_size c ≡ 4 * k) where
+      all_field : (p : Pointer) → IsPlace c p → (i : ℕ) → i < type_size c → covers (fields_for c 0) i ≡ true
+      unfolding element_names field_pointer
+      all_field p is i inside =
+          let fields = fields_for c 0 in
+          let (field, found, laid_out, offset) = field_found is.has_layout (the_variant declared 0 refl) 0 (concrete_of T) refl in
+          let size = ap (λ (l : Layout). l.size) (layout_is (concrete_of T) field.layout laid_out) in
+          let own = M.size is.valid_target (only_field_of declared p is).has_layout in
+          let start = ap (λ (p : Pointer). p.address) (at_start p) in
+          let where_it_is : i ≡ field.offset + i = omega only (offset, start) in
+          ap (covers fields) where_it_is
+          ∙ covered_covers fields (field.offset + i) (field_covered fields 0 field found i (omega only (size, own, sized, inside)))
+
+      pub nothing_else : (p : Pointer) → IsPlace c p → emp ⊢ remainder c whole p 0
+      unfolding remainder
+      nothing_else p is =
+          choosing _ (λ (_ : ℕ). uninit)
+            (each_free (type_size c)
+                (λ i. cond (not (covers (fields_for c 0) i)) (byte_at whole (offset_by p i) uninit) emp)
+                (λ i inside.
+                  along (λ b. cond (not b) (byte_at whole (offset_by p i) uninit) emp) (sym (all_field p is i inside)))
+              ⨾ give (is, λ _. refl, inl untagged))
+
+    pub made_struct : {id : ℕ} {arguments : GenericArgs} {definition : TypeDefinition} {hides : Bool} (U : Name)
+        {P : Model → Ends → Type 𝓁}
+        → (named : concrete_of U ≡ instance_of id arguments)
+        → S.declarations.types id ≡ some definition
+        → definition.repr.tag ≡ none
+        → let c = concrete_of U in
+          OwnsJust U (DataOf c (array_variant T 1)) P
+        → ((m : Model) (π : Ends) → P m π)
+        → HasVariants c hides (variant_concretes (array_variant T 1))
+        → 0 < k
+        → (IsValidTarget S.declarations.target
+          → HasLayout c
+          → ((p : Pointer) → field_pointer c 0 0 p ≡ p) × (type_size c ≡ 4 * k))
+        → Made U k (λ m. words (left_of (right_of m))) (λ ms. pair (number 0) (pair (make ms) nil))
+    unfolding element_names
+    made_struct {hides = hides} U {P} named defined no_tag owns holds declared some_words laid =
+        let c = concrete_of U in
+        let variants = array_variant T 1 in
+        record {
+          size = λ valid has. (laid valid has).1;
+          shows = M.shows;
+          makes = λ p ms is long.
+              let both = laid is.valid_target is.has_layout in
+              let inner = only_field_of declared p is in
+              let own = M.size is.valid_target inner.has_layout in
+              let untagged : (shape_for c).untagged ≡ some 0 =
+                ap (λ c. (shape_for c).untagged) named
+                ∙ struct_untagged defined no_tag (subst (λ c. HasVariants c hides (variant_concretes variants)) named declared)
+                    (subst HasLayout named is.has_layout) 0 refl (omega only (own, some_words)) in
+              alone
+              ⨾ mono (along (λ r. places U32 r ms) (sym (both.0 p)) ⨾ M.makes (field_pointer c 0 0 p) ms inner long)
+                  (nothing_else declared untagged both.0 both.1 p is)
+              ⨾ fields_place_of variants declared 0 refl (pair (make ms) nil) refl p
+              ⨾ for_each λ v.
+                choosing _ v (mono itself (alone ⨾ mono itself (observed_always (holds _)) ⨾ owns.closes _ v));
+        }

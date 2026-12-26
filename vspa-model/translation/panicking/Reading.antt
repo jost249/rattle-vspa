@@ -1,0 +1,318 @@
+-- **A run of Rattle's is, step for step, a run of the changed semantics, up to the place where the second one aborts** (`run_there`). The two have the same
+-- threads, but for trees that are `Like` each other (`Bodies.antt`), and the same world. So where Rattle's run comes to a fault, the other one comes
+-- to a fault with the same trace, or to `aborted user_abort`; the second says that the fault was an operator, a cast or an index without a value.
+--
+-- `Plain.antt` has Rattle's own rules, word for word.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Operations use Call, Op, abort, await_reply, find_thread_local, for_frame, for_scope, for_tables, on_memory, on_world, plain, reserve, spawn, system_call
+from RattleDenotation.Platform use Event, spawn_refused
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.MemoryOp use allocate_stack
+from RattleLanguage.Syntax use AbortKind, user_abort
+from RattleLanguage.Value use Value
+from RattleMachine.History use learn
+from RattleMachine.Machine use Outcome, State, StepBy, Steps, aborted, awaken, calls_platform, cleans_up, ending, exhausts, faulted, first_step, halted, halts, is_asleep, misuses_platform, moves, no_steps, performs, running, runs_out, schedules, spawn_fails, spawns, stopped, violates, wakes_up
+from RattleMachine.Thread use Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, new_thread, reserves, returns
+from RattleMachine.World use World
+from RattleTrees.Node use Choice, Node, choose, fault, op, ret, ◌⊕◌
+from RattleTrees.Tree use pure, root
+from VspaTranslation.Ending use AllLie, AnswerLies, Sought, StepLies, any_run
+from VspaTranslation.Alike use Doomed, Nodes, alike_less, both_choose, both_do, both_fault, both_return, later, nodes_less, nodes_same, now, stops
+from VspaTranslation.Bodies use Like, Stops, enter_like, same
+use VspaTranslation.Plain as Own
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev Tip : Type 0
+Tip = Node (Op ⊕ Call) Value Computation
+
+-- What the second node is, read off the first one.
+abbrev Stopped : Tip → Type 0
+Stopped y = (g : _ → Computation) × (y ≡ op (inl (abort user_abort)) g)
+
+abbrev Shape : (n : ℕ) → Tip → Tip → Type 0
+Shape n (ret a) y = y ≡ ret a
+Shape n fault y = (y ≡ fault) ⊎ Stopped y
+Shape n (choose arity f) y = ((g : Choice arity → Computation) × (y ≡ choose arity g) × ((choice : Choice arity) → Like n (f choice) (g choice)))
+    ⊎ (Stopped y × ((choice : Choice arity) → Doomed (root (f choice))))
+Shape n (op o f) y = (g : (Op ⊕ Call).Answer o → Computation) × (y ≡ op o g) × ((answer : (Op ⊕ Call).Answer o) → Like n (f answer) (g answer))
+
+stopped_so : (o : (Op ⊕ Call).Operation) (g : (Op ⊕ Call).Answer o → Computation) → Stops o → Stopped (op o g)
+stopped_so o g is = subst⁻¹ (λ o. (g : (Op ⊕ Call).Answer o → Computation) → Stopped (op o g)) is (λ g. (g, refl)) g
+
+shape_of : (n : ℕ) {x y : Tip} → Nodes Stops (Like n) x y → Shape n x y
+shape_of n (both_return a) = refl
+shape_of n both_fault = inl refl
+shape_of n (both_choose arity f g rest) = inl (g, refl, rest)
+shape_of n (both_do o f g rest) = (g, refl, rest)
+shape_of n (stops _ o g is now) = inr (stopped_so o g is)
+shape_of n (stops _ o g is (later next each)) = inr (stopped_so o g is, each)
+
+abbrev Callers : ℕ → List Caller → List Caller → Type 0
+Callers n [] [] = Unit
+Callers n (c ∷ cs) (d ∷ ds) = ((value : Value) → Like n (c value) (d value)) × Callers n cs ds
+Callers _ _ _ = ⊥
+
+abbrev Threads : ℕ → Thread → Thread → Type 0
+Threads n (at_node x cs) (at_node y ds) = Nodes Stops (Like n) x y × Callers n cs ds
+
+callers_less : (n : ℕ) (cs ds : List Caller) → Callers (suc n) cs ds → Callers n cs ds
+callers_less n [] [] _ = tt
+callers_less n (c ∷ cs) (d ∷ ds) (each, rest) = (λ value. alike_less Stops n (c value) (d value) (each value), callers_less n cs ds rest)
+callers_less n [] (_ ∷ _) never = absurd never
+callers_less n (_ ∷ _) [] never = absurd never
+
+callers_same : (n : ℕ) (cs : List Caller) → Callers n cs cs
+callers_same n [] = tt
+callers_same n (c ∷ cs) = (λ value. same n (c value), callers_same n cs)
+
+thread_less : (n : ℕ) (t u : Thread) → Threads (suc n) t u → Threads n t u
+thread_less n (at_node _ cs) (at_node _ ds) (nodes, callers) = (nodes_less Stops (alike_less Stops n) nodes, callers_less n cs ds callers)
+
+pub thread_same : (n : ℕ) (t : Thread) → Threads n t t
+thread_same n (at_node x cs) = (nodes_same Stops n (same n) x, callers_same n cs)
+
+abbrev Lists : ℕ → List Thread → List Thread → Type 0
+Lists n [] [] = Unit
+Lists n (t ∷ ts) (u ∷ us) = Threads n t u × Lists n ts us
+Lists _ _ _ = ⊥
+
+lists_less : (n : ℕ) (ts us : List Thread) → Lists (suc n) ts us → Lists n ts us
+lists_less n [] [] _ = tt
+lists_less n (t ∷ ts) (u ∷ us) (it, rest) = (thread_less n t u it, lists_less n ts us rest)
+lists_less n [] (_ ∷ _) never = absurd never
+lists_less n (_ ∷ _) [] never = absurd never
+
+found_there : (n : ℕ) (ts us : List Thread) → Lists n ts us → (id : ℕ) (t : Thread) → get_elem? ts id ≡ some t → (u : Thread) × (get_elem? us id ≡ some u) × Threads n t u
+found_there n [] _ _ id t never = absurd (none-ne-some _ never)
+found_there n (_ ∷ _) [] never _ _ _ = absurd never
+found_there n (t' ∷ ts) (u ∷ us) (it, rest) zero t is = (u, refl, subst (λ t. Threads n t u) (some-injective _ _ is) it)
+found_there n (t' ∷ ts) (u ∷ us) (it, rest) (suc id) t is = found_there n ts us rest id t is
+
+set_both : (n : ℕ) (ts us : List Thread) → Lists n ts us → (id : ℕ) (t u : Thread) → Threads n t u → Lists n (set ts id t) (set us id u)
+set_both n [] [] _ _ _ _ _ = tt
+set_both n [] (_ ∷ _) never _ _ _ _ = absurd never
+set_both n (_ ∷ _) [] never _ _ _ _ = absurd never
+set_both n (_ ∷ ts) (_ ∷ us) (_, rest) zero t u it = (it, rest)
+set_both n (_ ∷ ts) (_ ∷ us) (first, rest) (suc id) t u it = (first, set_both n ts us rest id t u it)
+
+-- Where the first thread moves and the second one waits.
+set_first : (n : ℕ) (ts us : List Thread) → Lists n ts us → (id : ℕ) (t u : Thread) → get_elem? us id ≡ some u → Threads n t u → Lists n (set ts id t) us
+set_first n [] [] _ _ _ _ _ _ = tt
+set_first n [] (_ ∷ _) never _ _ _ _ _ = absurd never
+set_first n (_ ∷ _) [] never _ _ _ _ _ = absurd never
+set_first n (_ ∷ ts) (u' ∷ us) (_, rest) zero t u is it = (subst⁻¹ (λ u. Threads n t u) (some-injective _ _ is) it, rest)
+set_first n (_ ∷ ts) (u' ∷ us) (first, rest) (suc id) t u is it = (first, set_first n ts us rest id t u is it)
+
+one_more : (n : ℕ) (ts us : List Thread) (t : Thread) → Lists n ts us → Lists n (ts ++ [ t ]) (us ++ [ t ])
+one_more n [] [] t _ = (thread_same n t, tt)
+one_more n [] (_ ∷ _) _ never = absurd never
+one_more n (_ ∷ _) [] _ never = absurd never
+one_more n (_ ∷ ts) (_ ∷ us) t (first, rest) = (first, one_more n ts us t rest)
+
+as_many : (n : ℕ) (ts us : List Thread) → Lists n ts us → length ts ≡ length us
+as_many n [] [] _ = refl
+as_many n [] (_ ∷ _) never = absurd never
+as_many n (_ ∷ _) [] never = absurd never
+as_many n (_ ∷ ts) (_ ∷ us) (_, rest) = ap suc (as_many n ts us rest)
+
+-- The same end, or a fault for which the second one aborts.
+abbrev pub Ends : Outcome → Outcome → Type 0
+Ends o o' = (o' ≡ o) ⊎ ((o ≡ faulted) × (o' ≡ aborted user_abort))
+
+abbrev pub States : ℕ → State → State → Type 0
+States n (running ts world) (running us world') = Lists n ts us × (world' ≡ world)
+States n (halted o trace) (halted o' trace') = Ends o o' × (trace' ≡ trace)
+States _ _ _ = ⊥
+
+-- Which steps a run has whose stack blocks lie so (`Ending.StepLies`), by Rattle's own rules.
+mod _ {program : Program} where
+  abbrev pub OwnStepLies : (seeks : Sought) {threads : List Thread} {world : World} {me : ℕ} {thread : Thread} {after : State} → Own.StepBy program threads world me thread after → Type 0
+  OwnStepLies seeks (Own.performs request _ _ choice _ _ _) = AnswerLies seeks request choice
+  OwnStepLies _ _ = Unit
+
+  abbrev pub OwnLies : (seeks : Sought) {before after : State} → Own.Step program before after → Type 0
+  OwnLies seeks (Own.schedules _ _ _ _ _ _ step) = OwnStepLies seeks step
+  OwnLies _ _ = Unit
+
+  abbrev pub OwnAllLie : (seeks : Sought) {first last : State} → Own.Steps program first last → Type 0
+  OwnAllLie _ (Own.no_steps _) = Unit
+  OwnAllLie seeks (Own.first_step step rest) = OwnLies seeks step × OwnAllLie seeks rest
+
+  own_step_free : {threads : List Thread} {world : World} {me : ℕ} {thread : Thread} {after : State} (step : Own.StepBy program threads world me thread after) → OwnStepLies any_run step
+  own_step_free (Own.performs _ _ _ _ _ _ _) = tt
+  own_step_free _ = tt
+
+  own_free : {before after : State} (step : Own.Step program before after) → OwnLies any_run step
+  own_free (Own.schedules _ _ _ _ _ _ step) = own_step_free step
+  own_free _ = tt
+
+  -- Of any run that is so.
+  pub own_all_free : {first last : State} (steps : Own.Steps program first last) → OwnAllLie any_run steps
+  own_all_free (Own.no_steps _) = tt
+  own_all_free (Own.first_step step rest) = (own_free step, own_all_free rest)
+
+mod _ (program : Program) (seeks : Sought) where
+  abbrev Goes : ℕ → State → State → Type 0
+  Goes n b a' = (b' : State) × (steps : Steps program a' b') × AllLie seeks steps × States n b b'
+
+  mod _ (n : ℕ) (ts us : List Thread) (world : World) (me : ℕ) (lists : Lists (suc n) ts us) (awake : is_asleep world me ≡ false) where
+    by_one : (u : Thread) → get_elem? us me ≡ some u → {after : State} (b : State) (step : StepBy program us world me u after) → StepLies seeks step → States n b after → Goes n b (running us world)
+    by_one u at {after} b step lies it = (after, first_step (schedules us world me u at awake step) (no_steps after), (lies, tt), it)
+
+    -- The second thread takes the same step of its own, and the threads are alike after it.
+    moved : (y : Tip) (ds : List Caller) → get_elem? us me ≡ some (at_node y ds) → (t u : Thread) → ThreadStep program (at_node y ds) u → Threads n t u
+        → Goes n (running (set ts me t) world) (running us world)
+    moved y ds at t u step it = by_one (at_node y ds) at (running (set ts me t) world) (moves step) tt (set_both n ts us (lists_less n ts us lists) me t u it, refl)
+
+    by_move : {before t : Thread} → Own.ThreadStep program before t → (u : Thread) → get_elem? us me ≡ some u → Threads (suc n) before u
+        → Goes n (running (set ts me t) world) (running us world)
+    by_move (Own.chooses arity f cs choice) (at_node y ds) at (nodes, callers) = elim (shape_of (suc n) nodes) [
+      | inl (g, y_is, each) ↦ moved y ds at _ (at_node (root (g choice)) ds) (subst⁻¹ (λ y. ThreadStep program (at_node y ds) (at_node (root (g choice)) ds)) y_is (chooses arity g ds choice))
+          (each choice, callers_less n cs ds callers)
+      | inr ((g, y_is), each) ↦ (running us world, no_steps _, tt,
+          (set_first n ts us (lists_less n ts us lists) me _ (at_node y ds) at
+            (subst⁻¹ (λ y. Nodes Stops (Like n) (root (f choice)) y) y_is (stops _ _ g refl (each choice)), callers_less n cs ds callers), refl))
+    ]
+    by_move (Own.reserves room f cs) (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        moved y ds at _ (at_node (root (g tt)) ds) (subst⁻¹ (λ y. ThreadStep program (at_node y ds) (at_node (root (g tt)) ds)) y_is (reserves room g ds))
+          (each tt, callers_less n cs ds callers)
+    by_move (Own.calls invocation f cs) (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        moved y ds at _ (at_node (root (enter program invocation)) (g ∷ ds))
+          (subst⁻¹ (λ y. ThreadStep program (at_node y ds) (at_node (root (enter program invocation)) (g ∷ ds))) y_is (calls invocation g ds))
+          (enter_like program invocation (suc n), (λ value. alike_less Stops n _ _ (each value), callers_less n cs ds callers))
+    by_move (Own.returns value c cs) (at_node y (d ∷ ds)) at (nodes, (each, callers)) =
+        moved y (d ∷ ds) at _ (at_node (root (d value)) ds)
+          (subst⁻¹ (λ y. ThreadStep program (at_node y (d ∷ ds)) (at_node (root (d value)) ds)) (shape_of (suc n) nodes) (returns value d ds))
+          (each value, callers_less n cs ds callers)
+    by_move (Own.returns _ _ _) (at_node _ []) _ (_, never) = absurd never
+
+  -- An operation ends a thread, or runs out of room, whatever comes after it.
+  same_ending : (id : ℕ) (o : (Op ⊕ Call).Operation) (f g : (Op ⊕ Call).Answer o → Computation) (cs ds : List Caller) → ending id (at_node (op o f) cs) ≡ ending id (at_node (op o g) ds)
+  same_ending _ (inl (abort _)) _ _ _ _ = refl
+  same_ending _ _ _ _ _ _ = refl
+
+  same_room : (o : (Op ⊕ Call).Operation) (f g : (Op ⊕ Call).Answer o → Computation) (cs ds : List Caller) → runs_out (at_node (op o f) cs) ≡ runs_out (at_node (op o g) ds)
+  same_room (inl (reserve for_frame)) _ _ _ _ = refl
+  same_room (inl (reserve (for_scope _))) _ _ _ _ = refl
+  same_room (inl (reserve for_tables)) _ _ _ _ = refl
+  same_room (inl (on_world (plain (allocate_stack _ _)))) _ _ _ _ = refl
+  same_room (inl (on_world (find_thread_local _ _ _))) _ _ _ _ = refl
+  same_room _ _ _ _ _ = refl
+
+  ends_there : (n id : ℕ) (t u : Thread) → Threads n t u → (o : Outcome) → ending id t ≡ some o → (o' : Outcome) × (ending id u ≡ some o') × Ends o o'
+  ends_there n id (at_node (ret value) []) (at_node y []) (nodes, _) o is = (o, subst⁻¹ (λ y. ending id (at_node y []) ≡ some o) (shape_of n nodes) is, inl refl)
+  ends_there n id (at_node (ret value) []) (at_node y (_ ∷ _)) (_, never) _ _ = absurd never
+  ends_there n id (at_node (ret value) (_ ∷ _)) _ _ _ never = absurd (none-ne-some _ never)
+  ends_there n id (at_node fault cs) (at_node y ds) (nodes, _) o is = elim (shape_of n nodes) [
+    | inl y_is ↦ (faulted, subst⁻¹ (λ y. ending id (at_node y ds) ≡ some faulted) y_is refl, inl (some-injective _ _ is))
+    | inr (g, y_is) ↦ (aborted user_abort, subst⁻¹ (λ y. ending id (at_node y ds) ≡ some (aborted user_abort)) y_is refl, inr (sym (some-injective _ _ is), refl))
+  ]
+  ends_there n id (at_node (choose _ _) _) _ _ _ never = absurd (none-ne-some _ never)
+  ends_there n id (at_node (op o f) cs) (at_node y ds) (nodes, _) out is =
+      let (g, y_is, _) = shape_of n nodes in
+      (out, subst⁻¹ (λ y. ending id (at_node y ds) ≡ some out) y_is (same_ending id o g f ds cs ∙ is), inl refl)
+
+  room_there : (n : ℕ) (t u : Thread) → Threads n t u → (kind : AbortKind) → runs_out t ≡ some kind → runs_out u ≡ some kind
+  room_there n (at_node (op o f) cs) (at_node y ds) (nodes, _) kind is =
+      let (g, y_is, _) = shape_of n nodes in subst⁻¹ (λ y. runs_out (at_node y ds) ≡ some kind) y_is (same_room o g f ds cs ∙ is)
+  room_there n (at_node (ret _) _) _ _ _ never = absurd (none-ne-some _ never)
+  room_there n (at_node fault _) _ _ _ never = absurd (none-ne-some _ never)
+  room_there n (at_node (choose _ _) _) _ _ _ never = absurd (none-ne-some _ never)
+
+  mod _ (n : ℕ) (ts us : List Thread) (world : World) (me : ℕ) (lists : Lists (suc n) ts us) (awake : is_asleep world me ≡ false) where
+    -- The step of an operation: the second thread has the same one at its root.
+    done_so : (o : (Op ⊕ Call).Operation) (ds : List Caller) (y : Tip) (g : (Op ⊕ Call).Answer o → Computation) → y ≡ op o g → get_elem? us me ≡ some (at_node y ds)
+        → {after : State} (b : State) (step : StepBy program us world me (at_node (op o g) ds) after) → StepLies seeks step → States n b after → Goes n b (running us world)
+    done_so o ds y g y_is at b step lies it = by_one n ts us world me lists awake (at_node (op o g) ds) (subst (λ y. get_elem? us me ≡ some (at_node y ds)) y_is at) b step lies it
+
+    less : Lists n ts us
+    less = lists_less n ts us lists
+
+    by_step : {t : Thread} {b : State} (step : Own.StepBy program ts world me t b) → OwnStepLies seeks step → (u : Thread) → get_elem? us me ≡ some u → Threads (suc n) t u → Goes n b (running us world)
+    by_step (Own.moves step) _ u at it = by_move n ts us world me lists awake step u at it
+    by_step (Own.halts t o is) _ u at it =
+        let (o', is', same) = ends_there (suc n) me t u it o is in
+        by_one n ts us world me lists awake u at (halted o world.trace) (halts u o' is') tt (same, refl)
+    by_step (Own.performs request f cs choice answer after is) lies (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        done_so (inl (on_world request)) ds y g y_is at (running (set ts me (at_node (root (f answer)) cs)) after) (performs request g ds choice answer after is) lies
+          (set_both n ts us less me _ (at_node (root (g answer)) ds) (each answer, callers_less n cs ds callers), refl)
+    by_step (Own.violates request f cs choice is) _ (at_node y ds) at (nodes, callers) =
+        let (g, y_is, _) = shape_of (suc n) nodes in done_so (inl (on_world request)) ds y g y_is at (halted faulted world.trace) (violates request g ds choice is) tt (inl refl, refl)
+    by_step (Own.calls_platform name operands f cs junk it after is) _ (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        done_so (inl (system_call name operands)) ds y g y_is at (cond it.row.exits (halted stopped after.trace) (running (set ts me (at_node (op (inl (on_world (await_reply it))) f) cs)) after)) (calls_platform name operands g ds junk it after is) tt
+          (by_exit it.row.exits (inl refl, refl)
+            (set_both n ts us less me _ _ (both_do _ f g (λ answer. alike_less Stops n (f answer) (g answer) (each answer)), callers_less n cs ds callers), refl))
+      where
+        by_exit : (exits : Bool) {a a' b b' : State} → States n a a' → States n b b' → States n (cond exits a b) (cond exits a' b')
+        by_exit true it _ = it
+        by_exit false _ it = it
+    by_step (Own.misuses_platform name operands f cs junk is) _ (at_node y ds) at (nodes, callers) =
+        let (g, y_is, _) = shape_of (suc n) nodes in done_so (inl (system_call name operands)) ds y g y_is at (halted faulted world.trace) (misuses_platform name operands g ds junk is) tt (inl refl, refl)
+    by_step (Own.exhausts {kind} t is) _ u at it = by_one n ts us world me lists awake u at (halted (aborted kind) world.trace) (exhausts u (room_there (suc n) t u it kind is)) tt (inl refl, refl)
+    by_step (Own.cleans_up value id o is) _ (at_node y []) at (nodes, _) =
+        by_one n ts us world me lists awake (at_node (ret value) []) (subst (λ y. get_elem? us me ≡ some (at_node y [])) (shape_of (suc n) nodes) at) (running (set ts me (at_node (op (inl (on_memory o)) λ _. pure value) [])) world) (cleans_up value id o is) tt
+          (set_both n ts us less me _ _ (thread_same n (at_node (op (inl (on_memory o)) λ _. pure value) [])), refl)
+    by_step (Own.cleans_up _ _ _ _) _ (at_node _ (_ ∷ _)) _ (_, never) = absurd never
+    by_step (Own.spawns {stack_size} invocation f cs) _ (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        done_so (inl (spawn invocation stack_size)) ds y g y_is at (running (set ts me (at_node (root (f true)) cs) ++ [ new_thread invocation ]) (record world { history = learn (length ts) (world.history.views me) world.history })) (spawns invocation g ds) tt
+          (one_more n _ _ (new_thread invocation) (set_both n ts us less me _ (at_node (root (g true)) ds) (each true, callers_less n cs ds callers)),
+           ap (λ (count : ℕ). record world { history = learn count (world.history.views me) world.history }) (sym (as_many (suc n) ts us lists)))
+    by_step (Own.spawn_fails {stack_size} invocation f cs) _ (at_node y ds) at (nodes, callers) =
+        let (g, y_is, each) = shape_of (suc n) nodes in
+        done_so (inl (spawn invocation stack_size)) ds y g y_is at (running (set ts me (at_node (root (f false)) cs)) (record world { trace = world.trace ++ [ spawn_refused stack_size ] })) (spawn_fails invocation g ds) tt
+          (set_both n ts us less me _ (at_node (root (g false)) ds) (each false, callers_less n cs ds callers), refl)
+
+  step_there : (n : ℕ) {a b : State} (step : Own.Step program a b) → OwnLies seeks step → (a' : State) → States (suc n) a a' → Goes n b a'
+  step_there n (Own.schedules ts world me t at awake step) lies (running us world') (lists, world_is) =
+      let (u, at', it) = found_there (suc n) ts us lists me t at in
+      subst⁻¹ (λ w. Goes n _ (running us w)) world_is (by_step n ts us world me lists awake step lies u at' it)
+  step_there n (Own.wakes_up ts world id asleep) _ (running us world') (lists, world_is) =
+      subst⁻¹ (λ w. Goes n (running ts (awaken id world)) (running us w)) world_is
+        (running us (awaken id world), first_step (wakes_up us world id asleep) (no_steps _), (tt, tt), (lists_less n ts us lists, refl))
+  step_there n (Own.pauses (running ts world)) _ (running us world') (lists, world_is) = (running us world', no_steps _, tt, (lists_less n ts us lists, world_is))
+  step_there n (Own.pauses (halted o trace)) _ (halted o' trace') it = (halted o' trace', no_steps _, tt, it)
+  step_there n (Own.schedules _ _ _ _ _ _ _) _ (halted _ _) never = absurd never
+  step_there n (Own.wakes_up _ _ _ _) _ (halted _ _) never = absurd never
+  step_there n (Own.pauses (running _ _)) _ (halted _ _) never = absurd never
+  step_there n (Own.pauses (halted _ _)) _ (running _ _) never = absurd never
+
+  abbrev taken : {a b : State} → Own.Steps program a b → ℕ
+  taken (Own.no_steps _) = 0
+  taken (Own.first_step _ rest) = suc (taken rest)
+
+  abbrev joined : {a b c : State} → Steps program a b → Steps program b c → Steps program a c
+  joined (no_steps _) rest = rest
+  joined (first_step step more) rest = first_step step (joined more rest)
+
+  joined_lie : {a b c : State} (first : Steps program a b) (rest : Steps program b c) → AllLie seeks first → AllLie seeks rest → AllLie seeks (joined first rest)
+  joined_lie (no_steps _) rest _ lies = lies
+  joined_lie (first_step step more) rest (lies, lies1) lies2 = (lies, joined_lie more rest lies1 lies2)
+
+  steps_there : {a b : State} (run : Own.Steps program a b) → OwnAllLie seeks run → (a' : State) → States (taken run) a a' → Goes 0 b a'
+  steps_there (Own.no_steps _) _ a' it = (a', no_steps a', tt, it)
+  steps_there (Own.first_step step rest) (lies, lies1) a' it =
+      let (middle, first, so, it1) = step_there (taken rest) step lies a' it in
+      let (last, more, so1, it2) = steps_there rest lies1 middle it1 in
+      (last, joined first more, joined_lie first more so so1, it2)
+
+  -- From one thread in a tree to its end: the same end with the same trace, or an abort where Rattle's is a fault.
+  pub run_there : (t u : Computation) → ((n : ℕ) → Like n t u) → (callers : List Caller) (world : World) (o : Outcome) (trace : List Event)
+      → (run : Own.Steps program (running [ at_node (root t) callers ] world) (halted o trace)) → OwnAllLie seeks run
+      → (o' : Outcome) × (steps : Steps program (running [ at_node (root u) callers ] world) (halted o' trace)) × AllLie seeks steps × Ends o o'
+  run_there t u like callers world o trace run lies =
+      by_end (steps_there run lies (running [ at_node (root u) callers ] world) (((like (suc (taken run)), callers_same (taken run) callers), tt), refl))
+    where
+      by_end : Goes 0 (halted o trace) (running [ at_node (root u) callers ] world) → (o' : Outcome) × (steps : Steps program (running [ at_node (root u) callers ] world) (halted o' trace)) × AllLie seeks steps × Ends o o'
+      by_end (halted o' trace', steps, so, (ends, trace_is)) = subst (λ trace. (o' : Outcome) × (steps : Steps program (running [ at_node (root u) callers ] world) (halted o' trace)) × AllLie seeks steps × Ends o o') trace_is (o', steps, so, ends)
+      by_end (running _ _, _, _, never) = absurd never

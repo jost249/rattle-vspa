@@ -1,0 +1,373 @@
+-- What the twin's code of single statements of T1 does: the shapes of `exec`'s results.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLists.Cases use by_test
+from VspaTranslation.Mir use
+    fenced, Binary, Fn, Mode, addr_of, block_at, enter_with, grown, hunting, round_with, is_hunting, is_off, is_unread, misses, load, load_value, panicked, strays, unary, Locals, Mem, Operand, Out, Program, Res, Rvalue, Stmts, abort, aborts, after_block,
+    after_call, after_cond, call, callee_top, entry_locals, find_fn, fn, assign, binary, bit, block, cond, const, done, eval_rvalue, exec, exec_with, exit, exits,
+    add, apply, can_apply, copy, is_below, loc, loop, ret, returns, set_l, shift_left, snil, store, store_effect, val, Width, ◌⸴◌
+from VspaTranslation.Translate use guard_code
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use cond as pick
+from std.List use List
+from native.List use length
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A result that is no panic, or a panic when `A` holds (`A` says which aborts Rattle may take).
+abbrev pub IsLive : Type 0 → Res → Type 0
+IsLive A aborts = A
+IsLive _ _ = Unit
+
+-- What a call `d := …` made of its callee's result: the value in `d`, or the callee's panic.
+-- A hunt also ends at a callee that ran off its end.
+abbrev pub CallOut : ℕ → Locals → Out → Out → Type 0
+CallOut d e (returns v, _, m') o = o ≡ (done, set_l e d v, m')
+CallOut _ e (_, _, m') o = o ≡ (aborts, e, m')
+
+-- A callee that did not return.
+abbrev pub Stopped : Out → Type 0
+Stopped (returns _, _, _) = ⊥
+Stopped _ = Unit
+
+pub ran_off : (hunts : Bool) (r o : Out) → pick hunts (some r) none ≡ some o → (hunts ≡ true) × (o ≡ r)
+ran_off true r o h = (refl, some-injective _ _ (sym h))
+ran_off false r o h = absurd (none-ne-some o h)
+
+-- What a `block` makes of its body's result.
+abbrev pub block_out : Out → Out
+block_out (done, e, m) = (done, e, m)
+block_out (exits zero, e, m) = (done, e, m)
+block_out (exits (suc d), e, m) = (exits d, e, m)
+block_out r = r
+
+-- An assignment that the hunt does not stop at: any but a load.
+abbrev pub IsCalm : Rvalue → Type 0
+IsCalm (load _ _) = ⊥
+IsCalm _ = Unit
+
+pub calm : (chk : Mode) (e : Locals) (m : Mem) (rv : Rvalue) → IsCalm rv → strays chk e m rv ≡ false
+calm _ e m (load _ _) never = absurd never
+calm _ e m (addr_of _) _ = refl
+calm _ e m (block_at _ _) _ = refl
+calm _ e m (copy _) _ = refl
+calm _ e m (unary _ _) _ = refl
+calm _ e m (binary _ _ _) _ = refl
+
+-- A panic ends a run that hunts nothing.
+pub panicked_out : (chk : Mode) (r o : Out) → panicked chk r ≡ some o → (is_hunting chk ≡ false) × (o ≡ r)
+panicked_out VspaTranslation.Mir.as_is r o h = (refl, some-injective _ _ (sym h))
+panicked_out VspaTranslation.Mir.checked r o h = (refl, some-injective _ _ (sym h))
+panicked_out (hunting _ _ _ _ _) r o h = absurd (none-ne-some o h)
+panicked_out (fenced _ _ _) r o h = absurd (none-ne-some o h)
+
+-- The hunt ended here: at an access outside the half words that the run may touch.
+abbrev pub Off : Mode → Width → (address : ℕ) → Locals → Mem → Out → Type 0
+Off chk w p e m o = (misses chk m w p ≡ true) × (o ≡ (aborts, e, m))
+
+-- Or at a load, for the same reason or for what it found there.
+abbrev pub Unread : Mode → Width → (address : ℕ) → Locals → Mem → Out → Type 0
+Unread chk w p e m o = (is_off chk w p || is_unread chk m w p ≡ true) × (o ≡ (aborts, e, m))
+
+mod _ {chk : Mode} (prog : Program) where
+  pub exec_nil : (n top : ℕ) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top snil e m ≡ some o → o ≡ (done, e, m)
+  exec_nil zero _ _ _ o h = absurd (none-ne-some o h)
+  exec_nil (suc _) _ e m o h = some-injective _ _ (sym h)
+
+  pub exec_assign : (n top d : ℕ) (rv : Rvalue) {is_calm : IsCalm rv} (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (assign d rv ⸴ snil) e m ≡ some o
+      → (v : ℕ) × (eval_rvalue e m top rv ≡ some v) × (o ≡ (done, set_l e d v, m))
+  exec_assign zero _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_assign (suc f) top d rv {is_calm} e m o h =
+      let (v, ev, rest) = bind_found (eval_rvalue e m top rv) _ (rw (calm chk e m rv is_calm) at h) in
+      (v, ev, exec_nil f top (set_l e d v) m o rest)
+
+  -- A store, alone.
+  pub exec_store : (n top : ℕ) (w : Width) (p v : Operand) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (store w p v ⸴ snil) e m ≡ some o
+      → Off chk w (val e p) e m o ⊎ (o ≡ (done, e, store_effect m w (val e p) (val e v)))
+  exec_store zero _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_store (suc f) top w p v e m o h = by_test (misses chk m w (val e p))
+      (λ off. inl (off, some-injective _ _ (sym (rw off at h))))
+      (λ on. inr (exec_nil f top e (store_effect m w (val e p) (val e v)) o (rw on at h)))
+
+  -- An assignment, then the rest.
+  pub exec_assign_cons : (n top d : ℕ) (rv : Rvalue) {is_calm : IsCalm rv} (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (assign d rv ⸴ rest) e m ≡ some o
+      → (f : ℕ) × (v : ℕ) × (eval_rvalue e m top rv ≡ some v) × (exec_with chk prog f top rest (set_l e d v) m ≡ some o)
+  exec_assign_cons zero _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_assign_cons (suc f) top d rv {is_calm} rest e m o h =
+      let (v, ev, r) = bind_found (eval_rvalue e m top rv) _ (rw (calm chk e m rv is_calm) at h) in (f, v, ev, r)
+
+  -- A load, then the rest, or the end of a hunt.
+  pub exec_load_cons : (n top d : ℕ) (w : Width) (p : Operand) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (assign d (load w p) ⸴ rest) e m ≡ some o
+      → Unread chk w (val e p) e m o ⊎ ((f : ℕ) × (exec_with chk prog f top rest (set_l e d (load_value m w (val e p))) m ≡ some o))
+  exec_load_cons zero _ _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_load_cons (suc f) top d w p rest e m o h = by_test (is_off chk w (val e p) || is_unread chk m w (val e p))
+      (λ off. inl (off, some-injective _ _ (sym (rw off at h))))
+      (λ on. inr (f, rw on at h))
+
+  -- A load, alone.
+  pub exec_load : (n top d : ℕ) (w : Width) (p : Operand) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (assign d (load w p) ⸴ snil) e m ≡ some o
+      → Unread chk w (val e p) e m o ⊎ (o ≡ (done, set_l e d (load_value m w (val e p)), m))
+  exec_load n top d w p e m o h = elim (exec_load_cons n top d w p snil e m o h) [
+    | inl off ↦ inl off
+    | inr (f, ran) ↦ inr (exec_nil f top _ m o ran)
+  ]
+
+  -- A store, then the rest, or the end of a hunt.
+  pub exec_store_cons : (n top : ℕ) (w : Width) (p v : Operand) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (store w p v ⸴ rest) e m ≡ some o
+      → Off chk w (val e p) e m o ⊎ ((f : ℕ) × (exec_with chk prog f top rest e (store_effect m w (val e p) (val e v)) ≡ some o))
+  exec_store_cons zero _ _ _ _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_store_cons (suc f) top w p v rest e m o h = by_test (misses chk m w (val e p))
+      (λ off. inl (off, some-injective _ _ (sym (rw off at h))))
+      (λ on. inr (f, rw on at h))
+
+  after_snil : (g top : ℕ) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → after_cond (exec_with chk prog g top snil e m) (λ e' m'. exec_with chk prog g top rest e' m') ≡ some o
+      → exec_with chk prog g top rest e m ≡ some o
+  after_snil zero _ _ _ _ o h = absurd (none-ne-some o h)
+  after_snil (suc g) _ _ _ _ _ h = h
+
+  -- `if t == 0 { s }`, then the rest, when `t` is not 0: `s` is skipped.
+  pub exec_skip : (n top t : ℕ) (s rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (cond (loc t) snil s ⸴ rest) e m ≡ some o → (e t ≡ 0 → ⊥)
+      → (f : ℕ) × (exec_with chk prog f top rest e m ≡ some o)
+  exec_skip zero _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_skip (suc f) top t s rest e m o h nz =
+      let not_zero : eqb (e t) 0 ≡ false = (eqb-eq-false_iff (e t) 0).1 nz in
+      let h1 : after_cond (exec_with chk prog f top snil e m) (λ e' m'. exec_with chk prog f top rest e' m') ≡ some o = rw not_zero at h in
+      (f, after_snil f top rest e m o h1)
+
+  -- `if t == 0 { s }`, then the rest, when `t` is 0: the run of `s`, and what follows it.
+  pub exec_into : (n top t : ℕ) (s rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (cond (loc t) snil s ⸴ rest) e m ≡ some o → e t ≡ 0
+      → (f : ℕ) × (r : Out) × (exec_with chk prog f top s e m ≡ some r)
+        × (after_cond (some r) (λ e' m'. exec_with chk prog f top rest e' m') ≡ some o)
+  exec_into zero _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_into (suc f) top t s rest e m o h z =
+      let is_zero : eqb (e t) 0 ≡ true = (eqb-eq-true_iff (e t) 0).1 z in
+      let h1 : after_cond (exec_with chk prog f top s e m) (λ e' m'. exec_with chk prog f top rest e' m') ≡ some o = rw is_zero at h in
+      by_result (exec_with chk prog f top s e m) refl h1
+    where
+      by_result : (r : Option Out) → exec_with chk prog f top s e m ≡ r
+          → after_cond r (λ e' m'. exec_with chk prog f top rest e' m') ≡ some o
+          → (f' : ℕ) × (r' : Out) × (exec_with chk prog f' top s e m ≡ some r')
+            × (after_cond (some r') (λ e' m'. exec_with chk prog f' top rest e' m') ≡ some o)
+      by_result none _ never = absurd (none-ne-some o never)
+      by_result (some r) is k = (f, r, is, k)
+
+  -- `if t == 0 { panic }`, alone, when `t` is not 0.
+  pub exec_unless : (n top t : ℕ) (e : Locals) (m : Mem) (r : Out)
+      → exec_with chk prog n top (cond (loc t) snil (abort ⸴ snil) ⸴ snil) e m ≡ some r → (e t ≡ 0 → ⊥)
+      → r ≡ (done, e, m)
+  exec_unless zero _ _ _ _ r h _ = absurd (none-ne-some r h)
+  exec_unless (suc f) top t e m r h nz =
+      let not_zero : eqb (e t) 0 ≡ false = (eqb-eq-false_iff (e t) 0).1 nz in
+      let h1 : after_cond (exec_with chk prog f top snil e m) (λ e' m'. exec_with chk prog f top snil e' m') ≡ some r = rw not_zero at h in
+      exec_nil f top e m r (after_snil f top snil e m r h1)
+
+  -- `if t != 0 { panic }`, then the rest, when the test passes.
+  pub exec_if_cons : (n top t : ℕ) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (cond (loc t) (abort ⸴ snil) snil ⸴ rest) e m ≡ some o → e t ≡ 0
+      → (f : ℕ) × (e t ≡ 0) × (exec_with chk prog f top rest e m ≡ some o)
+  exec_if_cons zero _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_if_cons (suc f) top t rest e m o h zero_t =
+      let k = λ (e' : Locals) (m' : Mem). exec_with chk prog f top rest e' m' in
+      let is_zero : eqb (e t) 0 ≡ true = (eqb-eq-true_iff (e t) 0).1 zero_t in
+      let h1 : after_cond (exec_with chk prog f top snil e m) k ≡ some o = rw is_zero at h in
+      (f, zero_t, after_snil f top rest e m o h1)
+
+  -- `t := a < b; if t == 0 { panic }`, then the rest, when the run does not panic.
+  pub exec_guard : (n top t : ℕ) (a b : Operand) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (assign t (binary is_below a b) ⸴ cond (loc t) snil (abort ⸴ snil) ⸴ rest) e m
+        ≡ some o
+      → ltb (val e a) (val e b) ≡ true
+      → (f : ℕ) × (ltb (val e a) (val e b) ≡ true)
+        × (exec_with chk prog f top rest (set_l e t (bit (ltb (val e a) (val e b)))) m ≡ some o)
+  exec_guard zero _ _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_guard (suc zero) _ _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_guard (suc (suc g)) top t a b rest e m o h small =
+      let e1 = set_l e t (bit (ltb (val e a) (val e b))) in
+      let at_t : eqb t t ≡ true = (eqb-eq-true_iff t t).1 refl in
+      let tail = λ (e' : Locals) (m' : Mem). exec_with chk prog g top rest e' m' in
+      let h1 : after_cond (exec_with chk prog g top (pick (eqb (bit (ltb (val e a) (val e b))) 0) (abort ⸴ snil) snil) e1 m) tail
+          ≡ some o = rw at_t at h in
+      let h2 : after_cond (exec_with chk prog g top snil e1 m) tail ≡ some o =
+        subst (λ (r : Bool). after_cond (exec_with chk prog g top (pick (eqb (bit r) 0) (abort ⸴ snil) snil) e1 m) tail ≡ some o) small h1 in
+      (g, small, after_snil g top rest e1 m o h2)
+
+  -- The same, where the check may have been left out (`guard_code`): the code after it runs, from locals that differ at most in `t`.
+  pub exec_guarded : (bare : Bool) (n top t : ℕ) (a : Operand) (len : ℕ) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (guard_code bare t a len rest) e m ≡ some o
+      → ltb (val e a) len ≡ true
+      → (f : ℕ) × (e1 : Locals) × ((j : ℕ) → j < t → e1 j ≡ e j) × (exec_with chk prog f top rest e1 m ≡ some o)
+  exec_guarded true n top t a len rest e m o h _ = (n, e, λ _ _. refl, h)
+  exec_guarded false n top t a len rest e m o h small =
+      let (f, _, h1) = exec_guard n top t a (const len) rest e m o h small in
+      (f, set_l e t (bit (ltb (val e a) len)), (λ j lt.
+        let no : eqb j t ≡ false = (eqb-eq-false_iff j t).1 (λ same. omega (same, lt)) in rw no refl), h1)
+
+  -- The code of `d := &(*q)[x]`, for a local `l` with `q`'s pointer: the guard `x < len`, then
+  -- the address `l + op x k` (`x` times the element's size), in the temporaries `t` and `t + 1`.
+  pub exec_element : (n top d t l len : ℕ) (op : Binary) (k : ℕ) (x : Operand) (e : Locals) (m : Mem) (o : Out)
+      → can_apply op k ≡ true
+      → exec_with chk prog n top
+          (assign t (binary is_below x (const len)) ⸴ cond (loc t) snil (abort ⸴ snil)
+            ⸴ assign (t + 1) (binary op x (const k))
+            ⸴ assign (t + 1) (binary add (loc l) (loc (t + 1)))
+            ⸴ assign d (copy (loc (t + 1))) ⸴ snil) e m
+        ≡ some o
+      → ltb (val e x) len ≡ true
+      → (ltb (val e x) len ≡ true)
+        × (o ≡ (done, set_l (set_l (set_l (set_l e t 1) (t + 1)
+              (apply op (val (set_l e t 1) x) k)) (t + 1)
+              (apply add (set_l (set_l e t 1) (t + 1) (apply op (val (set_l e t 1) x) k) l)
+                (apply op (val (set_l e t 1) x) k))) d
+              (apply add (set_l (set_l e t 1) (t + 1) (apply op (val (set_l e t 1) x) k) l)
+                (apply op (val (set_l e t 1) x) k)), m))
+  exec_element n top d t l len op k x e m o ok h small0 =
+      let (f1, small, h1) = exec_guard n top t x (const len) _ e m o h small0 in
+      let e1 = set_l e t 1 in
+      let h1' : exec_with chk prog f1 top _ e1 m ≡ some o = rw small at h1 in
+      let (f2, v2, ev2, h2) = exec_assign_cons f1 top (t + 1) _ _ e1 m o h1' in
+      let v2_is : apply op (val e1 x) k ≡ v2 = some-injective _ _ (rw ok at ev2) in
+      let e2 = set_l e1 (t + 1) v2 in
+      let (f3, v3, ev3, h3) = exec_assign_cons f2 top (t + 1) _ _ e2 m o h2 in
+      let at_t1 : eqb (t + 1) (t + 1) ≡ true = (eqb-eq-true_iff (t + 1) (t + 1)).1 refl in
+      let v3_is : apply add (e2 l) v2 ≡ v3 = rw at_t1 at (some-injective _ _ ev3) in
+      let e3 = set_l e2 (t + 1) v3 in
+      let (v4, ev4, o_is) = exec_assign f3 top d _ e3 m o h3 in
+      let v4_is : v3 ≡ v4 = rw at_t1 at (some-injective _ _ ev4) in
+      (small,
+       rw (sym v2_is) at (rw (sym v3_is) at (rw (sym v4_is) at o_is)))
+
+  -- `t := b < 32; if t == 0 { panic }; d := op a b`, the code of a strict shift.
+  pub exec_shift : (n top d t : ℕ) (op : Binary) (a b : Operand) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top
+          (assign t (binary is_below b (const 32))
+            ⸴ cond (loc t) snil (abort ⸴ snil) ⸴ assign d (binary op a b) ⸴ snil) e m
+        ≡ some o
+      → ltb (val e b) 32 ≡ true
+      → (v : ℕ)
+        × (eval_rvalue (set_l e t (bit (ltb (val e b) 32))) m top (binary op a b) ≡ some v)
+        × (o ≡ (done, set_l (set_l e t (bit (ltb (val e b) 32))) d v, m))
+  exec_shift zero _ _ _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_shift (suc zero) _ _ _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_shift (suc (suc g)) top d t op a b e m o h small =
+      let e1 = set_l e t (bit (ltb (val e b) 32)) in
+      let at_t : eqb t t ≡ true = (eqb-eq-true_iff t t).1 refl in
+      let tail = λ (e' : Locals) (m' : Mem). exec_with chk prog g top (assign d (binary op a b) ⸴ snil) e' m' in
+      let h1 : after_cond (exec_with chk prog g top (pick (eqb (bit (ltb (val e b) 32)) 0) (abort ⸴ snil) snil) e1 m) tail
+          ≡ some o = rw at_t at h in
+      let h2 : after_cond (exec_with chk prog g top snil e1 m) tail ≡ some o =
+        subst (λ (r : Bool). after_cond (exec_with chk prog g top (pick (eqb (bit r) 0) (abort ⸴ snil) snil) e1 m) tail ≡ some o) small h1 in
+      by_fuel g h2
+    where
+      by_fuel : (g : ℕ)
+          → after_cond (exec_with chk prog g top snil (set_l e t (bit (ltb (val e b) 32))) m)
+              (λ e' m'. exec_with chk prog g top (assign d (binary op a b) ⸴ snil) e' m')
+            ≡ some o
+          → (v : ℕ)
+            × (eval_rvalue (set_l e t (bit (ltb (val e b) 32))) m top (binary op a b) ≡ some v)
+            × (o ≡ (done, set_l (set_l e t (bit (ltb (val e b) 32))) d v, m))
+      by_fuel zero h = absurd (none-ne-some o h)
+      by_fuel (suc g) h = exec_assign (suc g) top d (binary op a b) _ m o h
+
+  pub exec_exit : (n top d : ℕ) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (exit d ⸴ snil) e m ≡ some o → o ≡ (exits d, e, m)
+  exec_exit zero _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_exit (suc _) _ _ _ _ o h = some-injective _ _ (sym h)
+
+  pub exec_ret : (n top : ℕ) (x : Operand) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (ret x ⸴ snil) e m ≡ some o → o ≡ (returns (val e x), e, m)
+  exec_ret zero _ _ _ _ o h = absurd (none-ne-some o h)
+  exec_ret (suc _) _ _ _ _ o h = some-injective _ _ (sym h)
+
+  pub exec_panics : (n top : ℕ) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (abort ⸴ snil) e m ≡ some o → is_hunting chk ≡ false
+  exec_panics zero _ _ _ o h = absurd (none-ne-some o h)
+  exec_panics (suc _) _ e m o h = (panicked_out chk (aborts, e, m) o h).0
+
+  pub exec_abort : (n top : ℕ) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog n top (abort ⸴ snil) e m ≡ some o → o ≡ (aborts, e, m)
+  exec_abort zero _ _ _ o h = absurd (none-ne-some o h)
+  exec_abort (suc _) _ e m o h = (panicked_out chk (aborts, e, m) o h).1
+
+  -- A branch's result is the `cond`'s.
+  pub exec_cond : (f top : ℕ) (x : Operand) (a b : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog (suc f) top (cond x a b ⸴ snil) e m ≡ some o
+      → exec_with chk prog f top (pick (eqb (val e x) 0) b a) e m ≡ some o
+  exec_cond f top x a b e m o h = by_result (exec_with chk prog f top (pick (eqb (val e x) 0) b a) e m) refl h
+    where
+      by_result : (r : Option Out) → exec_with chk prog f top (pick (eqb (val e x) 0) b a) e m ≡ r
+          → after_cond r (λ e' m'. exec_with chk prog f top snil e' m') ≡ some o
+          → exec_with chk prog f top (pick (eqb (val e x) 0) b a) e m ≡ some o
+      by_result none _ never = absurd (none-ne-some o never)
+      by_result (some (done, e', m')) is rest = is ∙ ap some (sym (exec_nil f top e' m' o rest))
+      by_result (some (exits d, e', m')) is rest = is ∙ rest
+      by_result (some (returns w, e', m')) is rest = is ∙ rest
+      by_result (some (aborts, e', m')) is rest = is ∙ rest
+
+  pub exec_block : (f top : ℕ) (b : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog (suc f) top (block b ⸴ snil) e m ≡ some o
+      → (r : Out) × (exec_with chk prog f top b e m ≡ some r) × (o ≡ block_out r)
+  exec_block f top b e m o h = by_result (exec_with chk prog f top b e m) refl h
+    where
+      by_result : (r : Option Out) → exec_with chk prog f top b e m ≡ r
+          → after_block r (λ e' m'. exec_with chk prog f top snil e' m') ≡ some o
+          → (r : Out) × (exec_with chk prog f top b e m ≡ some r) × (o ≡ block_out r)
+      by_result none _ never = absurd (none-ne-some o never)
+      by_result (some (done, e', m')) is rest = ((done, e', m'), is, exec_nil f top e' m' o rest)
+      by_result (some (exits zero, e', m')) is rest = ((exits zero, e', m'), is, exec_nil f top e' m' o rest)
+      by_result (some (exits (suc d), e', m')) is rest =
+          ((exits (suc d), e', m'), is, some-injective _ _ (sym rest))
+      by_result (some (returns w, e', m')) is rest = ((returns w, e', m'), is, some-injective _ _ (sym rest))
+      by_result (some (aborts, e', m')) is rest = ((aborts, e', m'), is, some-injective _ _ (sym rest))
+
+  -- A loop: its body's run, and what comes after it (`after_block`, with the loop again).
+  pub exec_loop : (f top : ℕ) (b : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog (suc f) top (loop b ⸴ snil) e m ≡ some o
+      → (r : Out) × (exec_with chk prog f top b e m ≡ some r)
+        × (after_block (some r) (λ e' m'. round_with chk prog f top b (loop b ⸴ snil) e' m') ≡ some o)
+  exec_loop f top b e m o h = by_result (exec_with chk prog f top b e m) refl h
+    where
+      by_result : (r : Option Out) → exec_with chk prog f top b e m ≡ r
+          → after_block r (λ e' m'. round_with chk prog f top b (loop b ⸴ snil) e' m') ≡ some o
+          → (r : Out) × (exec_with chk prog f top b e m ≡ some r)
+            × (after_block (some r) (λ e' m'. round_with chk prog f top b (loop b ⸴ snil) e' m') ≡ some o)
+      by_result none _ never = absurd (none-ne-some o never)
+      by_result (some r) is rest = (r, is, rest)
+
+  -- A call of a program function: the callee's run, which returned or panicked, and what the call
+  -- made of it.
+  pub exec_call : (f top d : ℕ) (name : Prim.Native.String.String) (xs : List Operand) (e : Locals)
+      (m : Mem) (o : Out)
+      → exec_with chk prog (suc f) top (call d (fn name) xs ⸴ snil) e m ≡ some o
+      → (g : Fn) × (find_fn prog name ≡ some g) × (r : Out)
+        × (enter_with chk prog f name (callee_top top g.locals (length xs - 6)) g.body (entry_locals e xs) m ≡ some r)
+        × CallOut d e r o
+  exec_call f top d name xs e m o h =
+      let (g, found, rest) = bind_found (find_fn prog name) _ h in
+      let (r, ran, last) =
+        by_result g (enter_with chk prog f name (callee_top top g.locals (length xs - 6)) g.body (entry_locals e xs) m) refl rest in
+      (g, found, r, ran, last)
+    where
+      by_result : (g : Fn) (r : Option Out)
+          → enter_with chk prog f name (callee_top top g.locals (length xs - 6)) g.body (entry_locals e xs) m ≡ r
+          → after_call chk r e (λ v m'. exec_with chk prog f top snil (set_l e d v) m') ≡ some o
+          → (r' : Out) × (enter_with chk prog f name (callee_top top g.locals (length xs - 6)) g.body (entry_locals e xs) m ≡ some r')
+            × CallOut d e r' o
+      by_result _ none _ never = absurd (none-ne-some o never)
+      by_result _ (some (returns v, e', m')) is rest = ((returns v, e', m'), is, exec_nil f top _ m' o rest)
+      by_result _ (some (aborts, e', m')) is rest = ((aborts, e', m'), is, sym (some-injective _ _ rest))
+      by_result _ (some (done, e', m')) is rest = ((done, e', m'), is, (ran_off (is_hunting chk) (aborts, e, m') o rest).1)
+      by_result _ (some (exits k, e', m')) is rest = ((exits k, e', m'), is, (ran_off (is_hunting chk) (aborts, e, m') o rest).1)

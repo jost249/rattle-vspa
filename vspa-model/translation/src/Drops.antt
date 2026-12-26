@@ -1,0 +1,99 @@
+-- The drop of a `with_storage` memory at the end of its body (`Translate.drop_parts`, `drop_code`, `slot_body`): what the
+-- translation of such a body is made of.
+
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Body, FunctionRef, Local, Statement, Term, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from VspaTranslation.Translate use
+    Cx, Drop, Out, dest_of, drop_code, drop_of, drop_parts, drop_term, ends_in_drop, fuses, operand_of, site_of, slot_body, stmt_code
+from VspaTranslation.Mir use ◌⸴◌
+use VspaTranslation.Mir as V
+from RattleLists.Cases use both_true, by_test
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The two statements that `drop_parts` finds.
+abbrev pub drop_test : (p : Local) → Drop → Statement
+drop_test p (f, a, ty, r, fr, f', tk, k) =
+    R.cond (R.copy f) (R.assign a (R.address_of (R.deref (R.copy p) ty)) ⨾ (R.call r fr (R.copy a ∷ []) ⨾ skip)) skip
+
+abbrev pub drop_flag : Drop → Statement
+drop_flag (f, a, ty, r, fr, f', tk, k) = R.assign f' (R.operand (R.constant tk k))
+
+abbrev pub Apart : Drop → Type 0
+Apart (f, a, ty, r, fr, f', tk, k) = (eqb a r ≡ false) × (eqb a f' ≡ false)
+
+not_false : (b : Bool) → not b ≡ true → b ≡ false
+not_false false _ = refl
+not_false true never = absurd (cc only never)
+
+pub drop_found : (p : Local) (s t : Statement) (d : Drop) → drop_parts p s t ≡ some d
+    → (s ≡ drop_test p d) × (t ≡ drop_flag d) × Apart d
+drop_found p (R.cond (R.copy f) (R.assign a (R.address_of (R.deref (R.copy q) ty)) ⨾ (R.call r fr (R.copy a' ∷ []) ⨾ skip)) skip)
+    (R.assign f' (R.operand (R.constant tk k))) d is =
+    let (ok, made) = only_if_found _ _ is in
+    let (three, last) = both_true _ _ ok in
+    let (two, third) = both_true _ _ three in
+    let (one, second) = both_true _ _ two in
+    let same_p : q ≡ p = (eqb-eq-true_iff q p).0 one in
+    let same_a : a ≡ a' = (eqb-eq-true_iff a a').0 second in
+    subst (λ (d : Drop). (R.cond (R.copy f) (R.assign a (R.address_of (R.deref (R.copy q) ty)) ⨾ (R.call r fr (R.copy a' ∷ []) ⨾ skip)) skip ≡ drop_test p d)
+        × (R.assign f' (R.operand (R.constant tk k)) ≡ drop_flag d) × Apart d) made
+      (rw (same_p, sym same_a) refl, refl, (not_false _ third, not_false _ last))
+drop_found _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `drop_code` gives.
+pub drop_code_found : (c : Cx) (next : ℕ) (f a : Local) (ty : Ty) (r : Local) (fr : FunctionRef) (f' : Local) (tk : Ty) (k : ℕ) (out : Out)
+    → drop_code c next (f, a, ty, r, fr, f', tk, k) ≡ some out
+    → (x : V.Operand) × (da : ℕ) × (name : String) × (dr df : ℕ) × (y : V.Operand)
+      × (operand_of c (R.copy f) ≡ some x) × (dest_of c a ≡ some da) × (c.drops fr ≡ some name) × (dest_of c r ≡ some dr)
+      × (dest_of c f' ≡ some df) × (operand_of c (R.constant tk k) ≡ some y)
+      × (out ≡ (V.cond x (V.assign da (V.copy (V.const 0)) ⸴ V.call dr (V.fn name) (V.loc da ∷ []) ⸴ V.snil) V.snil
+          ⸴ V.assign df (V.copy y) ⸴ V.snil, next))
+drop_code_found c next f a ty r fr f' tk k out is =
+    let (x, ox, r1) = bind_found (operand_of c (R.copy f)) _ is in
+    let (da, la, r2) = bind_found (dest_of c a) _ r1 in
+    let (name, named, r3) = bind_found (c.drops fr) _ r2 in
+    let (dr, lr, r4) = bind_found (dest_of c r) _ r3 in
+    let (df, lf, r5) = bind_found (dest_of c f') _ r4 in
+    let (y, oy, made) = bind_found (operand_of c (R.constant tk k)) _ r5 in
+    (x, da, name, dr, df, y, ox, la, named, lr, lf, oy, sym (some-injective _ _ made))
+
+-- A body of three statements or more: the first as ever, then the rest.
+pub slot_more : (c : Cx) (next : ℕ) (p : Local) (s t u : Statement) (rest : Body) (out : Out)
+    → slot_body c next p (s ⨾ (t ⨾ (u ⨾ rest))) ≡ some out
+    → (a : Out) × (stmt_code c next s ≡ some a) × (b : Out) × (slot_body c a.1 p (t ⨾ (u ⨾ rest)) ≡ some b)
+      × (◌≡◌ {A = Option Out} (some (V.sappend a.0 b.0, b.1)) (some out))
+slot_more c next p s t u rest out is =
+    let is0 : cond (fuses c s || is_some (site_of c s)) none
+        (bind (stmt_code c next s) (λ a. bind (slot_body c a.1 p (t ⨾ (u ⨾ rest))) λ b. some (V.sappend a.0 b.0, b.1))) ≡ some out = is in
+    by_test (fuses c s || is_some (site_of c s))
+      (λ yes. absurd (none-ne-some _ (rw yes at is0)))
+      (λ no.
+        let is' : bind (stmt_code c next s) (λ a. bind (slot_body c a.1 p (t ⨾ (u ⨾ rest))) λ b. some (V.sappend a.0 b.0, b.1)) ≡ some out =
+          rw no at is0 in
+        let (a, ia, r1) = bind_found (stmt_code c next s) _ is' in
+        let (b, ib, made) = bind_found (slot_body c a.1 p (t ⨾ (u ⨾ rest))) _ r1 in
+        (a, ia, b, ib, made))
+
+-- What a name of `Cx.drops` says of the method: which impl the terms give, and what `Decls.drops` has of it.
+pub drop_ref_found : (drops : (impl trait index : ℕ) → Option String) (terms : List Term) (fr : FunctionRef) (name : String)
+    → drop_of drops terms fr ≡ some name
+    → (i t j id : ℕ) × (indices : List ℕ) × (fr ≡ R.method (R.known i) t j []) × (get_elem? terms i ≡ some (R.impl_term id indices))
+      × (drops id t j ≡ some name)
+drop_ref_found drops terms (R.method (R.known i) t j []) name is = by_term (get_elem? terms i) refl is
+  where
+    by_term : (it : Option Term) → get_elem? terms i ≡ it → drop_term drops t j it ≡ some name
+        → (i' t' j' id : ℕ) × (indices : List ℕ) × (◌≡◌ {A = FunctionRef} (R.method (R.known i) t j []) (R.method (R.known i') t' j' []))
+          × (get_elem? terms i' ≡ some (R.impl_term id indices)) × (drops id t' j' ≡ some name)
+    by_term (some (R.impl_term id indices)) at has = (i, t, j, id, indices, refl, at, has)
+    by_term _ _ never = absurd (none-ne-some _ never)
+drop_ref_found _ _ _ _ never = absurd (none-ne-some _ never)

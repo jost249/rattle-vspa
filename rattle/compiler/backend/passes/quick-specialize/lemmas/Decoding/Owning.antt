@@ -181,7 +181,7 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
       → get_elem? scalars term ≡ some ty
       → IsLaidIn declarations scope graph term
   scalar_is_laid_in scope term ty found =
-      let (own, is, laid) = scalar_layout declarations table.lists.is_for_x86 term ty found in
+      let (own, is, laid) = scalar_layout declarations table.lists.is_for_target term ty found in
       (own,
         ap (λ it. bind it as_value) (scalar_means terms table scope term ty found).1
           ∙ as_valued _

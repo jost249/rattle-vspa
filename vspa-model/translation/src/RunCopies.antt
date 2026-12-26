@@ -1,0 +1,319 @@
+-- The copy of a whole array, whatever its elements are in the end: `[[u32; 4]; 8]`, `[Line; 7]` with `Line` a struct of one array of numbers.
+-- What Rattle reads as such a value and writes again has the numbers of the bytes it read, word by word (`Round`).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Bytes use Bytes, digits, from_offset, overwrite, range, read_number
+from RattleLanguage.Layout use Layout, layout_of, layout_within
+from RattleLanguage.Layout.Shapes use decode_fields, elements, encode_fields
+from RattleLanguage.Options use bind, only_if
+from VspaTranslation.Stores use overwrite_in, overwrite_out
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Ty, i32, u32
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use Value, Values, aggregate, has_nan, have_nan, next_value, no_provenance, no_values, uninit
+from RattleLists.Cases use by_test
+from VspaTranslation.ArrayValues use array_encode, array_is, elem_words_found
+from VspaTranslation.Copies use array_decode, word_decodes_no_nan, word_round_trips
+from VspaTranslation.FrameWords use run_layout
+from VspaTranslation.LineStructs use LinesOK, number_room, numbers_room
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.StructLayout use concrete_word, word_at_depth, word_concrete
+from VspaTranslation.Translate use Cx, Word, copy_words, elem_words, i32w, line_run, num_word, resolve, u32w, usizew
+from VspaTranslation.Wholes use WholesOK
+from VspaTranslation.Words use word_layout, word_type
+from native.Bool use eqb-eq-true_iff, ltb
+from native.Nat use mul_comm, mul-suc
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The `n` numbers at the front of `bytes` are the `xs`.
+abbrev pub Numbers : (n : ℕ) → (xs : ℕ → ℕ) → Bytes → Type 0
+Numbers n xs bytes = (i : ℕ) → i < n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * i) bytes) ≡ some x → (x < 4294967296) × (xs i ≡ x)
+
+-- `B` has the `xs` as its first `n` words, and they are words.
+abbrev pub Words : (n : ℕ) → (xs : ℕ → ℕ) → Bytes → Type 0
+Words n xs B = ((i j : ℕ) → i < n → j < 4 → B (4 * i + j) ≡ digits (xs i) no_provenance j) × ((i : ℕ) → i < n → xs i < 4294967296)
+
+-- A value that `L` reads has no NaN, and `L2` writes it with the numbers that it was read from.
+abbrev pub Round : Layout → Layout → (n : ℕ) → Type 0
+Round L L2 n = (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v
+    → (has_nan v ≡ false) × ((B : Bytes) → L2.encode 0 v ≡ some B → (xs : ℕ → ℕ) → Numbers n xs bytes → Words n xs B)
+
+no_nans_in : (v : Value) (vs : Values) → has_nan v ≡ false → have_nan vs ≡ false → have_nan (next_value v vs) ≡ false
+no_nans_in v vs one rest = rw (one, rest) refl
+
+shifted : (a b : ℕ) (bytes : Bytes) → from_offset a (from_offset b bytes) ≡ from_offset (b + a) bytes
+shifted a b bytes = fun_ext λ i. ap bytes omega
+
+at_start : (bytes : Bytes) → from_offset 0 bytes ≡ bytes
+at_start bytes = fun_ext λ i. ap bytes omega
+
+-- `m` elements of `w` words each.
+fields_round : (L L2 : Layout) (w : ℕ) → L.size ≡ 4 * w → L2.size ≡ 4 * w → Round L L2 w → (m start : ℕ) (bytes : Bytes) (vals : Values)
+    → decode_fields (elements L start m) bytes ≡ some vals
+    → (have_nan vals ≡ false) × ((B : Bytes) → encode_fields 0 (elements L2 start m) vals ≡ some B → (xs : ℕ → ℕ) → Numbers (w * m) xs (from_offset start bytes)
+        → Words (w * m) xs (from_offset start B))
+fields_round L L2 w size size2 round zero start bytes vals dec =
+    (subst (λ vs. have_nan vs ≡ false) (some-injective _ _ dec) refl,
+     λ B _ xs _. let z : w * 0 ≡ 0 = omega in ((λ i j lt _. absurd (omega (lt, z))), (λ i lt. absurd (omega (lt, z)))))
+fields_round L L2 w size size2 round (suc m) start bytes vals dec =
+    let (v, v_is, r1) = bind_found (L.decode (from_offset start bytes)) _ dec in
+    let (rest, rest_is, made) = bind_found (decode_fields (elements L (start + L.size) m) bytes) _ r1 in
+    let vals_is : next_value v rest ≡ vals = some-injective _ _ made in
+    let (clean, one) = round (from_offset start bytes) v v_is in
+    let (clean_rest, more) = fields_round L L2 w size size2 round m (start + 4 * w) bytes rest
+      (subst (λ s. decode_fields (elements L (start + s) m) bytes ≡ some rest) size rest_is) in
+    (subst (λ vs. have_nan vs ≡ false) vals_is (no_nans_in v rest clean clean_rest),
+     λ B enc0 xs numbers.
+       let enc = subst⁻¹ (λ vs. encode_fields 0 (elements L2 start (suc m)) vs ≡ some B) vals_is enc0 in
+       let z : 0 / 256 ^ start ≡ 0 = omega in
+       let enc' = subst (λ y. bind (L2.encode y v) (λ first. bind (encode_fields 0 (elements L2 (start + L2.size) m) rest)
+         λ others. some (overwrite (range start L2.size) first others)) ≡ some B) z enc in
+       let (first, first_is, e1) = bind_found (L2.encode 0 v) _ enc' in
+       let (others, others_is, e2) = bind_found (encode_fields 0 (elements L2 (start + L2.size) m) rest) _ e1 in
+       let B_is : overwrite (range start (4 * w)) first others ≡ B =
+         subst (λ s. overwrite (range start s) first others ≡ B) size2 (some-injective _ _ e2) in
+       let step : w * suc m ≡ w * m + w = mul-suc w m in
+       let (first_words, first_small) = one first first_is xs (λ i lt x read. numbers i (omega (lt, step)) x read) in
+       let (other_words, other_small) = more others
+         (subst (λ s. encode_fields 0 (elements L2 (start + s) m) rest ≡ some others) size2 others_is) (λ i. xs (w + i))
+         (λ i lt x read. numbers (w + i) (omega (lt, step)) x
+           (subst (λ b. read_number little_endian 4 b ≡ some x)
+             (shifted (4 * i) (start + 4 * w) bytes ∙ ap (λ o. from_offset o bytes) omega ∙ sym (shifted (4 * (w + i)) start bytes)) read)) in
+       ((λ i j lt lj. elim (below i w) [
+           | inl low ↦ ap (λ (b : Bytes). b (start + (4 * i + j))) (sym B_is)
+               ∙ overwrite_in start (4 * w) (start + (4 * i + j)) first others omega (omega (low, lj))
+               ∙ ap first omega ∙ first_words i j low lj
+           | inr high ↦ ap (λ (b : Bytes). b (start + (4 * i + j))) (sym B_is)
+               ∙ overwrite_out start (4 * w) (start + (4 * i + j)) first others (inr (omega high))
+               ∙ ap others (omega high) ∙ other_words (i - w) j (omega (lt, step, high)) lj
+               ∙ ap (λ k. digits (xs k) no_provenance j) (omega high)
+         ]),
+        (λ i lt. elim (below i w) [
+           | inl low ↦ first_small i low
+           | inr high ↦ subst (λ k. xs k < 4294967296) (omega high) (other_small (i - w) (omega (lt, step, high)))
+         ])))
+  where
+    below : (i n : ℕ) → (i < n) ⊎ (n ≤ i)
+    below i n = by_test (ltb i n) (λ yes. inl (grind_qf only yes)) (λ no. inr (grind_qf only no))
+
+-- What a copy from an array of type `ty` to one of type `ty'` needs of the two: `n` words each, at a multiple of 4 bytes, and what is read
+-- as the one and written as the other keeps its numbers.
+abbrev pub Copied : Context → (ty ty' : Ty) → (n : ℕ) → Type 0
+Copied context ty ty' n = (0 < n) × (n < 1048576)
+    × ((own : Concrete) (L : Layout) → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L
+        → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0)
+          × ((bytes : Bytes) (v : Value) → L.decode bytes ≡ some v → (has_nan v ≡ false)
+            × ((own' : Concrete) (L' : Layout) → concrete context ty' ≡ some own' → layout_of context.declarations own' ≡ some L'
+                → (B : Bytes) → L'.encode 0 v ≡ some B → (xs : ℕ → ℕ) → Numbers n xs bytes
+                → (L'.size ≡ 4 * n) × (L'.align % 4 ≡ 0) × Words n xs B)))
+
+-- The numbers of 32 bits.
+num_kind : (ty : Ty) → num_word ty ≡ true → (k : Word) × ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) × (ty ≡ word_type k)
+num_kind (Ty.int u32) _ = (u32w, inl refl, refl)
+num_kind (Ty.int i32) _ = (i32w, inr (inl refl), refl)
+num_kind Ty.usize _ = (usizew, inr (inr refl), refl)
+num_kind _ never = absurd (cc only never)
+
+mod _ (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32) (little : context.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align) where
+  -- One number.
+  word_round : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → Round (word_layout context.declarations.target k) (word_layout context.declarations.target k) 1
+  word_round k which bytes v dec =
+      let (x, read, writes) = word_round_trips context.declarations.target narrow little aligned k which bytes v dec in
+      (word_decodes_no_nan context.declarations.target narrow k which bytes v dec,
+       λ B enc xs numbers.
+         let (small, x_is) = numbers 0 omega x read in
+         ((λ i j lt lj. ap B (omega lt) ∙ writes small B enc j ∙ ap (λ y. digits y no_provenance j) (sym x_is) ∙ ap (λ k. digits (xs k) no_provenance j) (omega lt)),
+          λ i lt. subst (λ k. xs k < 4294967296) {x = 0} (omega lt) (omega (small, x_is))))
+
+  -- An array, from its elements; its two layouts may be from different depths.
+  array_round : (T : Concrete) (m w : ℕ)
+      → ((d d2 : ℕ) (LT LT2 : Layout) → layout_within context.declarations d T ≡ some LT → layout_within context.declarations d2 T ≡ some LT2
+          → (LT.size ≡ 4 * w) × (LT2.size ≡ 4 * w) × Round LT LT2 w)
+      → (d d2 : ℕ) (L L2 : Layout) → layout_within context.declarations (suc d) (array_of T m) ≡ some L → layout_within context.declarations (suc d2) (array_of T m) ≡ some L2
+      → Round L L2 (w * m)
+  array_round T m w each d d2 L L2 L_is L2_is bytes v dec =
+      let (LT, LT_is, vals, vals_are, v_is, _, _) = array_decode context.declarations d T m L L_is bytes v dec in
+      (subst⁻¹ (λ y. has_nan y ≡ false) v_is (fields_clean LT LT_is vals vals_are),
+       λ B enc xs numbers.
+         let (LT2, LT2_is, _, fields, _, _) = array_encode context.declarations d2 T m L2 L2_is (array_of T m) vals B (subst (λ y. L2.encode 0 y ≡ some B) v_is enc) in
+         let (size, size2, round) = each d d2 LT LT2 LT_is LT2_is in
+         subst (Words (w * m) xs) (at_start B)
+           ((fields_round LT LT2 w size size2 round m 0 bytes vals vals_are).1 B fields xs (subst⁻¹ (Numbers (w * m) xs) (at_start bytes) numbers)))
+    where
+      fields_clean : (LT : Layout) → layout_within context.declarations d T ≡ some LT → (vals : Values) → decode_fields (elements LT 0 m) bytes ≡ some vals → have_nan vals ≡ false
+      fields_clean LT LT_is vals vals_are =
+          let (size, size2, round) = each d d LT LT LT_is LT_is in (fields_round LT LT w size size2 round m 0 bytes vals vals_are).0
+
+  mod _ (c : Cx) (resolves : Resolves context c.terms) (whole : WholesOK context c.wholes) (lines : LinesOK context c.lines) where
+    -- What reads and writes such a value: its numbers come through, and it is of its type both ways.
+    abbrev pub Whole : Concrete → (L L2 : Layout) → (n : ℕ) → Type 0
+    Whole own L L2 n = Round L L2 n × ((bytes : Bytes) (v : Value) → L.decode bytes ≡ some v → (vals : Values) × (v ≡ aggregate own 0 vals))
+        × ((v : Value) (B : Bytes) → L2.encode 0 v ≡ some B → (vals : Values) × (v ≡ aggregate own 0 vals))
+
+    -- An array is of its type, both ways.
+    array_whole : (T : Concrete) (m w : ℕ)
+        → ((d d2 : ℕ) (LT LT2 : Layout) → layout_within context.declarations d T ≡ some LT → layout_within context.declarations d2 T ≡ some LT2
+            → (LT.size ≡ 4 * w) × (LT2.size ≡ 4 * w) × Round LT LT2 w)
+        → (d d2 : ℕ) (L L2 : Layout) → layout_within context.declarations d (array_of T m) ≡ some L → layout_within context.declarations d2 (array_of T m) ≡ some L2
+        → Whole (array_of T m) L L2 (w * m)
+    array_whole T m w each zero _ _ _ never _ = absurd (none-ne-some _ never)
+    array_whole T m w each (suc d) zero _ _ _ never = absurd (none-ne-some _ never)
+    array_whole T m w each (suc d) (suc d2) L L2 L_is L2_is =
+        (array_round T m w each d d2 L L2 L_is L2_is,
+         (λ bytes v dec. let (_, _, vals, _, v_is, _, _) = array_decode context.declarations d T m L L_is bytes v dec in (vals, v_is)),
+         (λ v B enc.
+           let (own, vals, v_is) = array_is context.declarations d2 T m 0 L2 L2_is v B enc in
+           let (_, _, own_is, _, _, _) = array_encode context.declarations d2 T m L2 L2_is own vals B (subst (λ y. L2.encode 0 y ≡ some B) v_is enc) in
+           (vals, v_is ∙ ap (λ o. aggregate o 0 vals) own_is)))
+
+    -- The array of numbers in a struct.
+    numbers_whole : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → (n d d2 : ℕ) (L L2 : Layout)
+        → layout_within context.declarations d (array_of (word_concrete context.declarations.target k) n) ≡ some L
+        → layout_within context.declarations d2 (array_of (word_concrete context.declarations.target k) n) ≡ some L2 → Whole (array_of (word_concrete context.declarations.target k) n) L L2 n
+    numbers_whole k which n d d2 L L2 L_is L2_is =
+        subst (Whole (array_of (word_concrete context.declarations.target k) n) L L2) {x = 1 * n} omega
+          (array_whole (word_concrete context.declarations.target k) n 1
+            (λ e e2 LT LT2 LT_is LT2_is.
+              let is1 : LT ≡ word_layout context.declarations.target k = word_at_depth context.declarations e k LT LT_is in
+              let is2 : LT2 ≡ word_layout context.declarations.target k = word_at_depth context.declarations e2 k LT2 LT2_is in
+              let (size, _) = number_room context.declarations narrow aligned k which in
+              (ap (λ (l : Layout). l.size) is1 ∙ size, ap (λ (l : Layout). l.size) is2 ∙ size,
+               subst⁻¹ (λ l. Round l LT2 1) is1 (subst⁻¹ (λ l. Round (word_layout context.declarations.target k) l 1) is2 (word_round k which))))
+            d d2 L L2 L_is L2_is)
+
+    pub run_whole : (f : ℕ) (ty : Ty) (n al : ℕ) → line_run c f ty ≡ some (n, al) → (own : Concrete) → concrete context ty ≡ some own
+        → (d d2 : ℕ) (L L2 : Layout) → layout_within context.declarations d own ≡ some L → layout_within context.declarations d2 own ≡ some L2 → Whole own L L2 n
+    run_whole zero ty n al never _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+    run_whole (suc f) ty n al is own own_is d d2 L L2 L_is L2_is =
+        by_line (λ el n' run T T_is e e2 LT LT2 LT_is LT2_is. run_whole f el n' al run T T_is e e2 LT LT2 LT_is LT2_is) (c.lines ty) refl
+      where
+        Inner : Type 0
+        Inner = (el : Ty) (n' : ℕ) → line_run c f el ≡ some (n', al) → (T : Concrete) → concrete context el ≡ some T
+            → (e e2 : ℕ) (LT LT2 : Layout) → layout_within context.declarations e T ≡ some LT → layout_within context.declarations e2 T ≡ some LT2 → Whole T LT LT2 n'
+        by_type : Inner → c.lines ty ≡ none → (r : Ty) → resolve c.terms 8 ty ≡ r → Whole own L L2 n
+        by_type inner free (Ty.array el m) at =
+            let (r, run, r1) = bind_found (line_run c f el) _ (rw (free, at) at is) in
+            let made : ◌≡◌ {A = ℕ × ℕ} (m * r.0, r.1) (n, al) = (only_if_found _ _ r1).1 in
+            let run' : line_run c f el ≡ some (r.0, al) = run ∙ ap (λ a. some (r.0, a)) (ap (λ (x : ℕ × ℕ). x.1) made) in
+            let (T, T_is, own_made) = bind_found (concrete context el) _ (rw at at (resolves.0 8 ty own own_is)) in
+            let own_same : array_of T m ≡ own = some-injective _ _ own_made in
+            subst (Whole own L L2) {x = r.0 * m} (mul_comm r.0 m ∙ ap (λ (x : ℕ × ℕ). x.0) made)
+              (subst (λ o. Whole o L L2 (r.0 * m)) own_same
+                (array_whole T m r.0
+                  (λ e e2 LT LT2 LT_is LT2_is.
+                    let (size, _, _) = run_layout context narrow aligned c resolves whole lines f el r.0 al run' T T_is e LT LT_is in
+                    let (size2, _, _) = run_layout context narrow aligned c resolves whole lines f el r.0 al run' T T_is e2 LT2 LT2_is in
+                    (size, size2, (inner el r.0 run' T T_is e e2 LT LT2 LT_is LT2_is).0))
+                  d d2 L L2 (subst⁻¹ (λ o. layout_within context.declarations d o ≡ some L) own_same L_is)
+                  (subst⁻¹ (λ o. layout_within context.declarations d2 o ≡ some L2) own_same L2_is)))
+        by_type inner free _ at = absurd (none-ne-some _ (rw (free, at) at is))
+        by_line : Inner → (x : Option (ℕ × Word × ℕ)) → c.lines ty ≡ x → Whole own L L2 n
+        by_line _ (some (n1, k, a)) line =
+            let made : ◌≡◌ {A = ℕ × ℕ} (n1, a) (n, al) = (only_if_found _ _ (rw line at is)).1 in
+            let (which, _, _, room) = lines ty n1 k a own line own_is in
+            let (_, _, _, _, reads, its_read) = room d L L_is in
+            let (_, _, _, writes, _, owns) = room d2 L2 L2_is in
+            subst (Whole own L L2) (ap (λ (x : ℕ × ℕ). x.0) made)
+              ((λ bytes v dec.
+                 let (e, LA, LA_is, own1, x, v_is, dec_x) = reads bytes v dec in
+                 let (clean, _) = (numbers_whole k which n1 e e LA LA LA_is LA_is).0 bytes x dec_x in
+                 (subst⁻¹ (λ y. has_nan y ≡ false) v_is (no_nans_in x no_values clean refl),
+                  λ B enc xs numbers.
+                    let (e2, LB, LB_is, own2, vals, v_is2, field) = writes 0 v B enc in
+                    let vals_is : next_value x no_values ≡ vals = ap parts_of (sym v_is ∙ v_is2) in
+                    let field' = subst⁻¹ (λ vs. encode_fields 0 (elements LB 0 1) vs ≡ some B) vals_is field in
+                    let (first, first_is, e1) = bind_found (LB.encode (0 / 256 ^ 0) x) _ field' in
+                    let B_is : overwrite (range 0 LB.size) first (λ _. uninit) ≡ B = some-injective _ _ e1 in
+                    let (words, small) = ((numbers_whole k which n1 e e2 LA LB LA_is LB_is).0 bytes x dec_x).1 first first_is xs numbers in
+                    let (size, _) = numbers_room context.declarations narrow aligned k which n1 e2 LB LB_is in
+                    ((λ i j lt lj. ap (λ (b : Bytes). b (4 * i + j)) (sym B_is)
+                        ∙ overwrite_in 0 LB.size (4 * i + j) first (λ _. uninit) omega (omega (lt, lj, size)) ∙ ap first omega ∙ words i j lt lj),
+                     small)),
+               its_read.1, owns.0))
+          where
+            parts_of : Value → Values
+            parts_of (aggregate _ _ vals) = vals
+            parts_of _ = no_values
+        by_line inner none free = by_type inner free (resolve c.terms 8 ty) refl
+
+    -- From two types whose values are all of their numbers (`Whole`).
+    by_whole : (ty ty' : Ty) (n n' : ℕ) → n ≡ n' → 0 < n → n < 1048576
+        → ((own : Concrete) (L L2 : Layout) → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L → layout_of context.declarations own ≡ some L2
+            → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × Whole own L L2 n)
+        → ((own : Concrete) (L : Layout) → concrete context ty' ≡ some own → layout_of context.declarations own ≡ some L
+            → (L.size ≡ 4 * n') × (L.align % 4 ≡ 0) × Whole own L L n')
+        → Copied context ty ty' n
+    by_whole ty ty' n n' same pos small from to =
+        (pos, small, λ own L own_is L_is.
+          let (size, align, (round, reads, _)) = from own L L own_is L_is L_is in
+          (size, align, λ bytes v dec.
+            ((round bytes v dec).0, λ own' L' own_is' L_is' B enc xs numbers.
+              let (size', align', (_, _, writes)) = to own' L' own_is' L_is' in
+              let (vals, v_is) = reads bytes v dec in
+              let (vals', v_is') = writes v B enc in
+              let owns : own ≡ own' = ap (type_or own) (sym v_is ∙ v_is') in
+              let L_same : L ≡ L' = some-injective _ _ (sym L_is ∙ subst⁻¹ (λ o. layout_of context.declarations o ≡ some L') owns L_is') in
+              (size' ∙ ap (λ k. 4 * k) (sym same), align',
+               (round bytes v dec).1 B (subst⁻¹ (λ (l : Layout). l.encode 0 v ≡ some B) L_same enc) xs numbers))))
+      where
+        type_or : Concrete → Value → Concrete
+        type_or _ (aggregate own _ _) = own
+        type_or other _ = other
+
+    -- Two arrays of numbers.
+    pub words_copied : (ty ty' : Ty) (n : ℕ) → elem_words c.terms ty ≡ some n → elem_words c.terms ty' ≡ some n → Copied context ty ty' n
+    words_copied ty ty' n words words' =
+        let (_, _, _, pos, small) = elem_words_found c.terms ty n words in
+        by_whole ty ty' n n refl pos small (λ own L L2 own_is L_is L2_is. of_words ty words own L L2 own_is L_is L2_is) (λ own L own_is L_is. of_words ty' words' own L L own_is L_is L_is)
+      where
+        of_words : (ty : Ty) → elem_words c.terms ty ≡ some n → (own : Concrete) (L L2 : Layout) → concrete context ty ≡ some own
+            → layout_of context.declarations own ≡ some L → layout_of context.declarations own ≡ some L2 → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × Whole own L L2 n
+        of_words ty words own L L2 own_is L_is L2_is =
+            let d : ℕ = context.declarations.limits.max_type_depth in
+            let (el, resolved, nw, _, _) = elem_words_found c.terms ty n words in
+            let (T, T_is, own_made) = bind_found (concrete context el) _ (subst (λ t. concrete context t ≡ some own) resolved (resolves.0 8 ty own own_is)) in
+            let own_same : array_of T n ≡ own = some-injective _ _ own_made in
+            let (k, which, el_is) = num_kind (resolve c.terms 8 el) nw in
+            let T_same : word_concrete context.declarations.target k ≡ T = some-injective _ _
+              (sym (concrete_word context.declarations.target context.environment k) ∙ subst (λ t. concrete context t ≡ some T) el_is (resolves.0 8 el T T_is)) in
+            let own_k : array_of (word_concrete context.declarations.target k) n ≡ own = ap (λ t. array_of t n) T_same ∙ own_same in
+            let at_k : (l : Layout) → layout_of context.declarations own ≡ some l → layout_within context.declarations (suc d) (array_of (word_concrete context.declarations.target k) n) ≡ some l =
+              λ l l_is. subst⁻¹ (λ o. layout_of context.declarations o ≡ some l) own_k l_is in
+            let (size, align) = numbers_room context.declarations narrow aligned k which n (suc d) L (at_k L L_is) in
+            (size, subst⁻¹ (λ a. a % 4 ≡ 0) align refl,
+             subst (λ o. Whole o L L2 n) own_k (numbers_whole k which n (suc d) (suc d) L L2 (at_k L L_is) (at_k L2 L2_is)))
+
+    -- Two arrays that `line_run` counts.
+    pub runs_copied : (ty ty' : Ty) (n al al' : ℕ) → line_run c 4 ty ≡ some (n, al) → line_run c 4 ty' ≡ some (n, al') → 0 < n → n < 1048576 → Copied context ty ty' n
+    runs_copied ty ty' n al al' run run' pos small =
+        by_whole ty ty' n n refl pos small (λ own L L2 own_is L_is L2_is. of_run ty al run own L L2 own_is L_is L2_is) (λ own L own_is L_is. of_run ty' al' run' own L L own_is L_is L_is)
+      where
+        of_run : (ty : Ty) (al : ℕ) → line_run c 4 ty ≡ some (n, al) → (own : Concrete) (L L2 : Layout) → concrete context ty ≡ some own
+            → layout_of context.declarations own ≡ some L → layout_of context.declarations own ≡ some L2 → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × Whole own L L2 n
+        of_run ty al run own L L2 own_is L_is L2_is =
+            let d : ℕ = suc context.declarations.limits.max_type_depth in
+            let (size, align, _) = run_layout context narrow aligned c resolves whole lines 4 ty n al run own own_is d L L_is in
+            (size, align, run_whole 4 ty n al run own own_is d d L L2 L_is L2_is)
+
+    pub copy_words_found : (to from : Ty) (n : ℕ) → copy_words c to from ≡ some n → Copied context from to n
+    copy_words_found to from n is = by_elems (elem_words c.terms to) refl
+      where
+        by_elems : (x : Option ℕ) → elem_words c.terms to ≡ x → Copied context from to n
+        by_elems (some m) words =
+            let (m', words', r1) = bind_found (elem_words c.terms from) _ (rw words at is) in
+            let (same, m_is) = only_if_found _ _ r1 in
+            words_copied from to n (words' ∙ ap some ((eqb-eq-true_iff m' m).0 same ∙ m_is)) (words ∙ ap some m_is)
+        by_elems none none_is =
+            let (r, run, r1) = bind_found (line_run c 4 to) _ (rw none_is at is) in
+            let (s, run', r2) = bind_found (line_run c 4 from) _ r1 in
+            let (tests, n_is) = only_if_found _ _ r2 in
+            let same : s.0 ≡ r.0 = grind_qf only tests in
+            let pos : 0 < r.0 = grind_qf only tests in
+            let small : r.0 < 1048576 = grind_qf only tests in
+            runs_copied from to n s.1 r.1 (run' ∙ ap (λ k. some (k, s.1)) (same ∙ n_is)) (run ∙ ap (λ k. some (k, r.1)) n_is) (omega (pos, n_is)) (omega (small, n_is))

@@ -1,0 +1,27 @@
+-- A small function with an array value (tests/agree/fixtures/fills, written for the test): `fill4`
+-- takes a pointer `q` to four words and `x : u32`, and does `a := [x; 4]; *q := a`, a fused
+-- pair that the twin writes word by word (`fill_loop`); it returns 0. Its MIR, and FromRattle's
+-- `Fn` for it as tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub fill4_mir : Function
+fill4_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.generic 2 ∷ []; body = M.seq (M.assign 2 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 1 ∷ []))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 2)) (M.copy 2)) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip))}
+
+abbrev pub fill4_fn : V.Fn
+fill4_fn = record { name = "fill4"; params = 2; locals = 10; body = (V.scons (V.assign 8 (V.copy (V.loc 0))) (V.scons (V.assign 7 (V.copy (V.loc 1))) (V.scons (V.assign 3 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 4 (V.binary V.is_below (V.loc 3) (V.const 4))) (V.scons (V.cond (V.loc 4) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 5 (V.binary V.shift_left (V.loc 3) (V.const 2))) (V.scons (V.assign 6 (V.binary V.add (V.loc 8) (V.loc 5))) (V.scons (V.store V.bits32 (V.loc 6) (V.loc 7)) (V.scons (V.assign 3 (V.binary V.add (V.loc 3) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub fill4_translates : translate names "fill4" fill4_mir ≡ some fill4_fn
+fill4_translates = refl

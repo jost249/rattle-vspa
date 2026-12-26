@@ -5,6 +5,7 @@
 
 from Rattle.layout.specs.Internal.Memos use Has
 from Rattle.layout.specs.Sources use Source
+from Rattle.layout.specs.Word use target_of
 from Rattle.specializer.specs.Internal.Terms.Table use IsTable
 from Rattle.specializer.specs.Library use IsItemFor, IsLibrary
 from Rattle.specializer.specs.Types.Terms use Terms
@@ -12,7 +13,7 @@ from Rattle.specializer.specs.Valid.Lender use IsValidLender
 from Rattle.specializer.types use lender-Lender as Lender
 from RattleLanguage.Types use Declarations
 from RattleUsable.Conditions use Each
-from std.Path use refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 abbrev pub HasLent : Lender → Declarations → Type 0
 HasLent lender declarations =
@@ -32,7 +33,8 @@ pub record LendsMore (old new : Lender) : Type 0 where
 
 abbrev pub lender_source : Source Lender
 lender_source = record {
-  is_in = HasLent;
+  is_in = λ lender declarations.
+      HasLent lender declarations × (declarations.target ≡ target_of lender.library.now.word);
   precedes = LendsMore;
   stays = λ _. record {
     had_lent = λ _ has. has;
@@ -46,7 +48,8 @@ lender_source = record {
     is_valid = λ is. second.is_valid (first.is_valid is);
     same_library = second.same_library ∙ first.same_library;
   };
-  remembers = λ _ _ declarations more. more.had_lent declarations;
+  remembers = λ _ _ declarations more (has, on_target). (more.had_lent declarations has,
+        on_target ∙ ap (λ library. target_of library.word) more.same_library);
 }
 
 pub record OnlyBorrows (old new : Terms) (lender : Lender) : Type 0 where

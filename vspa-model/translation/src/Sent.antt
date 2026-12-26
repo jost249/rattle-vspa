@@ -1,0 +1,138 @@
+-- The bytes of a buffer beside the twin's half words, compared by a computation (`matches`), so that a proof that a call settles can carry the
+-- comparison in the one value it speaks of (`MainEnds.probe`). Where all bytes are numbers, it says that the twin holds what a system call sends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.Options use all
+from RattleLanguage.Value use Byte, Provenance, Value, byte, int, uninit
+use RattleLanguage.Syntax as M
+from RattleMachine.World use sent_numbers
+from VspaTranslation.Inked use IsNumber
+from VspaTranslation.MainRuns use letter
+from VspaTranslation.MainTwin use nth
+from VspaTranslation.Mir use Mem
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b is = (refl, is)
+both false _ never = absurd (cc only never)
+
+-- Two bytes that are numbers are the half word `w`.
+abbrev pub pair_is : Byte → Byte → ℕ → Bool
+pair_is (byte x0 _) (byte x1 _) w = ltb x0 256 && (ltb x1 256 && eqb w (x0 + 256 * x1))
+pair_is _ _ _ = true
+
+abbrev pub matches : (count : ℕ) → Mem → (h : ℕ) → Bytes → Bool
+matches zero _ _ _ = true
+matches (suc count) m h bytes = pair_is (bytes 0) (bytes 1) (m h) && matches count m (suc h) λ i. bytes (suc (suc i))
+
+abbrev Pairs : (count : ℕ) → Mem → (h : ℕ) → Bytes → Type 0
+Pairs count m h bytes = (i : ℕ) → i < count → (x0 x1 : ℕ) (p0 p1 : Provenance) → bytes (2 * i) ≡ byte x0 p0 → bytes (2 * i + 1) ≡ byte x1 p1
+    → (x0 < 256) × (x1 < 256) × (m (h + i) ≡ x0 + 256 * x1)
+
+pub matches_if : (count : ℕ) (m : Mem) (h : ℕ) (bytes : Bytes) → Pairs count m h bytes → matches count m h bytes ≡ true
+matches_if zero _ _ _ _ = refl
+matches_if (suc count) m h bytes pairs =
+    rw first (matches_if count m (suc h) (λ i. bytes (suc (suc i))) λ i lt x0 x1 p0 p1 is0 is1.
+      let at0 : 2 * suc i ≡ suc (suc (2 * i)) = omega in
+      let at1 : 2 * suc i + 1 ≡ suc (suc (2 * i + 1)) = omega in
+      let at : h + suc i ≡ suc h + i = omega in
+      let (s0, s1, it) = pairs (suc i) (omega only lt) x0 x1 p0 p1 (ap bytes at0 ∙ is0) (ap bytes at1 ∙ is1) in
+      (s0, s1, ap m (sym at) ∙ it))
+  where
+    by_pair : (b0 b1 : Byte) → bytes 0 ≡ b0 → bytes 1 ≡ b1 → pair_is b0 b1 (m h) ≡ true
+    by_pair (byte x0 p0) (byte x1 p1) is0 is1 =
+        let at : h + 0 ≡ h = omega in
+        let (s0, s1, it) = pairs 0 omega x0 x1 p0 p1 is0 is1 in
+        let it' : m h ≡ x0 + 256 * x1 = ap m (sym at) ∙ it in
+        grind_qf only (s0, s1, it')
+    by_pair (byte _ _) uninit _ _ = refl
+    by_pair uninit _ _ _ = refl
+
+    first : pair_is (bytes 0) (bytes 1) (m h) ≡ true
+    first = by_pair (bytes 0) (bytes 1) refl refl
+
+-- A value that is a `u32` is `v`.
+abbrev pub is_value : Value → ℕ → Bool
+is_value (int M.u32 (pos n)) v = eqb n v
+is_value _ _ = true
+
+pub value_is : (k : Word) (value : Value) (v : ℕ) → IsWord k value v → is_value value v ≡ true
+value_is u32w value v (is, _) = rw is grind_qf
+value_is usizew value v (is, _) = rw is grind_qf
+value_is i32w value v (is, _) = rw is refl
+value_is boolw value v (_, is, _) = rw is refl
+value_is unitw value v (is, _) = rw is refl
+value_is nnw value v (_, is, _) = rw is refl
+value_is raww value v (_, is, _) = rw is refl
+value_is (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) value v (is, _) = rw is refl
+value_is (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) value v (is, _) = rw is refl
+value_is (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) value v (is, _) = rw is refl
+value_is (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) value v (is, _) = rw is refl
+
+-- What a system call sends of bytes that are all numbers, `count` pairs of them.
+pub record IsSent (count : ℕ) (m : Mem) (h : ℕ) (sent : List ℕ) : Type 0 where
+  pub size : length (map letter sent) ≡ 2 * count
+  pub count_is : length sent ≡ 2 * count
+  pub bytes : all is_byte (map letter sent) ≡ true
+  pub holds : (i : ℕ) → i < count → m (h + i) ≡ nth sent (2 * i) + 256 * nth sent (2 * i + 1)
+
+abbrev twice : ℕ → ℕ
+twice zero = 0
+twice (suc n) = suc (suc (twice n))
+
+twice_is : (n : ℕ) → twice n ≡ 2 * n
+twice_is zero = refl
+twice_is (suc n) = omega (twice_is n)
+
+abbrev Pairwise : (count : ℕ) → Mem → (h : ℕ) → List ℕ → Type 0
+Pairwise count m h sent = (length sent ≡ twice count) × (all is_byte (map letter sent) ≡ true) × ((i : ℕ) → i < count → m (h + i) ≡ nth sent (2 * i) + 256 * nth sent (2 * i + 1))
+
+in_pairs : (count : ℕ) (m : Mem) (h : ℕ) (bytes : Bytes) (junk : ℕ → ℕ) → ((i : ℕ) → i < twice count → IsNumber (bytes i)) → matches count m h bytes ≡ true
+    → Pairwise count m h (sent_numbers (twice count) bytes junk)
+in_pairs zero _ _ _ _ _ _ = (refl, refl, λ i never. absurd (omega only never))
+in_pairs (suc count) m h bytes junk numbers ok =
+    let (one, others) = both _ _ ok in
+    let (size, small, holds) = in_pairs count m (suc h) (λ i. bytes (suc (suc i))) (λ i. junk (suc (suc i))) (λ i lt. numbers (suc (suc i)) (omega only lt)) others in
+    by_bytes (bytes 0) (bytes 1) (numbers 0 omega) (numbers 1 omega) one size small holds
+  where
+    rest : List ℕ
+    rest = sent_numbers (twice count) (λ i. bytes (suc (suc i))) λ i. junk (suc (suc i))
+
+    by_bytes : (b0 b1 : Byte) → IsNumber b0 → IsNumber b1 → pair_is b0 b1 (m h) ≡ true
+        → length rest ≡ twice count → all is_byte (map letter rest) ≡ true → ((i : ℕ) → i < count → m (suc h + i) ≡ nth rest (2 * i) + 256 * nth rest (2 * i + 1))
+        → Pairwise (suc count) m h ((elim b0 [ byte n _ ↦ n | uninit ↦ junk 0 % 256 ]) ∷ ((elim b1 [ byte n _ ↦ n | uninit ↦ junk 1 % 256 ]) ∷ rest))
+    by_bytes (byte x0 _) (byte x1 _) _ _ is size small holds =
+        let (s0, last) = both (ltb x0 256) (ltb x1 256 && eqb (m h) (x0 + 256 * x1)) is in
+        let (s1, same) = both (ltb x1 256) (eqb (m h) (x0 + 256 * x1)) last in
+        let it : m h ≡ x0 + 256 * x1 = grind_qf only same in
+        (ap (λ n. suc (suc n)) size, rw (s0, s1) small, at it)
+      where
+        at : m h ≡ x0 + 256 * x1 → (i : ℕ) → i < suc count → m (h + i) ≡ nth (x0 ∷ (x1 ∷ rest)) (2 * i) + 256 * nth (x0 ∷ (x1 ∷ rest)) (2 * i + 1)
+        at it zero _ = let same : h + 0 ≡ h = omega in ap m same ∙ it
+        at it (suc i) lt =
+            let at0 : suc (suc (2 * i)) ≡ 2 * suc i = omega in
+            let at1 : suc (suc (2 * i + 1)) ≡ 2 * suc i + 1 = omega in
+            let same : h + suc i ≡ suc h + i = omega in
+            ap m same ∙ holds i (omega only lt) ∙ λ j. nth (x0 ∷ (x1 ∷ rest)) (at0 j) + 256 * nth (x0 ∷ (x1 ∷ rest)) (at1 j)
+    by_bytes uninit _ never _ _ _ _ _ = absurd never
+    by_bytes _ uninit _ never _ _ _ _ = absurd never
+
+letters_count : (sent : List ℕ) → length (map letter sent) ≡ length sent
+letters_count [] = refl
+letters_count (_ ∷ rest) = ap suc (letters_count rest)
+
+pub sent_is : (count : ℕ) (m : Mem) (h : ℕ) (bytes : Bytes) (junk : ℕ → ℕ) → ((i : ℕ) → i < 2 * count → IsNumber (bytes i)) → matches count m h bytes ≡ true
+    → IsSent count m h (sent_numbers (2 * count) bytes junk)
+sent_is count m h bytes junk numbers ok =
+    subst (λ n. IsSent count m h (sent_numbers n bytes junk)) (twice_is count)
+      (let (size, small, holds) = in_pairs count m h bytes junk (λ i lt. numbers i (subst (λ n. i < n) (twice_is count) lt)) ok in
+       record { size = letters_count _ ∙ size ∙ twice_is count; count_is = size ∙ twice_is count; bytes = small; holds = holds })

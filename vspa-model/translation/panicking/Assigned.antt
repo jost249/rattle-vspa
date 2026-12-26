@@ -1,0 +1,92 @@
+-- In place of `src/Assigned.antt` for `tools/panicking.sh`, where an assignment that `panics` and a store whose `place_panics` (`Panics.antt`) abort.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, aborting, choose_nans, finish_with, normally, run_action, run_rvalue, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, read, store_action
+from RattleDenotation.Operations use abort
+from RattleLanguage.Syntax use Function, FunctionId, Local, Operand, Place, Rvalue, Ty, assign, store, user_abort
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from RattleTrees.Node use op
+from RattleTrees.Proofs.Tree use node-bind
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from VspaTranslation.Ending use Takes, Watch, rules_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Panics use panics, place_panics
+from VspaTranslation.Translate use Decls, Res, fn_cx
+from VspaTranslation.Trees use Claim, Gives, Run, aborting_with
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use Option
+from std.Logic use inl
+from std.Path use fun_ext, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub plain_assign : Context → List Ty → Local → Rvalue → Locals → Run Flow
+plain_assign context types target rvalue locals =
+    run_rvalue context.declarations.target rvalue (evaluate context locals rvalue) >>= finish_with context types locals target
+
+abbrev pub plain_store : Context → List Ty → Place → Operand → Locals → Run Flow
+plain_store context types place source locals = choose_nans (read context locals source) >>= λ nans.
+    run_action (store_action context locals place source nans) >>= λ _. pure (normally locals)
+
+-- The code has its checks. (`translate` gives no other here.)
+abbrev pub Suits : Bool → Type 0
+Suits bare = bare ≡ false
+
+pub suits_checked : Suits false
+suits_checked = refl
+
+-- The context of a function's body is one.
+pub entry_suits : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String) (out : Option Res) (f : Function)
+    → Suits (fn_cx types foreigns names out f).bare
+entry_suits _ _ _ _ _ = refl
+
+pub assigned : (watch : Watch) (context : Context) (types : List Ty) (target : Local) (rvalue : Rvalue) (locals : Locals) {memory : Memory} {Post : Claim Flow}
+    {bare : Bool} → Suits bare → (bare ≡ false → panics context locals rvalue ≡ true → Takes (rules_of watch) user_abort)
+    → Gives watch (plain_assign context types target rvalue locals) memory Post
+    → Gives watch (run_statement context types (assign target rvalue) locals) memory Post
+assigned watch context types target rvalue locals {memory} {Post} suits takes it = by_test (panics context locals rvalue)
+    (λ yes. subst⁻¹ (λ test. Gives watch (cond test (aborting user_abort) (plain_assign context types target rvalue locals)) memory Post) yes
+      (aborting_with watch user_abort (takes suits yes)))
+    (λ no. subst⁻¹ (λ test. Gives watch (cond test (aborting user_abort) (plain_assign context types target rvalue locals)) memory Post) no it)
+
+pub stored : (watch : Watch) (context : Context) (types : List Ty) (place : Place) (source : Operand) (locals : Locals) {memory : Memory} {Post : Claim Flow}
+    {bare : Bool} → Suits bare → (bare ≡ false → place_panics context locals place ≡ true → Takes (rules_of watch) user_abort)
+    → Gives watch (plain_store context types place source locals) memory Post
+    → Gives watch (run_statement context types (store place source) locals) memory Post
+stored watch context types place source locals {memory} {Post} suits takes it = by_test (place_panics context locals place)
+    (λ yes. subst⁻¹ (λ test. Gives watch (cond test (aborting user_abort) (plain_store context types place source locals)) memory Post) yes
+      (aborting_with watch user_abort (takes suits yes)))
+    (λ no. subst⁻¹ (λ test. Gives watch (cond test (aborting user_abort) (plain_store context types place source locals)) memory Post) no it)
+
+-- The same assignment with other names (`SplitSound.antt`).
+pub same_assigned : (f : Flow → Flow) (context : Context) (types types' : List Ty) (l l' : Local) (rvalue rvalue' : Rvalue) (locals locals' : Locals)
+    → panics context locals rvalue ≡ panics context locals' rvalue'
+    → plain_assign context types l rvalue locals ≡ (plain_assign context types' l' rvalue' locals' >>= λ flow. pure (f flow))
+    → run_statement context types (assign l rvalue) locals ≡ (run_statement context types' (assign l' rvalue') locals' >>= λ flow. pure (f flow))
+same_assigned f context types types' l l' rvalue rvalue' locals locals' same it = by_test (panics context locals rvalue)
+    (λ yes. rw (yes, sym same ∙ yes) (sym (node-bind _ _ ∙ λ i. node (op (inl (abort user_abort)) (fun_ext {f = λ x. absurd x >>= λ flow. pure (f flow)} {g = absurd} (λ x. absurd x) i)))))
+    (λ no. rw (no, sym same ∙ no) it)
+
+pub same_stored : (f : Flow → Flow) (context : Context) (types types' : List Ty) (place place' : Place) (source source' : Operand) (locals locals' : Locals)
+    → place_panics context locals place ≡ place_panics context locals' place'
+    → plain_store context types place source locals ≡ (plain_store context types' place' source' locals' >>= λ flow. pure (f flow))
+    → run_statement context types (store place source) locals ≡ (run_statement context types' (store place' source') locals' >>= λ flow. pure (f flow))
+same_stored f context types types' place place' source source' locals locals' same it = by_test (place_panics context locals place)
+    (λ yes. rw (yes, sym same ∙ yes) (sym (node-bind _ _ ∙ λ i. node (op (inl (abort user_abort)) (fun_ext {f = λ x. absurd x >>= λ flow. pure (f flow)} {g = absurd} (λ x. absurd x) i)))))
+    (λ no. rw (no, sym same ∙ no) it)
+
+-- Whatever holds of an abort and of the statement without its checks holds of the statement.
+pub assign_by : (P : Run Flow → Type 0) (context : Context) (types : List Ty) (target : Local) (rvalue : Rvalue) (locals : Locals)
+    → P (aborting user_abort) → P (plain_assign context types target rvalue locals) → P (run_statement context types (assign target rvalue) locals)
+assign_by P context types target rvalue locals aborts it = by_test (panics context locals rvalue)
+    (λ yes. subst⁻¹ (λ test. P (cond test (aborting user_abort) (plain_assign context types target rvalue locals))) yes aborts)
+    (λ no. subst⁻¹ (λ test. P (cond test (aborting user_abort) (plain_assign context types target rvalue locals))) no it)
+
+pub store_by : (P : Run Flow → Type 0) (context : Context) (types : List Ty) (place : Place) (source : Operand) (locals : Locals)
+    → P (aborting user_abort) → P (plain_store context types place source locals) → P (run_statement context types (store place source) locals)
+store_by P context types place source locals aborts it = by_test (place_panics context locals place)
+    (λ yes. subst⁻¹ (λ test. P (cond test (aborting user_abort) (plain_store context types place source locals))) yes aborts)
+    (λ no. subst⁻¹ (λ test. P (cond test (aborting user_abort) (plain_store context types place source locals))) no it)

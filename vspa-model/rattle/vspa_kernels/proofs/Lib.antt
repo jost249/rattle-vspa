@@ -1,0 +1,189 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.vspa_kernels.crate.needs use
+    bitrev-loop-i-preserved-goal, copy-loop-i-preserved-goal, copy-returns-goal, copy_half-returns-goal,
+    copy_lines-loop-i-preserved-goal, copy_lines-returns-goal, copy_word-returns-goal, sum_lo2_indexed-loop-i-preserved-goal, sum_lo2_indexed-returns-goal, rev10-returns-goal,
+    sum_lo2-loop-w-preserved-goal, sum_lo2-returns-goal
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next, at_set_other, at_set_same
+from native.List use drop, drop_of_length-le, get_elem?, length-set, set
+from native.Nat use mod-lt, pow-suc
+from std.Bool use cond
+from native.Bool use eqb
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, bit_or, length, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.Bool use eq_of_all_below
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from vspa.Vspa.Kernels use copy_word, copy_word-impl, cp_half, cp_half-flush, lo_sum, rev10 as spec_rev10, rev10_inj, rev10_lt, rev_go, sum_lo2, sum_lo2-no_wrap
+
+pub ruleset default_tactic = (auto)
+
+pub sum_lo2-loop-w-preserved {𝓁} : sum_lo2-loop-w-preserved-goal {𝓁}
+unfolding lo_sum
+sum_lo2-loop-w-preserved known =
+    grind (known.loop-w.invariant, known.next.ensures.value, known.in-Some.is, known.acc.is,
+      bit_and-two-pow-sub-one 15 known.in-Some.field-0.now)
+
+pub sum_lo2-returns {𝓁} : sum_lo2-returns-goal {𝓁}
+unfolding lo_sum
+sum_lo2-returns known =
+    grind (known.loop-w.invariant, known.next.ensures.value, known.in-None.is,
+      sum_lo2-no_wrap known.args.line.now (omega known.ranges.line-length))
+
+-- ## rev10: decided over all 1024 indices
+
+-- The body, step by step.
+halves : ℕ → ℕ
+halves i = bit_or (i * 2 ^ 5 % 2 ^ 32) (i / 2 ^ 5)
+
+outer : ℕ → ℕ
+outer y = bit_or (bit_and y 0x63 * 2 ^ 3 % 2 ^ 32) (bit_and (y / 2 ^ 3) 0x63)
+
+inner : ℕ → ℕ
+inner p = bit_or (bit_and p 0x129 * 2 ^ 1 % 2 ^ 32) (bit_and (p / 2 ^ 1) 0x129)
+
+by_masks : ℕ → ℕ
+by_masks i = bit_or (inner (outer (halves i))) (bit_and (halves i) 0x84)
+
+by_masks-rev10 : (i : ℕ) → i < 1024 → by_masks i ≡ spec_rev10 i
+unfolding by_masks inner outer halves spec_rev10 rev_go
+by_masks-rev10 i below = eq_of_all_below 1024 by_masks spec_rev10 refl i below
+
+pub rev10-returns {𝓁} : rev10-returns-goal {𝓁}
+unfolding by_masks inner outer halves
+rev10-returns known =
+    rw (known.q.is, known.p.is, known.y.is) (by_masks-rev10 known.args.i known.requires)
+
+-- ## bitrev: one word per step; rev10 is injective, so earlier words stay
+
+pub bitrev-loop-i-preserved {𝓁} : bitrev-loop-i-preserved-goal {𝓁}
+bitrev-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let r : known.rev10.result ≡ spec_rev10 known.loop-i.i = known.rev10.ensures.value in
+    let i : ℕ = known.loop-i.i in
+    let below : known.rev10.result < length known.loop-i.dst = omega (known.rev10.ensures.fits, inv.2) in
+    rw known.i.is (
+      (λ g lt.
+        let c : (g < known.loop-i.i) ⊎ (g ≡ known.loop-i.i) = omega in
+        elim c [
+          | inl old ↦
+              let ne : spec_rev10 g ≢ known.rev10.result = λ e.
+                absurd (omega (old, rev10_inj g known.loop-i.i (omega (old, known.loop-i-test.is))
+                  known.loop-i-test.is (e ∙ r))) in
+              at_set_other known.loop-i.dst known.rev10.result (spec_rev10 g) known.element-src.value ne
+                ∙ inv.0 g old
+          | inr same ↦
+              rw (same, sym r)
+                (at_set_same known.loop-i.dst known.rev10.result known.element-src.value below
+                  ∙ sym known.element-src.is)
+        ]),
+      omega known.loop-i-test.is,
+      length-set known.loop-i.dst known.rev10.result known.element-src.value ∙ inv.2)
+
+-- ## copy: −0 flushed per half-word, word by word
+
+pub copy_half-returns {𝓁} : copy_half-returns-goal {𝓁}
+copy_half-returns known =
+    let f : cp_half known.args.h ≡ cond (eqb known.args.h 0x8000) 0 known.args.h =
+      cp_half-flush known.args.h known.requires in
+    elim known.if-h-eq32768.branch [
+      | inl w ↦ grind (w.value-is, w.if-h-eq32768.is, f)
+      | inr w ↦ grind (w.value-is, w.if-h-eq32768.is, f)
+    ]
+
+pub copy_word-returns {𝓁} : copy_word-returns-goal {𝓁}
+copy_word-returns known =
+    rw (known.copy_half.ensures.value, known.copy_half-2.ensures.value)
+      (copy_word-impl known.args.w known.ranges.w)
+
+pub copy-loop-i-preserved {𝓁} : copy-loop-i-preserved-goal {𝓁}
+copy-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let lx : known.loop-i.i < length known.args.x.now = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let ly : known.loop-i.i < length known.loop-i.y = omega (lx, inv.2) in
+    rw known.i.is (
+      (λ g w lt found.
+        let c : (g < known.loop-i.i) ⊎ (g ≡ known.loop-i.i) = omega in
+        elim c [
+          | inl old ↦
+              let ne : g ≢ known.loop-i.i = λ e. absurd (omega (old, e)) in
+              at_set_other known.loop-i.y known.loop-i.i g known.copy_word-y.result ne ∙ inv.0 g w old found
+          | inr same ↦
+              let ww : w ≡ known.element-x.value = cc (found, known.element-x.is, same) in
+              rw (same, ww)
+                (at_set_same known.loop-i.y known.loop-i.i known.copy_word-y.result ly
+                  ∙ ap Some known.copy_word-y.ensures.value)
+        ]),
+      omega (known.loop-i-test.is, known.len.ensures.value),
+      length-set known.loop-i.y known.loop-i.i known.copy_word-y.result ∙ inv.2)
+
+pub copy-returns {𝓁} : copy-returns-goal {𝓁}
+copy-returns known =
+    let inv = known.loop-i.invariant in
+    λ g w found.
+      let lt : g < known.loop-i.i =
+        omega (at_bound known.args.x.now g found, known.loop-i-test.is, known.len.ensures.value, inv.1) in
+      rw known.end-y (inv.0 g w lt found)
+
+-- ## sum_lo2 as an index loop: the rest of the line is `drop i line`
+
+pub sum_lo2_indexed-loop-i-preserved {𝓁} : sum_lo2_indexed-loop-i-preserved-goal {𝓁}
+unfolding lo_sum
+sum_lo2_indexed-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let d : drop known.loop-i.i known.args.line.now
+        ≡ known.element-line.value ∷ drop (known.loop-i.i + 1) known.args.line.now =
+      drop_next known.args.line.now known.loop-i.i known.element-line.is in
+    let bit : bit_and known.element-line.value 32767 ≡ known.element-line.value % 2 ^ 15 =
+      bit_and-two-pow-sub-one 15 known.element-line.value in
+    let rest : known.loop-i.acc + (known.element-line.value % 2 ^ 15
+        + lo_sum (drop (known.loop-i.i + 1) known.args.line.now)) ≡ lo_sum known.args.line.now =
+      rw d at inv.0 in
+    rw (known.acc.is, known.i.is, bit)
+      (omega rest, omega (inv.1, mod-lt known.element-line.value (two-pow-pos 15)), omega (known.loop-i-test.is))
+
+pub sum_lo2_indexed-returns {𝓁} : sum_lo2_indexed-returns-goal {𝓁}
+unfolding lo_sum
+sum_lo2_indexed-returns known =
+    let inv = known.loop-i.invariant in
+    let e : drop known.loop-i.i known.args.line.now ≡ [] =
+      drop_of_length-le known.args.line.now (omega (known.ranges.line-length, known.loop-i-test.is)) in
+    let s0 : known.loop-i.acc + lo_sum [] ≡ lo_sum known.args.line.now = rw e at inv.0 in
+    let s : known.loop-i.acc ≡ lo_sum known.args.line.now = omega s0 in
+    rw s (sym (sum_lo2-no_wrap known.args.line.now (omega known.ranges.line-length)))
+
+-- ## copy_lines: the same proof as copy, with `words = 32 n` in place of `len()`
+
+pub copy_lines-loop-i-preserved {𝓁} : copy_lines-loop-i-preserved-goal {𝓁}
+copy_lines-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let lx : known.loop-i.i < length known.args.x.now = omega (known.loop-i-test.is, inv.2) in
+    let ly : known.loop-i.i < length known.loop-i.y = omega (lx, inv.3) in
+    rw known.i.is (
+      (λ g w lt found.
+        let c : (g < known.loop-i.i) ⊎ (g ≡ known.loop-i.i) = omega in
+        elim c [
+          | inl old ↦
+              let ne : g ≢ known.loop-i.i = λ e. absurd (omega (old, e)) in
+              at_set_other known.loop-i.y known.loop-i.i g known.copy_word-y.result ne ∙ inv.0 g w old found
+          | inr same ↦
+              let ww : w ≡ known.element-x.value = cc (found, known.element-x.is, same) in
+              rw (same, ww)
+                (at_set_same known.loop-i.y known.loop-i.i known.copy_word-y.result ly
+                  ∙ ap Some known.copy_word-y.ensures.value)
+        ]),
+      omega known.loop-i-test.is,
+      inv.2,
+      length-set known.loop-i.y known.loop-i.i known.copy_word-y.result ∙ inv.3)
+
+pub copy_lines-returns {𝓁} : copy_lines-returns-goal {𝓁}
+copy_lines-returns known =
+    let inv = known.loop-i.invariant in
+    λ g w found.
+      let lt : g < known.loop-i.i =
+        omega (at_bound known.args.x.now g found, known.loop-i-test.is, inv.1, inv.2) in
+      rw known.end-y (inv.0 g w lt found)

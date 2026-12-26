@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program on the bare VSPA2 is given no arguments and no environment, and no statics but its own.
+-- A program's theorem names these three.
+
+from Prim.Native.String use String
+from RattleDenotation.Platform use SystemCall
+from RattleDescriptions.Program use MainContract, claim_of
+from RattleGuarantees.Guarantee use Claim
+from RattleGuarantees.Verified use Loader
+from RattleOwnership.Model use nil
+from RattleStatements.Linking.Bare {0} use bare_calls
+from RattleVspaHost.Messages use message_calls
+from std.Bool use true
+from std.List use []
+from std.Option use Option, none, some
+
+abbrev pub bare_loader : Loader (Unit {0})
+bare_loader = record { may_give = λ _. true; statics = λ _. []; exports = [] }
+
+-- There is no output stream, so the call that shows a panic's text does nothing, and a panic is only the
+-- end of the program. The only other calls are the two for the host's messages.
+abbrev pub vspa2_calls : (name : String) → Option SystemCall
+vspa2_calls name = elim (bare_calls name) [ some row ↦ some row | none ↦ message_calls name ]
+
+-- What `main`'s contract claims, where Linux would give it a model of its inputs.
+abbrev pub bare_claim {κ μ} : MainContract {κ, μ} → Unit {0} → Claim {κ, κ ⊔ μ}
+bare_claim main _ = claim_of main nil

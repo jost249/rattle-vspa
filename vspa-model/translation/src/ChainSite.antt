@@ -1,0 +1,338 @@
+-- A site of `fuseTemps` whose fill is a chain (docs/TRANSLATION.md, "The fused temporary"):
+-- `with_storage T τ (pre; a₁ := [x; n]; v := [a₁; m]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable })`,
+-- which the twin runs as `pre; *D := [[x; n]; m]`, one fill of the `n m` words at `D`. The move through
+-- `T` is shown once for any value: what `*T := v` stores, `w := *T` loads back as `v` (the layout's
+-- round trip), so `*D := w` is the store of the nested value (`ChainStep.fill_store_nested`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, type_layout, with_layout
+from RattleDenotation.Denotation use Flow, after_block, choose_nans, exiting, finish_with, normally, or_fault, returning, run_action, run_body, run_statement, write
+from RattleDenotation.Expressions use Locals, end_storage, read, store_action, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, end_of, from_offset, is_inside, overwrite, range, read_number
+from RattleLanguage.Layout use Layout, layout_of, layout_within
+from RattleLanguage.Layout.Shapes use decode_fields, elements
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, load
+from RattleLanguage.Options use bind, repeat, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use Body, Local, Statement, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use BlockId, Pointer, Value, aggregate, no_provenance, ptr, to_values, uninit, unit
+from RattleLists.Cases use by_test, none_or_some, same_found
+from RattleLists.Elements use at_other, at_set, is_below
+from RattleMemory.Memory use Block, Memory, block_id, deallocate, is_stack, load_bytes, new_block, pointer_into, stack, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Node use ret
+from VspaTranslation.Touches use Lies
+from VspaTranslation.ArrayValues use
+    array_encode, count_of, elem_words_found, fields_bytes, first_field, num_word_layout, repeat_no_nan
+from VspaTranslation.Blocks use Changes, after_allocate, after_free, after_store, freed_live, load_facts, stored_at
+from VspaTranslation.Copies use array_decode, fill_as_write, copied_bytes, fields_no_nan, mirror_written, write_mem
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.FillStep use rel_other, repeat_found
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Arrays use rel_freed
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use dest_found, encoded_has_type, local_found, no_nan, operand_reads
+from VspaTranslation.Places use four_aligned, four_digits, pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use Base, Frame, base_of, NoBlock
+from VspaTranslation.Relation use
+    DeadKept, Good, KeepsBetween, assigned, kind_typed, pins_other, word_ty_found, between_of, dead_kept_appended, dead_kept_changed, fits_fresh, keeps_appended, Low, Map, Mirror, Reach, Rel, between_trans, called, dead_kept_set, reach_kept, retype,
+    word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Ends, Sane, ends_own, ret_changed, sane_allocated, sane_changed
+from VspaTranslation.Stores use byte_inj, overwrite_in, set_between, stored_bytes
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Held use Keeps, held_update, keeps_set
+from VspaTranslation.Translate use
+    Cx, dest_of, is_assign, operand_of, same_ty, stmt_count, temp_site, temp_tail, word_ty, Word, boolw, elem_words, i32w, kind_of, local_of, nnw, raww, resolve, u32w, unitw, usizew
+from VspaTranslation.Trees use
+    Acts, Before, Claim, Does, Gives, Run, Runs, acting, acts_on, acts_with_layout, after_found, at_once, by_action, weaker, finishes, in_turn, runs_nothing, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+from RattleLanguage.Proofs.Bytes use Agree
+from RattleLanguage.Proofs.Layout use layout_sound
+from VspaTranslation.Blocks use after_store_live
+from VspaTranslation.ChainStep use does_repeat, fill_store_nested
+from VspaTranslation.SiteStep use SlotsBelow, TailBody, called_below, site_two, slots_below_update
+from VspaTranslation.Translate use nested_words
+from RattleLanguage.Value use has_nan
+
+-- The temporary's block holds `E` from `P` on, `size` bytes.
+abbrev pub HoldsBytes : Memory → BlockId → Pointer → ℕ → Bytes → Type 0
+HoldsBytes memory tid P size E =
+    (i : ℕ) → i < size → (b : Block) × (get_elem? memory tid ≡ some b) × (b.contents (P.address + i) ≡ E i)
+
+-- The chain site's last four statements: `a₁ := [x; n]`, then `TailBody` of `v := [a₁; m]`.
+abbrev pub ChainTail : Local → Local → Local → Local → Local → Ty → Ty → Ty → R.Operand → Body
+ChainTail v1 v T D w r1 r t x = R.assign v1 (R.intrinsic (R.repeat r1) (x ∷ [])) ⨾ TailBody v T D w r t t t (R.copy v1 ∷ [])
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- `*T := a` for any value of `a` without NaNs, `T` the temporary's pointer (its block none of the
+  -- map's): Rattle writes the encoding of the value into the block, which the twin does not see.
+  pub store_temp_val : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a T : Local) (ty : Ty) (VAL : Value) (m : V.Mem) (P0 : Pointer) (tid : BlockId) (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory → SlotsBelow c L1 tid
+      → L1 a ≡ some VAL → has_nan VAL ≡ false
+      → L1 T ≡ some (ptr P0) → block_id P0 ≡ some tid → bm tid ≡ none → base.0 ≤ tid
+      → ((own : Concrete) (Lt : Layout) (E : Bytes) → concrete context ty ≡ some own
+          → layout_of context.declarations own ≡ some Lt → Lt.encode 0 VAL ≡ some E
+          → (later : Memory) → Rel context bm base c L1 later e → Sane' m later → HoldsBytes later tid P0 Lt.size E
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy T) ty) (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  store_temp_val {c} {L1} {memory} {e} a T ty VAL m P0 tid rest Post rel kept below at_a nanless at_T tid_is free above
+      more =
+      let place = R.deref (R.copy T) ty in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally L1)) later (Before W context c.tys rest Post) in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context L1 place (R.copy a) nans) >>= λ _. pure (normally L1) in
+      let no_nans : choose_nans (read context L1 (R.copy a)) ≡ pure 0 = rw (at_a, nanless) refl in
+      in_turn W {first = choose_nans (read context L1 (R.copy a))} {second = K}
+        (subst⁻¹ (λ t. Gives W t memory (λ nans later. Gives W (K nans) later (Before W context c.tys rest Post))) no_nans
+          (at_once W 0 (in_turn W (by_action W
+            (acts_on W (bind (read context L1 (R.copy T)) as_pointer) _ λ P found.
+              let (v, at_v, as_p) = bind_found (L1 T) as_pointer found in
+              let v_is : v ≡ ptr P = pointer_of v P as_p in
+              let P_is : P0 ≡ P = some-injective _ _ (ap as_pointer (some-injective _ _ (sym at_T ∙ at_v) ∙ v_is)) in
+              let hid : block_id P ≡ some tid = subst (λ q. block_id q ≡ some tid) P_is tid_is in
+              acts_on W (concrete context ty) _ λ own found_own.
+                acts_with_layout W context own _ λ L found_L.
+                  acts_on W (bind (read context L1 (R.copy a)) (L.encode 0)) _ λ bytes found_b.
+                    let (x, read_x, encoded) = bind_found (read context L1 (R.copy a)) (L.encode 0) found_b in
+                    let x_is : VAL ≡ x = some-injective _ _ (sym at_a ∙ read_x) in
+                    let enc : L.encode 0 VAL ≡ some bytes = subst⁻¹ (λ y. L.encode 0 y ≡ some bytes) x_is encoded in
+                    acting W _ (tt, λ choice answer later performed.
+                      let (changed, stored_now, back) =
+                        done_first (store_bytes memory P L.size L.align bytes)
+                          (λ changed. done (tt, changed)) performed in
+                      let at_later : changed ≡ later =
+                        ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                      let go : Rel context bm base c L1 changed e → Sane' m changed → HoldsBytes changed tid P L.size bytes
+                          → NoOwn changed × ((value : Value) → some unit ≡ some value → Then value changed) =
+                        λ rel' kept' holds. (kept'.0, λ _ _. at_once W _ (more own L bytes found_own found_L enc changed rel' kept'
+                          (subst⁻¹ (λ q. HoldsBytes changed tid q L.size bytes) P_is holds))) in
+                      subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it)) at_later
+                        (elim (after_store_live memory P L.size L.align bytes changed stored_now) [
+                          | inl (empty, same) ↦
+                              go (subst (λ mm. Rel context bm base c L1 mm e) same rel) (subst (Sane' m) same kept)
+                                (λ i lt. absurd (omega (empty, lt)))
+                          | inr (it, live) ↦
+                              let it_id : it.id ≡ tid = same_found it.is_in.0 hid in
+                              let in_mem : it.id < length memory = is_below memory it.id it.is_in.1 in
+                              let holds : HoldsBytes changed tid P L.size bytes = λ i lt.
+                                (it.new,
+                                 subst (λ j. get_elem? changed j ≡ some it.new) it_id
+                                   (subst (λ mm. get_elem? mm it.id ≡ some it.new) it.is_set (at_set memory it.id it.new in_mem)),
+                                 ap (λ (f : Bytes). f (P.address + i)) it.is_new
+                                   ∙ overwrite_in P.address L.size (P.address + i) bytes it.old.contents omega (omega lt)
+                                   ∙ ap bytes (omega refl)) in
+                              let same : (j : ℕ) → bm j ≡ none → j < tid → get_elem? changed j ≡ get_elem? memory j =
+                                λ j _ lt. subst (λ mm. get_elem? mm j ≡ get_elem? memory j) it.is_set
+                                  (at_other memory it.id j it.new (λ eq. absurd (omega (eq, it_id, lt)))) in
+                              let longer : length memory ≤ length changed =
+                                subst (λ mm. length memory ≤ length mm) it.is_set (omega (length-set memory it.id it.new)) in
+                              let dead : DeadKept memory changed =
+                                subst (DeadKept memory) it.is_set (dead_kept_set memory it.id it.old it.new it.is_in.1 live) in
+                              let rel' = called_below context rel below longer same dead in
+                              let kept' : Sane' m changed =
+                                sane_changed program Returns context frame bm ftop it (subst⁻¹ (λ i. base.0 ≤ i) it_id above)
+                                  (subst⁻¹ (λ i. bm i ≡ none) it_id free) kept in
+                              go rel' kept' holds
+                        ])))))))
+
+  -- `w := *T` of the temporary that holds the encoding `E` of `VAL` in the layout of `T`'s type: the
+  -- load gives `VAL` back (`Layout.Sound`'s round trip); the memory is as it was.
+  pub load_temp_val : {c : Cx} {next : ℕ} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (w T : Local) (ty : Ty) (VAL : Value) (own : Concrete) (Lt : Layout) (E : Bytes) (m : V.Mem) (P0 : Pointer)
+      (tid : BlockId) (rest : Body) (Post : Claim Flow)
+      → Good c next → Rel context bm base c L1 memory e → Sane' m memory
+      → c.storage w ≡ none → kind_of c w ≡ none → c.wide w ≡ none
+      → L1 T ≡ some (ptr P0) → block_id P0 ≡ some tid
+      → concrete context ty ≡ some own → layout_of context.declarations own ≡ some Lt → Lt.encode 0 VAL ≡ some E
+      → HoldsBytes memory tid P0 Lt.size E
+      → (Rel context bm base c (update L1 w VAL) memory e → Runs W context c.tys rest (update L1 w VAL) memory Post)
+      → Runs W context c.tys (R.assign w (R.load (R.deref (R.copy T) ty)) ⨾ rest) L1 memory Post
+  load_temp_val {c} {next} {L1} {memory} {e} w T ty VAL own Lt E m P0 tid rest Post good rel kept free plain not_wide at_T tid_is
+      own_is lay enc held more =
+      let Post1 : Claim Value = λ v later.
+        Gives W (finish_with context c.tys L1 w v) later (Before W context c.tys rest Post) in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (bind (read context L1 (R.copy T)) as_pointer) _ λ Ps found.
+            let (v, at_v, as_p) = bind_found (L1 T) as_pointer found in
+            let v_is : v ≡ ptr Ps = pointer_of v Ps as_p in
+            let P_is : P0 ≡ Ps = some-injective _ _ (ap as_pointer (some-injective _ _ (sym at_T ∙ at_v) ∙ v_is)) in
+            let hid : block_id Ps ≡ some tid = subst (λ q. block_id q ≡ some tid) P_is tid_is in
+            let F : Layout → Option Action = λ lay.
+              performs (on_memory (load Ps lay.size lay.align)) lay.decode in
+            acts_on W (concrete context ty) (λ own. with_layout context own F) λ own' found_own.
+              acts_with_layout W context own' F λ Ls found_L.
+                let own_same : own ≡ own' = same_found own_is found_own in
+                let L_same : Lt ≡ Ls =
+                  same_found lay (subst⁻¹ (λ o. layout_of context.declarations o ≡ some Ls) own_same found_L) in
+                acting W (F Ls) (tt, λ choice answer later performed.
+                  let (bytes, loaded, back) =
+                    done_first (load_bytes memory Ps Ls.size Ls.align) (λ bytes. done (bytes, memory)) performed in
+                  let pair = same_done back in
+                  let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+                  let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+                  (subst (λ it. NoOwn it) at_later kept.0,
+                   λ VAL' decoded.
+                     let agree : Agree Lt.size bytes E = λ i lt.
+                       let lt' : i < Ls.size = subst (λ (l : Layout). i < l.size) L_same lt in
+                       let (_, ids, bs, (hid_s, has_s), at_bytes, _, _) =
+                         load_facts memory Ps Ls.size Ls.align bytes (omega lt') loaded in
+                       let (blk, at_blk, at_E) = held i lt in
+                       let ids_is : ids ≡ tid = same_found hid_s hid in
+                       let bs_is : blk ≡ bs =
+                         some-injective _ _ (sym at_blk ∙ subst (λ j. get_elem? memory j ≡ some bs) ids_is has_s) in
+                       at_bytes i lt' ∙ ap (λ (b : Block). b.contents (Ps.address + i)) (sym bs_is)
+                         ∙ subst (λ q. blk.contents (q.address + i) ≡ E i) P_is at_E in
+                     let (dec_E, _) = (layout_sound context.declarations own Lt lay).round_trip VAL 0 E bytes enc agree in
+                     let decoded' : Ls.decode bytes ≡ some VAL' =
+                       subst⁻¹ (λ b. Ls.decode b ≡ some VAL') at_answer decoded in
+                     let VAL_is : VAL ≡ VAL' =
+                       same_found (subst (λ (l : Layout). l.decode bytes ≡ some VAL) L_same dec_E) decoded' in
+                     subst (λ it. Post1 VAL' it) at_later
+                       (subst (λ y. Post1 y memory) VAL_is
+                         (finishes W context c.tys L1 w VAL λ _.
+                           more (rel_other program Returns context frame bm ftop w VAL free plain not_wide good rel))))))))
+
+  -- The chain site's tail: `a₁ := [x; n]; v := [a₁; m]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable }`,
+  -- which ends as the twin's fill of the `n m` words at `D` with `x`'s word.
+  pub tail_chain_runs : {c : Cx} {next : ℕ} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (v1 v T D w : Local) (r1 r t : Ty) (x : R.Operand) (xv : V.Operand) (lq n mm : ℕ) (m : V.Mem) (P : Pointer)
+      (tid : BlockId) (Post : Claim Flow)
+      → Good c next → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → SlotsBelow c L1 tid
+      → c.storage v1 ≡ none → kind_of c v1 ≡ none → c.storage v ≡ none → kind_of c v ≡ none
+      → c.storage w ≡ none → kind_of c w ≡ none
+      → NoBlock c v1 → NoBlock c v → NoBlock c w
+      → ¬ (T ≡ v1) → ¬ (T ≡ v) → ¬ (T ≡ w)
+      → operand_of c x ≡ some xv → local_of c D ≡ some lq → nested_words c.terms t ≡ some (n, mm)
+      → L1 T ≡ some (ptr P) → block_id P ≡ some tid → bm tid ≡ none → base.0 ≤ tid
+      → (Lies bm (e lq) (n * mm) → (L : Locals) (later : Memory) → Rel context bm base c L later e
+          → Sane' (fill_mem m (e lq) (V.val e xv) (n * mm)) later
+          → Keeps c ftop bm L1 m L (fill_mem m (e lq) (V.val e xv) (n * mm))
+          → Post (normally L) later)
+      → Runs W context c.tys (ChainTail v1 v T D w r1 r t x) L1 memory Post
+  tail_chain_runs {c} {next} {L1} {memory} {e} v1 v T D w r1 r t x xv lq n mm m P tid Post good rel kept resolves below
+      free1 plain1 free_v plain_v free_w plain_w nv1 nv nw t1 tv tw operand local_D words at_T tid_is free above more =
+      let st = R.store (R.deref (R.copy T) t) (R.copy v) in
+      let rep2 = R.assign v (R.intrinsic (R.repeat r) (R.copy v1 ∷ [])) in
+      let B_in = R.assign w (R.load (R.deref (R.copy T) t))
+                     ⨾ (R.store (R.deref (R.copy D) t) (R.copy w) ⨾ (R.exit 1 ⨾ skip)) in
+      let blk = R.block (R.block B_in ⨾ (R.unreachable ⨾ skip)) in
+      let Qo : Claim Flow = λ flow later. Gives W (pure (after_block flow)) later (Before W context c.tys skip Post) in
+      let Qi : Claim Flow = λ flow later.
+        Gives W (pure (after_block flow)) later (Before W context c.tys (R.unreachable ⨾ skip) Qo) in
+      let Post1 : Claim Value = λ val later.
+        Gives W (finish_with context c.tys L1 v1 val) later (Before W context c.tys (rep2 ⨾ (st ⨾ (blk ⨾ skip))) Post) in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (traverse (read context L1) (x ∷ [])) (intrinsic_action context (R.repeat r1)) λ Xs fXs.
+            let (X, rX, rx1) = bind_found (read context L1 x) _ fXs in
+            let Xs_is : X ∷ [] ≡ Xs = some-injective _ _ rx1 in
+            let (kz, is_x, _, _) = operand_reads context target x xv operand rel X rX in
+            let post : (El1 : Concrete) (c1 : ℕ) → Post1 (aggregate (array_of El1 c1) 0 (to_values (repeat c1 X))) memory =
+              λ El1 c1.
+                let V1 : Value = aggregate (array_of El1 c1) 0 (to_values (repeat c1 X)) in
+                finishes W context c.tys L1 v1 V1 λ _.
+                  let L2 : Locals = update L1 v1 V1 in
+                  let rel2 = rel_other program Returns context frame bm ftop v1 V1 free1 plain1 nv1.1 good rel in
+                  let v1v1 : eqb v1 v1 ≡ true = (eqb-eq-true_iff v1 v1).1 refl in
+                  let at_v1 : L2 v1 ≡ some V1 = rw v1v1 refl in
+                  let Post2 : Claim Value = λ val later.
+                    Gives W (finish_with context c.tys L2 v val) later (Before W context c.tys (st ⨾ (blk ⨾ skip)) Post) in
+                  runs_seq W context c.tys rep2 (st ⨾ (blk ⨾ skip))
+                    (in_turn W (by_action W
+                      (acts_on W (traverse (read context L2) (R.copy v1 ∷ [])) (intrinsic_action context (R.repeat r)) λ Ys fYs.
+                        let (Y, rY, ry2) = bind_found (read context L2 (R.copy v1)) _ fYs in
+                        let Ys_is : Y ∷ [] ≡ Ys = some-injective _ _ ry2 in
+                        let Y_is : V1 ≡ Y = some-injective _ _ (sym at_v1 ∙ rY) in
+                        let post2 : (El2 : Concrete) (c2 : ℕ) → Post2 (aggregate (array_of El2 c2) 0 (to_values (repeat c2 Y))) memory =
+                          λ El2 c2.
+                            let V2 : Value = aggregate (array_of El2 c2) 0 (to_values (repeat c2 Y)) in
+                            let VN : Value = aggregate (array_of El2 c2) 0 (to_values (repeat c2 V1)) in
+                            let V2_is : VN ≡ V2 = ap (λ y. aggregate (array_of El2 c2) 0 (to_values (repeat c2 y))) Y_is in
+                            finishes W context c.tys L2 v V2 λ _.
+                              let L3 : Locals = update L2 v V2 in
+                              let rel3 = rel_other program Returns context frame bm ftop v V2 free_v plain_v nv.1 good rel2 in
+                              let vv : eqb v v ≡ true = (eqb-eq-true_iff v v).1 refl in
+                              let at_v : L3 v ≡ some V2 = rw vv refl in
+                              let tv1' : eqb T v1 ≡ false = (eqb-eq-false_iff T v1).1 t1 in
+                              let tv' : eqb T v ≡ false = (eqb-eq-false_iff T v).1 tv in
+                              let at_T3 : L3 T ≡ some (ptr P) = rw (tv', tv1') at_T in
+                              let below3 : SlotsBelow c L3 tid =
+                                slots_below_update {c = c} {L = L2} {t = tid} v V2
+                                  (slots_below_update {c = c} {L = L1} {t = tid} v1 V1 below free1) free_v in
+                              let nanless : has_nan V2 ≡ false =
+                                subst (λ y. has_nan y ≡ false) V2_is
+                                  (repeat_no_nan V1 (repeat_no_nan X (no_nan kz X (V.val e xv) is_x) c1) c2) in
+                              runs_seq W context c.tys st (blk ⨾ skip)
+                                (store_temp_val v T t V2 m P tid (blk ⨾ skip) Post rel3 kept below3 at_v nanless at_T3 tid_is
+                                  free above
+                                  (λ own Lt E own_is lay enc later rel4 kept4 holds.
+                                    let inner : Runs W context c.tys B_in L3 later Qi =
+                                      load_temp_val w T t V2 own Lt E m P tid _ Qi good rel4 kept4 free_w plain_w nw.1 at_T3 tid_is
+                                        own_is lay enc holds
+                                        (λ rel5.
+                                          let ww : eqb w w ≡ true = (eqb-eq-true_iff w w).1 refl in
+                                          let at_w : update L3 w V2 w ≡ some VN = rw ww (ap some (sym V2_is)) in
+                                          runs_seq W context c.tys _ _
+                                            (fill_store_nested program Returns context frame bm ftop w D t El2 c2 El1 c1 X kz (V.val e xv)
+                                              lq n mm m (R.exit 1 ⨾ skip) Qi rel5 kept4 resolves at_w is_x local_D words
+                                              (λ room later' rel6 kept6 writes6.
+                                                let keeps : Keeps c ftop bm L1 m (update L3 w V2) (fill_mem m (e lq) (V.val e xv) (n * mm)) =
+                                                  λ hd. keeps_set c ftop bm L3 m (fill_mem m (e lq) (V.val e xv) (n * mm)) w V2 nw.0 writes6
+                                                    (held_update c ftop bm L2 m v V2 (held_update c ftop bm L1 m v1 V1 hd nv1.0) nv.0) in
+                                                runs_seq W context c.tys (R.exit 1) skip
+                                                  (at_once W _ (at_once W _ (at_once W _
+                                                    (runs_nothing W context c.tys (more room (update L3 w V2) later' rel6 kept6 keeps)))))))) in
+                                    let outer : Runs W context c.tys (R.block B_in ⨾ (R.unreachable ⨾ skip)) L3 later Qo =
+                                      runs_seq W context c.tys (R.block B_in) (R.unreachable ⨾ skip) (in_turn W inner.gives) in
+                                    runs_seq W context c.tys blk skip (in_turn W outer.gives))) in
+                        subst (λ ys. Acts W (intrinsic_action context (R.repeat r) ys) memory Post2) Ys_is
+                          (acting W _ (does_repeat program Returns context frame bm ftop memory r Y Post2 post2
+                            (intrinsic_action context (R.repeat r) (Y ∷ [])) refl))))) in
+            subst (λ ys. Acts W (intrinsic_action context (R.repeat r1) ys) memory Post1) Xs_is
+              (acting W _ (does_repeat program Returns context frame bm ftop memory r1 X Post1 post
+                (intrinsic_action context (R.repeat r1) (X ∷ [])) refl)))))
+
+-- `temp_site` of four statements or more gives three at least.
+pub site_three : (o : Body) (T : Local) (t : Ty) (b d g h : Statement) (rest F : Body)
+    → temp_site o T t (b ⨾ (d ⨾ (g ⨾ (h ⨾ rest)))) ≡ some F
+    → (f1 f2 f3 : Statement) × (fr : Body) × (F ≡ f1 ⨾ (f2 ⨾ (f3 ⨾ fr)))
+site_three o T t b d g h rest F hyp = by_test (is_assign b && eqb (stmt_count T b) 0)
+    (λ yes.
+      let h1 : bind (temp_site o T t (d ⨾ (g ⨾ (h ⨾ rest)))) (λ x. some (b ⨾ x)) ≡ some F = rw yes at hyp in
+      let (F', ts, made) = bind_found (temp_site o T t (d ⨾ (g ⨾ (h ⨾ rest)))) _ h1 in
+      let (g1, g2, gr, F'_is) = site_two o T t (d ⨾ (g ⨾ (h ⨾ rest))) F' ts in
+      (b, g1, g2, gr, sym (some-injective _ _ made) ∙ ap (λ X. b ⨾ X) F'_is))
+    (λ no. absurd (none-ne-some _ (rw no at hyp)))

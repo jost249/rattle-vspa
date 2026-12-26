@@ -11,7 +11,8 @@ from RattleLanguage.Options use all, any, bind, find
 from RattleLinuxSignatures.Commands use commands
 from RattleLinuxSignatures.Shapes use Test, shapes
 from RattleSpecs.SystemCalls use
-    CallSignature, returns_count, returns_number, sends_bytes, starts_as, stops_program
+    CallSignature, fills_bytes, returns_count, returns_number, sends_bytes, starts_as,
+    stops_program, takes_u32
 from native.Bool use eqb, leb, ltb
 use native.List as Lists
 from native.List use drop, length, take
@@ -221,9 +222,16 @@ start_of name = get_or (look_up starts name) λ _. true
 abbrev pub all_shapes : List (String × (Test → CallSignature))
 all_shapes = shapes ++ [ ("report", λ _. returns_count [ sends_bytes ]) ]
 
+-- These two aren't Linux's either: they are how the VSPA2 gets a message and answers it.
+abbrev pub message_shapes : List (String × (Test → CallSignature))
+message_shapes = [
+  ("vspa_receive", λ _. returns_count [ fills_bytes ]),
+  ("vspa_complete", λ _. returns_count [ takes_u32, takes_u32, takes_u32, sends_bytes ]),
+]
+
 abbrev pub signature_of : (name : String) → Option CallSignature
 signature_of name =
-    bind (look_up all_shapes name)
+    bind (look_up (all_shapes ++ message_shapes) name)
       λ shape. some (with_start (look_up starts name) (shape (test_of name)))
 
 -- The link refuses a name that has no signature.

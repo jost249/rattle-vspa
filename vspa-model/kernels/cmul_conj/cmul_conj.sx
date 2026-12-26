@@ -1,0 +1,37 @@
+// c[i] = conj(a[i]) * b[i] over n lines of 32 complex half_fixed elements.
+//
+//   void own_cmul_conj(cfixed16 *c, const cfixed16 *a, const cfixed16 *b, unsigned n)
+//
+// Three bundles for a line: each line needs two loads and one store, and a bundle has one memory
+// access. All buffers start at a line, n >= 1. It loads four lines of a and b beyond the n-th
+// and does not use them.
+//
+// Line i: loads at 3i and 3i+1, `rd` of the lower half at 3i+5 and of the upper at 3i+6, cmad at
+// 3i+7 and 3i+8, written to R2 at 3i+11 and 3i+12, stored at 3i+14.
+    .section .text
+    .global _own_cmul_conj
+    .type _own_cmul_conj, @function
+_own_cmul_conj:
+    clr.VRA;
+    set.VRArange1 rS1, 64, 96;
+    set.VRAptr rS1, 64; set.VRAincr rS0, 32;
+    ld.laddr [a1]+1; set.VRAincr rS1, 32;
+    ld.laddr [a2]+1; set.VRAptr rV, 128;
+    set.VRArange1 rS0, 0, 32;
+    ld.laddr [a1]+1; ld.normal R0; set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    ld.laddr [a2]+1; ld.normal R1; rd S2; set.Smode S0conj, S0hlinecplx, S1hlinecplx, S2zeros;
+    rd S0; rd S1; set.VRArange1 rV, 128, 160;
+    ld.laddr [a1]+1; ld.normal R0; rd S0; rd S1; set.VRAincr rV, 32;
+    ld.laddr [a2]+1; ld.normal R1; cmad; set.VRAptr rSt, 2;
+    rd S0; rd S1; cmad; set.loop g0, 3;
+    ld.laddr [a1]+1; ld.normal R0; rd S0; rd S1;
+    ld.laddr [a2]+1; ld.normal R1; cmad;
+    rd S0; rd S1; cmad; wr.hlinecplx;
+    ld.laddr [a1]+1; ld.normal R0; rd S0; rd S1; wr.hlinecplx; loop_begin;
+    ld.laddr [a2]+1; ld.normal R1; cmad;
+    st.laddr [a0]+1; rd S0; rd S1; cmad; wr.hlinecplx; loop_end;
+// The rmad is for the next kernel: its first wr.straight must not find a cmad
+    rts;
+    rmad;
+    nop;
+    .size _own_cmul_conj, . - _own_cmul_conj

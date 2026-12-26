@@ -24,22 +24,22 @@ impl<'a> Terms<'a> {
     ghost { from Rattle.specializer.specs.Internal.Terms.Table use HasNoCallee, IsTable, value_of };
     ghost { from Rattle.layout.specs.Internal.Memos use Has };
     ghost { from native.List use get_elem? as slice_get };
-    ghost { from RattleLanguage.Target use x86_64 };
+    ghost { from Rattle.layout.specs.Word use target_of };
     ghost { from RattleLanguage.Types use Declarations, a_const };
     ghost { from native.List use get_elem? as get_elem__ };
     ghost { from std.Option use some };
 
     #[never_panics]
-    pub fn new(limits: CompilationConfig) -> Self
+    pub fn new(limits: CompilationConfig, word: layout::Word) -> Self
         ensures table {
             (declarations : Declarations)
-            → declarations.target ≡ x86_64
+            → declarations.target ≡ target_of word
             → declarations.limits ≡ limits
             → IsTable declarations result
         }
         ensures fresh { HasNoCallee result }
     {
-        let nodes = intern::first_nodes();
+        let nodes = intern::first_nodes(word);
         let slots = intern::slots_for(&nodes, 4096);
         Terms {
             nodes,
@@ -54,11 +54,11 @@ impl<'a> Terms<'a> {
             own: Table::new(),
             aside: Table::new(),
             shapes: fields::Shapes::new(),
-            layouts: Layouts::with_capacity(ROOM / 8),
+            layouts: Layouts::for_word(ROOM / 8, word),
             handles: Table::new(),
             gathered: Table::new(),
             noted: fields::Noted {
-                library: Lent::new(limits),
+                library: Lent::new(limits, word),
                 ids: Vec::new(),
             },
             output: output::Output::new(),
@@ -130,6 +130,7 @@ impl<'a> Terms<'a> {
     pub fn item(&mut self, id: ItemId) -> Item
         ensures steps { Steps self.old self.new λ _. get_elem__ self.new.items result ≡ some id }
         ensures leaves { Leaves self.old self.new }
+        ensures noted { self.new.noted ≡ self.old.noted }
         ensures pending { self.new.pending ≡ self.old.pending }
         ensures meter { self.new.meter ≡ self.old.meter }
         ensures aside { self.new.aside ≡ self.old.aside }
@@ -149,8 +150,10 @@ impl<'a> Terms<'a> {
     pub(crate) fn wrap(&mut self, kind: Kind, arguments: &[TermId]) -> TermId
         requires terms { AreBelow arguments.now (length self.old.nodes) }
         requires kind { IsBare kind }
+        requires alone { ¬ (kind ≡ Kind.Const) }
         ensures steps { Steps self.old self.new λ _. IsNode self.new result kind 0 arguments.now }
         ensures leaves { Leaves self.old self.new }
+        ensures noted { self.new.noted ≡ self.old.noted }
         ensures pending { self.new.pending ≡ self.old.pending }
         ensures meter { self.new.meter ≡ self.old.meter }
         ensures aside { self.new.aside ≡ self.old.aside }

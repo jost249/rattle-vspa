@@ -1,0 +1,80 @@
+-- The words of a function's arrays, as `exec_told`'s argument `own`: Lean's `Fn.arrAt` (`Backend/ArrWords.lean`), over a program. It gives every
+-- function what `not_stuck` asks for (`Touches.Owns`). For a program whose code takes no address, every `own` does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLists.Cases use both_true, by_test
+from VspaTranslation.Marks use is_array_word, takes_addr
+from VspaTranslation.Mir use Fn, Program, callee_top, find_fn, same_name
+from VspaTranslation.Touches use InFrame, Owns
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, ltb, ltb-eq-true_iff
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, sym, ◌≡◌
+
+-- Half word `h` is one of a word of `g`'s frame at `top`, of a local below `n`, that may belong to an array.
+abbrev pub in_words : Fn → (top h n : ℕ) → Bool
+in_words _ _ _ zero = false
+in_words g top h (suc l) = (is_array_word g l && eqb (h / 2) ((top - 4 * (l + 2)) / 4)) || in_words g top h l
+
+abbrev pub own_half : Fn → (top h : ℕ) → Bool
+own_half g top h = takes_addr g.body && (ltb h 2147483646 && in_words g top h g.locals)
+
+abbrev pub own_of : Program → String → (top : ℕ) → ℕ → Bool
+own_of prog name top h = elim (find_fn prog name) [ some g ↦ own_half g top h | none ↦ false ]
+
+found_word : (g : Fn) (top h l : ℕ) → is_array_word g l ≡ true → h / 2 ≡ (top - 4 * (l + 2)) / 4 → (n : ℕ) → l < n → in_words g top h n ≡ true
+found_word g top h l array at zero below = absurd (omega below)
+found_word g top h l array at (suc n) below = by_test (eqb l n)
+    (λ same. let is : l ≡ n = (eqb-eq-true_iff l n).0 same in
+      let here : is_array_word g n ≡ true = subst (λ i. is_array_word g i ≡ true) is array in
+      let there : eqb (h / 2) ((top - 4 * (n + 2)) / 4) ≡ true = (eqb-eq-true_iff _ _).1 (subst (λ i. h / 2 ≡ (top - 4 * (i + 2)) / 4) is at) in
+      rw (here, there) refl)
+    (λ other. or_true (is_array_word g n && eqb (h / 2) ((top - 4 * (n + 2)) / 4))
+      (found_word g top h l array at n (omega (below, (eqb-eq-false_iff l n).0 other))))
+  where
+    or_true : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+    or_true true _ = refl
+    or_true false is = is
+
+pub owns_own : (prog : Program) → Owns (own_of prog) prog
+owns_own prog name g found takes top l h array small at =
+    let inside : l < g.locals = (ltb-eq-true_iff l g.locals).0 (both_true (ltb l g.locals) _ (both_true (leb g.params l) _ array).1).0 in
+    rw (found, takes, (ltb-eq-true_iff h 2147483646).1 small) (found_word g top h l array at g.locals inside)
+
+word_within : (g : Fn) (top k h n : ℕ) → n ≤ g.locals → top % 4 ≡ 0 → in_words g (callee_top top g.locals k) h n ≡ true
+    → (top + 8 ≤ 2 * h) × (2 * h + 2 ≤ callee_top top g.locals k)
+word_within g top k h zero _ _ never = absurd (cc only never)
+word_within g top k h (suc l) le even is =
+    let T : ℕ = callee_top top g.locals k in
+    by_test (is_array_word g l && eqb (h / 2) ((T - 4 * (l + 2)) / 4))
+      (λ yes. let at : h / 2 ≡ (T - 4 * (l + 2)) / 4 = (eqb-eq-true_iff (h / 2) ((T - 4 * (l + 2)) / 4)).0 (both_true (is_array_word g l) _ yes).1 in
+        let T_is : T ≡ top + 4 * (g.locals + 3) + 4 * k = refl in
+        (omega (at, T_is, le, even), omega (at, T_is, le, even)))
+      (λ no. word_within g top k h l (omega le) even (rw no at is))
+
+pub own_within : (prog : Program) → InFrame (own_of prog) prog
+own_within prog name g found top k h even is =
+    let half : own_half g (callee_top top g.locals k) h ≡ true = rw found at is in
+    word_within g top k h g.locals omega even (both_true (ltb h 2147483646) _ (both_true (takes_addr g.body) _ half).1).1
+
+-- ## A program whose code takes no address
+
+abbrev pub no_addresses : Program → Bool
+no_addresses [] = true
+no_addresses (g ∷ rest) = not (takes_addr g.body) && no_addresses rest
+
+pub owns_nothing : (own : String → (top : ℕ) → ℕ → Bool) (prog : Program) → no_addresses prog ≡ true → Owns own prog
+owns_nothing own prog plain name g found takes _ _ _ _ _ _ = absurd (none_takes prog plain found takes)
+  where
+    clash : (b : Bool) → not b ≡ true → b ≡ true → ⊥
+    clash true never _ = absurd (cc only never)
+    clash false _ never = absurd (cc only never)
+    none_takes : (fns : Program) → no_addresses fns ≡ true → find_fn fns name ≡ some g → takes_addr g.body ≡ true → ⊥
+    none_takes [] _ never _ = absurd (none-ne-some _ never)
+    none_takes (f ∷ rest) ok is takes' =
+        let (here, there) = both_true (not (takes_addr f.body)) _ ok in
+        by_test (same_name f.name name)
+          (λ yes. clash (takes_addr f.body) here (subst (λ (it : Fn). takes_addr it.body ≡ true) (sym (some-injective _ _ (rw yes at is))) takes'))
+          (λ no. none_takes rest there (rw no at is) takes')

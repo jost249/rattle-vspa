@@ -32,7 +32,7 @@ pub fn run(arguments: &Arguments<'_>) -> Result<(), String> {
     }
 
     let main = ItemId::root(arguments.crate_name).child("main");
-    let (mut program, mut has_main) = (Program::new(arguments.limits), false);
+    let (mut program, mut has_main) = (Program::for_word(arguments.limits, arguments.word), false);
     for unit in &units {
         for function in unit.functions() {
             has_main |= function.id() == main && can_be_main(&function.item().get());

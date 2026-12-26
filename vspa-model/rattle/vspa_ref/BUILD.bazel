@@ -1,0 +1,23 @@
+# Reference implementation of the VSPA2 AU fp32 lane arithmetic (Cfg.manual), with contracts
+# stated in the AnTT mirror of the Lean model (//antt:vspa = vspa-model/antt). Proved: `bazel build` exits 0.
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# Our logic plus the library `vspa` (the name in vspa-model/antt/antt-project.json).
+rattle_logic(
+    name = "logic",
+    libraries = {"//antt:vspa": "vspa"},
+)
+
+rattle_library(
+    name = "vspa_ref",
+    logic = ":logic",
+)
+
+# The compiled functions against fixed vectors of the Lean model (src/tests.rt).
+rattle_test(
+    name = "vspa_ref_test",
+    size = "small",
+    crate = ":vspa_ref",
+    logic = ":logic",
+)

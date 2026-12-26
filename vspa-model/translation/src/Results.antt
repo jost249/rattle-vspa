@@ -1,0 +1,423 @@
+-- What a function's twin returns, by the shape of the result: a word, the number of an enum's variant, or, for an array of `u32` or a struct
+-- of words, its words at the address the caller passed as a last argument. Here: that the code leaves the local it
+-- keeps that address in alone, and that the words it wrote are the value's.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌, ◌%◌
+from RattleDenotation.Context use Context, concrete, has_type, type_layout
+from RattleDenotation.Denotation use returned_value, returning
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout use Layout, composite_layout, if_small, layout_of, layout_within, shape_by
+from RattleLanguage.Layout.Scalars use int_layout, restricted
+from RattleLanguage.Proofs.Layout use same_type_found
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Ty, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, little_endian
+from RattleLanguage.Types use
+    Concrete, Declarations, a_const, array_of, instance_of, maybe_uninit_of, scalar, simd_of, witness_of
+from RattleLanguage.Value use Value, Values, aggregate, int, next_value, no_values, to_values
+from RattleLists.Cases use by_test, none_or_some
+from RattleLists.Elements use at_end, at_front
+from RattleMemory.Memory use Memory
+from VspaTranslation.Written use Written
+from VspaTranslation.BlockStore use array_flat
+from VspaTranslation.LineStructs use LinesOK
+from VspaTranslation.ArrayValues use array_encode_at, array_is, elem_words_found
+from VspaTranslation.BlockStore use u32_encodes
+from VspaTranslation.Decoded use held_words, u32_layout, unwrapped, value_word, value_words, values_list
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Kept use NoOwn
+from VspaTranslation.Loops use set_other
+from VspaTranslation.MirFacts use guard_some
+from VspaTranslation.Relation use row_numbered, variant_value, Fields, KeepsBetween, Map, Mirror
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use ResultAt, Returned, words_from, words_in
+from VspaTranslation.Translate use Made, made_row, made_enum, made_struct, row_words, u32w
+from VspaTranslation.Translate use
+    Decls, Word, elem_words, fn_result, fn_tag, is_u32, leaves, leaves_one, numbered, resolve, u32_array
+from VspaTranslation.Trees use Claim
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Shapes
+
+pub data Shape : Type 0 where
+  word_shape : Shape
+  -- `n` words in memory: an array of `u32`, a struct or an enum of words.
+  words_shape : (n : ℕ) → Made → Shape
+  -- The number of a variant: an enum whose variants, these, have no fields.
+  tag_shape : List (List Word) → Shape
+
+-- A `u32` value of a number.
+abbrev pub u32_value : ℕ → Value
+u32_value x = int u32 (pos x)
+
+-- `n` words of the twin's memory at `a`, as Rattle's array of `u32`.
+abbrev pub array_value : V.Mem → (a n : ℕ) → Value
+array_value m a n = aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (words_from m a n)))
+
+-- The value of a result of type `own` whose words lie at `a`: the array of them, the struct whose one field is that array, or the struct whose field
+-- `i` is the word at `a + 4 i`. That is where the twin's calls pass a struct, by field number; Rattle's own
+-- layout of the type (`repr`) may order the fields otherwise. Or the enum whose variant is the number at `a`, with its field
+-- `i` the word at `a + 4 + 4 i`; the words after its fields are any.
+abbrev pub MemValue : Made → (n : ℕ) → Map → (own : Concrete) → (a : ℕ) → V.Mem → Memory → Value → Type 0
+MemValue (made_row false) n _ _ a m _ value = value ≡ array_value m a n
+MemValue (made_row true) n _ own a m _ value = value ≡ aggregate own 0 (next_value (array_value m a n) no_values)
+MemValue (made_struct ks) _ bm own a m memory value =
+    (vals : Values) × (value ≡ aggregate own 0 vals) × Fields bm memory (words_in m a) (numbered 0 ks) vals
+MemValue (made_enum vs) _ bm own a m memory value =
+    (v : ℕ) × (vals : Values) × (ks : List Word) × (value ≡ aggregate own v vals) × (get_elem? vs v ≡ some ks)
+      × Fields bm memory (words_in m a) (numbered 0 (u32w ∷ ks)) (next_value (variant_value v) vals)
+
+-- What a function's twin that returned `v` gives, for a result of shape `s` and type `own`, `a` being the
+-- address passed for its words.
+abbrev pub ResultIs : (s : Shape) → Map → (own : Concrete) → (a v : ℕ) → V.Mem → Memory → Claim Value
+ResultIs word_shape bm _ _ v m memory = Returned bm v m memory
+ResultIs (words_shape n ks) bm own a v m memory = λ value later.
+    (v ≡ 0) × Written m a n × MemValue ks n bm own a m later value
+      × NoOwn later × KeepsBetween bm (length memory) memory later × Mirror bm m later
+ResultIs (tag_shape vs) bm own a v m memory = λ value later.
+    (value ≡ aggregate own v no_values) × (get_elem? vs v ≡ some []) × (v < 4294967296)
+      × NoOwn later × KeepsBetween bm (length memory) memory later × Mirror bm m later
+
+-- The twin's operands of a call: the arguments, and for a result in memory the address of its words.
+abbrev pub operands : Shape → List V.Operand → V.Operand → List V.Operand
+operands word_shape xs _ = xs
+operands (tag_shape _) xs _ = xs
+operands (words_shape _ _) xs out = xs ++ [ out ]
+
+-- What the caller has to pass as such an address `a`: a multiple of 4, `n` words that no kept
+-- block and no part of the function's stack `[lo, hi)` meets, below 2^32.
+abbrev pub OutFits : Shape → Map → (lo hi : ℕ) → (params args : ℕ) → (a : ℕ) → Type 0
+OutFits word_shape _ _ _ _ _ _ = Unit
+OutFits (tag_shape _) _ _ _ _ _ _ = Unit
+OutFits (words_shape n _) bm lo hi params args a =
+    (args ≡ params) × (a % 4 ≡ 0) × (a + 4 * n ≤ 4294967296) × Clear bm a (a + 4 * n)
+      × ((a + 4 * n ≤ lo) ⊎ (hi ≤ a))
+
+abbrev pub shape_of : Decls → R.Function → Shape
+shape_of types f = elim (fn_result types f) [
+  | some res ↦ words_shape res.0 res.1
+  | none ↦ elim (fn_tag types f) [ some vs ↦ tag_shape vs | none ↦ word_shape ]
+]
+
+-- ## The local the code leaves alone
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+not_same : (d l : ℕ) → not (eqb d l) ≡ true → l ≡ d → ⊥
+not_same d l h same = cc only (sym h ∙ ap not ((eqb-eq-true_iff d l).1 (sym same)))
+
+mod _ (prog : V.Program) (l : ℕ) where
+  abbrev Leaves : ℕ → Type 0
+  Leaves f =
+      (chk : V.Mode) (top : ℕ) (ss : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) → leaves l ss ≡ true
+      → V.exec_with chk prog f top ss e m ≡ some o → o.1 l ≡ e l
+
+  after_block_leaves : (x : Option V.Out) (e : V.Locals) (k : V.Locals → V.Mem → Option V.Out) (o : V.Out)
+      → ((r : V.Out) → x ≡ some r → r.1 l ≡ e l)
+      → ((e' : V.Locals) (m' : V.Mem) → k e' m' ≡ some o → o.1 l ≡ e' l)
+      → V.after_block x k ≡ some o → o.1 l ≡ e l
+  after_block_leaves (some (V.done, e', m')) e k o first then h = then e' m' h ∙ first _ refl
+  after_block_leaves (some (V.exits zero, e', m')) e k o first then h = then e' m' h ∙ first _ refl
+  after_block_leaves (some (V.exits (suc d), e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_block_leaves (some (V.returns v, e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_block_leaves (some (V.aborts, e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_block_leaves none _ _ o _ _ h = absurd (none-ne-some o h)
+
+  after_cond_leaves : (x : Option V.Out) (e : V.Locals) (k : V.Locals → V.Mem → Option V.Out) (o : V.Out)
+      → ((r : V.Out) → x ≡ some r → r.1 l ≡ e l)
+      → ((e' : V.Locals) (m' : V.Mem) → k e' m' ≡ some o → o.1 l ≡ e' l)
+      → V.after_cond x k ≡ some o → o.1 l ≡ e l
+  after_cond_leaves (some (V.done, e', m')) e k o first then h = then e' m' h ∙ first _ refl
+  after_cond_leaves (some (V.exits d, e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_cond_leaves (some (V.returns v, e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_cond_leaves (some (V.aborts, e', m')) e k o first then h =
+      ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h)) ∙ first _ refl
+  after_cond_leaves none _ _ o _ _ h = absurd (none-ne-some o h)
+
+  after_call_leaves : (chk : V.Mode) (x : Option V.Out) (e : V.Locals) (k : ℕ → V.Mem → Option V.Out) (o : V.Out)
+      → ((v : ℕ) (m' : V.Mem) → k v m' ≡ some o → o.1 l ≡ e l)
+      → V.after_call chk x e k ≡ some o → o.1 l ≡ e l
+  after_call_leaves chk (some (V.returns v, _, m')) e k o then h = then v m' h
+  after_call_leaves chk (some (V.aborts, _, m')) e k o _ h = ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h))
+  after_call_leaves chk (some (V.done, _, _)) _ _ o _ h = ap (λ (r : V.Out). r.1 l) (VspaTranslation.Twin.ran_off _ _ o h).1
+  after_call_leaves chk (some (V.exits _, _, _)) _ _ o _ h = ap (λ (r : V.Out). r.1 l) (VspaTranslation.Twin.ran_off _ _ o h).1
+  after_call_leaves _ none _ _ o _ h = absurd (none-ne-some o h)
+
+  put_leaves : (g : V.Foreign) (e : V.Locals) (d v : ℕ) → (l ≡ d → ⊥) → V.put g e d v l ≡ e l
+  put_leaves g e d v other = by_test g.result (λ yes. rw yes (set_other e d v l other)) (λ no. rw no refl)
+
+  leaves_step : (f : ℕ) → Leaves f → Leaves (suc f)
+  leaves_step f ih chk top V.snil e m o _ h = ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h))
+  leaves_step f ih chk top (V.assign d rv ⸴ rest) e m o ok h = by_test (V.strays chk e m rv)
+      (λ off. ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ (rw off at h)))) λ on.
+      let (here, there) = both _ _ ok in
+      let (v, _, r) = bind_found (V.eval_rvalue e m top rv) _ (rw on at h) in
+      ih chk top rest _ m o there r ∙ set_other e d v l (not_same d l here)
+  leaves_step f ih chk top (V.store w p v ⸴ rest) e m o ok h = by_test (V.misses chk m w (V.val e p))
+      (λ off. ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ (rw off at h))))
+      (λ on. ih chk top rest e _ o ok (rw on at h))
+  leaves_step f ih chk top (V.call d (V.fn name) args ⸴ rest) e m o ok h =
+      let (here, there) = both _ _ ok in
+      let (g, _, r) = bind_found (V.find_fn prog name) _ h in
+      after_call_leaves chk _ e _ o (λ v m' h'. ih chk top rest _ m' o there h' ∙ set_other e d v l (not_same d l here)) r
+  leaves_step f ih chk top (V.call d (V.foreign g) args ⸴ rest) e m o ok h =
+      let (here, there) = both _ _ ok in
+      let r = g.sem (map (V.val e) args) m in
+      by_test (V.bars chk g (map (V.val e) args) m)
+        (λ off. ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ (rw off at h))))
+        (λ on.
+          ih chk top rest (V.put g e d r.0) (V.apply_writes m r.1) o there (guard_some (V.is_checked chk) (g.pre (map (V.val e) args)) _ o (rw on at h)).0
+          ∙ put_leaves g e d r.0 (not_same d l here))
+  leaves_step f ih chk top (V.cond c a b ⸴ rest) e m o ok h =
+      let (here, there) = both _ _ ok in
+      let (in_a, in_b) = both _ _ here in
+      after_cond_leaves _ e _ o
+        (λ r. ih chk top _ e m r (by_test (eqb (V.val e c) 0) (λ yes. rw yes in_b) (λ no. rw no in_a)))
+        (λ e' m'. ih chk top rest e' m' o there) h
+  leaves_step f ih chk top (V.block b ⸴ rest) e m o ok h =
+      let (here, there) = both _ _ ok in
+      after_block_leaves _ e _ o (λ r. ih chk top b e m r here) (λ e' m'. ih chk top rest e' m' o there) h
+  leaves_step f ih chk top (V.loop b ⸴ rest) e m o ok h =
+      after_block_leaves _ e _ o (λ r. ih chk top b e m r (both _ _ ok).0) (λ e' m' h'. by_test (V.is_due chk b)
+          (λ yes. ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ (rw yes at h'))))
+          (λ no. ih (V.charged chk b) top (V.loop b ⸴ rest) e' m' o ok (rw no at h'))) h
+  leaves_step f ih chk top (V.exit d ⸴ rest) e m o _ h = ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h))
+  leaves_step f ih chk top (V.ret v ⸴ rest) e m o _ h = ap (λ (r : V.Out). r.1 l) (sym (some-injective _ _ h))
+  leaves_step f ih chk top (V.abort ⸴ rest) e m o _ h = ap (λ (r : V.Out). r.1 l) (VspaTranslation.Twin.panicked_out chk _ o h).1
+
+  -- Code that `leaves` local `l` alone does.
+  pub exec_leaves : (n : ℕ) → Leaves n
+  exec_leaves zero = λ _ _ _ _ _ o _ h. absurd (none-ne-some o h)
+  exec_leaves (suc f) = leaves_step f (exec_leaves f)
+
+-- ## The entry's locals
+
+-- The address, passed after the arguments, and the arguments, as without it.
+pub entry_last : (e : V.Locals) (xs : List V.Operand) (out : V.Operand)
+    → V.entry_locals e (xs ++ [ out ]) (length xs) ≡ V.val e out
+entry_last e xs out = rw (at_end xs out) refl
+
+pub entry_front : (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (l : ℕ) → l < length xs
+    → V.entry_locals e (xs ++ [ out ]) l ≡ V.entry_locals e xs l
+entry_front e xs out l lt = rw (at_front xs [ out ] l lt) refl
+
+-- ## The value
+
+-- Fields that `u32`'s layout writes are `u32` values: those of their numbers.
+u32_fields : (target : Target) → target.endianness ≡ little_endian → (z cnt start : ℕ) (vals : Values) (B : Bytes)
+    → encode_fields z (elements (int_layout target u32) start cnt) vals ≡ some B
+    → vals ≡ to_values (map u32_value (values_list value_word vals))
+u32_fields target little z zero start no_values B _ = refl
+u32_fields target little z zero start (next_value _ _) B never = absurd (none-ne-some _ never)
+u32_fields target little z (suc cnt) start no_values B never = absurd (none-ne-some _ never)
+u32_fields target little z (suc cnt) start (next_value v0 rest_vals) B enc =
+    let (first, f_is, e1) = bind_found ((int_layout target u32).encode (z / 256 ^ start) v0) _ enc in
+    let (rest, r_is, _) = bind_found (encode_fields z (elements (int_layout target u32) (start + 4) cnt) rest_vals) _ e1 in
+    ap₂ next_value (u32_encodes target little (z / 256 ^ start) v0 first f_is).0
+      (u32_fields target little z cnt (start + 4) rest_vals rest r_is)
+
+is_there : {A : Type 0} (x : Option A) → is_some x ≡ true → (a : A) × (x ≡ some a)
+is_there none never = absurd (cc only never)
+is_there (some a) _ = (a, refl)
+
+u32_only : (t : Ty) → is_u32 t ≡ true → t ≡ Ty.int u32
+u32_only (Ty.int R.u32) _ = refl
+u32_only _ never = absurd (cc only never)
+
+-- A value that the layout of `n` `u32` writes is the array of its words, and no struct around one.
+array_value_of : (declarations : Declarations) → declarations.target.endianness ≡ little_endian → (d n z : ℕ) (L : Layout)
+    → layout_within declarations d (array_of (scalar (Ty.int u32)) n) ≡ some L → (x : Value) (bytes : Bytes) → L.encode z x ≡ some bytes
+    → (x ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (value_words x)))) × (unwrapped x ≡ x)
+array_value_of declarations little zero n z L never _ _ _ = absurd (none-ne-some _ never)
+array_value_of declarations little (suc d) n z L lay x bytes encoded =
+    let (own', vals, x_is) = array_is declarations d (scalar (Ty.int u32)) n z L lay x bytes encoded in
+    let (LT, lt_is, own'_is, fields, _, _) =
+      array_encode_at declarations d (scalar (Ty.int u32)) n z L lay own' vals bytes
+        (subst (λ y. L.encode z y ≡ some bytes) x_is encoded) in
+    let LT_is : LT ≡ int_layout declarations.target u32 = u32_layout declarations d LT lt_is in
+    let fields' = subst (λ (l : Layout). encode_fields z (elements l 0 n) vals ≡ some bytes) LT_is fields in
+    let vals_is = u32_fields declarations.target little z n 0 vals bytes fields' in
+    (x_is ∙ ap (λ o. aggregate o 0 vals) own'_is
+      ∙ ap (aggregate (array_of (scalar (Ty.int u32)) n) 0) vals_is
+      ∙ ap (λ y. aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (value_words y)))) (sym x_is),
+     array_flat declarations.target little z n 0 own' vals bytes fields' x x_is)
+
+-- A result of an array type of `n` `u32` is the array of its words.
+pub array_result : (context : Context) (terms : List R.Term) (ty : Ty) (n : ℕ) (x value : Value)
+    → context.declarations.target.endianness ≡ little_endian → Resolves context terms
+    → elem_words terms ty ≡ some n → u32_array terms ty ≡ true
+    → returned_value context ty (returning x) ≡ some value
+    → value ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (held_words x)))
+array_result context terms ty n x value little resolves words_ty is_words found =
+    let (typed, same) = only_if_found _ _ found in
+    let (el, resolved, _, _, _) = elem_words_found terms ty n words_ty in
+    let el_is : resolve terms 8 el ≡ Ty.int u32 = u32_only _ (rw resolved at is_words) in
+    let d : ℕ = context.declarations.limits.max_type_depth in
+    let (bytes, there) = is_there _ typed in
+    let (L, L_at, encoded) = bind_found (type_layout context ty) _ there in
+    let (own, found_own, found_L) = bind_found (concrete context ty) _ L_at in
+    let own_r : concrete context (Ty.array el n) ≡ some own =
+      subst (λ t. concrete context t ≡ some own) resolved (resolves.0 8 ty own found_own) in
+    let (T, T_is, own_made) = bind_found (concrete context el) _ own_r in
+    let own_is : array_of T n ≡ own = some-injective _ _ own_made in
+    let T_u : some (scalar (Ty.int u32)) ≡ some T =
+      subst (λ t. concrete context t ≡ some T) el_is (resolves.0 8 el T T_is) in
+    let lay : layout_within context.declarations (suc d) (array_of (scalar (Ty.int u32)) n) ≡ some L =
+      subst⁻¹ (λ t. layout_within context.declarations (suc d) (array_of t n) ≡ some L) (some-injective _ _ T_u)
+        (subst⁻¹ (λ o. layout_of context.declarations o ≡ some L) own_is found_L) in
+    let (x_is, flat) = array_value_of context.declarations little (suc d) n 0 L lay x bytes encoded in
+    sym same ∙ x_is ∙ ap (λ y. aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (value_words y)))) (sym flat)
+
+-- Only a type's own values are of it: what a layout writes of an aggregate is of the layout's type.
+mod _ (declarations : Declarations) where
+  composite_own : (field_layout : Concrete → Option Layout) (ty own : Concrete) (L : Layout) (z variant : ℕ) (vals : Values) (B : Bytes)
+      → composite_layout declarations field_layout ty ≡ some L → L.encode z (aggregate own variant vals) ≡ some B → own ≡ ty
+  composite_own field_layout ty own L z variant vals B found enc =
+      let (shape, _, made) = bind_found (bind (shape_by declarations field_layout ty) (if_small declarations)) _ found in
+      (same_type_found declarations.target own ty _ B
+        (subst⁻¹ (λ (l : Layout). l.encode z (aggregate own variant vals) ≡ some B) (some-injective _ _ made) enc)).0
+
+  pub layout_own : (depth : ℕ) (ty own : Concrete) (L : Layout) (z variant : ℕ) (vals : Values) (B : Bytes)
+      → layout_within declarations depth ty ≡ some L → L.encode z (aggregate own variant vals) ≡ some B → own ≡ ty
+  layout_own zero _ _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+  layout_own (suc depth) (scalar ty) own L z variant vals B found enc = by_scalar ty found
+    where
+      never_of : (l : Layout) → some l ≡ some L → l.encode z (aggregate own variant vals) ≡ none → own ≡ scalar ty
+      never_of l is nothing = absurd (none-ne-some B (sym nothing
+        ∙ subst⁻¹ (λ (k : Layout). k.encode z (aggregate own variant vals) ≡ some B) (some-injective _ _ is) enc))
+      by_scalar : (t : Ty) → RattleLanguage.Layout.Scalars.scalar_layout declarations.target t ≡ some L → own ≡ scalar ty
+      by_scalar Ty.unit is = never_of _ is refl
+      by_scalar Ty.bool is = never_of _ is refl
+      by_scalar (Ty.int _) is = never_of _ is refl
+      by_scalar (Ty.float _) is = never_of _ is refl
+      by_scalar (Ty.maybe_nan _) is = never_of _ is refl
+      by_scalar Ty.raw_pointer is = never_of _ is refl
+      by_scalar Ty.non_null is = never_of _ is refl
+      by_scalar _ never = absurd (none-ne-some _ never)
+  layout_own (suc depth) (maybe_uninit_of ty) own L z variant vals B found enc =
+      let (inner, _, made) = bind_found (layout_within declarations depth ty) _ found in
+      absurd (none-ne-some B (subst⁻¹ (λ (l : Layout). l.encode z (aggregate own variant vals) ≡ some B) (some-injective _ _ made) enc))
+  layout_own (suc depth) (instance_of id args) own L z variant vals B found enc =
+      let (definition, _, r1) = bind_found (declarations.types id) _ found in
+      let (layout, r2, made) = bind_found _ _ r1 in
+      let (plain, plain_is, made') = bind_found (composite_layout declarations (λ field. layout_within declarations depth field) (instance_of id args)) _ r2 in
+      let enc1 : layout.encode z (aggregate own variant vals) ≡ some B =
+        subst⁻¹ (λ (l : Layout). l.encode z (aggregate own variant vals) ≡ some B) (some-injective _ _ made) enc in
+      let enc2 = subst⁻¹ (λ (l : Layout). l.encode z (aggregate own variant vals) ≡ some B) (some-injective _ _ made') enc1 in
+      let (B', enc3) = unrestricted definition.repr.valid plain enc2 in
+      composite_own (λ field. layout_within declarations depth field) (instance_of id args) own plain z variant vals B' plain_is enc3
+    where
+      unrestricted : (valid : Option (ℕ × ℕ)) (plain : Layout)
+          → (restricted declarations.target valid plain).encode z (aggregate own variant vals) ≡ some B
+          → (B' : Bytes) × (plain.encode z (aggregate own variant vals) ≡ some B')
+      unrestricted none plain is = (B, is)
+      unrestricted (some (first, last)) plain is =
+          let (B', is', _) = bind_found (plain.encode z (aggregate own variant vals)) _ is in (B', is')
+  layout_own (suc depth) (array_of el n) own L z variant vals B found enc =
+      composite_own (λ field. layout_within declarations depth field) (array_of el n) own L z variant vals B found enc
+  layout_own (suc depth) (simd_of el n) own L z variant vals B found enc =
+      composite_own (λ field. layout_within declarations depth field) (simd_of el n) own L z variant vals B found enc
+  layout_own (suc depth) (a_const n) own L z variant vals B found enc =
+      composite_own (λ field. layout_within declarations depth field) (a_const n) own L z variant vals B found enc
+  layout_own (suc depth) (witness_of id args) own L z variant vals B found enc =
+      composite_own (λ field. layout_within declarations depth field) (witness_of id args) own L z variant vals B found enc
+
+-- A result of a struct type whose one field is such an array (`line_of`) is the struct with the array of its words.
+pub line_result : (context : Context) (lines : Ty → Option (ℕ × VspaTranslation.Translate.Word × ℕ)) (ty : Ty) (n al : ℕ) (own : Concrete) (x value : Value)
+    → context.declarations.target.endianness ≡ little_endian → LinesOK context lines
+    → lines ty ≡ some (n, u32w, al) → concrete context ty ≡ some own
+    → returned_value context ty (returning x) ≡ some value
+    → value ≡ aggregate own 0 (next_value (aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (held_words x)))) no_values)
+line_result context lines ty n al own x value little ok line own_is found =
+    let (typed, same) = only_if_found _ _ found in
+    let d : ℕ = suc context.declarations.limits.max_type_depth in
+    let (bytes, there) = is_there _ typed in
+    let (L, L_at, encoded) = bind_found (type_layout context ty) _ there in
+    let (own', found_own, found_L) = bind_found (concrete context ty) _ L_at in
+    let L_is : layout_of context.declarations own ≡ some L =
+      subst (λ o. layout_of context.declarations o ≡ some L) (some-injective _ _ (sym found_own ∙ own_is)) found_L in
+    let (_, _, _, room) = ok ty n u32w al own line own_is in
+    let (_, _, _, writes, _, _) = room d L L_is in
+    let (d', LA, LA_is, its, vals, x_is, field) = writes 0 x bytes encoded in
+    let its_is : its ≡ own = layout_own context.declarations d own its L 0 0 vals bytes L_is (subst (λ y. L.encode 0 y ≡ some bytes) x_is encoded) in
+    sym same ∙ x_is ∙ ap (λ (o : Concrete). aggregate o 0 vals) its_is ∙ by_field d' LA LA_is its vals x_is field
+  where
+    by_field : (d' : ℕ) (LA : Layout) → layout_within context.declarations d' (array_of (scalar (Ty.int u32)) n) ≡ some LA
+        → (its : Concrete) (vals : Values) {bytes : Bytes} → x ≡ aggregate its 0 vals → encode_fields 0 (elements LA 0 1) vals ≡ some bytes
+        → aggregate own 0 vals ≡ aggregate own 0 (next_value (aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value (held_words x)))) no_values)
+    by_field d' LA LA_is its no_values x_is never = absurd (none-ne-some _ never)
+    by_field d' LA LA_is its (next_value y (next_value _ _)) x_is field =
+        let (_, _, r) = bind_found (LA.encode (0 / 256 ^ 0) y) _ field in absurd (none-ne-some _ r)
+    by_field d' LA LA_is its (next_value y no_values) x_is field =
+        let (b, b_is, _) = bind_found (LA.encode (0 / 256 ^ 0) y) _ field in
+        let (y_is, _) = array_value_of context.declarations little d' n (0 / 256 ^ 0) LA LA_is y b b_is in
+        let words : held_words x ≡ value_words y = ap held_words x_is
+          ∙ subst⁻¹ (λ z. held_words (aggregate its 0 (next_value z no_values)) ≡ value_words z) y_is refl in
+        ap (λ z. aggregate own 0 (next_value z no_values))
+          (y_is ∙ ap (λ ws. aggregate (array_of (scalar (Ty.int u32)) n) 0 (to_values (map u32_value ws))) (sym words))
+
+abbrev pub is_array : Made → Bool
+is_array (made_row _) = true
+is_array _ = false
+
+-- A result of a struct or enum type is a value of that type, with the fields the twin's words stand for.
+pub struct_value : (context : Context) (ty : Ty) (own : Concrete) (made : Made) (n : ℕ) (x value : Value)
+    → is_array made ≡ false → concrete context ty ≡ some own → returned_value context ty (returning x) ≡ some value
+    → (bm : Map) (memory : Memory) (m : V.Mem) (a : ℕ) → ResultAt made n bm memory m a x
+    → MemValue made n bm own a m memory value
+struct_value context ty own made n x value shape own_is found bm memory m a fields =
+    let (typed, same) = only_if_found _ _ found in
+    let (bytes, there) = is_there _ typed in
+    let (L, L_at, encoded) = bind_found (type_layout context ty) _ there in
+    let (own', found_own, found_L) = bind_found (concrete context ty) _ L_at in
+    let L_is : layout_of context.declarations own ≡ some L =
+      subst (λ o. layout_of context.declarations o ≡ some L) (some-injective _ _ (sym found_own ∙ own_is)) found_L in
+    subst (MemValue made n bm own a m memory) same (by_value made shape x encoded fields L_is)
+  where
+    by_value : (made : Made) → is_array made ≡ false → {L : Layout} {bytes : Bytes} (x : Value) → L.encode 0 x ≡ some bytes
+        → ResultAt made n bm memory m a x → layout_of context.declarations own ≡ some L → MemValue made n bm own a m memory x
+    by_value (made_struct ks) _ {L} {bytes} (aggregate its zero vals) encoded fields L_is =
+        (vals, ap (λ (o : Concrete). aggregate o 0 vals)
+          (layout_own context.declarations (suc context.declarations.limits.max_type_depth) own its L 0 0 vals bytes L_is encoded), fields)
+    by_value (made_struct ks) _ (aggregate _ (suc _) _) _ never _ = absurd never
+    by_value (made_struct ks) _ _ _ never _ = absurd never
+    by_value (made_enum vs) _ {L} {bytes} (aggregate its v vals) encoded (ks, at, _, fields) L_is =
+        (v, vals, ks, ap (λ (o : Concrete). aggregate o v vals)
+          (layout_own context.declarations (suc context.declarations.limits.max_type_depth) own its L 0 v vals bytes L_is encoded), at,
+         subst (λ ws. Fields bm memory (words_in m a) ws (next_value (variant_value v) vals)) (row_numbered 0 vs v ks at) fields)
+    by_value (made_enum vs) _ _ _ never _ = absurd never
+    by_value (made_row _) never _ _ _ _ = absurd (cc only never)
+
+-- A result of an enum type without fields is a value of that type, of the same variant.
+pub tag_value : (context : Context) (ty : Ty) (own its : Concrete) (v : ℕ) (x value : Value)
+    → concrete context ty ≡ some own → returned_value context ty (returning x) ≡ some value → x ≡ aggregate its v no_values
+    → value ≡ aggregate own v no_values
+tag_value context ty own its v x value own_is found x_is =
+    let (typed, same) = only_if_found _ _ found in
+    let (bytes, there) = is_there _ typed in
+    let (L, L_at, encoded) = bind_found (type_layout context ty) _ there in
+    let (own', found_own, found_L) = bind_found (concrete context ty) _ L_at in
+    let L_is : layout_of context.declarations own ≡ some L =
+      subst (λ o. layout_of context.declarations o ≡ some L) (some-injective _ _ (sym found_own ∙ own_is)) found_L in
+    sym same ∙ x_is ∙ ap (λ (o : Concrete). aggregate o v no_values)
+      (layout_own context.declarations (suc context.declarations.limits.max_type_depth) own its L 0 v no_values bytes L_is
+        (subst (λ y. L.encode 0 y ≡ some bytes) x_is encoded))

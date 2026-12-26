@@ -4,6 +4,7 @@
 -- What literals and built-in operations need, once every type is known.
 
 use RattleLanguage.Syntax as Mir
+from RattleLanguage.Target use Target
 from RattleLanguage.Syntax use BinaryOp
 from RattleReference.Names.Items use Id, Items, item, lang
 from RattleReference.Prelude use
@@ -45,11 +46,11 @@ takes op τ = is_integer τ || elim op [
   | _ ↦ is_float τ || same τ bool || same τ char
 ]
 
-abbrev pub check_operands : Items → Expr → Result Unit
-check_operands _ (literal _ (bytes _)) = done
-check_operands _ (literal τ value) =
-    require (is_some (literal_bits τ value)) "a literal doesn't fit"
-check_operands items (apply τ how operands) = do
+abbrev pub check_operands : Target → Items → Expr → Result Unit
+check_operands _ _ (literal _ (bytes _)) = done
+check_operands target _ (literal τ value) =
+    require (is_some (literal_bits target τ value)) "a literal doesn't fit"
+check_operands _ items (apply τ how operands) = do
   let all_are = λ (is_allowed : Ty → Bool).
       require {S = Unit} (all is_allowed (map type_of (from_many operands))) "no such operator"
   let first_is_place : Result Unit =
@@ -69,4 +70,4 @@ check_operands items (apply τ how operands) = do
     | to_pointer id _ ↦ is_not_drop id
     | _ ↦ done
   ]
-check_operands _ _ = done
+check_operands _ _ _ = done

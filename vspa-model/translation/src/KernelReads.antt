@@ -1,0 +1,139 @@
+-- The four kernels read no more than their tables say (`HuntU.SemReads`): Lean's `sumLo2_semReads` and its kin.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLists.Cases use both_true
+from VspaTranslation.HuntU use Agree, OneReads, ReadsOnly, SemReads
+from VspaTranslation.KernelHunts use bitrev_reads, copy_reads, halves, sum_lo2_reads, vspa_kernels
+from VspaTranslation.KernelWrites use map_upto_ext
+from VspaTranslation.Kernels use arg, bitrev_k, copy_k, line_at, sum_lo2_k, writes_over
+use VspaTranslation.Mir as V
+from VspaTranslation.Settles use called, called_by
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use copy_word, sum_lo2, upto
+
+pub agree_at : (n m : V.Mem) (h count i : ℕ) → Agree n m (halves h count) → i < count → n (h + i) ≡ m (h + i)
+agree_at n m h zero i _ never = absurd (omega never)
+agree_at n m h (suc count) zero (here, _) _ = subst (λ k. n k ≡ m k) (omega refl) here
+agree_at n m h (suc count) (suc i) (_, more) lt = subst (λ k. n k ≡ m k) (omega refl) (agree_at n m (suc h) count i more (omega lt))
+
+pub agree_split : (n m : V.Mem) (xs ys : List ℕ) → Agree n m (xs ++ ys) → Agree n m xs × Agree n m ys
+agree_split n m [] ys all = (tt, all)
+agree_split n m (x ∷ xs) ys (here, more) = let (a, b) = agree_split n m xs ys more in ((here, a), b)
+
+-- A word of a run of half words.
+pub word_same : (n m : V.Mem) (h count k : ℕ) → h % 2 ≡ 0 → Agree n m (halves h count) → h ≤ k → k + 2 ≤ h + count → k % 2 ≡ 0 → V.read_word n k ≡ V.read_word m k
+word_same n m h count k even all from to k_even =
+    let lo : n k ≡ m k = subst (λ j. n j ≡ m j) (omega from) (agree_at n m h count (k - h) all (omega (from, to))) in
+    let hi : n (k + 1) ≡ m (k + 1) = subst (λ j. n j ≡ m j) (omega from) (agree_at n m h count (k + 1 - h) all (omega (from, to))) in
+    let k_is : k - k % 2 ≡ k = omega k_even in
+    rw (k_is, lo, hi) refl
+
+line_same : (n m : V.Mem) (h count k : ℕ) → h % 2 ≡ 0 → Agree n m (halves h count) → h ≤ k → k + 64 ≤ h + count → k % 2 ≡ 0 → line_at n k ≡ line_at m k
+line_same n m h count k even all from to k_even =
+    map_upto_ext (λ i. V.read_word n (k + 2 * i)) (λ i. V.read_word m (k + 2 * i)) 0 32 λ i _ lt.
+      word_same n m h count (k + 2 * i) even all (omega from) (omega (to, lt)) (omega k_even)
+
+pub writes_same : (f g : ℕ → List (ℕ × ℕ)) (s n : ℕ) → ((i : ℕ) → s ≤ i → i < s + n → f i ≡ g i) → writes_over (upto s n) f ≡ writes_over (upto s n) g
+unfolding upto
+writes_same f g s zero _ = refl
+writes_same f g s (suc n) each =
+    rw (each s (omega) (omega), writes_same f g (suc s) n (λ i lo hi. each i (omega lo) (omega hi))) refl
+
+zero_at : (n : ℕ) → eqb n 0 ≡ true → n ≡ 0
+zero_at n = (eqb-eq-true_iff n 0).0
+
+pub sum_lo2_sem : SemReads sum_lo2_k sum_lo2_reads
+sum_lo2_sem args n m pre all =
+    let even : arg args 0 % 4 ≡ 0 = zero_at _ (both_true (eqb (arg args 0 % 4) 0) _ pre).0 in
+    ap (λ line. (sum_lo2 line, [])) (line_same n m (arg args 0 / 2) 64 (arg args 0 / 2) (omega even) all (omega refl) (omega refl) (omega even))
+
+pub bitrev_sem : SemReads bitrev_k bitrev_reads
+bitrev_sem args n m pre all =
+    let X : ℕ = arg args 1 / 2 in
+    let (p6, _) = both_true _ (eqb (arg args 1 % 2) 0) pre in
+    let (p5, _) = both_true _ (eqb (arg args 0 % 2) 0) p6 in
+    let (p4, _) = both_true _ _ p5 in
+    let (p3, _) = both_true _ _ p4 in
+    let even : X % 64 ≡ 0 = zero_at _ (both_true _ (eqb (X % 64) 0) p3).1 in
+    ap (λ ws. (0, ws)) (writes_same _ _ 0 1024 λ g _ lt.
+      rw (word_same n m X 2048 (X + 2 * g) (omega even) all (omega) (omega lt) (omega even)) refl)
+
+pub copy_sem : SemReads copy_k copy_reads
+copy_sem args n m pre all =
+    let X : ℕ = arg args 1 / 2 in
+    let (p8, _) = both_true _ (eqb (arg args 1 % 2) 0) pre in
+    let (p7, _) = both_true _ (eqb (arg args 0 % 2) 0) p8 in
+    let (p6, _) = both_true _ _ p7 in
+    let (p5, _) = both_true _ _ p6 in
+    let (p4, _) = both_true _ _ p5 in
+    let (p3, _) = both_true _ _ p4 in
+    let (p2, _) = both_true _ _ p3 in
+    let even : X % 64 ≡ 0 = zero_at _ (both_true _ (eqb (X % 64) 0) p2).1 in
+    ap (λ ws. (0, ws)) (writes_same _ _ 0 (32 * arg args 2) λ g _ lt.
+      rw (word_same n m X (64 * arg args 2) (X + 2 * g) (omega even) all (omega) (omega lt) (omega even)) refl)
+
+-- ## A program's routines, one by one
+
+abbrev pub Known : V.Kernels → V.Foreign → Type 0
+Known kernels g = (reads : List ℕ → List ℕ) → kernels g ≡ some reads → SemReads g reads
+
+pub known_of : (kernels : V.Kernels) (g : V.Foreign) (its : List ℕ → List ℕ) → kernels g ≡ some its → SemReads g its → Known kernels g
+known_of kernels g its is sem reads found = subst (λ r. SemReads g r) (some-injective _ _ (sym is ∙ found)) sem
+
+pub sum_lo2_known : Known vspa_kernels sum_lo2_k
+sum_lo2_known = known_of vspa_kernels sum_lo2_k sum_lo2_reads refl sum_lo2_sem
+
+pub bitrev_known : Known vspa_kernels bitrev_k
+bitrev_known = known_of vspa_kernels bitrev_k bitrev_reads refl bitrev_sem
+
+pub copy_known : Known vspa_kernels copy_k
+copy_known = known_of vspa_kernels copy_k copy_reads refl copy_sem
+
+abbrev pub AllKnown : V.Kernels → List V.Foreign → Type 0
+AllKnown kernels [] = Unit
+AllKnown kernels (g ∷ gs) = Known kernels g × AllKnown kernels gs
+
+known_apart : {kernels : V.Kernels} (gs hs : List V.Foreign) → AllKnown kernels (gs ++ hs) → AllKnown kernels gs × AllKnown kernels hs
+known_apart [] _ all = (tt, all)
+known_apart (_ ∷ gs) hs (it, all) = let (here, there) = known_apart gs hs all in ((it, here), there)
+
+-- No store of a single byte, which `HuntU` can't count.
+abbrev mutual
+  pub no_bytes : V.Stmts → Bool
+  no_bytes V.snil = true
+  no_bytes (V.scons s rest) = one_no_bytes s && no_bytes rest
+
+  one_no_bytes : V.Stmt → Bool
+  one_no_bytes (V.store V.bits8 _ _) = false
+  one_no_bytes (V.cond _ a b) = no_bytes a && no_bytes b
+  one_no_bytes (V.block b) = no_bytes b
+  one_no_bytes (V.loop b) = no_bytes b
+  one_no_bytes _ = true
+
+mutual
+  -- One proof per call, as `Settles.trusts_from`.
+  pub reads_from : {kernels : V.Kernels} (code : V.Stmts) → no_bytes code ≡ true → AllKnown kernels (called code) → ReadsOnly kernels code
+  reads_from V.snil _ _ = tt
+  reads_from (V.scons s rest) whole all =
+      let (w1, w2) = both_true _ _ whole in
+      let (here, there) = known_apart (called_by s) (called rest) all in (reads_one s w1 here, reads_from rest w2 there)
+
+  reads_one : {kernels : V.Kernels} (s : V.Stmt) → one_no_bytes s ≡ true → AllKnown kernels (called_by s) → OneReads kernels s
+  reads_one (V.assign _ _) _ _ = tt
+  reads_one (V.store V.bits8 _ _) never _ = absurd (cc only never)
+  reads_one (V.store V.bits16 _ _) _ _ = tt
+  reads_one (V.store V.bits32 _ _) _ _ = tt
+  reads_one (V.call _ (V.fn _) _) _ _ = tt
+  reads_one (V.call _ (V.foreign _) _) _ (it, _) = it
+  reads_one (V.cond _ a b) whole all =
+      let (w1, w2) = both_true _ _ whole in
+      let (here, there) = known_apart (called a) (called b) all in (reads_from a w1 here, reads_from b w2 there)
+  reads_one (V.block b) whole all = reads_from b whole all
+  reads_one (V.loop b) whole all = reads_from b whole all
+  reads_one (V.exit _) _ _ = tt
+  reads_one (V.ret _) _ _ = tt
+  reads_one V.abort _ _ = tt

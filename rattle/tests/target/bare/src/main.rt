@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A program with no IO and no `std`, whose verdict holds on the bare VSPA2 as it does on Linux.
+
+#![targets("x86_64-linux", "vspa2")]
+
+fn sum_below(count: u32) -> u32
+    requires { count < 1000 }
+{
+    let mut sum: u32 = 0;
+    let mut index: u32 = 0;
+    while index < count {
+        sum = sum.wrapping_add(index);
+        index = index.wrapping_add(1);
+    }
+    sum
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    let _ = sum_below(10);
+    7
+}

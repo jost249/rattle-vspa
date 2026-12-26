@@ -1,0 +1,79 @@
+-- Mirror of VspaModel/Arith/F32.lean, configuration `Cfg.manual` only (the ISS-confirmed
+-- reading): DAZ in, FTZ out, exponent field 255 is an ordinary exponent (no Inf/NaN),
+-- overflow to sign | 0x7f800000, one round toward zero per operation.
+--
+-- Representation (see README.md, "Lean ↔ AnTT"):
+-- * A bit pattern (`BitVec 32` / `BitVec 16` in Lean) is a native ℕ. Every function reads its
+--   argument modulo 2^32 (2^16) through `/` and `%`, so it is a function of the BitVec, and every
+--   result is below 2^32 (2^16).
+-- * Lean's `Exact.exp : Int` is a biased native ℕ, `eb = exp + bias`, `bias = 1024`. All values that
+--   the operations build have exp ≥ −298, so the bias never truncates.
+-- * Lean's `scaleTrunc m d` (d : Int) is `scale_trunc m up dn` with d = up − dn.
+from Prim.Native.Nat use log2, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond
+
+-- Raw IEEE-754 binary32 bit pattern as the AU sees it (Lean `Vspa.F32 := BitVec 32`).
+abbrev pub F32 : Type 0
+F32 = ℕ
+
+-- 16-bit half word (Lean `Vspa.Half := BitVec 16`).
+abbrev pub Half : Type 0
+Half = ℕ
+
+-- Bias of the exponent of an `Exact` (Lean: none, `exp : Int`).
+abbrev pub bias : ℕ
+bias = 1024
+
+-- ## Fields
+
+-- Sign bit (Lean `F32.neg x = decide (2^31 ≤ x.toNat)`).
+unfoldable pub f32_neg : F32 → Bool
+f32_neg x = eqb (x / 2 ^ 31 % 2) 1
+
+-- Biased exponent field, 0‥255.
+unfoldable pub exp_field : F32 → ℕ
+exp_field x = x / 2 ^ 23 % 256
+
+-- Fraction field, 0‥2²³−1.
+unfoldable pub frac_field : F32 → ℕ
+frac_field x = x % 2 ^ 23
+
+-- Assemble a bit pattern from fields (fields taken modulo their width). Lean `F32.mk`.
+unfoldable pub f32_mk : Bool → ℕ → ℕ → F32
+f32_mk n e f = cond n (2 ^ 31) 0 + e % 256 * 2 ^ 23 + f % 2 ^ 23
+
+-- ## Exact values
+
+-- `(-1)^neg · mag · 2^(eb − bias)`; `mag = 0` is a signed zero. Lean `Exact`.
+pub record Exact : Type 0 where
+  pub neg : Bool
+  pub mag : ℕ
+  pub eb : ℕ
+
+-- Lean `decode Cfg.manual`: exponent field 0 reads as a zero of the same sign (DAZ);
+-- every other field, 255 included, is a normal number `(2^23 + f) · 2^(e − 150)`.
+unfoldable pub decode : F32 → Exact
+decode x =
+    cond (eqb (exp_field x) 0) (record { neg = f32_neg x; mag = 0; eb = bias })
+      (record { neg = f32_neg x; mag = 2 ^ 23 + frac_field x; eb = bias + exp_field x - 150 })
+
+-- ## Round toward zero
+
+-- `⌊m · 2^(up − dn)⌋` (Lean `scaleTrunc m d`, d = up − dn): one of the two truncated
+-- differences is 0, so this is a left shift or a truncating right shift.
+unfoldable pub scale_trunc : ℕ → ℕ → ℕ → ℕ
+scale_trunc m up dn = m * 2 ^ (up - dn) / 2 ^ (dn - up)
+
+-- Round a non-zero exact value toward zero and encode it; `be` is the biased exponent of
+-- the leading one (Lean: `E + bias`, E = exp + log2 mag).
+unfoldable pub round_enc_nz : Bool → ℕ → ℕ → F32
+round_enc_nz n m be = cond (ltb (bias + 127) be) (f32_mk n 255 0) (
+    cond (ltb (be + 126) bias) (f32_mk n 0 0)
+      (f32_mk n (be + 127 - bias) (scale_trunc m 23 (log2 m) - 2 ^ 23)))
+
+-- Lean `roundEnc Cfg.manual`: overflow (E > 127) saturates to sign | 0x7f800000, underflow
+-- (E < −126) flushes to a zero with the sign of the exact value, else a 24-bit significand
+-- truncated once.
+unfoldable pub round_enc : Exact → F32
+round_enc x = cond (eqb x.mag 0) (f32_mk x.neg 0 0) (round_enc_nz x.neg x.mag (x.eb + log2 x.mag))

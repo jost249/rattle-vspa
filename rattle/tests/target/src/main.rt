@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Prints what depends on the target: the sizes of a word and a pointer, the alignment of wide
+//! numbers and of structs that hold them, and the greatest `usize`, both computed as constants and
+//! at run time. At vspa2 the structs have the layouts that NXP's C compiler gives the same C
+//! structs (`vspa-model/docs/BACKEND.md`), but for `Shorts`: fsvspacc aligns a struct larger
+//! than a half-word to 4 bytes, so a C one is `AlignedShorts`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use core::mem::{align_of, size_of};
+
+struct Wide {
+    _small: u8,
+    _wide: u64,
+}
+
+#[repr(C)]
+struct ShortDouble {
+    _s: u16,
+    _d: f64,
+}
+
+#[repr(C)]
+struct WideShort {
+    _x: u64,
+    _s: u16,
+}
+
+#[repr(C)]
+struct ShortInt {
+    _s: u16,
+    _i: u32,
+}
+
+#[repr(C)]
+struct Shorts {
+    _a: u16,
+    _b: u16,
+    _c: u16,
+}
+
+#[repr(C, align(4))]
+struct AlignedShorts {
+    _a: u16,
+    _b: u16,
+    _c: u16,
+}
+
+const WORD: usize = size_of::<usize>();
+const POINTER: usize = size_of::<&u32>();
+const WIDE_ALIGN: usize = align_of::<u64>();
+const GREATEST: usize = usize::MAX;
+const STRUCT: (usize, usize) = (size_of::<Wide>(), align_of::<Wide>());
+
+fn main() {
+    println!("usize {} {}", WORD, size_of::<usize>());
+    println!("&u32 {} {}", POINTER, size_of::<&u32>());
+    println!("align u64 {} {}", WIDE_ALIGN, align_of::<u64>());
+    let wide = (align_of::<i64>(), align_of::<f64>(), align_of::<u128>());
+    println!("align i64 f64 u128 {} {} {}", wide.0, wide.1, wide.2);
+    println!("usize::MAX {} {}", GREATEST, usize::MAX);
+    println!("Wide {} {} {} {}", STRUCT.0, STRUCT.1, size_of::<Wide>(), align_of::<Wide>());
+    println!("ShortDouble {} {}", size_of::<ShortDouble>(), align_of::<ShortDouble>());
+    println!("WideShort {} {}", size_of::<WideShort>(), align_of::<WideShort>());
+    println!("ShortInt {} {}", size_of::<ShortInt>(), align_of::<ShortInt>());
+    println!("Shorts {} {}", size_of::<Shorts>(), align_of::<Shorts>());
+    println!("AlignedShorts {} {}", size_of::<AlignedShorts>(), align_of::<AlignedShorts>());
+}

@@ -15,6 +15,7 @@ use encoding::Encode;
 use engine::Mode;
 use files::Disk;
 use hosted::{Boundary, Image};
+use layout::Word;
 use link_versions::Versions;
 use mir_library::{Foreign, Layouts};
 use object::Object;
@@ -127,6 +128,14 @@ pub fn mir(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
         )),
         Err(errors) => Err(errors),
     };
+    if let Ok((unit, _)) = &mir
+        && !arguments.word.is(Word::Bits64)
+        && let Some(message) = crate::word::too_wide(unit)
+    {
+        // As in `interface`.
+        std::mem::forget((session, mir));
+        return Err(message);
+    }
     finish(arguments, session, mir)
 }
 
@@ -434,6 +443,7 @@ fn load(
         interfaces,
         &[],
     );
+    session.set_word(arguments.word);
     session.set_layouts(&layouts);
     if let Some(loaded) = &loaded {
         session.start_from(loaded);

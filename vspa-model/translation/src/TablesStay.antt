@@ -1,0 +1,74 @@
+-- The words of a constant table in the twin's memory. `HasTable` is what a run of the translated functions needs at its start (`table_mirrored`: it gives
+-- the part of `Mirror` for the table's block), and what the run leaves (`table_left`), since a table can't be written (`Loaded.table_kept`). So the tables
+-- that are there at one message are there at the next, if nothing else writes them.
+--
+-- It is said by bytes: of a table with an odd number of bytes, the upper half of its last half word is not the table's, and nothing is said of it.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use is_inside, range
+from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Value use Provenance, byte
+from RattleMemory.Memory use Block, Memory, find_block, holds_static
+from VspaTranslation.Loaded use Found, TableAt, table_kept
+from VspaTranslation.Relation use ByteIs, KeepsBetween, Map, Mirror
+from VspaTranslation.StaticSpots use StaticsAt, found_there, statics_kept
+use VspaTranslation.Mir as V
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The first `size` bytes of `table` lie at the byte address `at` of the twin's memory.
+abbrev pub HasTable : V.Mem → (at size : ℕ) → List ℕ → Type 0
+HasTable m at size table = (h k : ℕ) → k < 2 → 2 * h + k < size
+    → (v x : ℕ) × (get_elem? table h ≡ some v) × ByteIs k v x × ByteIs k (m (at / 2 + h)) x
+
+-- Two numbers that are the same byte of a half word are one.
+same_byte : (k v x y : ℕ) → k < 2 → ByteIs k v x → ByteIs k v y → x ≡ y
+same_byte k v x y two one other = omega (two, one, other)
+
+byte_is : {x y : ℕ} {p q : Provenance} → byte x p ≡ byte y q → x ≡ y
+byte_is same = cc only same
+
+-- Where Rattle's memory has the table and the twin's follows it, the twin's has it too.
+pub table_there : {tables : StaticId → Option ℕ} {bm : Map} {m : V.Mem} {memory : Memory} {can : Bool} (id at address size : ℕ) (table : List ℕ) → at % 2 ≡ 0
+    → tables id ≡ some at → StaticsAt tables bm memory → Mirror bm m memory → Found id address size table can memory
+    → HasTable m at size table
+table_there {bm = bm} {m = m} {memory = memory} id at address size table even is statics (_, _, words) (n, b, found, (_, start, live, long, each)) h k two lt =
+    let (n', b', rs, tb, te, found', mapped, there) = statics id at is in
+    let one : ◌≡◌ {A = ℕ × Block} (n', b') (n, b) = some-injective _ _ (sym found' ∙ found) in
+    let its_map : bm n ≡ some (rs, tb, te) = ap (λ (p : ℕ × Block). bm p.0) (sym one) ∙ mapped in
+    let place : at + rs ≡ b.addresses.start + tb = there ∙ ap (λ (p : ℕ × Block). p.1.addresses.start + tb) one in
+    let (i, n_is, has) = found_there (holds_static id) 0 memory n b found in
+    let has' : get_elem? memory n ≡ some b = ap (get_elem? memory) {x = n} (omega n_is) ∙ has in
+    let (v, x, p, v_is, holds, is_byte) = each h k two lt in
+    (v, x, v_is, is_byte,
+     words n rs tb te its_map b has' live (at / 2 + h) k (address + (2 * h + k)) x p two (omega (place, start, even))
+       (grind_qf only (start, lt, long)) holds)
+
+-- And the other way: the part of `Mirror` for the table's block, at the start of a run.
+pub table_mirrored : {m : V.Mem} (at rs tb address size : ℕ) (table : List ℕ) (can : Bool) (b : Block) → at % 2 ≡ 0 → at + rs ≡ address + tb
+    → TableAt address size table can b → HasTable m at size table
+    → (h k x x0 : ℕ) (p0 : Provenance) → k < 2 → x + tb ≡ 2 * h + k + rs → is_inside (range x 1) b.addresses ≡ true
+    → b.contents x ≡ byte x0 p0 → ByteIs k (m h) x0
+table_mirrored {m} at rs tb address size table can b even place (_, start, _, long, each) has h k x x0 p0 two at_h inside holds =
+    let from : b.addresses.start ≤ x = grind_qf only inside in
+    let to : x + 1 ≤ b.addresses.start + b.addresses.size = grind_qf only inside in
+    let j : ℕ = h - at / 2 in
+    let h_is : at / 2 + j ≡ h = omega (at_h, place, start, from, even, two) in
+    let x_is : address + (2 * j + k) ≡ x = omega (at_h, place, start, from, even, two) in
+    let lt : 2 * j + k < size = omega (x_is, start, to, long) in
+    let (v, y, _, v_is, there, is_y) = each j k two lt in
+    let (v', y', v'_is, is_y', in_twin) = has j k two lt in
+    let y_is : y ≡ x0 = byte_is (sym there ∙ ap b.contents x_is ∙ holds) in
+    let same : v' ≡ v = some-injective _ _ (sym v'_is ∙ v_is) in
+    let y'_is : y' ≡ x0 = same_byte k v y' x0 two (subst (λ v. ByteIs k v y') same is_y') (subst (ByteIs k v) y_is is_y) in
+    subst (λ h. ByteIs k (m h) x0) h_is (subst (ByteIs k (m (at / 2 + j))) y'_is in_twin)
+
+-- **What a run leaves.** After a run that keeps what every translated function keeps, the twin's memory has the table still, with as many bytes.
+pub table_left : {tables : StaticId → Option ℕ} {bm : Map} {m' : V.Mem} {memory later : Memory} (id at address size : ℕ) (table : List ℕ) → at % 2 ≡ 0
+    → tables id ≡ some at → StaticsAt tables bm memory → (its : Found id address size table false memory) → KeepsBetween bm (length memory) memory later → Mirror bm m' later
+    → HasTable m' at size table
+table_left {m' = m'} id at address size table even is statics its keeps mirror =
+    table_there id at address size table even is (statics_kept statics keeps) mirror (table_kept its keeps).0

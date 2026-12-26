@@ -1,0 +1,65 @@
+-- What `exec_told` and `exec_u` say of a called function with an array in its frame, on Lean's two small programs (`Backend/CalleeArrays.lean`): the
+-- one that writes its array before it reads it has a result in both, the one that reads it first has one in `exec_told`, whatever the memory
+-- held there, and none in `exec_u`.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from VspaTranslation.ExecU use exec_u
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.Own use own_of
+from VspaTranslation.Told use exec_told, stuck
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+-- `let a = [x]; a[0]`: local 2 is the array, local 1 its address.
+abbrev pub good : V.Fn
+good = record { name = "f"; params = 1; locals = 4;
+  body = V.assign 1 (V.addr_of 2) ⸴ V.store V.bits32 (V.loc 1) (V.loc 0) ⸴ V.assign 3 (V.load V.bits32 (V.loc 1)) ⸴ V.ret (V.loc 3) ⸴ V.snil }
+
+-- The same without the write.
+abbrev pub bad : V.Fn
+bad = record { name = "f"; params = 1; locals = 4;
+  body = V.assign 1 (V.addr_of 2) ⸴ V.assign 3 (V.load V.bits32 (V.loc 1)) ⸴ V.ret (V.loc 3) ⸴ V.snil }
+
+abbrev kernels : V.Kernels
+kernels _ = none
+
+abbrev nothing : ℕ → Bool
+nothing _ = false
+
+abbrev calls : V.Stmts
+calls = V.call 0 (V.fn "f") (V.const 5 ∷ []) ⸴ V.ret (V.loc 0) ⸴ V.snil
+
+abbrev zeros : V.Locals
+zeros _ = 0
+
+-- The memory at the call: 7 in each half word.
+abbrev sevens : V.Mem
+sevens _ = 7
+
+abbrev told_gives : V.Program → V.Res → Type 0
+told_gives prog r = elim (exec_told kernels (own_of prog) prog nothing 7 4096 calls zeros sevens) [ inr x ↦ x.0 ≡ r | inl _ ↦ ⊥ ]
+
+abbrev u_gives : V.Program → V.Res → Type 0
+u_gives prog r = elim (exec_u kernels (own_of prog) prog nothing nothing 7 4096 calls zeros sevens) [ inr x ↦ x.0 ≡ r | inl _ ↦ ⊥ ]
+
+pub good_told : told_gives (good ∷ []) (V.returns 5)
+good_told = refl
+
+pub good_u : u_gives (good ∷ []) (V.returns 5)
+good_u = refl
+
+-- 7 · 65536 + 7: what the memory held before the call.
+pub bad_told : told_gives (bad ∷ []) (V.returns 458759)
+bad_told = refl
+
+pub bad_u : exec_u kernels (own_of (bad ∷ [])) (bad ∷ []) nothing nothing 7 4096 calls zeros sevens ≡ inl stuck
+bad_u = refl
+
+-- With all of the caller's bytes to read, too: a callee's array is new at each call.
+pub bad_u_all : exec_u kernels (own_of (bad ∷ [])) (bad ∷ []) (λ _. true) (λ _. true) 7 4096 calls zeros sevens ≡ inl stuck
+bad_u_all = refl

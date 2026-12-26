@@ -1,0 +1,193 @@
+-- Values that repeat one number: `[x; n]`, `Line { words: [x; 32] }`, `[Line { … }; m]` and so on. The bytes that Rattle writes for such a value of
+-- a type that is an array of numbers in the end (`Translate.line_run`) are the number's four bytes, again and again.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, overwrite, range
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.Options use bind, only_if, repeat
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use Value, aggregate, has_nan, no_provenance, to_values
+from RattleLists.Cases use by_test
+from VspaTranslation.ArrayValues use array_encode, array_is, first_field, repeat_no_nan
+from VspaTranslation.ChainStep use inner_line, nested_bytes
+from VspaTranslation.FrameWords use run_layout
+from VspaTranslation.Kept use Outcomes
+from VspaTranslation.LineStructs use LinesOK
+from VspaTranslation.Operands use no_nan
+from VspaTranslation.Relation use Frame, Map
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.StructLayout use concrete_word, word_at_depth, word_concrete
+from VspaTranslation.Translate use Cx, Word, i32w, line_run, num_word, resolve, u32w, usizew
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Wholes use WholesOK
+from VspaTranslation.Words use word_layout, word_type
+from native.Nat use mul_comm
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `V` repeats `X`: it is `X`, or an array or struct whose fields are all one such value.
+abbrev pub Fill : (depth : ℕ) (X V : Value) → Type 0
+Fill zero X V = X ≡ V
+Fill (suc depth) X V = (C : Concrete) × (n : ℕ) × (V1 : Value) × (V ≡ aggregate C 0 (to_values (repeat n V1))) × Fill depth X V1
+
+pub fill_no_nan : (depth : ℕ) (X V : Value) → Fill depth X V → has_nan X ≡ false → has_nan V ≡ false
+fill_no_nan zero X V same clean = subst (λ v. has_nan v ≡ false) same clean
+fill_no_nan (suc depth) X V (C, n, V1, V_is, inner) clean =
+    subst⁻¹ (λ v. has_nan v ≡ false) V_is (repeat_no_nan V1 (fill_no_nan depth X V1 inner clean) n)
+
+abbrev parts_of : Value → RattleLanguage.Value.Values
+parts_of (aggregate _ _ vals) = vals
+parts_of _ = RattleLanguage.Value.no_values
+
+-- No number is an array or a struct.
+no_parts : (k : Word) (C : Concrete) (vals : RattleLanguage.Value.Values) (w : ℕ) → IsWord k (aggregate C 0 vals) w → ⊥
+no_parts u32w C vals w (never, _) = cc only never
+no_parts i32w C vals w (never, _) = cc only never
+no_parts usizew C vals w (never, _) = cc only never
+no_parts VspaTranslation.Translate.boolw C vals w (_, never, _) = cc only never
+no_parts VspaTranslation.Translate.unitw C vals w (never, _) = cc only never
+no_parts VspaTranslation.Translate.nnw C vals w (_, never, _) = cc only never
+no_parts VspaTranslation.Translate.raww C vals w (_, never, _) = cc only never
+no_parts (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) C vals w (never, _) = cc only never
+no_parts (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) C vals w (never, _) = cc only never
+no_parts (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) C vals w (never, _) = cc only never
+no_parts (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) C vals w (never, _) = cc only never
+
+-- As many values as fields.
+same_length : (LT : Layout) (V : Value) (m c start : ℕ) (B : Bytes) → encode_fields 0 (elements LT start m) (to_values (repeat c V)) ≡ some B → c ≡ m
+same_length LT V zero zero start B _ = refl
+same_length LT V zero (suc c) start B never = absurd (none-ne-some _ never)
+same_length LT V (suc m) zero start B never = absurd (none-ne-some _ never)
+same_length LT V (suc m) (suc c) start B is =
+    let (_, _, r1) = bind_found (LT.encode (0 / 256 ^ start) V) _ is in
+    let (rest, rest_is, _) = bind_found (encode_fields 0 (elements LT (start + LT.size) m) (to_values (repeat c V))) _ r1 in
+    ap suc (same_length LT V m c (start + LT.size) rest rest_is)
+
+factors : (a b n : ℕ) → a * b ≡ n → 0 < n → (0 < a) × (0 < b)
+factors zero b n is pos = absurd (omega (is, pos))
+factors (suc a) zero n is pos = absurd (omega (is, pos, mul_comm (suc a) 0))
+factors (suc a) (suc b) n _ _ = (omega, omega)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ)
+    (narrow : context.declarations.target.pointer_size ≡ bits32) (little : context.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (c : Cx) (resolves : Resolves context c.terms) (whole : WholesOK context c.wholes) (lines : LinesOK context c.lines)
+    (kz : Word) (X : Value) (w : ℕ) (is_x : IsWord kz X w) where
+  -- `n` words of `w`'s bytes.
+  abbrev pub Filled : ℕ → Bytes → Type 0
+  Filled n E = (w < 4294967296) × ((i j : ℕ) → i < n → j < 4 → E (4 * i + j) ≡ digits w no_provenance j)
+
+  -- The value of a type that is an array has parts.
+  has_parts : (depth : ℕ) (C : Concrete) (vals : RattleLanguage.Value.Values) (V : Value) → V ≡ aggregate C 0 vals → Fill depth X V
+      → (d1 : ℕ) × (C1 : Concrete) × (n : ℕ) × (V1 : Value) × (V ≡ aggregate C1 0 (to_values (repeat n V1))) × Fill d1 X V1
+  has_parts zero C vals V V_is same = absurd (no_parts kz C vals w (subst (λ v. IsWord kz v w) (same ∙ V_is) is_x))
+  has_parts (suc depth) C vals V _ (C1, n, V1, is1, inner) = (depth, C1, n, V1, is1, inner)
+
+  -- A number's layout writes no array and no struct.
+  one_word : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → (depth : ℕ) (V : Value) → Fill depth X V → (E : Bytes)
+      → (word_layout context.declarations.target k).encode 0 V ≡ some E → X ≡ V
+  one_word k which zero V same E enc = same
+  one_word k (inl is) (suc depth) V (C, n, V1, V_is, _) E enc =
+      absurd (none-ne-some _ (subst (λ v. (word_layout context.declarations.target u32w).encode 0 v ≡ some E) V_is
+        (subst (λ j. (word_layout context.declarations.target j).encode 0 V ≡ some E) is enc)))
+  one_word k (inr (inl is)) (suc depth) V (C, n, V1, V_is, _) E enc =
+      absurd (none-ne-some _ (subst (λ v. (word_layout context.declarations.target i32w).encode 0 v ≡ some E) V_is
+        (subst (λ j. (word_layout context.declarations.target j).encode 0 V ≡ some E) is enc)))
+  one_word k (inr (inr is)) (suc depth) V (C, n, V1, V_is, _) E enc =
+      absurd (none-ne-some _ (subst (λ v. (word_layout context.declarations.target usizew).encode 0 v ≡ some E) V_is
+        (subst (λ j. (word_layout context.declarations.target j).encode 0 V ≡ some E) is enc)))
+
+  number_type : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → num_word (resolve c.terms 8 (word_type k)) ≡ true
+  number_type k (inl is) = subst⁻¹ (λ j. num_word (resolve c.terms 8 (word_type j)) ≡ true) is refl
+  number_type k (inr (inl is)) = subst⁻¹ (λ j. num_word (resolve c.terms 8 (word_type j)) ≡ true) is refl
+  number_type k (inr (inr is)) = subst⁻¹ (λ j. num_word (resolve c.terms 8 (word_type j)) ≡ true) is refl
+
+  -- The array of `n` numbers.
+  words_bytes : (k : Word) → ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) → (n d : ℕ) (LA : Layout) → 0 < n
+      → layout_within context.declarations d (array_of (word_concrete context.declarations.target k) n) ≡ some LA
+      → (depth : ℕ) (V : Value) → Fill depth X V → (E : Bytes) → LA.encode 0 V ≡ some E → (LA.size ≡ 4 * n) × Filled n E
+  words_bytes k which n zero LA pos never depth V fill E enc = absurd (none-ne-some _ never)
+  words_bytes k which n (suc d) LA pos LA_is depth V fill E enc =
+      let T : Concrete = word_concrete context.declarations.target k in
+      let (own1, vals1, V_agg) = array_is context.declarations d T n 0 LA LA_is V E enc in
+      let (depth1, C1, cnt, V1, V_is, fill1) = has_parts depth own1 vals1 V V_agg fill in
+      let enc1 = subst (λ v. LA.encode 0 v ≡ some E) V_is enc in
+      let (LT, lt_is, C1_is, fields, _, _) = array_encode context.declarations d T n LA LA_is C1 (to_values (repeat cnt V1)) E enc1 in
+      let cnt_is : cnt ≡ n = same_length LT V1 n cnt 0 E fields in
+      let fields' = subst (λ k. encode_fields 0 (elements LT 0 n) (to_values (repeat k V1)) ≡ some E) cnt_is fields in
+      let n_suc : n ≡ suc (n - 1) = omega pos in
+      let (E1, fE1) = first_field LT V1 (n - 1) E
+        (subst (λ k. encode_fields 0 (elements LT 0 k) (to_values (repeat k V1)) ≡ some E) n_suc fields') in
+      let LT_is : LT ≡ word_layout context.declarations.target k = word_at_depth context.declarations d k LT lt_is in
+      let same : X ≡ V1 = one_word k which depth1 V1 fill1 E1 (subst (λ (l : Layout). l.encode 0 V1 ≡ some E1) LT_is fE1) in
+      let enc2 : LA.encode 0 (aggregate (array_of T n) 0 (to_values (repeat n X))) ≡ some E =
+        subst⁻¹ (λ v. LA.encode 0 (aggregate (array_of T n) 0 (to_values (repeat n v))) ≡ some E) same
+          (subst (λ k. LA.encode 0 (aggregate (array_of T n) 0 (to_values (repeat k V1))) ≡ some E) cnt_is
+            (subst (λ C. LA.encode 0 (aggregate C 0 (to_values (repeat cnt V1))) ≡ some E) C1_is enc1)) in
+      let (size4, _, small, digits1) = inner_line program Returns context frame bm ftop c.terms (word_type k) T n T n X kz w narrow little aligned (suc d) LA E
+        resolves (number_type k which) (concrete_word context.declarations.target context.environment k) pos LA_is enc2 is_x in
+      (size4, (small, digits1))
+
+  pub run_bytes : (f : ℕ) (ty : Ty) (n al : ℕ) → line_run c f ty ≡ some (n, al) → 0 < n → (own : Concrete) → concrete context ty ≡ some own
+      → (d : ℕ) (L : Layout) → layout_within context.declarations d own ≡ some L
+      → (depth : ℕ) (V : Value) → Fill depth X V → (E : Bytes) → L.encode 0 V ≡ some E → Filled n E
+  run_bytes zero ty n al never _ _ _ _ _ _ _ _ _ _ _ = absurd (none-ne-some _ never)
+  run_bytes (suc f) ty n al is pos own own_is d L L_is depth V fill E enc =
+      by_line (λ el n' run pos' T T_is d' LT lt depth' V' fill' E' enc'. run_bytes f el n' al run pos' T T_is d' LT lt depth' V' fill' E' enc') (c.lines ty) refl
+    where
+      Inner : Type 0
+      Inner = (el : Ty) (n' : ℕ) → line_run c f el ≡ some (n', al) → 0 < n' → (T : Concrete) → concrete context el ≡ some T
+          → (d' : ℕ) (LT : Layout) → layout_within context.declarations d' T ≡ some LT
+          → (depth' : ℕ) (V' : Value) → Fill depth' X V' → (E' : Bytes) → LT.encode 0 V' ≡ some E' → Filled n' E'
+      by_depth : Inner → (el : Ty) (m w1 : ℕ) → line_run c f el ≡ some (w1, al) → m * w1 ≡ n → (T : Concrete) → concrete context el ≡ some T
+          → array_of T m ≡ own → (d1 : ℕ) → layout_within context.declarations d1 own ≡ some L → Filled n E
+      by_depth inner el m w1 run whole_is T T_is own_made zero never = absurd (none-ne-some _ never)
+      by_depth inner el m w1 run whole_is T T_is own_made (suc d1) lay' =
+          let lay = subst⁻¹ (λ o. layout_within context.declarations (suc d1) o ≡ some L) own_made lay' in
+          let (own1, vals1, V_agg) = array_is context.declarations d1 T m 0 L lay V E enc in
+          let (depth1, C1, cnt, V1, V_is, fill1) = has_parts depth own1 vals1 V V_agg fill in
+          let (LT, lt_is, _, fields, _, _) = array_encode context.declarations d1 T m L lay C1 (to_values (repeat cnt V1)) E
+            (subst (λ v. L.encode 0 v ≡ some E) V_is enc) in
+          let cnt_is : cnt ≡ m = same_length LT V1 m cnt 0 E fields in
+          let fields' = subst (λ k. encode_fields 0 (elements LT 0 m) (to_values (repeat k V1)) ≡ some E) cnt_is fields in
+          let (m_pos, w_pos) = factors m w1 n whole_is pos in
+          let m_suc : m ≡ suc (m - 1) = omega m_pos in
+          let (E1, fE1) = first_field LT V1 (m - 1) E
+            (subst (λ k. encode_fields 0 (elements LT 0 k) (to_values (repeat k V1)) ≡ some E) m_suc fields') in
+          let (small, digits1) = inner el w1 run w_pos T T_is d1 LT lt_is depth1 V1 fill1 E1 fE1 in
+          let (size_LT, _, _) = run_layout context narrow aligned c resolves whole lines f el w1 al run T T_is d1 LT lt_is in
+          (small, λ i j li lj. ap E (omega refl)
+            ∙ nested_bytes LT V1 E1 (digits w no_provenance) fE1 w1 size_LT digits1 m 0 E fields' i j (omega (li, whole_is, mul_comm w1 m)) lj)
+      by_type : Inner → c.lines ty ≡ none → (r : Ty) → resolve c.terms 8 ty ≡ r → Filled n E
+      by_type inner free (Ty.array el m) at =
+          let (r, run, r1) = bind_found (line_run c f el) _ (rw (free, at) at is) in
+          let made : ◌≡◌ {A = ℕ × ℕ} (m * r.0, r.1) (n, al) = (only_if_found _ _ r1).1 in
+          let (T, T_is, own_made) = bind_found (concrete context el) _ (rw at at (resolves.0 8 ty own own_is)) in
+          by_depth inner el m r.0 (run ∙ ap (λ a. some (r.0, a)) (ap (λ (x : ℕ × ℕ). x.1) made)) (ap (λ (x : ℕ × ℕ). x.0) made) T T_is
+            (some-injective _ _ own_made) d L_is
+      by_type inner free _ at = absurd (none-ne-some _ (rw (free, at) at is))
+      by_line : Inner → (x : Option (ℕ × Word × ℕ)) → c.lines ty ≡ x → Filled n E
+      by_line _ (some (n1, k, a)) line =
+          let made : ◌≡◌ {A = ℕ × ℕ} (n1, a) (n, al) = (only_if_found _ _ (rw line at is)).1 in
+          let n_same : n1 ≡ n = ap (λ (x : ℕ × ℕ). x.0) made in
+          let (which, _, _, room) = lines ty n1 k a own line own_is in
+          let (_, _, _, writes, _, _) = room d L L_is in
+          let (d1, LA, LA_is, own1, vals1, V_agg, field) = writes 0 V E enc in
+          let (depth1, C1, cnt, V1, V_is, fill1) = has_parts depth own1 vals1 V V_agg fill in
+          let vals_is : vals1 ≡ to_values (repeat cnt V1) = ap parts_of (sym V_agg ∙ V_is) in
+          let field1 = subst (λ vs. encode_fields 0 (elements LA 0 1) vs ≡ some E) vals_is field in
+          let field' = subst (λ k. encode_fields 0 (elements LA 0 1) (to_values (repeat k V1)) ≡ some E) (same_length LA V1 1 cnt 0 E field1) field1 in
+          let (E1, fE1) = first_field LA V1 0 E field' in
+          let (size4, (small, digits1)) = words_bytes k which n1 d1 LA (omega (n_same, pos)) LA_is depth1 V1 fill1 E1 fE1 in
+          (small, λ i j li lj. ap E (omega refl)
+            ∙ nested_bytes LA V1 E1 (digits w no_provenance) fE1 n1 size4 digits1 1 0 E field' i j (omega (li, n_same)) lj)
+      by_line inner none free = by_type inner free (resolve c.terms 8 ty) refl

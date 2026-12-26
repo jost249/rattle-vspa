@@ -29,7 +29,8 @@ abbrev pub defined_by : Item → Result Item
 defined_by here = elim here.defines [
   | some path ↦ do
     target ← the_one (items_named here (if is_alias here then types else values) path)
-    require (target.is_extern && not (target.crate == here.crate)) "not another crate's extern item"
+    require (target.is_extern && not target.is_foreign && not (target.crate == here.crate))
+        "not another crate's extern item"
     pure target
   | none ↦ pure here
 ]

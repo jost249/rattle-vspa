@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//compiler/test-harness:defs.bzl", "printing_test")
+
+# A probe for the target vspa2: one program specialized for each word. Not proved, so run it
+# only in a sandbox.
+printing_test(
+    name = "words",
+    const_eval = True,
+    proved = False,
+    deps = [
+        "//compiler/backend/abi/layout",
+        "//compiler/backend/passes/quick-specialize:specializer",
+        "//compiler/base",
+        "//compiler/limits",
+        "//compiler/mir",
+        "//library/std",
+    ],
+)

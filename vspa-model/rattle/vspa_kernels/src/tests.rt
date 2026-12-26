@@ -1,0 +1,109 @@
+// x86 checks of the kernels on fixed inputs. Expected values from Lean's definitions
+// (sumLo2Spec, rev10), computed by hand in Python; the program
+// (../milestone_kernels/main.rt) uses the same lines, so the VSPA run must give the same numbers.
+
+use super::*;
+
+fn check(condition: bool) {
+    if !condition {
+        abort();
+    }
+}
+
+fn line_ab(a: u32, b: u32) -> [u32; 32] {
+    let mut line = [0u32; 32];
+    let mut i: u32 = 0;
+    while i < 32 {
+        line[i as usize] = a ^ b.wrapping_mul(i);
+        i = i.wrapping_add(1);
+    }
+    line
+}
+
+#[test]
+fn sum_lo2_on_driver_lines() {
+    check(sum_lo2(&line_ab(0x1234_5678, 0x9e37_79b9)) == 0xe56e0);
+    let mut line = [0u32; 32];
+    let mut i: u32 = 0;
+    while i < 32 {
+        line[i as usize] = 0x0001_8001u32.wrapping_mul(i.wrapping_add(1));
+        i = i.wrapping_add(1);
+    }
+    check(sum_lo2(&line) == 0x420);
+    check(sum_lo2(&[0xFFFF_FFFFu32; 32]) == 32 * 0x7FFF * 2);
+    check(sum_lo2(&[0x8000u32; 32]) == 0);
+}
+
+#[test]
+fn rev10_values() {
+    check(rev10(0) == 0);
+    check(rev10(1) == 512);
+    check(rev10(3) == 768);
+    check(rev10(1023) == 1023);
+}
+
+#[test]
+fn bitrev_checksum() {
+    let mut src = [0u32; 1024];
+    let mut i: u32 = 0;
+    while i < 1024 {
+        src[i as usize] = i.wrapping_mul(0x9e37_79b9);
+        i = i.wrapping_add(1);
+    }
+    let mut dst = [0u32; 1024];
+    bitrev(&mut dst, &src);
+    let mut ck: u32 = 0;
+    let mut g: u32 = 0;
+    while g < 1024 {
+        ck = ck.wrapping_add(dst[g as usize].wrapping_mul(g.wrapping_add(1)));
+        g = g.wrapping_add(1);
+    }
+    check(ck == 0xdafa4700);
+}
+
+#[test]
+fn copy_matches_lean() {
+    // Words from src/copy_vectors.rt (gen_tests.py): cpHalf run by the Lean model.
+    let table = crate::copy_vectors::COPY;
+    let mut x = [0u32; 64];
+    let mut i: usize = 0;
+    while i < 64 {
+        x[i] = table[i].0;
+        i += 1;
+    }
+    let mut y = [0x5555_5555u32; 64];
+    copy(&mut y, &x);
+    i = 0;
+    while i < 64 {
+        check(y[i] == table[i].1);
+        i += 1;
+    }
+}
+
+#[test]
+fn sum_lo2_indexed_agrees() {
+    let line = line_ab(0x1234_5678, 0x9e37_79b9);
+    check(sum_lo2_indexed(&line) == 0xe56e0);
+    check(sum_lo2_indexed(&line) == sum_lo2(&line));
+    check(sum_lo2_indexed(&[0xFFFF_FFFFu32; 32]) == 32 * 0x7FFF * 2);
+    check(sum_lo2_indexed(&[0x8000u32; 32]) == 0);
+}
+
+#[test]
+fn copy_lines_matches_lean() {
+    // The 64 words of src/copy_vectors.rt as two lines.
+    let table = crate::copy_vectors::COPY;
+    let mut x = [0u32; 64];
+    let mut i: usize = 0;
+    while i < 64 {
+        x[i] = table[i].0;
+        i += 1;
+    }
+    let mut y = [0x5555_5555u32; 64];
+    copy_lines(&mut y, &x, 2);
+    i = 0;
+    while i < 64 {
+        check(y[i] == table[i].1);
+        i += 1;
+    }
+}

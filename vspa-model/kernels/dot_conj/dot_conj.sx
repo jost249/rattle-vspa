@@ -1,0 +1,59 @@
+// The sum of conj(a[i]) * b[i] over 2n lines of 32 complex half_fixed elements.
+//
+//   void own_dot_conj(cfloat32 *sum, const cfixed16 *a, const cfixed16 *b, unsigned n)
+//
+// Two bundles for a line, which is one for each load. All buffers start at a line, n >= 1. `sum`
+// gets a whole line with 16 copies of the sum. It loads four lines of a and three of b beyond the
+// last ones and does not use them.
+//
+// Line j: loads at 2j and 2j+1, a to R0 or R1 in turn, b to R2, `rd` of the lower half at 2j+5 and
+// of the upper at 2j+6, cmac at 2j+7 and 2j+8. The loop starts with the first cmac.
+    .section .text
+    .global _own_dot_conj
+    .type _own_dot_conj, @function
+_own_dot_conj:
+    clr.VRA;
+    set.VRArange1 rS1, 128, 160;
+    set.VRArange1 rS0, 0, 96;
+    set.VRAptr rS1, 128; set.VRAincr rS0, 32;
+    ld.laddr [a1]+1; set.VRAincr rS1, 32;
+    ld.laddr [a2]+1; set.VRAptr rV, 192;
+    ld.laddr [a1]+1; set.VRAptr rSt, 3;
+    ld.laddr [a2]+1; ld.normal R0; setB.loop g0, 4;
+    ld.laddr [a1]+1; ld.normal R2; set.prec half_fixed, half_fixed, half_fixed, single, single;
+    ld.laddr [a2]+1; ld.normal R1; rd S0; rd S1; set.Smode S0conj, S0hlinecplx, S1hlinecplx;
+    ld.laddr [a1]+1; ld.normal R2; rd S0; rd S1; clr.au;
+    ld.laddr [a2]+1; ld.normal R0; rd S0; rd S1; cmac; loop_begin;
+    ld.laddr [a1]+1; ld.normal R2; rd S0; rd S1; cmac;
+    ld.laddr [a2]+1; ld.normal R1; rd S0; rd S1; cmac;
+    ld.laddr [a1]+1; ld.normal R2; rd S0; rd S1; cmac; loop_end; // lint:ok, the last round reads ahead
+// R3 gets the 16 sums, and then each of the 16 is added to all lanes
+    set.VRArange1 rS0, 0, 0;
+    set.VRAptr rS0, 192; set.VRAincr rS0, 4;
+    set.prec single, single, single, single, single;
+    wr.hlinecplx; set.Smode S0word, S1cplx1;
+    rd S0; rd S1;
+    rd S0; clr.au;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    rd S0; cmac;
+    cmac;
+    cmac;
+    nop;
+    nop;
+    rts; rd S0;
+    wr.hlinecplx;
+// The rmad is for the next kernel: its first wr.straight must not find a cmac
+    st.laddr [a0]+1; rmad;
+    .size _own_dot_conj, . - _own_dot_conj

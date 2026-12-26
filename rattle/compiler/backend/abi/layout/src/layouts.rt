@@ -8,7 +8,7 @@ ghost { from Rattle.layout.specs.Internal.Forming use CanForm, Forms, IsFrom };
 ghost {
   from Rattle.layout.specs.Internal.Functions use
     Denotes, Finds, HasHandles, HasMemo, IsCurrent, IsRightIn, StandsFor, StillDenote, StillFind,
-    answers_of, entry_at, first_found, home_of, id_at, id_for, memo_at, root_at, root_for,
+    answers_of, word_of, entry_at, first_found, home_of, id_at, id_for, memo_at, root_at, root_for,
     root_of_term
 };
 ghost { from Rattle.layout.specs.Internal.Ids use Found, IsUsable };
@@ -24,6 +24,8 @@ ghost { from Rattle.layout.specs.Internal.Steps use AddsTerms, first_unknowns };
 ghost { from Rattle.layout.specs.Layouts use IsDepthOf, IsFor };
 ghost { from Rattle.layout.specs.Shape use as_extent };
 ghost { from Rattle.layout.specs.Types.LayoutsShapeId use ShapeId };
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from Rattle.layout.types use word-Word as Words };
 ghost { from Rattle.layout.types use concrete-Concrete as Concrete };
 ghost { from Rattle.mir.specs.Items use generics_of };
 ghost { from Rattle.std.specs.Collections.Hashed use referent as option_copied };
@@ -37,6 +39,7 @@ ghost { from RattleLemmas.Tests use IsTrue };
 ghost { from std.List use map };
 ghost { from std.Option use map as option_map, some };
 
+use crate::word::Word;
 use crate::concrete::{Concrete, Former, Node};
 use crate::environment::Environment;
 use crate::error::{Missing, unless_missing};
@@ -123,21 +126,39 @@ impl<'a> Layouts<'a> {
         Ok(layouts)
     }
 
-    /// Has no item's terms yet, and room for about this many.
+    /// Has no item's terms yet, and room for about this many. It is for x86-64.
     pub fn with_capacity(terms: usize) -> Self
         ensures { (program : Declarations) → IsRightIn result program }
+        ensures word { word_of result ≡ Words.Bits64 }
+    {
+        Layouts::for_word(terms, Word::Bits64)
+    }
+
+    /// The same, for a target whose words have this width.
+    pub fn for_word(terms: usize, word: Word) -> Self
+        ensures { (program : Declarations) → IsRightIn result program }
+        ensures word { word_of result ≡ word }
     {
         Layouts {
             environment: Environment::with_capacity(terms),
             terms_have_values: false,
-            table: Table::with_capacity(terms),
+            table: Table::with_capacity(terms, word),
             seen: Vec::new(),
         }
+    }
+
+    /// The width of the words of the target that these layouts are for.
+    #[inline]
+    pub fn word(&self) -> Word
+        ensures { result ≡ word_of self.now }
+    {
+        self.table.kept.memo().word()
     }
 
     /// Forgets every type and item, and keeps the memory.
     pub fn clear(&mut self)
         ensures { (program : Declarations) → IsRightIn self.new program }
+        ensures word { word_of self.new ≡ word_of self.old }
     {
         self.table.clear();
         self.seen.clear();
@@ -165,9 +186,10 @@ impl<'a> Layouts<'a> {
         items: &mut S,
     ) -> Result<(), Missing>
         ensures precedes { S-Items.source.precedes items.old items.new }
+        ensures word { word_of self.new ≡ word_of self.old }
         ensures sound {
             (program : Declarations)
-            → program.target ≡ x86_64
+            → program.target ≡ target_of (word_of self.old)
             → S-Items.source.is_in items.new program
             → IsRightIn self.old program
             → IsRightIn self.new program
@@ -180,7 +202,7 @@ impl<'a> Layouts<'a> {
         }
         ensures handles {
             (program : Declarations)
-            → program.target ≡ x86_64
+            → program.target ≡ target_of (word_of self.old)
             → S-Items.source.is_in items.new program
             → IsRightIn self.old program
             → generics.now.parameter_count ≡ 0
@@ -217,6 +239,7 @@ impl<'a> Layouts<'a> {
     ) -> Result<Concrete, Missing>
         requires { CanForm self.old.table.nodes former arguments.now }
         ensures precedes { S-Items.source.precedes items.old items.new }
+        ensures word { word_of self.new ≡ word_of self.old }
         ensures sound {
             (program : Declarations)
             → S-Items.source.is_in items.new program
@@ -238,7 +261,7 @@ impl<'a> Layouts<'a> {
         ensures own { IfOk result (IsFrom self.new) }
         ensures found {
             (program : Declarations)
-            → program.target ≡ x86_64
+            → program.target ≡ target_of (word_of self.old)
             → S-Items.source.is_in items.new program
             → IsRightIn self.old program
             → StillFind self.old self.new
@@ -264,7 +287,7 @@ impl<'a> Layouts<'a> {
     pub fn shape(&self, ty: Ty) -> Option<ShapeId>
         ensures { result ≡ (answers_of self.now).shape ty }
     {
-        let Ok(handle) = self.environment.resolve(ty) else {
+        let Ok(handle) = self.environment.resolve(ty, self.word()) else {
             return None;
         };
         self.find(None, handle)
@@ -277,7 +300,7 @@ impl<'a> Layouts<'a> {
             result ≡ option_map (λ id. (answers.layout id).size) (answers.shape ty)
         }
     {
-        let Ok(handle) = self.environment.resolve(ty) else {
+        let Ok(handle) = self.environment.resolve(ty, self.word()) else {
             return None;
         };
         Some(self.find(None, handle)?.layout.size)
@@ -285,7 +308,7 @@ impl<'a> Layouts<'a> {
 
     /// What `find_shape` gives for the type's shape, for less work.
     pub fn fields(&self, ty: Ty) -> Option<&Shape> {
-        let Ok(handle) = self.environment.resolve(ty) else {
+        let Ok(handle) = self.environment.resolve(ty, self.word()) else {
             return None;
         };
         let seen = Home {
@@ -310,7 +333,7 @@ impl<'a> Layouts<'a> {
     pub fn shape_of(&self, handle: Concrete) -> Option<ShapeId>
         ensures {
             (program : Declarations) (ty : Types.Concrete)
-            → program.target ≡ x86_64
+            → program.target ≡ target_of (word_of self.now)
             → IsRightIn self.now program
             → Denotes self.now program handle ty
             → IfSome result λ id. StandsFor self.now program id ty
@@ -333,7 +356,7 @@ impl<'a> Layouts<'a> {
     pub fn note_found(&self)
         ensures {
             (program : Declarations) (handle : Concrete) (ty : Types.Concrete) (id : ShapeId)
-            → program.target ≡ x86_64
+            → program.target ≡ target_of (word_of self.now)
             → IsRightIn self.now program
             → Denotes self.now program handle ty
             → Finds self.now handle id
@@ -456,7 +479,7 @@ impl<'a> Layouts<'a> {
             return Some(ShapeId {
                 home,
                 kind: Kind::Scalar(ty),
-                layout: Layout::scalar(ty),
+                layout: Layout::scalar(ty, self.word()),
             });
         }
         let entry = self.entry(home)?;
@@ -600,6 +623,7 @@ fn add_terms<'a, 'b, S: Lookup<'a>>(
         TableStep S-Lookup.source behind items.old items.new table.old table.new
           λ m. IfOk result (AddsTerms m terms.now environment.old environment.new)
     }
+    ensures word { table.new.kept.memo.word ≡ table.old.kept.memo.word }
 {
     let mut are_known = true;
     for term in terms.copy() {
@@ -624,6 +648,7 @@ fn add_term<'a, S: Lookup<'a>>(
           λ m. IfOk result (AddsTerms m [ term.now ] environment.old environment.new)
     }
     ensures known { OnOk result (KnowsAll table.new.nodes environment.new) }
+    ensures word { table.new.kept.memo.word ≡ table.old.kept.memo.word }
 {
     let outcome = evaluate(items, &mut table.nodes, environment, term);
     let Some(value) = unless_missing(outcome)? else {
@@ -654,6 +679,7 @@ fn lay_out_once<'a, S: Lookup<'a>>(
         → Stays table.old.kept.memo table.new.kept.memo
     }
     ensures places { KeepPlaces table.old.kept.shared table.new.kept.shared }
+    ensures word { table.new.kept.memo.word ≡ table.old.kept.memo.word }
 {
     if is_marked(seen, value.index) {
         return Ok(());

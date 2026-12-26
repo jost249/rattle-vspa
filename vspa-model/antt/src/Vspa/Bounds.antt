@@ -1,0 +1,302 @@
+-- Mirror of VspaModel/Arith/Bounds.lean: value-level error bounds of `Cfg.manual` rounding.
+-- Every rounded result y of an exact value x has the sign of x and |y| ≤ |x|; unless it saturates
+-- or flushes, |x| < |y| + ulp(y). Values are compared without rationals, at the common exponent.
+from Prim.Native.Nat use log2, min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Nat use
+    div-lt_iff_lt-mul, div-mul-le_self, div-one, le-div_iff_mul-le, lt-div-mul-add, mod-eq_of_lt,
+    mul-le-mul_right, mul-lt-mul_of_pos_right, mul-one, pow-add, pow-le-pow_right
+from std.Bool use Bool, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.F32 use
+    Exact, F32, bias, decode, f32_mk, f32_neg, round_enc, round_enc_nz, scale_trunc
+from vspa.Vspa.Ops use add_exact, mul_exact, sadd, smad, smul
+from vspa.Vspa.Theorems use exp_field-f32_mk, frac_field-f32_mk
+
+norm_small : (m L : ℕ)
+    → 2 ^ L ≤ m
+    → m < 2 ^ suc L
+    → L ≤ 23
+    → (2 ^ 23 ≤ m * 2 ^ (23 - L)) × (m * 2 ^ (23 - L) < 2 ^ 24)
+norm_small m L h1 h2 hL =
+    let q1 : ◌≡◌ {A = ℕ} 23 (L + (23 - L)) = omega in
+    let q2 : ◌≡◌ {A = ℕ} 24 (suc L + (23 - L)) = omega in
+    let e1 : 2 ^ 23 ≡ 2 ^ L * 2 ^ (23 - L) = ap (λ k. 2 ^ k) q1 ∙ pow-add 2 L (23 - L) in
+    let e2 : 2 ^ 24 ≡ 2 ^ suc L * 2 ^ (23 - L) = ap (λ k. 2 ^ k) q2 ∙ pow-add 2 (suc L) (23 - L) in
+    let l1 : 2 ^ L * 2 ^ (23 - L) ≤ m * 2 ^ (23 - L) = mul-le-mul_right (2 ^ (23 - L)) h1 in
+    let l2 : m * 2 ^ (23 - L) < 2 ^ suc L * 2 ^ (23 - L) =
+      mul-lt-mul_of_pos_right h2 (two-pow-pos (23 - L)) in
+    omega
+
+norm_large : (m L : ℕ)
+    → 2 ^ L ≤ m
+    → m < 2 ^ suc L
+    → 23 < L
+    → (2 ^ 23 ≤ m / 2 ^ (L - 23)) × (m / 2 ^ (L - 23) < 2 ^ 24)
+norm_large m L h1 h2 hL =
+    let q1 : L ≡ 23 + (L - 23) = omega in
+    let q2 : suc L ≡ 24 + (L - 23) = omega in
+    let e1 : 2 ^ L ≡ 2 ^ 23 * 2 ^ (L - 23) = ap (λ k. 2 ^ k) q1 ∙ pow-add 2 23 (L - 23) in
+    let e2 : 2 ^ suc L ≡ 2 ^ 24 * 2 ^ (L - 23) = ap (λ k. 2 ^ k) q2 ∙ pow-add 2 24 (L - 23) in
+    let a : 2 ^ 23 * 2 ^ (L - 23) ≤ m = omega in
+    let b : m < 2 ^ 24 * 2 ^ (L - 23) = omega in
+    ((le-div_iff_mul-le (two-pow-pos (L - 23))).1 a, (div-lt_iff_lt-mul (two-pow-pos (L - 23))).1 b)
+
+-- The significand of the normal branch has exactly 24 bits.
+pub scale_trunc_norm :
+    (m : ℕ) → 0 < m → (2 ^ 23 ≤ scale_trunc m 23 (log2 m)) × (scale_trunc m 23 (log2 m) < 2 ^ 24)
+unfolding scale_trunc
+scale_trunc_norm m hm =
+    let h1 : 2 ^ log2 m ≤ m = log2_self-le m hm in
+    let h2 : m < 2 ^ suc (log2 m) = lt-log2_self m in
+    let cases : (log2 m ≤ 23) ⊎ (23 < log2 m) = omega in
+    elim cases [
+      | inl small ↦
+          let z : log2 m - 23 ≡ 0 = omega in rw (z, div-one) (norm_small m (log2 m) h1 h2 small)
+      | inr large ↦
+          let z : 23 - log2 m ≡ 0 = omega in rw (z, mul-one) (norm_large m (log2 m) h1 h2 large)
+    ]
+
+-- ## Comparing exact values
+
+-- |y| ≤ |x|, compared at the common exponent (Lean `Exact.absLe`).
+abbrev pub abs_le : Exact → Exact → Type 0
+abs_le y x = y.mag * 2 ^ (y.eb - min y.eb x.eb) ≤ x.mag * 2 ^ (x.eb - min y.eb x.eb)
+
+-- |x| < |y| + 2^(exponent of y): x lies below the next value on y's grid (Lean `Exact.absLtSucc`).
+abbrev pub abs_lt_succ : Exact → Exact → Type 0
+abs_lt_succ x y = x.mag * 2 ^ (x.eb - min y.eb x.eb) < (y.mag + 1) * 2 ^ (y.eb - min y.eb x.eb)
+
+-- The normal branch: truncating to 24 bits never increases the magnitude and loses less than
+-- one unit in the last place (Lean `normal_bounds`).
+pub normal_bounds : (n : Bool) (m eb : ℕ)
+    → 23 ≤ eb + log2 m
+    → abs_le
+        (record { neg = n; mag = scale_trunc m 23 (log2 m); eb = eb + log2 m - 23 })
+        (record { neg = n; mag = m; eb = eb })
+      × abs_lt_succ
+          (record { neg = n; mag = m; eb = eb })
+          (record { neg = n; mag = scale_trunc m 23 (log2 m); eb = eb + log2 m - 23 })
+unfolding scale_trunc
+normal_bounds n m eb h =
+    let cases : (log2 m ≤ 23) ⊎ (23 < log2 m) = omega in
+    elim cases [
+      | inl small ↦
+          let z : log2 m - 23 ≡ 0 = omega in
+          let mn : min (eb + log2 m - 23) eb ≡ eb + log2 m - 23 = omega in
+          let p0 : eb + log2 m - 23 - (eb + log2 m - 23) ≡ 0 = omega in
+          let p1 : eb - (eb + log2 m - 23) ≡ 23 - log2 m = omega in
+          rw (z, div-one, mn, p0, p1, mul-one) (omega, omega)
+      | inr large ↦
+          let z : 23 - log2 m ≡ 0 = omega in
+          let mn : min (eb + log2 m - 23) eb ≡ eb = omega in
+          let p0 : eb + log2 m - 23 - eb ≡ log2 m - 23 = omega in
+          let p1 : eb - eb ≡ 0 = omega in
+          rw (z, mul-one, mn, p0, p1, mul-one) (div-mul-le_self m (2 ^ (log2 m - 23)),
+              omega (lt-div-mul-add {a = m} (two-pow-pos (log2 m - 23))))
+    ]
+
+-- ## Decoding what `round_enc` builds
+
+pub f32_neg-f32_mk : (n : Bool) (e f : ℕ) → f32_neg (f32_mk n e f) ≡ n
+unfolding f32_neg f32_mk
+f32_neg-f32_mk n e f = grind
+
+pub decode-f32_mk : (n : Bool) (e f : ℕ)
+    → 1 ≤ e
+    → e ≤ 255
+    → f < 2 ^ 23
+    → decode (f32_mk n e f) ≡ record { neg = n; mag = 2 ^ 23 + f; eb = bias + e - 150 }
+unfolding decode
+decode-f32_mk n e f h1 h2 hf =
+    let ne : eqb e 0 ≡ false = (eqb-eq-false_iff e 0).1 λ p. absurd omega in
+    rw (exp_field-f32_mk n e f, frac_field-f32_mk n e f, f32_neg-f32_mk n e f,
+        mod-eq_of_lt {n = e} {m = 256} omega, mod-eq_of_lt hf, ne)
+      refl
+
+pub decode-f32_mk_zero : (n : Bool) → decode (f32_mk n 0 0) ≡ record { neg = n; mag = 0; eb = bias }
+unfolding decode
+decode-f32_mk_zero n = rw (exp_field-f32_mk n 0 0, f32_neg-f32_mk n 0 0) refl
+
+-- The four branches of `round_enc`, with E = eb + log2 mag − bias the exponent of the leading one.
+pub round_enc_zero : (x : Exact) → x.mag ≡ 0 → round_enc x ≡ f32_mk x.neg 0 0
+unfolding round_enc
+round_enc_zero x h = grind_qf
+
+pub round_enc_ovf :
+    (x : Exact) → 0 < x.mag → bias + 127 < x.eb + log2 x.mag → round_enc x ≡ f32_mk x.neg 255 0
+unfolding round_enc round_enc_nz
+round_enc_ovf x h1 h2 = grind
+
+pub round_enc_ftz :
+    (x : Exact) → 0 < x.mag → x.eb + log2 x.mag + 126 < bias → round_enc x ≡ f32_mk x.neg 0 0
+unfolding round_enc round_enc_nz
+round_enc_ftz x h1 h2 = grind
+
+pub round_enc_normal : (x : Exact)
+    → 0 < x.mag
+    → x.eb + log2 x.mag ≤ bias + 127
+    → bias ≤ x.eb + log2 x.mag + 126
+    → round_enc x
+      ≡ f32_mk x.neg (x.eb + log2 x.mag + 127 - bias) (scale_trunc x.mag 23 (log2 x.mag) - 2 ^ 23)
+unfolding round_enc round_enc_nz
+round_enc_normal x h1 h2 h3 = grind
+
+-- Normal-range rounding decodes to the value of `normal_bounds` (Lean `decodeM_roundEnc_normal`).
+pub decode-round_enc_normal : (x : Exact)
+    → 0 < x.mag
+    → x.eb + log2 x.mag ≤ bias + 127
+    → bias ≤ x.eb + log2 x.mag + 126
+    → decode (round_enc x)
+      ≡ record { neg = x.neg; mag = scale_trunc x.mag 23 (log2 x.mag); eb = x.eb + log2 x.mag - 23 }
+decode-round_enc_normal x h1 h2 h3 =
+    let s : (2 ^ 23 ≤ scale_trunc x.mag 23 (log2 x.mag))
+        × (scale_trunc x.mag 23 (log2 x.mag) < 2 ^ 24) =
+      scale_trunc_norm x.mag h1 in
+    let pm : 2 ^ 23 + (scale_trunc x.mag 23 (log2 x.mag) - 2 ^ 23)
+        ≡ scale_trunc x.mag 23 (log2 x.mag) =
+      omega in
+    let pe : bias + (x.eb + log2 x.mag + 127 - bias) - 150 ≡ x.eb + log2 x.mag - 23 = omega in
+    rw (round_enc_normal x h1 h2 h3,
+        decode-f32_mk x.neg (x.eb + log2 x.mag + 127 - bias)
+          (scale_trunc x.mag 23 (log2 x.mag) - 2 ^ 23) omega omega omega,
+        pm, pe)
+      refl
+
+-- Overflow: the saturation value 2^128 is still at most |x|.
+ovf_le : (m eb : ℕ)
+    → 0 < m
+    → bias + 127 < eb + log2 m
+    → 2 ^ 23 * 2 ^ (bias + 105 - min (bias + 105) eb) ≤ m * 2 ^ (eb - min (bias + 105) eb)
+ovf_le m eb hm h =
+    let k : ℕ = eb - min (bias + 105) eb in
+    let a : 2 ^ 23 * 2 ^ (bias + 105 - min (bias + 105) eb)
+        ≡ 2 ^ (23 + (bias + 105 - min (bias + 105) eb)) =
+      sym (pow-add 2 23 (bias + 105 - min (bias + 105) eb)) in
+    let b : 2 ^ (23 + (bias + 105 - min (bias + 105) eb))
+        ≤ 2 ^ (log2 m + (eb - min (bias + 105) eb)) =
+      pow-le-pow_right {n = 2} omega omega in
+    let c : 2 ^ (log2 m + (eb - min (bias + 105) eb))
+        ≡ 2 ^ log2 m * 2 ^ (eb - min (bias + 105) eb) =
+      pow-add 2 (log2 m) (eb - min (bias + 105) eb) in
+    let d : 2 ^ log2 m * 2 ^ (eb - min (bias + 105) eb) ≤ m * 2 ^ (eb - min (bias + 105) eb) =
+      mul-le-mul_right (2 ^ (eb - min (bias + 105) eb)) (log2_self-le m hm) in
+    omega
+
+-- **Truncation never increases the magnitude**, end to end: `round_enc x` decodes to y with
+-- |y| ≤ |x| and the sign of x, saturation and flush to zero included (Lean `roundEnc_absLe`).
+pub round_enc_abs_le :
+    (x : Exact) → abs_le (decode (round_enc x)) x × ((decode (round_enc x)).neg ≡ x.neg)
+round_enc_abs_le x =
+    let c0 : (x.mag ≡ 0) ⊎ (0 < x.mag) = omega in
+    elim c0 [
+      | inl z ↦ rw (round_enc_zero x z, decode-f32_mk_zero x.neg) (omega, refl)
+      | inr pos ↦
+          let c1 : (bias + 127 < x.eb + log2 x.mag)
+              ⊎ (x.eb + log2 x.mag + 126 < bias)
+              ⊎ ((x.eb + log2 x.mag ≤ bias + 127) × (bias ≤ x.eb + log2 x.mag + 126)) =
+            omega in
+          elim c1 [
+            | inl o ↦
+                rw (round_enc_ovf x pos o, decode-f32_mk x.neg 255 0 omega omega omega)
+                  (ovf_le x.mag x.eb pos o, refl)
+            | inr r ↦ elim r [
+              | inl f ↦ rw (round_enc_ftz x pos f, decode-f32_mk_zero x.neg) (omega, refl)
+              | inr nr ↦
+                  rw (decode-round_enc_normal x pos nr.0 nr.1)
+                    ((normal_bounds x.neg x.mag x.eb omega).0, refl)
+            ]
+          ]
+    ]
+
+-- **The error is below one ulp** when the result neither saturates nor flushes
+-- (2^−126 ≤ |x| < 2^128): |x| < |y| + ulp(y) (Lean `roundEnc_lt_ulp`).
+pub round_enc_lt_ulp : (x : Exact)
+    → 0 < x.mag
+    → x.eb + log2 x.mag ≤ bias + 127
+    → bias ≤ x.eb + log2 x.mag + 126
+    → abs_lt_succ x (decode (round_enc x))
+round_enc_lt_ulp x h1 h2 h3 =
+    rw (decode-round_enc_normal x h1 h2 h3) (normal_bounds x.neg x.mag x.eb omega).1
+
+-- ## The lane operations
+
+-- The exact value of a pattern (Lean `decodeM`): `(-1)^neg · mag · 2^(eb − bias)`.
+abbrev pub value : F32 → Exact
+value x = decode x
+
+-- |smul a b| ≤ |a·b|, the exact product of the operands' values, with its sign (Lean `smul_absLe`).
+pub smul_abs_le : (a b : F32)
+    → abs_le (value (smul a b)) (mul_exact (value a) (value b))
+      × ((value (smul a b)).neg ≡ (mul_exact (value a) (value b)).neg)
+unfolding smul
+smul_abs_le a b = round_enc_abs_le (mul_exact (decode a) (decode b))
+
+-- |a·b| < |smul a b| + ulp unless the product saturates or flushes (Lean `smul_lt_ulp`).
+pub smul_lt_ulp : (a b : F32)
+    → 0 < (mul_exact (value a) (value b)).mag
+    → (mul_exact (value a) (value b)).eb + log2 (mul_exact (value a) (value b)).mag ≤ bias + 127
+    → bias ≤ (mul_exact (value a) (value b)).eb + log2 (mul_exact (value a) (value b)).mag + 126
+    → abs_lt_succ (mul_exact (value a) (value b)) (value (smul a b))
+unfolding smul
+smul_lt_ulp a b h1 h2 h3 = round_enc_lt_ulp (mul_exact (decode a) (decode b)) h1 h2 h3
+
+-- |sadd a b| ≤ |a + b|, the exact sum, with its sign (Lean `sadd_absLe`).
+pub sadd_abs_le : (a b : F32)
+    → abs_le (value (sadd a b)) (add_exact (value a) (value b))
+      × ((value (sadd a b)).neg ≡ (add_exact (value a) (value b)).neg)
+unfolding sadd
+sadd_abs_le a b = round_enc_abs_le (add_exact (decode a) (decode b))
+
+-- |a + b| < |sadd a b| + ulp unless the sum saturates or flushes (Lean `sadd_lt_ulp`).
+pub sadd_lt_ulp : (a b : F32)
+    → 0 < (add_exact (value a) (value b)).mag
+    → (add_exact (value a) (value b)).eb + log2 (add_exact (value a) (value b)).mag ≤ bias + 127
+    → bias ≤ (add_exact (value a) (value b)).eb + log2 (add_exact (value a) (value b)).mag + 126
+    → abs_lt_succ (add_exact (value a) (value b)) (value (sadd a b))
+unfolding sadd
+sadd_lt_ulp a b h1 h2 h3 = round_enc_lt_ulp (add_exact (decode a) (decode b)) h1 h2 h3
+
+-- `smad a b c = c + a·b` truncates twice; each step obeys its bound. The sum is bounded against
+-- the exact sum of c and the truncated product p = smul a b (which `smul_abs_le` bounds).
+pub smad_abs_le : (a b c : F32)
+    → abs_le (value (smad a b c)) (add_exact (value c) (value (smul a b)))
+      × ((value (smad a b c)).neg ≡ (add_exact (value c) (value (smul a b))).neg)
+unfolding smad
+smad_abs_le a b c = sadd_abs_le c (smul a b)
+
+pub smad_lt_ulp : (a b c : F32)
+    → 0 < (add_exact (value c) (value (smul a b))).mag
+    → (add_exact (value c) (value (smul a b))).eb
+        + log2 (add_exact (value c) (value (smul a b))).mag
+      ≤ bias + 127
+    → bias ≤ (add_exact (value c) (value (smul a b))).eb
+        + log2 (add_exact (value c) (value (smul a b))).mag
+        + 126
+    → abs_lt_succ (add_exact (value c) (value (smul a b))) (value (smad a b c))
+unfolding smad
+smad_lt_ulp a b c h1 h2 h3 = sadd_lt_ulp c (smul a b) h1 h2 h3
+
+-- ## Results fit in 32 bits (what a Rattle `-> u32` needs)
+
+pub f32_mk_lt : (n : Bool) (e f : ℕ) → f32_mk n e f < 2 ^ 32
+unfolding f32_mk
+f32_mk_lt n e f = grind
+
+pub round_enc_lt : (x : Exact) → round_enc x < 2 ^ 32
+unfolding round_enc round_enc_nz
+round_enc_lt x = grind f32_mk_lt
+
+pub smul_lt : (a b : F32) → smul a b < 2 ^ 32
+unfolding smul
+smul_lt a b = round_enc_lt (mul_exact (decode a) (decode b))
+
+pub sadd_lt : (a b : F32) → sadd a b < 2 ^ 32
+unfolding sadd
+sadd_lt a b = round_enc_lt (add_exact (decode a) (decode b))
+
+pub smad_lt : (a b c : F32) → smad a b c < 2 ^ 32
+unfolding smad
+smad_lt a b c = sadd_lt c (smul a b)

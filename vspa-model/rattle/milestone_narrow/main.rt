@@ -1,0 +1,103 @@
+// Narrow integers, `u16` and `i16`: arithmetic with its checks, casts, comparisons, and arrays of samples behind references.
+
+// Q15: each sample times the gain, 2^15 for 1, cut to 16 bits by the shift.
+fn gain(x: &[i16; 8], g: i16, y: &mut [i16; 8]) {
+    let mut i: usize = 0;
+    while i < 8 {
+        let p = (x[i] as i32).wrapping_mul(g as i32) >> 15;
+        y[i] = if p > 32767 { 32767 } else { p as i16 };
+        i = i.wrapping_add(1);
+    }
+}
+
+// The largest magnitude, through a slice.
+fn peak(x: &[i16], n: usize) -> i16 {
+    let mut m: i16 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let v = x[i];
+        let a = if v < 0 { -v } else { v };
+        if a > m { m = a; }
+        i = i.wrapping_add(1);
+    }
+    m
+}
+
+fn mixed(a: u16, b: u16) -> u16 {
+    let s = a.wrapping_add(b).wrapping_mul(3);
+    let d = a.wrapping_sub(b);
+    ((s >> 3) | (d << 2)) ^ !a
+}
+
+fn strict(a: i16, b: i16) -> i16 {
+    let s = a + b;
+    let d = a - b;
+    let p = (s & 255) * (d & 15);
+    if a <= b && s != d { p >> 2 } else { -s }
+}
+
+fn sum(x: &[u16; 4]) -> u32 {
+    let mut s: u32 = 0;
+    let mut i: usize = 0;
+    while i < 4 {
+        s = s.wrapping_add(x[i] as u32);
+        i = i.wrapping_add(1);
+    }
+    s
+}
+
+// Two narrow fields, in one word of memory.
+struct Tap {
+    gain: i16,
+    shift: u16,
+}
+
+fn tap(t: &mut Tap, x: i32) -> i32 {
+    let r = x.wrapping_mul(t.gain as i32) >> t.shift;
+    t.shift = t.shift ^ 1;
+    r
+}
+
+fn casts(a: u32, b: i32) -> i32 {
+    let u = a as u16;
+    let i = b as i16;
+    let v = u as i16;
+    let w = i as u16;
+    (u as i32).wrapping_add(i as i32).wrapping_add(v as i32).wrapping_add(w as i32).wrapping_add((a > 3) as i16 as i32)
+}
+
+// What C calls: no narrow parameter, no narrow result.
+fn narrow_calls(x: &[i16; 8], y: &mut [i16; 8], t: &[u16; 4], g: u32) -> i32 {
+    gain(x, g as i16, y);
+    let p = peak(&*y, 8);
+    let q = strict(p, 5);
+    let m = mixed(g as u16, 7);
+    (q as i32).wrapping_add(m as i32).wrapping_add(casts(g, p as i32)).wrapping_add((sum(t) & 0xffff) as i32)
+}
+
+// All of it from two words, for the simulator: `a` cut to 16 bits, `b` small.
+fn narrow_ops(a: u32, b: u32) -> u32 {
+    let x = (a & 0xffff) as u16;
+    let y = (a >> 16) as u16;
+    let n = ((a >> 16) as i32).wrapping_sub(32768) as i16;
+    let m = b as i16;
+    let low = mixed(x, y);
+    let s = (n >> 2) + m;
+    let t = if s < n { n - m } else { s };
+    let u = strict(t, m);
+    if u < 0 { (low as u32) ^ 0x80000000 } else { (low as u32) ^ ((u as u16 as u32) << 8) }
+}
+
+// Two narrow fields in the frame, behind a reference.
+fn narrow_frame(a: u32, b: u32) -> u32 {
+    let mut h = Tap { gain: ((a & 0xffff) as i32).wrapping_sub(32768) as i16, shift: b as u16 };
+    let r = tap(&mut h, (a >> 16) as i32);
+    if r < 0 { h.shift as u32 } else { (r as u32) ^ (h.shift as u32) }
+}
+
+fn main() -> u8 {
+    let x: [i16; 8] = [1, -2, 300, -400, 5, 6, 7, 8];
+    let mut y: [i16; 8] = [0; 8];
+    let t: [u16; 4] = [1, 2, 3, 65535];
+    (narrow_calls(&x, &mut y, &t, 5) as u32 & narrow_ops(9, 2) & narrow_frame(9, 2) & 0xff) as u8
+}

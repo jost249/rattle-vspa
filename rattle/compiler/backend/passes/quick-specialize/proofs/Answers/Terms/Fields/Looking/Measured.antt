@@ -45,7 +45,7 @@ terms-fields-looking-measured-returns known =
             first = λ _ holds _. absurd (true≢false (sym (rw fields.is_named at holds)));
           };
           handle = rw it.is_new.1 tt;
-          fits = λ knowledge small value has.
+          fits = λ knowledge small fit value has.
               let room = known.around.ensures.room in
               let (is_simple, own_room) =
                 (rw known.is_simple.is at known.only_if.ensures.value)
@@ -65,5 +65,5 @@ terms-fields-looking-measured-returns known =
                             (it.fit (finite (omega only (long, is_below _ place there))))).each
                           field ty is_in;
                   })
-                  (rw (← is_room, room) known.only_if.range));
+                  (omega only (is_room, fit)));
         })

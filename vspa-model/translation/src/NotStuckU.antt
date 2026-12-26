@@ -1,0 +1,159 @@
+-- **A function reads nothing that was not written** (`not_stuck_u`): where Rattle's run never faults, the twin's run `exec_u` is not stuck, so no
+-- load of it and no kernel meets a byte outside `R`, and no function reads its own arrays before it writes them. Lean's `Settled`, what no memory
+-- that differs in a callee's arrays may change, asks for no more (`Backend/ExecU.lean`).
+--
+-- As `NotStuck.not_stuck_in`, by a hunt, here one that asks for written words (`Mir.hunting`, `fresh`). It starts from the memory where every half
+-- word that may not be read is unwritten. That memory mirrors Rattle's, too: what Rattle's memory holds there no number says.
+
+from Prim.Native.Nat use min, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌/◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use end_of, is_inside, range
+from RattleLanguage.Syntax use FunctionId
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Provenance, Value, byte
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleMemory.Memory use Block, Memory
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.ExecU use ToldU, both_bytes, exec_u, u_result, without
+from VspaTranslation.Frames use Clear, NeedAt, frame_size
+from VspaTranslation.HuntU use AllRead, CaughtU, Knows, catches_u, found_reads
+from VspaTranslation.Kept use NoOwn, at_floor, sought, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use Kernels
+from VspaTranslation.NotStuck use Allows, Covers, clean_program, found_clean, made_even
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use ByteIs, Map, Mirror
+from VspaTranslation.Results use OutFits, Shape, operands, shape_of, tag_shape, word_shape, words_shape
+from VspaTranslation.Sound use ForeignRuns, NeedOK, ProgOK, Wide, WritesIn, bodies_at, shape_sound
+from VspaTranslation.Told use stuck
+from VspaTranslation.Touches use InFrame, Owns, Residues, Touches, enters_grown
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, fn_arity, split_fn, translate_fn
+from VspaTranslation.Walk use NeverFaults, no_way
+from native.List use get_elem?, length
+from std.Bool use Bool, cond as pick, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The run may read the half words of the kept blocks where Rattle's memory holds a number in one of the two bytes: who wrote the one wrote
+-- the half word, as the machine writes no less.
+abbrev pub Readable : (R : ℕ → Bool) → Map → Memory → Type 0
+Readable R bm memory = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? memory id ≡ some b → b.live ≡ true
+    → (h k x x0 : ℕ) (p0 : Provenance) → k < 2 → x + tb ≡ 2 * h + k + rs → is_inside (range x 1) b.addresses ≡ true
+    → b.contents x ≡ byte x0 p0 → (R (2 * h) ≡ true) × (R (2 * h + 1) ≡ true)
+
+-- The memory that the hunt starts from.
+abbrev pub shown : (R : ℕ → Bool) → V.Mem → V.Mem
+shown R m = λ h. pick (both_bytes R h) (m h) V.unwritten
+
+shown_knows : (G R : ℕ → Bool) (m : V.Mem) → Knows G R (shown R m) m
+shown_knows G R m h _ small = by_test (R (2 * h))
+    (λ yes. by_test (R (2 * h + 1))
+      (λ yes1. (rw (yes, yes1) refl, yes, yes1))
+      (λ no. absurd (omega (rw (yes, no) at small))))
+    (λ no. absurd (omega (rw no at small)))
+
+shown_mirror : (G R A : ℕ → Bool) (bm : Map) (m : V.Mem) (memory : Memory) → Mirror bm m memory → Covers G bm → Readable R bm memory
+    → ((id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → A h ≡ false)
+    → Mirror bm (shown (without G R A) m) memory
+shown_mirror G R A bm m memory (fits, apart, mirror) covers reads off =
+    (fits, apart, λ id rs tb te at b found live h k x x0 p0 two eq ins c0.
+      let (r0, r1) = reads id rs tb te at b found live h k x x0 p0 two eq ins c0 in
+      let (b', found', start', _, end', (_, t2, e2), _) = fits id rs tb te at in
+      let b_is : b' ≡ b = some-injective _ _ (sym found' ∙ found) in
+      let start_o : b.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+      let end_o : end_of b.addresses + tb ≤ te + rs = subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+      let in_lo : b.addresses.start ≤ x = grind_qf only ins in
+      let in_hi : x + 1 ≤ end_of b.addresses = grind_qf only ins in
+      let low : tb ≤ 2 * h = omega (eq, start_o, in_lo, two, t2) in
+      let high : 2 * h + 2 ≤ te = omega (eq, end_o, in_hi, two, e2) in
+      let g_h : G h ≡ true = covers id rs tb te at h low high in
+      let a_h : A h ≡ false = off id rs tb te at h low high in
+      let h0 : 2 * h / 2 ≡ h = omega in
+      let h1 : (2 * h + 1) / 2 ≡ h = omega in
+      let is : shown (without G R A) m h ≡ m h = rw (h0, h1, g_h, a_h, r0, r1) refl in
+      subst⁻¹ (λ v. ByteIs k v x0) is (mirror id rs tb te at b found live h k x x0 p0 two eq ins c0))
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) where
+  -- The mode of such a hunt, as far as a kernel's part of the theorem speaks of it.
+  abbrev pub fresh_kernels : V.Mode
+  fresh_kernels = V.hunting own (some kernels) (λ _. false) none true
+
+  wide_fresh : (G : ℕ → Bool) (name : String) (its : ℕ) (floor : ℕ) (foreigns : FunctionId → Option V.Foreign) (s : Shape) (a : ℕ)
+      {bm : Map} {lo hi params args : ℕ} → OutFits s bm lo hi params args a → Allows G s a
+      → Wide program (at_floor floor sought) prog (V.hunting own (some kernels) (λ h. G h || own name its h) none true) types foreigns names narrow little aligned need
+          (V.hunting own (some kernels) (λ h. G h || own name its h) none true) s a
+  wide_fresh G name its floor foreigns (words_shape n _) a fits allows = λ i lt off.
+      let h : ℕ = (a + 4 * i) / 2 in
+      let first : G (h - h % 2) ≡ true = allows (h - h % 2) (omega fits.1) (omega (fits.1, lt)) in
+      let second : G (h - h % 2 + 1) ≡ true = allows (h - h % 2 + 1) (omega fits.1) (omega (fits.1, lt)) in
+      absurd (cc only (rw (first, second) at off))
+  wide_fresh _ _ _ _ _ (tag_shape _) _ _ _ = tt
+  wide_fresh _ _ _ _ _ word_shape _ _ _ = tt
+
+  -- `tight`: a `loose` program may load a word of an enum that nobody wrote, one that the value's variant doesn't use.
+  -- `W`: the bytes that the caller has written. The function begins as in a call, without those of its own arrays.
+  pub not_stuck_u : (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ))
+      → ProgOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → types.loose ≡ false → Owns own prog → InFrame own prog → clean_program prog ≡ true → AllRead kernels prog
+      → WritesIn program sought prog fresh_kernels types foreigns names narrow little aligned need footprint
+      → ForeignRuns program sought prog fresh_kernels types foreigns names narrow little aligned need footprint
+      → (n : ℕ) (G W : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_fn types foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm → Residues bm → Readable W bm world.memory
+      → Allows G (shape_of types fd) (V.val e out)
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → OutFits (shape_of types fd) bm lo hi (fn_arity types (split_fn types fd)) (length xs) (V.val e out)
+      → length (operands (shape_of types fd) xs out) ≤ g.params
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let ys : List V.Operand = operands (shape_of types fd) xs out in
+        let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+        exec_u kernels own prog (λ h. G h || own name its h) (without G W (own name its)) n its g.body (V.entry_locals e ys) m ≡ inl stuck → ⊥
+  not_stuck_u foreigns footprint ok needs_ok tight owns within clean_all all_read writes runs n G W bm lo hi name fd g tr found needs values result e xs out top m world args kept
+      mirror covers residues reads allows clear lo_le up hi_le even fits count next callers awake fine is =
+      let ys : List V.Operand = operands (shape_of types fd) xs out in
+      let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+      let G' : ℕ → Bool = λ h. G h || own name its h in
+      let R0 : ℕ → Bool = without G W (own name its) in
+      let hunt : V.Mode = V.hunting own (some kernels) G' none true in
+      let size : frame_size g ≡ 4 * (g.locals + 3) + 4 * (g.params - 6) = refl in
+      let its_is : its ≡ top + 4 * (g.locals + 3) + 4 * (length ys - 6) = refl in
+      let low : its ≤ hi = omega (its_is, size, needs.0, up, count) in
+      let off : (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → own name its h ≡ false = λ id rs tb te at h from to.
+        by_test (own name its h)
+          (λ yes.
+            let (above, below) = within name g found top (length ys - 6) h even yes in
+            elim (clear id rs tb te at) [
+              | inl before ↦ absurd (omega (before, above, to, lo_le))
+              | inr after ↦ absurd (omega (after, below, from, low))
+            ])
+          (λ no. no) in
+      let mirror' : Mirror bm (shown R0 m) world.memory = shown_mirror G W (own name its) bm m world.memory mirror covers reads off in
+      let caught = subst (λ t. CaughtU G' t (V.exec_with hunt prog n its g.body (V.entry_locals e ys) (shown R0 m))) is
+        (catches_u kernels own prog clean_all all_read G' R0 n its g.body (V.entry_locals e ys) (shown R0 m) m (found_clean prog prog name g clean_all found)
+          (found_reads kernels prog name g all_read found) (shown_knows G' R0 m)) in
+      let (e', m', ran) = caught in
+      let every = bodies_at program sought prog hunt types foreigns names narrow little aligned need ok needs_ok ((owns, λ _. within), (λ _. tight), λ _. refl) footprint writes runs (refl, λ _. refl) n lo in
+      let covered : Touches (V.hunting own (some kernels) G none true) bm = λ id rs tb te at. (λ _. residues id rs tb te at, covers id rs tb te at) in
+      let gives = shape_sound program (at_floor lo sought) prog hunt types foreigns names narrow little aligned need (ok.2, λ _. refl) n every bm lo hi name fd g tr refl needs
+        values result e xs out top (shown R0 m) (V.aborts, e', m') world.memory args kept mirror'
+        (enters_grown (V.hunting own (some kernels) G none true) prog name its bm g (owns, λ _. within) found covered)
+        (wide_fresh G name its lo foreigns (shape_of types fd) (V.val e out) fits allows)
+        clear lo_le up hi_le even fits ran (λ never. absurd (cc only never)) in
+      no_way program refl (gives.then next callers λ _ _ never. absurd never) world awake refl fine

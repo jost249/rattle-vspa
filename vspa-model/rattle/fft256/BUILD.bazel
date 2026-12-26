@@ -1,0 +1,15 @@
+# Fourier transforms of 256 samples in one call. At vspa2 there is only `fft256.dev`; a program that calls it names the four kernels in its `axioms`.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "fft256",
+    logic = "//rattle/c_kernels:logic",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rattle/kernel_fft256_1",
+        "//rattle/kernel_fft256_2",
+        "//rattle/kernel_fft256_3",
+        "//rattle/kernel_fft256_4",
+        "//rattle/line_kernels",
+    ],
+)

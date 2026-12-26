@@ -158,7 +158,7 @@ impl<'a> Terms<'a> {
     }
 
     pub fn limits(&self) -> CompilationConfig
-        ensures limits { result ≡ self.now.0.0 }
+        ensures limits { result ≡ self.now.0.0.0 }
         ensures context { IsAccepting self.now → HasContext self.now }
     {
         self.declarations.limits()

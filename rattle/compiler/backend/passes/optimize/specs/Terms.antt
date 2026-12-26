@@ -7,6 +7,7 @@
 -- has a value for each. The table only grows, so contracts speak of every context that fits it.
 
 from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.specs.Internal.Memos use FixedItems, Includes
 from Rattle.layout.specs.Soundness use element_type, field_type
 from Rattle.mir.specs.Meaning use term_of, ty_of
@@ -146,7 +147,7 @@ Known = FixedItems × List Node × Bool
 
 -- It stands for the table of a walker that has none.
 abbrev pub no_terms : Known
-no_terms = ((record { max_type_depth = 0 }, []), [], false)
+no_terms = (((record { max_type_depth = 0 }, Word.Bits64), []), [], false)
 
 abbrev pub count_of : Known → ℕ
 count_of terms = length terms.1

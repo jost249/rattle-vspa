@@ -1,0 +1,97 @@
+// Panics with a message that nobody reads (docs/BACKEND.md), through the VSPA backend's
+// UNPROVED route. Each root takes two words; tests/backend runs it on the ISS against a Lean copy
+// (`VspaModel/Backend/Test.lean`, `rattleRefs`), panics included.
+
+fn fail(_text: &str) -> ! {
+    core::process::abort()
+}
+
+/// Aborts on both ways, through another function.
+fn fail_at(text: &str, line: u32) -> ! {
+    if line > 5 { fail(text) } else { fail("early") }
+}
+
+/// The text only goes to the abort, but this function does more.
+fn expect(o: Option<u32>, text: &str) -> u32 {
+    match o {
+        Some(v) => v,
+        None => fail(text),
+    }
+}
+
+/// A message at the call.
+pub fn ratio_or_fail(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        fail("division by zero")
+    }
+    a / b
+}
+
+/// A message through a function that may return.
+pub fn expect_sum(a: u32, b: u32) -> u32 {
+    expect(a.checked_add(b), "the sum is too large")
+}
+
+/// The message is chosen long before the abort, and kept in variables.
+pub fn late_fail(a: u32, b: u32) -> u32 {
+    let text = if a % 2 == 0 { "even" } else { "odd" };
+    let line = a.wrapping_add(1);
+    let again = text;
+    if b > 7 {
+        fail_at(again, line)
+    }
+    a ^ b
+}
+
+fn double_below(x: u32) -> u32 {
+    if x > 1000 { fail("too large") } else { x * 2 }
+}
+
+/// An argument of the abort that a call computes: the call stays.
+pub fn call_first(a: u32, b: u32) -> u32 {
+    if b > 11 {
+        fail_at("late", double_below(b))
+    }
+    a.wrapping_add(b)
+}
+
+// Three functions that always abort, but do something first: none of them may be taken for a plain
+// abort (`rattleKept` in Test.lean).
+
+fn loop_then_fail(n: u32) -> ! {
+    let mut i: u32 = n;
+    while i != 0 {
+        i = i.wrapping_sub(1);
+    }
+    fail("after a loop")
+}
+
+fn store_then_fail(x: &mut u32) -> ! {
+    *x = 7;
+    fail("after a store")
+}
+
+fn call_then_fail(x: u32) -> ! {
+    let _y = double_below(x);
+    fail("after a call")
+}
+
+pub fn effects_first(a: u32, b: u32) -> u32 {
+    let mut c = a;
+    if b == 13 {
+        loop_then_fail(b)
+    }
+    if b == 14 {
+        store_then_fail(&mut c)
+    }
+    if b == 15 {
+        call_then_fail(b)
+    }
+    c ^ b
+}
+
+fn main() -> u8 {
+    let x = ratio_or_fail(4, 1) ^ expect_sum(5, 3) ^ late_fail(6, 1) ^ call_first(7, 2)
+        ^ effects_first(3, 4);
+    (x & 0xff) as u8
+}

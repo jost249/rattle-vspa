@@ -1,0 +1,87 @@
+== 1.mir
+some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 4 (0 ∷ []) ∷ M.named_term 5 (0 ∷ []) ∷ []}; parameters = M.non_null ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.generic 1 ∷ M.generic 2 ∷ M.non_null ∷ M.usize ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 1 (M.operand (M.constant (M.int M.u32) 0))) 
+(M.seq (M.assign 2 (M.construct (M.generic 1) 0 (M.copy 0 ∷ M.constant M.usize 32 ∷ []))) 
+(M.seq (M.assign 3 (M.construct (M.generic 2) 0 (M.copy 2 ∷ M.constant M.usize 0 ∷ []))) 
+(M.seq (M.with_storage 4 (M.generic 2) 
+(M.seq (M.store (M.deref (M.copy 4) (M.generic 2)) (M.copy 3)) 
+(M.seq (M.block 
+(M.seq (M.loop 
+(M.seq (M.assign 2 (M.load (M.field_of (M.deref (M.copy 4) (M.generic 2)) 0 0))) 
+(M.seq (M.assign 5 (M.load (M.field_of (M.deref (M.copy 4) (M.generic 2)) 0 1))) 
+(M.seq (M.assign 6 (M.extract (M.copy 2) 0 1)) 
+(M.seq (M.assign 7 (M.binary M.ge M.usize (M.copy 5) (M.copy 6))) 
+(M.seq (M.cond (M.copy 7) 
+(M.seq (M.exit 1) M.skip) M.skip) 
+(M.seq (M.assign 8 (M.binary (M.add M.strict) M.usize (M.copy 5) (M.constant M.usize 1))) 
+(M.seq (M.store (M.field_of (M.deref (M.copy 4) (M.generic 2)) 0 1) (M.copy 8)) 
+(M.seq (M.assign 9 (M.extract (M.copy 2) 0 0)) 
+(M.seq (M.assign 10 (M.load (M.further (M.deref (M.copy 9) (M.int M.u32)) (M.copy 5)))) 
+(M.seq (M.assign 11 (M.binary M.bit_and (M.int M.u32) (M.copy 10) (M.constant (M.int M.u32) 32767))) 
+(M.seq (M.assign 1 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 11))) M.skip)))))))))))) M.skip)) M.skip))) 
+(M.seq (M.assign 12 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 1))) 
+(M.seq (M.return (M.copy 12)) M.skip)))))}
+== 2.mir
+some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 4 (0 ∷ []) ∷ M.named_term 5 (0 ∷ []) ∷ []}; parameters = M.generic 1 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.usize ∷ M.non_null ∷ M.generic 1 ∷ M.generic 2 ∷ M.non_null ∷ M.usize ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 1 (M.operand (M.constant (M.int M.u32) 0))) 
+(M.seq (M.assign 2 (M.extract (M.copy 0) 0 1)) 
+(M.seq (M.assign 3 (M.extract (M.copy 0) 0 0)) 
+(M.seq (M.assign 4 (M.construct (M.generic 1) 0 (M.copy 3 ∷ M.copy 2 ∷ []))) 
+(M.seq (M.assign 5 (M.construct (M.generic 2) 0 (M.copy 4 ∷ M.constant M.usize 0 ∷ []))) 
+(M.seq (M.with_storage 6 (M.generic 2) 
+(M.seq (M.store (M.deref (M.copy 6) (M.generic 2)) (M.copy 5)) 
+(M.seq (M.block 
+(M.seq (M.loop 
+(M.seq (M.assign 4 (M.load (M.field_of (M.deref (M.copy 6) (M.generic 2)) 0 0))) 
+(M.seq (M.assign 7 (M.load (M.field_of (M.deref (M.copy 6) (M.generic 2)) 0 1))) 
+(M.seq (M.assign 8 (M.extract (M.copy 4) 0 1)) 
+(M.seq (M.assign 9 (M.binary M.ge M.usize (M.copy 7) (M.copy 8))) 
+(M.seq (M.cond (M.copy 9) 
+(M.seq (M.exit 1) M.skip) M.skip) 
+(M.seq (M.assign 10 (M.binary (M.add M.strict) M.usize (M.copy 7) (M.constant M.usize 1))) 
+(M.seq (M.store (M.field_of (M.deref (M.copy 6) (M.generic 2)) 0 1) (M.copy 10)) 
+(M.seq (M.assign 11 (M.extract (M.copy 4) 0 0)) 
+(M.seq (M.assign 12 (M.load (M.further (M.deref (M.copy 11) (M.int M.u32)) (M.copy 7)))) 
+(M.seq (M.assign 13 (M.binary M.bit_and (M.int M.u32) (M.copy 12) (M.constant (M.int M.u32) 32767))) 
+(M.seq (M.assign 1 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 13))) M.skip)))))))))))) M.skip)) M.skip))) 
+(M.seq (M.return (M.copy 1)) M.skip))))))}
+== 3.mir
+some record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.bool ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 1 (M.operand (M.constant (M.int M.u32) 0))) 
+(M.seq (M.block 
+(M.seq (M.assign 2 (M.operand (M.constant (M.int M.u32) 0))) 
+(M.seq (M.loop 
+(M.seq (M.assign 3 (M.operand (M.copy 2))) 
+(M.seq (M.assign 4 (M.binary M.lt (M.int M.u32) (M.copy 3) (M.copy 0))) 
+(M.seq (M.cond (M.copy 4) 
+(M.seq (M.assign 2 (M.binary (M.add M.wrapping) (M.int M.u32) (M.copy 3) (M.constant (M.int M.u32) 1))) 
+(M.seq (M.assign 5 (M.binary M.bit_and (M.int M.u32) (M.copy 3) (M.constant (M.int M.u32) 255))) 
+(M.seq (M.assign 1 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 5))) M.skip))) 
+(M.seq (M.exit 1) M.skip)) M.skip)))) M.skip))) 
+(M.seq (M.return (M.copy 1)) M.skip))}
+== 4.type
+some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}
+== 5.type
+some record {generics = record {parameter_count = 1; terms = M.named_term 4 (0 ∷ []) ∷ []}; variants = (M.generic 1 ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}
+== crates
+app
+== foreign
+== functions
+1 app::sum_line
+2 app::sum_slice
+3 app::sum_range
+== ids
+1 9699516869195926668
+2 7710665350150151262
+3 6758305271460867011
+4 12759133523821173070
+5 17731547068887269326
+== impls
+== roots
+1
+2
+3
+== specialized
+only for functions with proved contracts: bounds checks may be missing
+== target
+vspa2
+== types
+4
+5

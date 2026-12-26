@@ -1,0 +1,186 @@
+-- A program of one form: `main` receives a message into a `Room`, whose lines begin at multiples of 128, calls one function with it, and sends the bytes back.
+-- That function calls hand-written kernels over lines, each as often as it likes. `LineProgram` has what differs between two such programs: the numbers, the ids, the kernels
+-- and the function. `symbol_message` and `fir_message` are of this form.
+--
+-- The program passes the check of `Calm`, with the kernels as foreign code, so where the verdict says that no run of it faults, `NeverFaults` holds of its start.
+
+from RattleDenotation.Denotation use denotation
+from VspaTranslation.Bounded use Good
+from RattleMachine.Thread use Computation
+from RattleLanguage.Value use Value
+from RattleTrees.Tree use root
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Invocation, call
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Syntax use Body, Function, FunctionId, TypeDefinition, TypeId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use address_space
+from RattleVspaHost.Target use vspa2
+from RattleLanguage.Types use Declarations, scalar, Concrete
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use State, Starts, Steps, faulted, halted
+from VspaTranslation.Calm use Quiet, Rooms, calm_program, is_kernel, start_never_faults, statics_room, room_of
+from VspaTranslation.KernelsOk use IsKernel
+from VspaTranslation.KernelList use AllWork, AreThere, Kernel, both_each, code_of, code_there, each_kernel, ids, no_mir_there
+from VspaTranslation.LineRoutines use Works
+from VspaTranslation.MessageIds use pair_id, slice_id, uninit_id
+from VspaTranslation.MessageRoom use depth
+use VspaTranslation.Mir as V
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.TableList use Among, PlacedAs, Table
+from VspaTranslation.Translate use TypeDefs
+from VspaTranslation.Walk use NeverFaults
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌, subst⁻¹
+
+abbrev kernel_rooms : List Kernel → Rooms → Rooms
+kernel_rooms [] others = others
+kernel_rooms (k ∷ rest) others = (k.0, 0) ∷ kernel_rooms rest others
+
+pub record LineProgram : Type 0 where
+  -- The message: so many half words, words and lines.
+  pub count : ℕ
+  pub words : ℕ
+  pub lines : ℕ
+  -- The ids that the compiler gives `main`, the function that it calls, `Room` and `Line`: hashes of their paths. The kernels have theirs in the list.
+  pub main_id : FunctionId
+  pub callee_id : FunctionId
+  pub room_id : TypeId
+  pub line_id : TypeId
+  pub kernels : List Kernel
+  -- The constant tables that the function reads.
+  pub tables : List Table
+  -- The function: its name, its MIR, and what the driver makes of it.
+  pub callee : String
+  pub callee_generics : M.Generics
+  pub callee_variables : List M.Ty
+  pub callee_body : Body
+  pub callee_locals : ℕ
+  pub callee_stmts : V.Stmts
+
+mod _ (p : LineProgram) where
+  -- The message's bytes.
+  abbrev pub size : ℕ
+  size = 2 * p.count
+
+  -- The types of the program: the room for the message, `MaybeUninit`, a line, a slice, and a pair.
+  abbrev pub defs : TypeDefs
+  defs id = pick (eqb id p.room_id) (some record {generics = record {parameter_count = 1; terms = M.type_term (M.int M.u32) ∷ M.array_term 1 0 ∷ M.named_term uninit_id (2 ∷ []) ∷ M.named_term p.line_id [] ∷ M.const_term 0 ∷ M.array_term 4 5 ∷ []}; variants = (M.generic 3 ∷ M.generic 6 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id uninit_id) (some record {generics = record {parameter_count = 1; terms = M.type_term (M.maybe_uninit (M.generic 0)) ∷ []}; variants = (M.generic 1 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id p.line_id) (some record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 32 ∷ M.array_term 0 1 ∷ []}; variants = (M.generic 2 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 128; valid = none}; hides_niche = false}) (pick (eqb id slice_id) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id pair_id) (some record {generics = record {parameter_count = 2; terms = []}; variants = (M.generic 0 ∷ M.generic 1 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none))))
+
+  abbrev pub main_generics : M.Generics
+  main_generics = record {parameter_count = 0; terms = M.const_term p.words ∷ M.named_term p.room_id (0 ∷ []) ∷ M.type_term (M.array (M.int M.u32) p.words) ∷ M.type_term (M.maybe_uninit (M.generic 2)) ∷ M.named_term uninit_id (2 ∷ []) ∷ M.named_term p.line_id [] ∷ M.type_term (M.array (M.generic 5) 0) ∷ M.type_term (M.array (M.generic 5) p.lines) ∷ M.type_term (M.array (M.int M.u32) 32) ∷ []}
+
+  abbrev pub main_variables : List M.Ty
+  main_variables = M.non_null ∷ M.generic 3 ∷ M.generic 4 ∷ M.generic 6 ∷ M.generic 1 ∷ M.raw_pointer ∷ M.isize ∷ M.bool ∷ M.bool ∷ M.int M.u32 ∷ M.unit ∷ M.raw_pointer ∷ M.isize ∷ []
+
+  -- What it does with its storage.
+  abbrev pub storage_body : Body
+  storage_body = M.seq (M.assign 1 (M.operand (M.constant (M.generic 3) 0))) (M.seq (M.assign 2 (M.construct (M.generic 4) 0 (M.copy 1 ∷ []))) (M.seq (M.assign 3 (M.construct (M.generic 6) 0 [])) (M.seq (M.assign 4 (M.construct (M.generic 1) 0 (M.copy 2 ∷ M.copy 3 ∷ []))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 1)) (M.copy 4)) (M.seq (M.assign 5 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0))) (M.seq (M.assign 6 (M.intrinsic (M.system_call "vspa_receive") (M.copy 5 ∷ M.constant M.usize size ∷ []))) (M.seq (M.assign 7 (M.binary M.eq M.isize (M.copy 6) (M.constant M.isize size))) (M.seq (M.assign 8 (M.unary M.not M.bool (M.copy 7))) (M.seq (M.cond (M.copy 8) (M.seq (M.return (M.constant (M.int M.u8) 1)) M.skip) M.skip) (M.seq (M.assign 9 (M.load (M.element_of (M.field_of (M.element_of (M.deref (M.copy 0) (M.generic 7)) (M.constant M.usize 0)) 0 0) (M.constant M.usize 0)))) (M.seq (M.call 10 (M.function p.callee_id []) (M.copy 0 ∷ [])) (M.seq (M.assign 11 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0))) (M.seq (M.assign 12 (M.intrinsic (M.system_call "vspa_complete") (M.copy 9 ∷ M.constant (M.int M.u32) 1 ∷ M.constant (M.int M.u32) 0 ∷ M.copy 11 ∷ M.constant M.usize size ∷ []))) M.skip)))))))))))))
+
+  abbrev pub main_mir : Function
+  main_mir = record {
+    generics = main_generics; parameters = []; result = M.int M.u8; variables = main_variables;
+    body = M.seq (M.with_storage 0 (M.generic 1) storage_body) (M.seq (M.return (M.constant (M.int M.u8) 0)) M.skip)
+  }
+
+  abbrev pub callee_mir : Function
+  callee_mir = record {
+    generics = p.callee_generics; parameters = M.non_null ∷ []; result = M.unit; variables = p.callee_variables; body = p.callee_body
+  }
+
+  -- `fn main() -> u8`
+  abbrev pub main_call : Invocation
+  main_call = call (record { id = p.main_id; generic_args = [] }) [] (scalar (M.int M.u8))
+
+  -- What the theorems are about: the target and the depth of types that the verdict's statement names, the types and the two functions of the program,
+  -- and the kernels' code. The rest of the program is any: that of `rest`.
+  mod _ (rest : Program) where
+    abbrev pub line_declarations : Declarations
+    line_declarations = record rest.declarations {
+      target = vspa2; limits = record { max_type_depth = depth };
+      types = λ id. elim (defs id) [ some definition ↦ some definition | none ↦ rest.declarations.types id ]
+    }
+
+    abbrev pub line_program : Program
+    line_program = record rest {
+      declarations = line_declarations;
+      functions = λ id. pick (eqb id p.main_id) (some main_mir) (pick (eqb id p.callee_id) (some callee_mir) (pick (is_kernel (ids p.kernels) id) none (rest.functions id)));
+      foreign = λ id. code_of p.kernels id (rest.foreign id)
+    }
+
+    -- What each live block costs beside its size, and the room of the function, for one of its slices at a time, and of `main` with it. The kernels need none.
+    abbrev pub slack : ℕ
+    slack = 16384
+
+    abbrev pub rooms : Rooms
+    rooms = kernel_rooms p.kernels ((p.callee_id, 32768) ∷ (p.main_id, 65536) ∷ [])
+
+    abbrev kernels : List FunctionId
+    kernels = ids p.kernels
+
+    -- What a given program shows by `refl`: that it passes the check, and that the lookups find what they should, so that no two ids are the same.
+    pub record Checks : Type 0 where
+      pub calm : calm_program line_program slack rooms kernels ≡ true
+      pub there : AreThere line_program p.kernels
+      pub callee : line_program.functions p.callee_id ≡ some callee_mir
+      pub enters : (values : List Value) → enter line_program (call (record { id = p.callee_id; generic_args = [] }) values (scalar M.unit)) ≡ denotation line_declarations callee_mir [] values (scalar M.unit)
+      pub room : room_of rooms p.main_id ≡ some 65536
+
+    kernel_quiet : AllWork p.kernels → Checks → (id : FunctionId) → is_kernel kernels id ≡ true → Quiet line_program slack rooms kernels id
+    kernel_quiet works checks = each_kernel (Quiet line_program slack rooms kernels) p.kernels
+        (both_each {A = λ k. Works k.1} {B = λ k. IsKernel line_program k.1.code k.0} {D = λ k. Quiet line_program slack rooms kernels k.0} quiet_one p.kernels works checks.there)
+      where
+        quiet_one : (k : Kernel) → Works k.1 → IsKernel line_program k.1.code k.0 → Quiet line_program slack rooms kernels k.0
+        quiet_one k its (code, no_mir) = (no_mir, λ n values result room.
+          subst⁻¹ (λ (code : List Value → Concrete → Computation). Good line_program slack n (λ _ later. later ≡ room) (root (code values result)) room) code
+            (its.calm line_program slack values result n room))
+
+    -- The program's statics leave room for its stack slots.
+    abbrev pub Fits : Type 0
+    Fits = statics_room line_program slack rooms kernels rest.statics + 65536 + slack < address_space vspa2
+
+    -- The program has the tables, and this run of it has them where the image has them, up to a multiple of 4096.
+    pub record Placed {first : State} (starts : Starts line_program main_call first) : Type 0 where
+      pub among : Among rest.statics p.tables
+      pub near : PlacedAs starts.0.of_static p.tables
+
+    pub never_faults_here : AllWork p.kernels → Checks → Fits → (from : State) → Starts line_program main_call from
+        → ((trace : List Event) → Steps line_program from (halted faulted trace) → ⊥) → NeverFaults line_program from
+    never_faults_here works checks fits = start_never_faults line_program slack rooms kernels checks.calm (kernel_quiet works checks) p.main_id 65536 checks.room [] (scalar (M.int M.u8)) fits
+
+  -- What makes a program one of these: what `line_program` says, as equations. `there` is of the kernels: their code is the one that their proofs give. And it has the tables.
+  pub record IsLines (program : Program) : Type 0 where
+    pub target : program.declarations.target ≡ vspa2
+    pub limits : program.declarations.limits.max_type_depth ≡ depth
+    pub types : TypesOK defs program.declarations
+    pub main : program.functions p.main_id ≡ some main_mir
+    pub callee : program.functions p.callee_id ≡ some callee_mir
+    pub there : AreThere program p.kernels
+    pub tables : Among program.statics p.tables
+
+  pub is_lines : (program : Program) → IsLines program → program ≡ line_program program
+  is_lines program it = λ i. record {
+      declarations = record {
+        target = it.target i; limits = record { max_type_depth = it.limits i }; types = λ id. same_types id (defs id) refl i;
+        impls = program.declarations.impls; any_trait = program.declarations.any_trait; thread_locals = program.declarations.thread_locals
+      };
+      functions = λ id. same_functions id (eqb id p.main_id) refl (eqb id p.callee_id) refl (is_kernel (ids p.kernels) id) refl i;
+      statics = program.statics; system_calls = program.system_calls; foreign = λ id. code_there program p.kernels it.there id i
+    }
+    where
+      same_types : (id : ℕ) (found : Option TypeDefinition) → defs id ≡ found
+          → program.declarations.types id ≡ elim found [ some definition ↦ some definition | none ↦ program.declarations.types id ]
+      same_types id (some d) is = it.types id d is
+      same_types id none _ = refl
+
+      same_functions : (id : ℕ) (first : Bool) → eqb id p.main_id ≡ first → (second : Bool) → eqb id p.callee_id ≡ second → (third : Bool) → is_kernel (ids p.kernels) id ≡ third
+          → program.functions id ≡ pick first (some main_mir) (pick second (some callee_mir) (pick third none (program.functions id)))
+      same_functions id true is _ _ _ _ = ap program.functions (grind_qf only is) ∙ it.main
+      same_functions id false _ true is _ _ = ap program.functions (grind_qf only is) ∙ it.callee
+      same_functions id false _ false _ true is = no_mir_there program p.kernels it.there id is
+      same_functions id false _ false _ false _ = refl

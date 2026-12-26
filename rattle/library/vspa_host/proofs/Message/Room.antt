@@ -1,0 +1,184 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A `MaybeUninit<[u32; N]>` as bytes, before and after a message.
+mod Room {𝓁} where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Rooms {𝓁} use
+    IsLaid, filled_in, inner, outer, room_id, room_in, room_meaning, room_out
+from Rattle.vspa_host.crate.proofs.Message.Arrays {𝓁} use bytes_to_array, words_size
+from Rattle.vspa_host.crate.proofs.Message.Words {𝓁} use
+    U32, filled_spells, word_at, word_models, words_spelled
+from Rattle.vspa_host.specs.Message use words_in
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists
+from RattleAssertions.Shares use whole
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Options use all
+from RattleLanguage.Target use int_align, little_endian
+from RattleLanguage.Value use Pointer, Value
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, Mut
+from RattleOwnership.Lifetime use Lifetime, ◌⊑◌
+from RattleOwnership.Meaning {𝓁} use own, place
+from RattleOwnership.Model use Model, listed, nil, number, number_of, pair
+from RattleOwnership.Name {𝓁} use Name, concrete_of, item
+from RattleOwnership.Observations.Observing use observed
+from RattleOwnership.Place {𝓁} use raw_bytes, room
+from RattleOwnership.References use mut_name, mut_now
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array
+from RattleOwnership.Stored.Setting {𝓁} use Defines
+from RattleOwnership.Stored.World {𝓁} use ◌⇛◌
+from RattleOwnership.Tokens use Token
+from RattleOwnership.Values use AreBytes, HasLayout, pointer_of
+from RattleSep.Obtaining use learn
+from RattleSep.Operations.Plain {𝓁} use trimmed
+from RattleSep.Places.Laws {𝓁} use points_place, raw_room, room_place, room_raw
+from RattleSep.Script {𝓁} use ◌▸◌
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {𝓁} use
+    begin, by, entailed, exact, finish, from, have, update, ◌>>=◌, ◌>>◌
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Builtin.Mutable {𝓁} use mut_close, mut_drop, mut_open, mut_shape, opened_mut
+from RattleTypes.Observing use observed_mono
+from RattleTypes.Slice {𝓁} use HasSlices
+from RattleTypes.Slice.Arrays {𝓁} use IsArrayAt
+from RattleTypes.Slice.Buffers {𝓁} use AreNumbers, after_filling, filled_bytes, filled_prefix
+from RattleTypes.Tracking {𝓁} use tracks_ends
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What the room holds after the call.
+abbrev pub Left : (count : ℕ) (got : List ℕ) (is_full : Bool) → Model → Type 0
+Left count got is_full m = elim is_full [
+  | true ↦ m ≡ pair (listed (map number (words_in count got))) nil
+  | false ↦ Unit {0}
+]
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (little : S.declarations.target.endianness ≡ little_endian)
+    (wide : int_align S.declarations.target 4 ≡ 4)
+    (defined : Defines room_id room_meaning) (a : Name) (laid : IsLaid a) (count : ℕ)
+    (is_array : inner a ≡ Array U32 count) where
+  abbrev U : Name
+  U = item (outer a) room_id a
+
+  pub room_to_bytes : (m : Model) (p : Pointer)
+      → place U m p
+        ⊢ exists λ (z : (b : Bytes) × AreBytes b × IsArrayAt U32 count p).
+          bytes_at whole p (4 * count) z.0
+  unfolding raw_bytes
+  room_to_bytes m p = by do
+    from [ "room" ]
+    is ← learn [ "room" ] (
+        room_out defined a laid m p ⨾ along (λ n. room (concrete_of n) p) is_array
+        ⨾ room_place (concrete_of (Array U32 count)) p)
+    b ← obtain "room" (
+        room_out defined a laid m p ⨾ along (λ n. room (concrete_of n) p) is_array
+        ⨾ room_raw (concrete_of (Array U32 count)) p)
+    good ← obtain "room" itself
+    exact [ "room" ] (
+        along (λ n. bytes_at whole p n b) (words_size little wide is)
+        ⨾ choosing _ (b, good, is) itself)
+
+  pub bytes_to_room : (p : Pointer) (b : Bytes)
+      → IsArrayAt U32 count p
+      → AreBytes b
+      → bytes_at whole p (4 * count) b ⊢ place U nil p
+  unfolding raw_bytes
+  bytes_to_room p b is good =
+      along (λ n. bytes_at whole p n b) (sym (words_size little wide is))
+      ⨾ choosing _ b (give good)
+      ⨾ raw_room is
+      ⨾ along (λ n. room (concrete_of n) p) (sym is_array)
+      ⨾ room_in defined a laid 0 p
+
+  pub message_to_room : (p : Pointer) (b : Bytes)
+      → IsArrayAt U32 count p
+      → AreNumbers (4 * count) b
+      → AreBytes b
+      → bytes_at whole p (4 * count) b ⊢ place U (pair (listed (word_models count b)) nil) p
+  message_to_room p b is numbers good =
+      bytes_to_array little wide b is numbers good
+      ⨾ along (λ n. place n (listed (word_models count b)) p) (sym is_array)
+      ⨾ filled_in defined a laid (listed (word_models count b)) nil p
+
+  numbered : (n : ℕ) (b : Bytes) → map number (map number_of (word_models n b)) ≡ word_models n b
+  numbered zero _ = refl
+  numbered (suc n) b = ap (number (word_at b) ∷◌) (numbered n (from_offset 4 b))
+
+  closing : (κ : Lifetime) (τ : Token) (γ : ℕ) (v : Value) (y : Model) (P : Model → Type 0)
+      {bytes : Assertion}
+      → P y
+      → bytes ⊢ place U y (pointer_of v)
+      → opened_mut κ U γ v τ ∗ bytes ⇛ observed (λ π. P (π γ)) ∗ alive τ
+  closing κ τ γ v y P holds back =
+      entailed (mono itself back)
+      ▸ mut_close emp κ τ U γ y v
+      ▸ entailed (
+          mono
+            (mut_drop κ U γ y v ⨾ tracks_ends γ y ⨾ observed_mono λ π e. subst P (sym e) holds)
+            itself)
+
+  pub close_room : (κ : Lifetime) (τ : Token) (γ : ℕ) (v : Value) (old : Bytes) (got : List ℕ)
+      (is_full : Bool)
+      → IsArrayAt U32 count (pointer_of v)
+      → AreBytes old
+      → (is_full ≡ true → length got ≡ 4 * count)
+      → all (λ n. ltb n 256) got ≡ true
+      → opened_mut κ U γ v τ
+          ∗ bytes_at whole (pointer_of v) (4 * count) (after_filling (4 * count) old got)
+        ⇛ observed (λ π. Left count got is_full (π γ)) ∗ alive τ
+  close_room κ τ γ v old got true is good long small =
+      let p = pointer_of v in
+      let new = after_filling (4 * count) old got in
+      let spelled = filled_spells got (trimmed (4 * count) old) small in
+      let numbers = subst (λ n. AreNumbers n new) (long refl) (filled_prefix (4 * count) old got) in
+      let ms = word_models count new in
+      let same : ms ≡ map number (words_in count got) =
+        sym (numbered count new) ∙ ap (map number) (words_spelled count got new (long refl) spelled) in
+      closing κ τ γ v (pair (listed ms) nil) (Left count got true)
+        (λ i. pair (listed (same i)) nil)
+        (message_to_room p new is numbers (filled_bytes (4 * count) old got good))
+  close_room κ τ γ v old got false is good _ _ =
+      closing κ τ γ v nil (Left count got false) tt
+        (bytes_to_room (pointer_of v) (after_filling (4 * count) old got) is
+          (filled_bytes (4 * count) old got good))
+
+-- ---- Opening a borrowed one
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (little : S.declarations.target.endianness ≡ little_endian)
+    (wide : int_align S.declarations.target 4 ≡ 4)
+    (defined : Defines room_id room_meaning) (a : Name)
+    (laid_if : HasLayout (concrete_of (item (outer a) room_id a)) → IsLaid a) (count : ℕ)
+    (is_array : inner a ≡ Array U32 count) where
+  abbrev It : Name
+  It = item (outer a) room_id a
+
+  abbrev pub Opened : Pointer → Type 0
+  Opened p = (b : Bytes) × AreBytes b × IsArrayAt U32 count p × IsLaid a
+
+  pub open_room : {κ : Lifetime} (τ : Token) (m : Model) (v : Value)
+      → τ.lifetime ⊑ κ
+      → own (Mut κ It) m v ∗ alive τ
+        ⇛ exists λ (z : Opened (pointer_of v)).
+          opened_mut κ It (mut_name m) v τ ∗ bytes_at whole (pointer_of v) (4 * count) z.0
+  open_room {κ} τ m v lasts = by do
+      begin [ "self", "alive" ]
+      is_mut ← learn [ "self" ] (mut_shape κ It m v)
+      have [ "self" ] [ "self" ] (along (λ y. own (Mut κ It) y v) is_mut)
+      update [ "self", "alive" ] [ "opened", "place" ]
+          (mut_open emp τ It (mut_name m) (mut_now m) v lasts)
+      place ← learn [ "place" ] (
+          for_each λ u. first _ ⨾ points_place (concrete_of It) whole (pointer_of v) u)
+      let laid = laid_if place.has_layout
+      z ← obtain "place"
+        (room_to_bytes little wide defined a laid count is_array (mut_now m) (pointer_of v))
+      finish [ "opened", "place" ] (choosing _ (z.0, z.1, z.2, laid) itself)

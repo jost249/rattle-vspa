@@ -1,0 +1,31 @@
+// The crate of this fixture: functions with more parameters than registers, and the result of a foreign function.
+#![targets("x86_64-linux", "vspa2")]
+
+use c_kernels::lines::{self, Line};
+
+/// Eight parameters, one of them a `bool`. The kernel's result is used in the loop.
+pub fn weighted_sums(x: &[Line; 4], out: &mut [u32; 4], from: usize, to: usize, gain: u32, offset: u32, limit: u32, fold: bool) -> u32 {
+    let mut total: u32 = 0;
+    let mut k = from;
+    while k < to {
+        let sum = lines::sum_lo2(&x[k]).wrapping_mul(gain).wrapping_add(offset);
+        out[k] = if sum < limit { sum } else { limit };
+        total = if fold { total ^ out[k] } else { total.wrapping_add(out[k]) };
+        k += 1;
+    }
+    total
+}
+
+/// Hands on seven values and one of its own.
+pub fn both_sums(x: &[Line; 4], out: &mut [u32; 4], half: usize, gain: u32, offset: u32, limit: u32) -> u32 {
+    let front = weighted_sums(x, out, 0, half, gain, offset, limit, false);
+    front ^ weighted_sums(x, out, half, 4, gain, offset, limit, true)
+}
+
+fn main() -> u8 {
+    let x = [Line { words: [0x0001_0003; 32] }; 4];
+    let mut out = [0; 4];
+    let all = both_sums(&x, &mut out, 2, 3, 5, 0x1000);
+    let odd = weighted_sums(&x, &mut out, 1, 3, 7, 1, 0x800, true);
+    (all ^ odd ^ out[1]) as u8
+}

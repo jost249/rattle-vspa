@@ -1,0 +1,19 @@
+// own_look(p): the word of _own_tab, at byte 0x1000, whose index is at p (MachLook.lean has the proof).
+    .section .text
+    .global _own_look
+_own_look:
+    ldS g0, [a0]+0;
+    nop;
+    nop;
+    nop;
+    add g0, g0, g0;
+    add g0, g0, 0x800;
+    nop;
+    mv a1, g0;
+    ldS g0, [a1]+0;
+    nop;
+    nop;
+    nop;
+    rts;
+    nop;
+    nop;

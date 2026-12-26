@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The C functions that a crate declares. None has MIR in the folder, which says what a call passes.
+//!
+//! Lowering gives each a body that only calls its adapter, for a link with another calling
+//! convention. Here nothing needs it, and the program of a verdict doesn't have it either: there the
+//! function has a contract and no MIR. So the body is left out before `pack`, and what `pack` ensures
+//! is about the verdict's program. `front.rt` looks at each body first, and refuses one that does more.
+
+use base::{ItemId, Name};
+use layout::Word;
+use types::{Access, FloatTy, Head, Implementation, IntTy, Item, ItemKind, Items, Scalar};
+
+#[derive(Clone, Drop)]
+pub struct Kernel {
+    pub id: ItemId,
+    /// What its body calls.
+    pub adapter: ItemId,
+    pub path: Name,
+    pub symbol: Name,
+    /// The record that the backend reads. An error matters only if the function is called.
+    pub record: Result<String, String>,
+}
+
+pub fn kernels_of(krate: &str, items: &Items, word: Word) -> Vec<Kernel> {
+    let mut all = Vec::new();
+    for item in items.added() {
+        if item.krate() == krate
+            && let ItemKind::Function(function) = item.kind()
+            && let Implementation::C(symbol) = function.implementation()
+        {
+            let types = types_of(item, word);
+            all.push(Kernel {
+                id: item.id(),
+                adapter: object::foreign_id(foreign::adapter_name(item.path().as_str()).as_str()),
+                path: Name::new(item.path().as_str()),
+                symbol: symbol.clone(),
+                record: match types {
+                    Some((parameters, result)) => Ok(record(symbol.as_str(), &parameters, &result)),
+                    None => Err(format!(
+                        "error: `{}` takes or returns what the backend can't pass", item.path().as_str()
+                    )),
+                },
+            });
+        }
+    }
+    all
+}
+
+fn record(symbol: &str, parameters: &[String], result: &str) -> String {
+    let mut text = String::from("some record {symbol = ");
+    for byte in symbol.as_bytes() {
+        text.push_str(&format!("{byte} ∷ "));
+    }
+    text.push_str("[]; parameters = ");
+    for one in parameters {
+        text.push_str(&format!("{one} ∷ "));
+    }
+    text.push_str(&format!("[]; result = {result}}}\n"));
+    text
+}
+
+/// The parameters' types and the result's, as C sees them.
+fn types_of(item: &Item, word: Word) -> Option<(Vec<String>, String)> {
+    let ItemKind::Function(function) = item.kind() else {
+        return None;
+    };
+    let table = item.table();
+    if !table.has(function.ty()) {
+        return None;
+    }
+    // The result comes first.
+    let mut heads = Vec::new();
+    for &ty in table.children_at(function.ty()) {
+        heads.push(table.head_at(ty));
+    }
+    let (first, others) = heads.split_first()?;
+    let result = match first {
+        Head::Scalar(Scalar::Unit) => String::from("c_unit"),
+        it => passed(*it, word)?,
+    };
+    let mut parameters = Vec::new();
+    for it in others {
+        parameters.push(passed(*it, word)?);
+    }
+    Some((parameters, result))
+}
+
+fn passed(head: Head, word: Word) -> Option<String> {
+    let of = |inner: &str| Some(format!("c_value {inner}"));
+    match head {
+        Head::Reference(Access::Unique) | Head::Pointer { is_mutable: true } =>
+            Some(String::from("c_pointer true")),
+        Head::Reference(Access::Shared) | Head::Pointer { is_mutable: false } =>
+            Some(String::from("c_pointer false")),
+        Head::Scalar(Scalar::Bool) => of("M.bool"),
+        Head::Scalar(Scalar::Float(FloatTy::Binary32)) => of("(M.float binary32)"),
+        Head::Scalar(Scalar::Float(FloatTy::Binary64)) => of("(M.float binary64)"),
+        Head::Scalar(Scalar::Int(int)) => of(match (int, word) {
+            (IntTy::U8, _) => "(M.int M.u8)",
+            (IntTy::U16, _) => "(M.int M.u16)",
+            (IntTy::U32, _) | (IntTy::Usize, Word::Bits32) => "(M.int M.u32)",
+            (IntTy::U64, _) | (IntTy::Usize, Word::Bits64) => "(M.int M.u64)",
+            (IntTy::I8, _) => "(M.int M.i8)",
+            (IntTy::I16, _) => "(M.int M.i16)",
+            (IntTy::I32, _) | (IntTy::Isize, Word::Bits32) => "(M.int M.i32)",
+            (IntTy::I64, _) | (IntTy::Isize, Word::Bits64) => "(M.int M.i64)",
+            _ => return None,
+        }),
+        _ => None,
+    }
+}

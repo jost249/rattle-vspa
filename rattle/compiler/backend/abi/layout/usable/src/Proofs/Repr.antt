@@ -14,7 +14,7 @@ from RattleLanguage.Proofs.Usable.Lists use
 from RattleLanguage.Proofs.Usable.Numbers use factor_is_power, one_is_power, power-max, wraps
 from RattleLanguage.Proofs.Usable.TagInFront use tag_size_is_enough
 from RattleLanguage.Syntax use Repr
-from RattleLanguage.Target use max_align, x86_64
+from RattleLanguage.Target use PointerSize, Target, bits32, bits64, max_align, x86_64
 from RattleLanguage.Value use width
 from RattleUsable.Conditions use
     HasDistinctTags, In, IsPowerOfTwo, Suits, are_distinct, has_own_tag, is_order,
@@ -35,6 +35,7 @@ mod _ (size : ℕ) where
   abbrev number : ℤ → ℕ
   number discriminant = modulo discriminant (256 ^ size)
 
+  -- `discriminants` does not read the target, so any target gives the same list.
   abbrev pub tags_in_front : List Case → List ℕ
   tags_in_front cases = map number (discriminants x86_64 cases)
 
@@ -108,28 +109,43 @@ fitting_and_congruent least size numbers a b wider fits has_a has_b =
       (largest_at negative_part numbers b has_b) (largest_at positive_part numbers b has_b)
 
 -- The rules never choose so small a tag that two discriminants collide in it.
-pub chosen_tags_are_distinct :
-    (cases : List Case) → HasDistinctTags cases 8 → HasDistinctTags cases (tag_size x86_64 cases)
-chosen_tags_are_distinct cases distinct = elim (tag_size_is_enough x86_64 cases) [
+pub chosen_tags_are_distinct : (target : Target)
+    (cases : List Case) → HasDistinctTags cases 8 → HasDistinctTags cases (tag_size target cases)
+chosen_tags_are_distinct target cases distinct = elim (tag_size_is_enough target cases) [
   | inl widest ↦ subst (HasDistinctTags cases) (sym widest) distinct
   | inr (least, wider, fits) ↦ λ i j a b is_a is_b a_has b_has same.
       distinct i j a b is_a is_b a_has b_has (
         ap (number 8) (
-          fitting_and_congruent least (tag_size x86_64 cases) (discriminants x86_64 cases)
+          fitting_and_congruent least (tag_size target cases) (discriminants target cases)
             a.discriminant b.discriminant wider fits
-            (has_discriminant x86_64 cases a (i, is_a) a_has)
-            (has_discriminant x86_64 cases b (j, is_b) b_has) same))
+            (has_discriminant target cases a (i, is_a) a_has)
+            (has_discriminant target cases b (j, is_b) b_has) same))
 ]
 
-pub align_is_power : (repr : Repr) → is_supported_repr repr ≡ true → IsPowerOfTwo (max 1 repr.align)
-align_is_power repr supported =
-    let divides : (0 < repr.align) × (max_align x86_64 % repr.align ≡ 0) =
-      grind_qf only supported in
-    power-max 1 repr.align one_is_power
-      (factor_is_power 62 repr.align (max_align x86_64 / repr.align) (omega only divides))
+-- `max_align` is a power of two at every target: 2 ^ 30 with 32-bit words, 2 ^ 62 with 64-bit ones.
+abbrev align_exponent : PointerSize → ℕ
+align_exponent size = elim size [ bits32 ↦ 30 | bits64 ↦ 62 ]
 
-mod _ (repr : Repr) (variants : List (List Extent))
-    (valid : is_valid_repr repr (map length variants) ≡ true) where
+max_align_at : (size : PointerSize)
+    → 256 ^ elim size [ bits32 ↦ 4 | bits64 ↦ 8 ] / 4 ≡ 2 ^ align_exponent size
+max_align_at bits32 = refl
+max_align_at bits64 = refl
+
+max_align_is_power : (target : Target) → max_align target ≡ 2 ^ align_exponent target.pointer_size
+max_align_is_power target = max_align_at target.pointer_size
+
+pub align_is_power : (target : Target) (repr : Repr)
+    → is_supported_repr target repr ≡ true → IsPowerOfTwo (max 1 repr.align)
+align_is_power target repr supported =
+    let divides : (0 < repr.align) × (max_align target % repr.align ≡ 0) =
+      grind_qf only supported in
+    let power = max_align_is_power target in
+    power-max 1 repr.align one_is_power
+      (factor_is_power (align_exponent target.pointer_size) repr.align (max_align target / repr.align)
+        (omega only (divides, power)))
+
+mod _ (target : Target) (repr : Repr) (variants : List (List Extent))
+    (valid : is_valid_repr target repr (map length variants) ≡ true) where
   abbrev counts : List ℕ
   counts = map length variants
 
@@ -159,7 +175,7 @@ mod _ (repr : Repr) (variants : List (List Extent))
       omega only (not_earlier i j (in_bounds j second.0 second.1) tags,
         not_earlier j i (in_bounds i first.0 first.1) (sym tags))
 
-  pub suits_by_test : Suits repr variants
+  pub suits_by_test : Suits target repr variants
   suits_by_test = record {
     orders = λ index extents found.
         subst (λ count. is_order count (get_or repr.orders index []) ≡ true)
@@ -167,13 +183,13 @@ mod _ (repr : Repr) (variants : List (List Extent))
           (of_all_below (length counts)
             (λ variant. is_order (get_or counts variant 0) (get_or repr.orders variant []))
             (grind_qf only valid) index (in_bounds index extents found));
-    align = align_is_power repr (grind_qf only valid);
+    align = align_is_power target repr (grind_qf only valid);
     given_tag = λ ty given.
         let size : widest_tag repr ≡ width ty / 8 = rw given in
         (grind_qf only (valid, size),
           subst (HasDistinctTags (cases_from repr 0 variants)) size widest_tags_are_distinct);
     chosen_tag = λ chosen _.
         let size : widest_tag repr ≡ 8 = rw chosen in
-        chosen_tags_are_distinct (cases_from repr 0 variants)
+        chosen_tags_are_distinct target (cases_from repr 0 variants)
           (subst (HasDistinctTags (cases_from repr 0 variants)) size widest_tags_are_distinct);
   }

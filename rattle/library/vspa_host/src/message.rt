@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The messages by which another processor, called the host here, uses a program on the VSPA2.
+//!
+//! The host writes a message into one array of words and wakes the program. That gets the array with
+//! `receive`, works on it in place, and answers with `complete`. On the chip neither call copies anything.
+
+use core::mem::MaybeUninit;
+
+#[system_call = "vspa_receive"]
+unsafe fn raw_receive(message: *mut u8, size: usize) -> isize;
+
+#[system_call = "vspa_complete"]
+unsafe fn raw_complete(request: u32, status: u32, value: u32, message: *const u8, size: usize) -> isize;
+
+/// It is false if there is no message. A contract knows nothing of a message, so test all of it.
+#[partial]
+#[unconfined]
+pub fn receive<const N: usize>(room: &mut MaybeUninit<[u32; N]>) -> bool
+    requires { 0 < N × 4 * N < 0x8000_0000 }
+    panics_only_if { ⊥ }
+    always io { specs.message.Own (specs.message.Receives N io.old) io.log }
+    ensures io { specs.message.Received N io.old io.new room.new result }
+{
+    receive_into(room, 4 * N) == (4 * N) as isize
+}
+
+/// It answers the request with that number. From then on the array is the host's, so only `receive` may
+/// follow.
+#[partial]
+#[unconfined]
+pub fn complete<const N: usize>(request: u32, status: u32, value: u32, message: &mut [u32; N])
+    requires { 0 < N × 4 * N < 0x8000_0000 }
+    ensures { message.new ≡ message.old }
+    panics_only_if { ⊥ }
+    always io { specs.message.Own (specs.message.Completes request status value message.old io.old) io.log }
+    ensures io { specs.message.Completes request status value message.old io.old io.new }
+{
+    let _ = complete_from(request, status, value, message, 4 * N);
+}
+
+// ---- These two are proved by hand
+
+#[partial]
+#[unconfined]
+fn receive_into<const N: usize>(room: &mut MaybeUninit<[u32; N]>, size: usize) -> isize
+    requires { 0 < N × (size ≡ 4 * N) }
+    panics_only_if { ⊥ }
+    always io { specs.message.Own (specs.message.Receives N io.old) io.log }
+    ensures io { specs.message.Filled N io.old io.new room.new result }
+{
+    unsafe { raw_receive(room as *mut MaybeUninit<[u32; N]> as *mut u8, size) }
+}
+
+#[partial]
+#[unconfined]
+fn complete_from<const N: usize>(request: u32, status: u32, value: u32, message: &mut [u32; N], size: usize) -> isize
+    requires { 0 < N × (size ≡ 4 * N) }
+    ensures { message.new ≡ message.old }
+    panics_only_if { ⊥ }
+    always io { specs.message.Own (specs.message.Completes request status value message.old io.old) io.log }
+    ensures io { specs.message.Completes request status value message.old io.old io.new }
+{
+    unsafe { raw_complete(request, status, value, message as *mut [u32; N] as *const u8, size) }
+}

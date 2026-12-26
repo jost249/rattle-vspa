@@ -6,14 +6,14 @@
 ghost { from Rattle.specializer.specs.Internal.Core use mixed };
 ghost {
   from Rattle.specializer.specs.Internal.Terms.Forms use
-    AreCounted, AreFirst, AreHalves, AreValueKinds, IsSummary, IsWellFormed, LackValues,
-    MeansNothing
+    AreCounted, AreFirst, AreHalves, AreValueKinds, IsAlone, IsSummary, IsWellFormed,
+    LackValues, MeansNothing
 };
 ghost {
   from Rattle.specializer.specs.Internal.Terms.Ids use
     ArePlaced, CanHead, HasScalarsFirst, IsLoaded, free
 };
-ghost { from Rattle.specializer.specs.Internal.Terms.Meaning use names_item };
+ghost { from Rattle.specializer.specs.Internal.Terms.Meaning use names_item, scalar_payload };
 ghost {
   from Rattle.specializer.specs.Internal.Terms.Steps use
     AreTermsFrom, HasMore, IsNode, Leaves, Steps
@@ -78,6 +78,7 @@ pub(crate) fn intern(terms: &mut Terms<'_>, kind: Kind, payload: u32, start: u32
     requires pending { start ≤ length terms.old.pending }
     requires terms { AreTermsFrom terms.old start }
     requires head { CanHead kind payload terms.old.items }
+    requires alone { IsAlone terms.old kind (drop start terms.old.pending) }
     ensures steps {
         Steps terms.old terms.new
           λ _. IsNode terms.new result kind payload (drop start terms.old.pending)
@@ -85,6 +86,7 @@ pub(crate) fn intern(terms: &mut Terms<'_>, kind: Kind, payload: u32, start: u32
     ensures more { HasMore terms.old terms.new }
     ensures is_term { result < length terms.new.nodes }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ take start terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures aside { terms.new.aside ≡ terms.old.aside }
@@ -253,6 +255,7 @@ fn add(terms: &mut Terms<'_>, kind: Kind, payload: u32, start: u32, summary: Sum
     requires pending { start ≤ length terms.old.pending }
     requires terms { AreTermsFrom terms.old start }
     requires head { CanHead kind payload terms.old.items }
+    requires alone { IsAlone terms.old kind (drop start terms.old.pending) }
     requires summary {
         IsSummary terms.old kind payload (drop start terms.old.pending) summary.is_open
     }
@@ -262,6 +265,7 @@ fn add(terms: &mut Terms<'_>, kind: Kind, payload: u32, start: u32, summary: Sum
           λ _. IsNode terms.new result kind payload (drop start terms.old.pending)
     }
     ensures leaves { Leaves terms.old terms.new }
+    ensures noted { terms.new.noted ≡ terms.old.noted }
     ensures pending { terms.new.pending ≡ take start terms.old.pending }
     ensures meter { terms.new.meter ≡ terms.old.meter }
     ensures aside { terms.new.aside ≡ terms.old.aside }
@@ -404,9 +408,30 @@ fn are_values(terms: &Terms<'_>, start: u32) -> bool
     true
 }
 
+/// What a scalar term is made of, where words have this width.
+#[inline]
 #[never_panics]
-pub(crate) fn first_nodes() -> Table<Node>
-    ensures first { AreFirst result }
+fn payload_of_scalar(index: u32, word: layout::Word) -> u32
+    ensures { result ≡ scalar_payload word index }
+{
+    if index == 2 {
+        return match word {
+            layout::Word::Bits32 => 10,
+            layout::Word::Bits64 => 2,
+        };
+    }
+    if index == 3 {
+        return match word {
+            layout::Word::Bits32 => 11,
+            layout::Word::Bits64 => 3,
+        };
+    }
+    index
+}
+
+#[never_panics]
+pub(crate) fn first_nodes(word: layout::Word) -> Table<Node>
+    ensures first { AreFirst word result }
     ensures placed { (length result ≡ 21) × ArePlaced [] [] result × HasScalarsFirst result }
 {
     let mut nodes = Table::with_capacity(ROOM);
@@ -416,7 +441,7 @@ pub(crate) fn first_nodes() -> Table<Node>
             is_open: false,
             depth: 0,
         };
-        nodes.push(new_node(Kind::Scalar, index, EMPTY, summary));
+        nodes.push(new_node(Kind::Scalar, payload_of_scalar(index, word), EMPTY, summary));
     }
     let nothing = Summary {
         hash: mix(Kind::Array as u64, 0),

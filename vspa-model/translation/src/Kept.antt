@@ -1,0 +1,136 @@
+-- What the proof watches on the way: no block of thread 0's own thread locals, so a return frees
+-- nothing. Each memory operation of T1 keeps that.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use AbortKind
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Value use BlockId, Value
+from RattleLists.Elements use front_or_end, same_or_set
+from RattleMemory.Memory use Block, BlockKind, Memory, pages, stack, static, thread_local
+from RattleMemory.ThreadLocals use cleanup
+from VspaTranslation.Blocks use Changes
+from VspaTranslation.Ending use Sought, Watch, any_run, asked_run, by_fours
+from VspaTranslation.Mir use fewer
+from native.Bool use eqb
+from native.List use get_elem?, set
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub NotOwn : BlockKind → Type 0
+NotOwn (thread_local _ owner) = eqb owner 0 ≡ false
+NotOwn _ = Unit
+
+abbrev pub NoOwn : Memory → Type 0
+NoOwn memory = (id : BlockId) (block : Block) → get_elem? memory id ≡ some block → NotOwn block.kind
+
+cleans_nothing : (id : BlockId) (block : Block) → NotOwn block.kind → cleanup 0 id block ≡ none
+cleans_nothing id block not_own = elim block.kind as (λ kind. NotOwn kind → elim kind [
+    | thread_local _ owner ↦
+        only_if (eqb owner 0 && block.live)
+          (RattleLanguage.MemoryOp.free_thread_local
+            (RattleMemory.Memory.pointer_into id block.addresses.start) block.addresses.size)
+    | _ ↦ none
+  ] ≡ none) [
+  | stack ↦ λ _. refl
+  | pages ↦ λ _. refl
+  | static _ ↦ λ _. refl
+  | thread_local _ owner ↦ λ is_other. rw is_other refl
+] not_own
+
+pub no_cleanup : (memory : Memory) (id : ℕ) → NoOwn memory
+    → bind (get_elem? memory id) (cleanup 0 id) ≡ none
+no_cleanup memory id kept = by_found (get_elem? memory id) refl
+  where
+    by_found : (found : Option Block) → get_elem? memory id ≡ found → bind found (cleanup 0 id) ≡ none
+    by_found none _ = refl
+    by_found (some block) is = cleans_nothing id block (kept id block is)
+
+-- What a run may end with: the values it may return, and the aborts it may end in.
+pub record Outcomes : Type 1 where
+  pub returns : Value → Type 0
+  pub aborts : AbortKind → Type 0
+  -- For a function with an array result: its stack lies from here on, its result's words do not
+  -- (`Steps.OutOk`). Nothing Rattle does depends on it.
+  pub floor : ℕ
+  -- How many calls and rounds of loops the run is watched for, if there is a bound (`Ending.Watch`).
+  pub left : Option ℕ
+  -- Which runs the outcomes are of: any run, any whose stack blocks lie at multiples of 4, or one, whose blocks lie where the proof asks.
+  pub seeks : Sought
+
+-- The same outcomes, with the floor of a run.
+abbrev pub at_floor : ℕ → Outcomes → Outcomes
+at_floor lo o = record { returns = o.returns; aborts = o.aborts; floor = lo; left = o.left; seeks = o.seeks }
+
+-- The same outcomes, and any number of steps, or a bound on them.
+abbrev pub up_to : Option ℕ → Outcomes → Outcomes
+up_to left o = record { returns = o.returns; aborts = o.aborts; floor = o.floor; left = left; seeks = o.seeks }
+
+-- The same outcomes, of the runs whose stack blocks lie at multiples of 4 if `four` is set: with stack arrays of narrow integers, whose alignment
+-- in Rattle is that of the integer, the twin has them so.
+abbrev pub at_fours : (four : Bool) → Outcomes → Outcomes
+at_fours four o = record { returns = o.returns; aborts = o.aborts; floor = o.floor; left = o.left; seeks = by_fours four o.seeks }
+
+abbrev pub fewer_of : Outcomes → Outcomes
+fewer_of o = up_to (fewer o.left) o
+
+-- Returns only: no abort but `type_overflow` (which the watch always takes, as running out of room).
+abbrev pub strict : (Value → Type 0) → Outcomes
+strict Returns = record { returns = Returns; aborts = λ _. ⊥; floor = 0; left = none; seeks = any_run }
+
+-- No value and no abort, of one run that lays its stack blocks as the twin does: what `NotStuck` rules out for a program that never faults.
+abbrev pub sought : Outcomes
+sought = record { returns = λ _. ⊥; aborts = λ _. ⊥; floor = 0; left = none; seeks = asked_run }
+
+-- Aborts only: every abort, and no value.
+abbrev pub any_abort : Outcomes
+any_abort = record { returns = λ _. ⊥; aborts = λ _. Unit; floor = 0; left = none; seeks = any_run }
+
+-- The watch of a program, with what a returning thread has to give and the aborts it takes.
+abbrev pub watch_of : Program → Outcomes → Watch
+watch_of program outcomes = record {
+  program = program;
+  Kept = NoOwn;
+  Returns = outcomes.returns;
+  Aborts = outcomes.aborts;
+  no_cleanup = no_cleanup;
+  left = outcomes.left;
+  seeks = outcomes.seeks;
+}
+
+pub kept_changed : {memory later : Memory} {pointer : RattleLanguage.Value.Pointer} {size : ℕ}
+    {New : (old new : Block) → Type 0}
+    → Changes memory pointer size later New → NoOwn memory → NoOwn later
+kept_changed {memory} {later} it kept id block has =
+    elim (same_or_set memory it.id id it.new {a = block} (subst (λ m. get_elem? m id ≡ some block)
+        (sym it.is_set) has)) [
+      | inl (_, same) ↦
+          subst (λ (b : Block). NotOwn b.kind) same
+            (subst⁻¹ NotOwn it.same_kind (kept it.id it.old it.is_in.1))
+      | inr (_, was) ↦ kept id block was
+    ]
+
+pub kept_allocated : (memory : Memory) (new : Block) → new.kind ≡ stack → NoOwn memory
+    → NoOwn (memory ++ [ new ])
+kept_allocated memory new is_stack kept id block has = elim (front_or_end memory new id has) [
+  | inl was ↦ kept id block was
+  | inr (_, same) ↦ subst (λ (b : Block). NotOwn b.kind) same (subst⁻¹ NotOwn is_stack tt)
+]
+
+-- A block that takes the place of one of its kind.
+pub kept_set : (memory : Memory) (at : ℕ) (old new : Block) → get_elem? memory at ≡ some old → new.kind ≡ old.kind → NoOwn memory
+    → NoOwn (set memory at new)
+kept_set memory at old new there same_kind kept id block has = elim (same_or_set memory at id new {a = block} has) [
+  | inl (_, same) ↦ subst (λ (b : Block). NotOwn b.kind) same (subst⁻¹ NotOwn same_kind (kept at old there))
+  | inr (_, was) ↦ kept id block was
+]
+
+-- Another block that no thread owns.
+pub kept_added : (memory : Memory) (new : Block) → NotOwn new.kind → NoOwn memory → NoOwn (memory ++ [ new ])
+kept_added memory new its kept id block has = elim (front_or_end memory new id has) [
+  | inl was ↦ kept id block was
+  | inr (_, same) ↦ subst (λ (b : Block). NotOwn b.kind) same its
+]

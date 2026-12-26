@@ -1,0 +1,127 @@
+-- **Where Rattle's run of a function comes to `abort`, the twin's run ends in a panic**: `panics_too` of a run of the twin that has a result, and
+-- `panics_at_last` that some fuel gives one. This is of the run from the function's call on, its callees with it.
+--
+-- In Rattle's semantics an operator, a cast or an index without a value is a fault, and these theorems speak of `abort` in the source alone. In the
+-- semantics of `panicking/` it is an abort (`Panics.antt`), and there they say: a run whose first fault is one of these is a run of the twin that panics.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId, user_abort
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use Steps, aborted, halted, running
+from RattleMachine.Thread use at_node
+from RattleMachine.World use World
+from RattleDenotation.Platform use Event
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure, root, ◌>>=◌
+from VspaTranslation.Ending use AllLie, SettlesIn, always_holds, any_run, by_fours, in_fours, rules_of, settles_within
+from VspaTranslation.Twin use IsLive
+from VspaTranslation.Endless use Halts
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Fuel use all_steady
+from VspaTranslation.Kept use NoOwn, Outcomes, at_fours, strict, up_to, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use Covers, clean_program
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use ForeignOK, Ok, NeedOK, ProgOK, WritesOK, bodies, fn_sound, mode, no_hunt
+from VspaTranslation.Told use Kernels, exec_told, told_exec
+from VspaTranslation.Total use some_result
+from VspaTranslation.Touches use Owns
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives, Run
+from VspaTranslation.Walk use NeverFaults
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- Any value, and no abort.
+abbrev values_only : Outcomes
+values_only = strict (λ _. Unit)
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) where
+  abbrev a_run : Outcomes
+  a_run = at_fours types.small_arrays (up_to none values_only)
+
+  as_fours : types.small_arrays ≡ true → in_fours (a_run).seeks ≡ true
+  as_fours small = rw small refl
+
+  -- What runs of values only does not come to an abort.
+  no_abort : (tree : Run Value) (world : World) {Post : Value → RattleMemory.Memory.Memory → Type 0} → world.sleepers ≡ [] → world.trace ≡ [] → NoOwn world.memory
+      → Gives (watch_of program (a_run)) tree world.memory Post
+      → (trace : List Event) (steps : Steps program (running [ at_node (root (tree >>= pure)) [] ] world) (halted (aborted user_abort) trace)) → AllLie (a_run).seeks steps → ⊥
+  no_abort tree world awake silent own gives trace steps lies =
+      let watch = watch_of program (a_run) in
+      let settled : SettlesIn (rules_of watch) none (at_node (root (tree >>= pure)) []) world.memory =
+        gives.then pure [] λ value later _. subst⁻¹ (λ n. SettlesIn (rules_of watch) none (at_node n []) later) (root-node (ret value)) (SettlesIn.gives_value tt) in
+      (always_holds (rules_of watch) steps lies (settles_within (rules_of watch) settled world (record { awake = awake; silent = silent; kept = own }) refl)).0
+
+  -- A run of the twin that has a result has a panic.
+  pub panics_too : (chk : Bool) (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ))
+      → ProgOK program values_only prog chk types foreigns names narrow little aligned need → NeedOK program values_only prog chk types foreigns names narrow little aligned need
+      → WritesOK program values_only prog chk types foreigns names narrow little aligned need footprint
+      → ForeignOK program values_only prog chk types foreigns names narrow little aligned need footprint
+      → (n : ℕ) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn) → translate_with types foreigns names name fd ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → world.sleepers ≡ [] → world.trace ≡ []
+      → (trace : List Event) (steps : Steps program (running [ at_node (root (denotation program.declarations fd [] values result >>= pure)) [] ] world) (halted (aborted user_abort) trace)) → AllLie (by_fours types.small_arrays any_run) steps
+      → (o : V.Out) → V.exec_with (mode chk) prog n (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m ≡ some o → o.0 ≡ V.aborts
+  panics_too chk foreigns footprint ok needs_ok writes runs n bm lo hi name fd g tr needs values result e xs top m world args own mirror clear lo_le up hi_le even awake silent trace steps lies =
+      by_out
+    where
+      -- What a run without a panic would say of Rattle's.
+      not_so : (o : V.Out) → V.exec_with (mode chk) prog n (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m ≡ some o
+          → IsLive (Ok program (a_run) prog (mode chk) types foreigns names narrow little aligned need) o.0 → ⊥
+      not_so o ran live = no_abort (denotation program.declarations fd [] values result) world awake silent own.0
+        (fn_sound program (a_run) prog (mode chk) types foreigns names narrow little aligned need (ok.2, as_fours) n
+          (bodies program values_only prog chk types foreigns names narrow little aligned need ok needs_ok footprint writes runs n) bm lo name fd g tr needs values result e xs top m o world.memory
+          args own mirror (no_hunt program values_only prog chk types foreigns names narrow little aligned need bm g (V.callee_top top g.locals (length xs - 6))) hi clear lo_le up hi_le even ran live)
+        trace steps lies
+
+      by_out : (o : V.Out) → V.exec_with (mode chk) prog n (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m ≡ some o → o.0 ≡ V.aborts
+      by_out (V.aborts, _, _) _ = refl
+      by_out (V.done, e', m') ran = absurd (not_so (V.done, e', m') ran tt)
+      by_out (V.exits d, e', m') ran = absurd (not_so (V.exits d, e', m') ran tt)
+      by_out (V.returns v, e', m') ran = absurd (not_so (V.returns v, e', m') ran tt)
+
+  -- And if no run of Rattle's faults and every fair one halts, some fuel gives the twin's guarded run a panic: it isn't stuck, and it doesn't go on
+  -- for ever.
+  pub panics_at_last : (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+      → ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true → all_steady prog ≡ true
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_with types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → world.sleepers ≡ [] → world.trace ≡ []
+      → let start = running [ at_node (root (denotation program.declarations fd [] values result >>= pure)) [] ] world in
+        NeverFaults program start → Halts program start
+      → (trace : List Event) (steps : Steps program start (halted (aborted user_abort) trace)) → AllLie (by_fours types.small_arrays any_run) steps
+      → let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+        ((n : ℕ) (e' : V.Locals) (m' : V.Mem) → exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e xs) m ≡ inr (V.aborts, e', m') → ⊥) → ⊥
+  panics_at_last kernels own ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs top m world args kept mirror covers
+      clear lo_le up hi_le even awake silent fine halts trace steps lies no_panic =
+      let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+      some_result program prog types names narrow little aligned need kernels own ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs top m world
+        args kept mirror covers clear lo_le up hi_le even pure [] awake fine halts λ n o ran.
+          let is : o.0 ≡ V.aborts =
+            panics_too true no_foreigns (λ _ _. []) ok needs_ok (λ _ _ never. absurd (none-ne-some _ never)) (λ _ _ never. absurd (none-ne-some _ never)) n bm lo hi name fd g tr needs
+              values result e xs top m world args kept mirror clear lo_le up hi_le even awake silent trace steps lies o
+              (told_exec kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e xs) m o ran) in
+          no_panic n o.1 o.2 (ran ∙ ap (λ (r : V.Res). inr (r, o.1, o.2)) is)

@@ -1,0 +1,232 @@
+-- A call whose result goes to a struct local (`Translate.struct_call`): the twin passes the address of
+-- frame words of its own, and reads the result's words back from there (`load_fields`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use normally, run_statement
+from RattleDenotation.Expressions use Locals, read, read_callee, update
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_values
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from VspaTranslation.Touches use Known, Spans, ran_load_at
+from VspaTranslation.Written use written_at
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Relation use flat_at, flat_wides
+from VspaTranslation.Translate use flat_wide
+from VspaTranslation.Relation use wide_not_block
+from VspaTranslation.Kept use Outcomes, fewer_of, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.MirFacts use enter_le, exec_le
+from VspaTranslation.Operands use same_word_eq
+from VspaTranslation.Relation use Frame, base_of, Among, Distinct, FieldIs, Fields, Good, Map, Rel, WideIs, between_lower, between_trans, called, dead_kept_between, framed, variant_value, widest_bounds
+from VspaTranslation.Results use MemValue, ResultIs, is_array, tag_shape, words_shape
+from VspaTranslation.Enums use as_enum, tag_wide
+from VspaTranslation.Steps use Ends, Sane, words_in
+from VspaTranslation.Matches use same_rows_eq
+from VspaTranslation.Structs use Holding, holding_retyped, rel_wide, retyped_kinds
+from VspaTranslation.Translate use
+    Cx, Made, Word, load_fields, made_row, made_enum, made_struct, made_words, numbered, result_fits, retyped, same_kinds, same_word, u32w, widest
+from VspaTranslation.Trees use Gives, after_found, calling_fewer, finishes, in_turn, weaker
+from VspaTranslation.Twin use Stopped, exec_assign_cons, exec_load_cons, ran_off
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- The code: afterwards the locals `ws` hold the words at the address in `a`, from the `i`-th on.
+pub loads_run : {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (t a r : ℕ) (m : V.Mem) (ws : List (ℕ × Word)) → (a ≡ t → ⊥)
+    → ((j : ℕ) → Among j ws → (j ≡ t → ⊥) × (a ≡ j → ⊥)) → Distinct ws → r % 4 ≡ 0
+    → (n top i : ℕ) (e : V.Locals) (o : V.Out) → e a ≡ r → Known chk m r (i + length ws) → Spans chk r (i + length ws) → r + 4 * (i + length ws) ≤ 4294967296
+    → V.exec_with chk prog n top (load_fields t a i ws) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((j : ℕ) → (j ≡ t → ⊥) → (Among j ws → ⊥) → e' j ≡ e j) × Holding (words_in m r) e' i ws
+loads_run prog t a r m [] _ _ _ _ zero top i e o _ _ _ _ h = absurd (none-ne-some o h)
+loads_run prog t a r m [] _ _ _ _ (suc n) top i e o _ _ _ _ h = (e, sym (some-injective _ _ h), λ _ _ _. refl, tt)
+loads_run {chk} prog t a r m (jk ∷ ws) a_t other (fresh, distinct) al n top i e o at known passes room h =
+    let (g, v, ev, h1) = exec_assign_cons {chk = chk} prog n top t (V.binary V.add (V.loc a) (V.const (4 * i))) _ e m o h in
+    let v_is : (e a + 4 * i) % 4294967296 ≡ v = some-injective _ _ ev in
+    let e1 : V.Locals = V.set_l e t v in
+    let addr : e1 t ≡ r + 4 * i = set_same e t v ∙ sym v_is ∙ omega (at, room) in
+    let w : ℕ = V.read_word m (e1 t / 2) in
+    let e2 : V.Locals = V.set_l e1 jk.0 w in
+    let (g1, h2) = ran_load_at chk _ addr (exec_load_cons {chk = chk} prog g top jk.0 V.bits32 (V.loc t) _ e1 m o h1) (passes i omega)
+      (λ wants. written_at {m = m} {a = r} (known wants) i omega) in
+    let (jk_t, a_jk) = other jk.0 (inl refl) in
+    let half : (r + 4 * i) / 2 ≡ r / 2 + 2 * i = omega al in
+    let word : w ≡ words_in m r i = ap (λ x. V.read_word m x) (ap (λ x. x / 2) addr ∙ half) in
+    let (e', o_is, keep, loaded) = loads_run {chk = chk} prog t a r m ws a_t (λ j it. other j (inr it)) distinct al g1 top (suc i) e2 o
+      (set_other e1 jk.0 w a a_jk ∙ set_other e t v a a_t ∙ at) (λ wants j lt. known wants j (omega lt)) (λ j lt. passes j (omega lt)) (omega room) h2 in
+    (e', o_is,
+     (λ j not_t out. keep j not_t (λ it. out (inr it)) ∙ set_other e1 jk.0 w j (λ same. out (inl same)) ∙ set_other e t v j not_t),
+     (sym (keep jk.0 jk_t fresh ∙ set_same e1 jk.0 w ∙ word), loaded))
+
+pub loaded_fields : (bm : Map) (memory : Memory) (xs : ℕ → ℕ) (e : V.Locals) (i : ℕ) (ws : List (ℕ × Word)) (ks : List Word) (vals : Values)
+    → Holding xs e i ws → same_kinds ws ks ≡ true → Fields bm memory xs (numbered i ks) vals → Fields bm memory e ws vals
+loaded_fields bm memory xs e i [] [] no_values _ _ _ = tt
+loaded_fields bm memory xs e i (jk ∷ ws) (k ∷ ks) (next_value x vals) (here, rest) same (is, others) =
+    let (same_k, more) = both _ _ same in
+    (subst (FieldIs bm memory jk.1 x) here (subst⁻¹ (λ j. FieldIs bm memory j x (xs i)) (same_word_eq jk.1 k same_k) is),
+     loaded_fields bm memory xs e (suc i) ws ks vals rest more others)
+loaded_fields _ _ _ _ _ [] [] (next_value _ _) _ _ never = absurd never
+loaded_fields _ _ _ _ _ (_ ∷ _) (_ ∷ _) no_values _ _ never = absurd never
+loaded_fields _ _ _ _ _ [] (_ ∷ _) _ _ never _ = absurd (cc only never)
+loaded_fields _ _ _ _ _ (_ ∷ _) [] _ _ never _ = absurd (cc only never)
+
+-- The words of a result, read back, stand for it in the local's.
+pub loaded_wide : (bm : Map) (memory : Memory) (m : V.Mem) (r n : ℕ) (e : V.Locals) (own : Concrete) (ws : List (ℕ × Word))
+    (variants : Option (List (List Word))) (made : Made) (x : Value) → Holding (words_in m r) e 0 ws → result_fits ws variants made ≡ true
+    → MemValue made n bm own r m memory x → WideIs bm memory e variants ws (some x)
+loaded_wide bm memory m r n e own ws none (made_struct ks) x loaded fits (vals, x_is, fields) =
+    subst⁻¹ (λ y. WideIs bm memory e none ws (some y)) x_is (loaded_fields bm memory (words_in m r) e 0 ws ks vals loaded fits fields)
+loaded_wide bm memory m r n e own ws (some vs) (made_enum vs') x loaded fits (v, vals, ks, x_is, at, fields) =
+    let (same_vs, len') = both _ _ fits in
+    let len = (eqb-eq-true_iff (length ws) (suc (widest vs'))).0 len' in
+    let short : length ks < length ws = omega (len, widest_bounds vs' v ks at) in
+    subst⁻¹ (λ y. WideIs bm memory e (some vs) ws (some y)) x_is
+      (ks, subst⁻¹ (λ rows. get_elem? rows v ≡ some ks) (same_rows_eq vs vs' same_vs) at, short,
+       loaded_fields bm memory (words_in m r) e 0 (retyped ws (u32w ∷ ks)) (u32w ∷ ks) (next_value (variant_value v) vals)
+         (holding_retyped (words_in m r) e 0 ws (u32w ∷ ks) loaded) (retyped_kinds ws (u32w ∷ ks) (omega short)) fields)
+loaded_wide _ _ _ _ _ _ _ _ none (made_row _) _ _ never _ = absurd (cc only never)
+loaded_wide _ _ _ _ _ _ _ _ none (made_enum _) _ _ never _ = absurd (cc only never)
+loaded_wide _ _ _ _ _ _ _ _ (some _) (made_row _) _ _ never _ = absurd (cc only never)
+loaded_wide _ _ _ _ _ _ _ _ (some _) (made_struct _) _ _ never _ = absurd (cc only never)
+
+pub kinds_length : (ws : List (ℕ × Word)) (ks : List Word) → same_kinds ws ks ≡ true → length ws ≡ length ks
+kinds_length [] [] _ = refl
+kinds_length (jk ∷ ws) (k ∷ ks) same = ap suc (kinds_length ws ks (both _ _ same).1)
+kinds_length [] (_ ∷ _) never = absurd (cc only never)
+kinds_length (_ ∷ _) [] never = absurd (cc only never)
+
+pub fits_length : (ws : List (ℕ × Word)) (variants : Option (List (List Word))) (made : Made) → result_fits ws variants made ≡ true
+    → length ws ≡ made_words made
+fits_length ws none (made_struct ks) fits = kinds_length ws ks fits
+fits_length ws (some vs) (made_enum vs') fits = (eqb-eq-true_iff _ _).0 (both _ _ fits).1
+fits_length _ none (made_row _) never = absurd (cc only never)
+fits_length _ none (made_enum _) never = absurd (cc only never)
+fits_length _ (some _) (made_row _) never = absurd (cc only never)
+fits_length _ (some _) (made_struct _) never = absurd (cc only never)
+
+pub fits_no_array : (ws : List (ℕ × Word)) (variants : Option (List (List Word))) (made : Made) → result_fits ws variants made ≡ true
+    → is_array made ≡ false
+fits_no_array _ _ (made_struct _) _ = refl
+fits_no_array _ _ (made_enum _) _ = refl
+fits_no_array _ none (made_row _) never = absurd (cc only never)
+fits_no_array _ (some _) (made_row _) never = absurd (cc only never)
+
+-- A call, then the rest: the callee returned and the rest ran, or it panicked, or, in a hunt, ran off its end.
+pub exec_call_cons : {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (n top d : ℕ) (name : Prim.Native.String.String) (xs : List V.Operand)
+    (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out)
+    → V.exec_with chk prog n top (V.call d (V.fn name) xs ⸴ rest) e m ≡ some o
+    → (g : V.Fn) × (V.find_fn prog name ≡ some g) × (r : V.Out)
+      × (V.enter_with chk prog n name (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m ≡ some r)
+      × (((v : ℕ) × (e' : V.Locals) × (m' : V.Mem) × (r ≡ (V.returns v, e', m')) × (V.exec_with chk prog n top rest (V.set_l e d v) m' ≡ some o))
+        ⊎ (Stopped r × (o ≡ (V.aborts, e, r.2))))
+exec_call_cons prog zero top d name xs rest e m o h = absurd (none-ne-some o h)
+exec_call_cons {chk} prog (suc f) top d name xs rest e m o h =
+    let (g, found, after) = bind_found (V.find_fn prog name) _ h in
+    let (r, ran, last) = by_result g (V.enter_with chk prog f name (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m) after in
+    (g, found, r, enter_le prog {chk = chk} f (suc f) omega name _ g.body _ m r ran, last)
+  where
+    by_result : (g : V.Fn) (r : Option V.Out)
+        → V.after_call chk r e (λ v m'. V.exec_with chk prog f top rest (V.set_l e d v) m') ≡ some o
+        → (r' : V.Out) × (r ≡ some r')
+          × (((v : ℕ) × (e' : V.Locals) × (m' : V.Mem) × (r' ≡ (V.returns v, e', m')) × (V.exec_with chk prog (suc f) top rest (V.set_l e d v) m' ≡ some o))
+            ⊎ (Stopped r' × (o ≡ (V.aborts, e, r'.2))))
+    by_result _ none never = absurd (none-ne-some o never)
+    by_result _ (some (V.returns v, e', m')) is =
+        ((V.returns v, e', m'), refl, inl (v, e', m', refl, exec_le prog f (suc f) omega top rest (V.set_l e d v) m' o is))
+    by_result _ (some (V.aborts, e', m')) is = ((V.aborts, e', m'), refl, inr (tt, sym (some-injective _ _ is)))
+    by_result _ (some (V.done, e', m')) is = ((V.done, e', m'), refl, inr (tt, (ran_off _ _ o is).1))
+    by_result _ (some (V.exits d, e', m')) is = ((V.exits d, e', m'), refl, inr (tt, (ran_off _ _ o is).1))
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- The watch of a callee.
+  abbrev U : VspaTranslation.Ending.Watch
+  U = watch_of program (fewer_of Returns)
+
+  -- `l := f(args)` for a function `f` of the program whose result is an enum without fields: the twin's local `j` of `l`
+  -- gets the number that the callee returned.
+  pub tag_call_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (j : ℕ) (k : Word) (vs : List (List Word)) (id : R.FunctionId) (args : List R.Operand) (a v : ℕ) (m m' : V.Mem)
+      → Good c next → Rel context bm (base_of frame) c locals memory e → Sane program Returns context frame bm ftop m memory
+      → flat_wide c l ≡ some [ (j, k) ] → c.variants l ≡ some vs → Held c ftop bm locals m'
+      → ((values : List Value) (result : Concrete) → traverse (read context locals) args ≡ some values
+          → Gives U (enter program (call (record { id = id; generic_args = [] }) values result)) memory
+              (ResultIs (tag_shape vs) bm result a v m' memory))
+      → Gives W (run_statement context c.tys (R.call l (R.function id []) args) locals) memory
+          (Ends program Returns context frame bm ftop c (V.done, V.set_l e j v, m'))
+  tag_call_step {c} {next} {locals} {memory} {e} l j k vs id args a v m m' good rel kept at enum held callee =
+      after_found W (read_callee context locals (R.function id [])) λ found_callee is_callee.
+        after_found W (traverse (read context locals) args) λ values found.
+          after_found W (bind (get_elem? c.tys l) (concrete context)) λ result _.
+            in_turn W (calling_fewer W (call found_callee values result)
+              (weaker U
+                (subst (λ (it : RattleLanguage.Value.Callee).
+                    Gives U (enter program (call it values result)) memory (ResultIs (tag_shape vs) bm result a v m' memory))
+                  (some-injective _ _ is_callee)
+                  (callee values result found))
+                (λ value later (value_is, there, small, own, keeps, mirror).
+                  finishes W context c.tys locals l value λ _.
+                    let rel1 = called context rel keeps (dead_kept_between kept.2.0 keeps) in
+                    let e' : V.Locals = V.set_l e j v in
+                    let wide : WideIs bm later e' (c.variants l) [ (j, k) ] (some value) =
+                      as_enum bm later e' (c.variants l) vs [ (j, k) ] value enum
+                        (subst⁻¹ (λ x. WideIs bm later e' (some vs) [ (j, k) ] (some x)) value_is
+                          (tag_wide bm later e' vs j v k result (set_same e j v) there small)) in
+                    (rel_wide l [ (j, k) ] value good at (λ i out. set_other e j v i (λ same. out (inl same))) wide rel1,
+                     (own, between_trans kept.1 (between_lower rel.base_in keeps), mirror),
+                     held_update c ftop bm locals m' l value held (wide_not_block good l _ (flat_at c l at).0)))))
+
+  -- `l := f(args)` for a function `f` of the program with a struct or enum result, given what its tree gives. `e`:
+  -- the twin's locals at the call, `e'` and `m'`: after the words are read back from `a`.
+  pub struct_call_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (ws : List (ℕ × Word)) (id : R.FunctionId) (args : List R.Operand) (n : ℕ) (made : Made)
+      (a v : ℕ) (e' : V.Locals) (m m' : V.Mem)
+      → Good c next → Rel context bm (base_of frame) c locals memory e → Sane program Returns context frame bm ftop m memory
+      → flat_wide c l ≡ some ws → Held c ftop bm locals m' → result_fits ws (c.variants l) made ≡ true
+      → ((i : ℕ) → i < next → (Among i ws → ⊥) → e' i ≡ e i) → Holding (words_in m' a) e' 0 ws
+      → ((values : List Value) (result : Concrete) → traverse (read context locals) args ≡ some values
+          → Gives U (enter program (call (record { id = id; generic_args = [] }) values result)) memory
+              (ResultIs (words_shape n made) bm result a v m' memory))
+      → Gives W (run_statement context c.tys (R.call l (R.function id []) args) locals) memory
+          (Ends program Returns context frame bm ftop c (V.done, e', m'))
+  struct_call_step {c} {next} {locals} {memory} {e} l ws id args n made a v e' m m' good rel kept at held same keep loaded callee =
+      after_found W (read_callee context locals (R.function id [])) λ found_callee is_callee.
+        after_found W (traverse (read context locals) args) λ values found.
+          after_found W (bind (get_elem? c.tys l) (concrete context)) λ result _.
+            in_turn W (calling_fewer W (call found_callee values result)
+              (weaker U
+                (subst (λ (it : RattleLanguage.Value.Callee).
+                    Gives U (enter program (call it values result)) memory (ResultIs (words_shape n made) bm result a v m' memory))
+                  (some-injective _ _ is_callee)
+                  (callee values result found))
+                (λ value later (_, _, there, own, keeps, mirror).
+                  finishes W context c.tys locals l value λ _.
+                    let e2 : V.Locals = λ i. cond (ltb i next) (e i) (e' i) in
+                    let low : (i : ℕ) → i < next → e2 i ≡ e i = λ i lt. rw ((ltb-eq-true_iff i next).1 lt) refl in
+                    let rel1 = framed context good (called context rel keeps (dead_kept_between kept.2.0 keeps)) low in
+                    let keep2 : (i : ℕ) → (Among i ws → ⊥) → e' i ≡ e2 i = λ i out. by_test (ltb i next)
+                      (λ yes. keep i ((ltb-eq-true_iff i next).0 yes) out ∙ sym (low i ((ltb-eq-true_iff i next).0 yes)))
+                      (λ no. rw no refl) in
+                    (rel_wide l ws value good at keep2
+                       (loaded_wide bm later m' a n e' result ws (c.variants l) made value loaded same there) rel1,
+                     (own, between_trans kept.1 (between_lower rel.base_in keeps), mirror),
+                     held_update c ftop bm locals m' l value held (wide_not_block good l _ (flat_at c l at).0)))))

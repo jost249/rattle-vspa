@@ -94,7 +94,7 @@ is_made jobs c id (Some node) exists = by_job _ refl exists
 pub record IsMadeOf (jobs : Jobs) (done : List Done) (it : Rewrite) : Type 0 where
   pub knows_statics : KnowsAmong jobs.statics jobs.declarations.now.list
   pub are_done : (w : World) → HasJobs w jobs → Every (IsDone w jobs) done
-  pub has_limits : it.limits ≡ jobs.terms.now.0.0
+  pub has_limits : it.limits ≡ jobs.terms.now.0.0.0
   pub has_sources : it.sources ≡ jobs.sources
   pub has_declarations : it.declarations ≡ jobs.declarations.now.list
   pub named : List ℕ

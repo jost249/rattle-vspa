@@ -301,7 +301,7 @@ has_room _ it layouts ty id _ sound values typed shaped aligned sum = record {
       let (own, concrete, describes) = answers.shape ty id shaped in
       let (layout, laid, extent) = answers.layout id own describes in
       let found : static_layout program it ≡ some layout =
-        ap (λ type. bind type (layout_of program)) (rw (← typed, ← target) at concrete) ∙ laid in
+        ap (λ type. bind type (layout_of program)) (rw (← typed) at concrete) ∙ laid in
       let size = ap (λ (e : Extent). e.size) extent in
       let align = ap (λ (e : Extent). e.align) extent in
       rw found (omega only (sum, size, align), omega only (aligned, align));

@@ -1,0 +1,48 @@
+// Rule tests for T20-fft-line, T20-fft-early and T20-fft-left (docs/RULES.md): the FFT switches of control register 15
+// (🧪 ISS and ✅ one board, 2026-12-25).
+    .section .text
+    .global _t
+_t:
+    clr.VRA;
+    set.creg 15, 0xF;
+    rd S0; rd S1; rd S2;                        // expect T20-fft-early:warning
+    rd S0; rd S1; rd S2;
+    nop;
+    cmad;
+    nop;
+    nop;
+    nop;
+    wr.fft1;
+    wr.straight;                                // expect T20-fft-line:error
+    set.creg 15, 0xB;
+    wr.fftn;                                    // expect T20-fft-early:warning
+    wr.straight;
+    wr.fftn;
+    set.creg 15, 0;
+    nop;
+    set.creg 15, 0xE;
+    nop;
+    wr.hlinecplx;                               // expect T20-fft-line:error
+    set.creg 15, 0xA;
+    nop;
+    wr.straight;
+    rts;
+    nop;
+    nop;
+
+    .global _u
+_u:
+    clr.VRA;
+    set.creg 15, 0xB;
+    rts;                                        // expect T20-fft-left:warning
+    nop;
+    nop;
+
+    .global _v
+_v:
+    clr.VRA;
+    set.creg 15, 0xB;
+    nop;
+    set.creg 15, 0xA; rts;
+    nop;
+    nop;

@@ -1,0 +1,284 @@
+-- A store of an array of narrow integers, all the same `x`: Rattle writes the `n` elements at `q` in one store; the twin's `small_loop`
+-- writes them one by one (`SmallFills.small_mem`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, as_pointer, concrete
+from RattleDenotation.Denotation use Flow, choose_nans, normally, run_action, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, end_of, is_inside, overwrite, range
+from RattleLanguage.Layout use Layout, layout_of, layout_within
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.MemoryOp use store
+from RattleLanguage.Options use bind, repeat
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Value use Value, aggregate, byte, no_provenance, ptr, to_values, unit
+from RattleMemory.Memory use Block, Memory, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.ArrayValues use array_encode, count_of, first_field, repeat_no_nan
+from VspaTranslation.Blocks use after_store, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.HalfWords use small_limit, stored_half
+from VspaTranslation.SmallArrays use small_layout, small_run_found, small_size
+from VspaTranslation.SmallFills use SmallLies, small_byte, small_mem, spread_small, writes_small
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Held use WritesKept
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use encoded_has_type, local_found, no_nan
+from VspaTranslation.Places use pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use ByteIs
+from VspaTranslation.Relation use Base, Frame, base_of
+from VspaTranslation.Relation use DeadKept, KeepsBetween, Low, Map, Mirror, Reach, Rel, between_trans, called, dead_kept_set, retype, word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Sane
+from VspaTranslation.Stores use byte_inj, mirror_changed, overwrite_in, overwrite_out, set_between, stored_writable
+from VspaTranslation.Translate use Cx, Small, Word, i16s, i8s, local_of, resolve, small_bytes, small_run, smallw, u16s, u8s
+from VspaTranslation.Trees use Before, Claim, Gives, Run, Runs, acting, acts_on, acts_with_layout, at_once, by_action, in_turn
+use VspaTranslation.Mir as V
+from native.List use length, set
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The bytes of `[x; n]`, whose element `i` starts at `start + at i`: each time `x`'s.
+fields_same : (L : Layout) (X : Value) (E : Bytes) → L.encode 0 X ≡ some E → (b : ℕ) → L.size ≡ b
+    → (at : ℕ → ℕ) → at 0 ≡ 0 → ((i : ℕ) → at (suc i) ≡ at i + b)
+    → (cnt start : ℕ) (B : Bytes) → encode_fields 0 (elements L start cnt) (to_values (repeat cnt X)) ≡ some B
+    → (i j : ℕ) → i < cnt → j < b → B (start + at i + j) ≡ E j
+fields_same L X E enc b size at at0 step zero start B made i j never _ = absurd (omega never)
+fields_same L X E enc b size at at0 step (suc cnt) start B made i j lt lj =
+    let z : 0 / 256 ^ start ≡ 0 = omega in
+    let made' = subst (λ y. bind (L.encode y X) (λ first. bind (encode_fields 0 (elements L (start + L.size) cnt)
+        (to_values (repeat cnt X))) λ rest. some (overwrite (range start L.size) first rest)) ≡ some B) z made in
+    let (first, f_is, r1) = bind_found (L.encode 0 X) _ made' in
+    let (rest, r_is, r2) = bind_found (encode_fields 0 (elements L (start + L.size) cnt) (to_values (repeat cnt X))) _ r1 in
+    let B_is : overwrite (range start L.size) first rest ≡ B = some-injective _ _ r2 in
+    let first_E : first ≡ E = some-injective _ _ (sym f_is ∙ enc) in
+    by_zero i
+      (λ i0.
+        let a0 : at i ≡ 0 = ap at i0 ∙ at0 in
+        sym (ap (λ (b : Bytes). b (start + at i + j)) B_is)
+        ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + at i + j) ≡ E j) size
+            (overwrite_in start b (start + at i + j) first rest (omega a0) (omega (a0, lj))
+              ∙ ap first (omega a0) ∙ ap (λ (b : Bytes). b j) first_E))
+      (λ i' i_is.
+        let a1 : at i ≡ at i' + b = ap at i_is ∙ step i' in
+        let rest_at : rest (start + b + at i' + j) ≡ E j =
+          fields_same L X E enc b size at at0 step cnt (start + b) rest
+            (subst (λ s. encode_fields 0 (elements L (start + s) cnt) (to_values (repeat cnt X)) ≡ some rest) size r_is)
+            i' j (omega (lt, i_is)) lj in
+        sym (ap (λ (b : Bytes). b (start + at i + j)) B_is)
+          ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + at i + j) ≡ E j) size
+              (overwrite_out start b (start + at i + j) first rest (inr (omega a1))
+                ∙ ap rest (omega a1) ∙ rest_at))
+  where
+    by_zero : {G : Type 0} (i : ℕ) → (i ≡ 0 → G) → ((i' : ℕ) → i ≡ suc i' → G) → G
+    by_zero zero z _ = z refl
+    by_zero (suc i') _ s = s i' refl
+
+-- ## Numbers of a run of narrow integers
+
+from_start : (a j : ℕ) → a + j ≡ 0 + a + j
+from_start a j = omega
+
+at_first : (s : Small) → 0 * small_bytes s ≡ 0
+at_first u16s = refl
+at_first i16s = refl
+at_first u8s = refl
+at_first i8s = refl
+
+at_next : (s : Small) (i : ℕ) → suc i * small_bytes s ≡ i * small_bytes s + small_bytes s
+at_next u16s i = omega
+at_next i16s i = omega
+at_next u8s i = omega
+at_next i8s i = omega
+
+some_room : (s : Small) (n : ℕ) → 0 < n → 0 < n * small_bytes s
+some_room u16s n pos = omega pos
+some_room i16s n pos = omega pos
+some_room u8s n pos = omega pos
+some_room i8s n pos = omega pos
+
+-- Byte `p` of the run is byte `p % b` of element `p / b`.
+split_at : (s : Small) (p n : ℕ) → p < n * small_bytes s
+    → (p / small_bytes s < n) × (p % small_bytes s < small_bytes s) × (p ≡ p / small_bytes s * small_bytes s + p % small_bytes s)
+split_at u16s p n lt = (omega lt, omega, omega)
+split_at i16s p n lt = (omega lt, omega, omega)
+split_at u8s p n lt = (omega lt, omega, omega)
+split_at i8s p n lt = (omega lt, omega, omega)
+
+within_one : (s : Small) (i j : ℕ) → j < small_bytes s → (i * small_bytes s + j) % small_bytes s ≡ j
+within_one u16s i j lj = omega lj
+within_one i16s i j lj = omega lj
+within_one u8s i j lj = omega lj
+within_one i8s i j lj = omega lj
+
+-- The twin's address of the run is aligned as Rattle's.
+same_even : (s : Small) (w rs p tb : ℕ) → w + rs ≡ p + tb → tb % 4 ≡ rs % 4 → p % small_bytes s ≡ 0 → w % small_bytes s ≡ 0
+same_even u16s w rs p tb twin al even = omega (twin, al, even)
+same_even i16s w rs p tb twin al even = omega (twin, al, even)
+same_even u8s w rs p tb twin al even = omega
+same_even i8s w rs p tb twin al even = omega
+
+run_inside : (p z : ℕ) (r : RattleLanguage.Bytes.Range) → is_inside (range p z) r ≡ true → (r.start ≤ p) × (p + z ≤ end_of r)
+run_inside p z r inside = (grind_qf only inside, grind_qf only inside)
+
+run_room : (w rs p tb te en z : ℕ) → w + rs ≡ p + tb → rs ≤ p → p + z ≤ en → en + tb ≤ te + rs → te ≤ 4294967296
+    → (w + z ≤ 4294967296) × (tb ≤ w) × (w + z ≤ te)
+run_room w rs p tb te en z twin lo hi en_le te_le = (omega (twin, lo, hi, en_le, te_le), omega (twin, lo), omega (twin, hi, en_le))
+
+small_digits : (s : Small) (v j : ℕ) → j < small_bytes s → digits (v % small_limit s) no_provenance j ≡ byte (small_byte s v j) no_provenance
+small_digits u16s v zero _ = ap (λ y. byte y no_provenance) omega
+small_digits u16s v (suc zero) _ = ap (λ y. byte y no_provenance) omega
+small_digits u16s v (suc (suc _)) never = absurd (omega never)
+small_digits i16s v zero _ = ap (λ y. byte y no_provenance) omega
+small_digits i16s v (suc zero) _ = ap (λ y. byte y no_provenance) omega
+small_digits i16s v (suc (suc _)) never = absurd (omega never)
+small_digits u8s v zero _ = ap (λ y. byte y no_provenance) omega
+small_digits u8s v (suc _) never = absurd (omega never)
+small_digits i8s v zero _ = ap (λ y. byte y no_provenance) omega
+small_digits i8s v (suc _) never = absurd (omega never)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- `*q := a` for the array value of `a := [x; n]`: the store of its bytes, `n` times `x`'s, is the twin's `small_mem`.
+  pub small_store : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty' : Ty) (El : Concrete) (count : ℕ) (X : Value) (kz : Word) (w lq : ℕ) (s : Small) (n : ℕ) (m : V.Mem)
+      (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → L1 a ≡ some (aggregate (array_of El count) 0 (to_values (repeat count X))) → IsWord kz X w
+      → local_of c q ≡ some lq → small_run c.terms ty' ≡ some (s, n)
+      → (SmallLies bm s (e lq) n → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (small_mem s m (e lq) w n) later → WritesKept bm m (small_mem s m (e lq) w n)
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty') (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  small_store {c} {L1} {memory} {e} a q ty' El count X kz w lq s n m rest Post rel kept resolves at_a is_x local_q words more =
+      let VAL : Value = aggregate (array_of El count) 0 (to_values (repeat count X)) in
+      let place = R.deref (R.copy q) ty' in
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      let (el', resolved, half, pos, small_n) = small_run_found c.terms ty' s n words in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally L1)) later (Before W context c.tys rest Post) in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context L1 place (R.copy a) nans) >>= λ _. pure (normally L1) in
+      let nanless : RattleLanguage.Value.has_nan VAL ≡ false =
+        repeat_no_nan X (no_nan kz X w is_x) count in
+      let no_nans : choose_nans (read context L1 (R.copy a)) ≡ pure 0 = rw (at_a, nanless) refl in
+      in_turn W {first = choose_nans (read context L1 (R.copy a))} {second = K}
+        (subst⁻¹ (λ t. Gives W t memory (λ nans later. Gives W (K nans) later (Before W context c.tys rest Post))) no_nans
+          (at_once W 0 (in_turn W (by_action W
+            (acts_on W (bind (read context L1 (R.copy q)) as_pointer) _ λ P found.
+              let (v, at_q, as_p) = bind_found (L1 q) as_pointer found in
+              let v_is : v ≡ ptr P = pointer_of v P as_p in
+              let (is_v, low) = rw at_q at (rel.words q kq kind_q) in
+              let (_, _, small_q) = pointer_word kq P (e q) (subst (λ y. IsWord kq y (e q)) v_is is_v) in
+              let small : e lq < 4294967296 = subst⁻¹ (λ i. e i < 4294967296) same_q small_q in
+              let low_P : Low bm (ptr P) (e lq) =
+                subst⁻¹ (λ i. Low bm (ptr P) (e i)) same_q (subst (λ y. Low bm y (e q)) v_is low) in
+              let reach_P : Reach bm memory (ptr P) = subst (Reach bm memory) v_is (rel.reach q kq kind_q v at_q) in
+              acts_on W (concrete context ty') _ λ own found_own.
+                acts_with_layout W context own _ λ L found_L.
+                  acts_on W (bind (read context L1 (R.copy a)) (L.encode 0)) _ λ bytes found_b.
+                    let (x, read_x, encoded) = bind_found (read context L1 (R.copy a)) (L.encode 0) found_b in
+                    let x_is : VAL ≡ x = some-injective _ _ (sym at_a ∙ read_x) in
+                    let enc : L.encode 0 VAL ≡ some bytes = subst⁻¹ (λ y. L.encode 0 y ≡ some bytes) x_is encoded in
+                    let own_r : concrete context (Ty.array el' n) ≡ some own =
+                      subst (λ t. concrete context t ≡ some own) resolved (resolves.0 8 ty' own found_own) in
+                    let (T, T_is, own_made) = bind_found (concrete context el') _ own_r in
+                    let own_is : array_of T n ≡ own = some-injective _ _ own_made in
+                    let lay : layout_within context.declarations (suc context.declarations.limits.max_type_depth) (array_of T n)
+                        ≡ some L = subst⁻¹ (λ o. layout_of context.declarations o ≡ some L) own_is found_L in
+                    let (LT, lt_is, el_is, fields, size_L, align_L) =
+                      array_encode context.declarations context.declarations.limits.max_type_depth T n L lay
+                        (array_of El count) (to_values (repeat count X)) bytes enc in
+                    let count_is : count ≡ n = ap count_of el_is in
+                    let fields' = subst (λ k. RattleLanguage.Layout.Shapes.encode_fields 0
+                        (RattleLanguage.Layout.Shapes.elements LT 0 n) (to_values (repeat k X)) ≡ some bytes) count_is fields in
+                    let n_suc : n ≡ suc (n - 1) = omega pos in
+                    let (E, fE) = first_field LT X (n - 1) bytes
+                      (subst (λ k. RattleLanguage.Layout.Shapes.encode_fields 0 (RattleLanguage.Layout.Shapes.elements LT 0 k)
+                        (to_values (repeat k X)) ≡ some bytes) n_suc fields') in
+                    let LT_is : LT ≡ word_layout target (smallw s) = small_layout context (resolve c.terms 8 el') s half T
+                      (resolves.0 8 el' T T_is) context.declarations.limits.max_type_depth LT lt_is in
+                    let fEw : (word_layout target (smallw s)).encode 0 X ≡ some E =
+                      subst (λ (l : Layout). l.encode 0 X ≡ some E) LT_is fE in
+                    let is_w : IsWord (smallw s) X w =
+                      retype context rel.narrow kz (smallw s) X w is_x (encoded_has_type context (smallw s) X E fEw) in
+                    let digit = stored_half target rel.little rel.aligned s X w E is_w fEw in
+                    let (size_s, align_s) = small_size context rel.aligned s in
+                    let LT_size : LT.size ≡ small_bytes s = ap (λ (l : Layout). l.size) LT_is ∙ size_s in
+                    let LT_align : LT.align ≡ small_bytes s = ap (λ (l : Layout). l.align) LT_is ∙ align_s in
+                    let size : ℕ = n * small_bytes s in
+                    let some_size : 0 < size = some_room s n pos in
+                    let size_is : L.size ≡ size = size_L ∙ ap (λ z. n * z) LT_size in
+                    let its : (i j : ℕ) → i < n → j < small_bytes s → bytes (i * small_bytes s + j) ≡ byte (small_byte s w j) no_provenance =
+                      λ i j li lj. ap bytes (from_start (i * small_bytes s) j) ∙ fields_same LT X E fE (small_bytes s) LT_size (λ i. i * small_bytes s) (at_first s) (at_next s)
+                        n 0 bytes fields' i j li lj ∙ digit j ∙ small_digits s w j lj in
+                    let val : ℕ → ℕ = λ p. small_byte s w (p % small_bytes s) in
+                    let val_is : (p : ℕ) → p < size → bytes p ≡ byte (val p) no_provenance = λ p lp.
+                      let (li, lj, p_is) = split_at s p n lp in ap bytes p_is ∙ its (p / small_bytes s) (p % small_bytes s) li lj in
+                    acting W _ (tt, λ choice answer later performed.
+                      let (changed, stored_now, back) =
+                        done_first (store_bytes memory P L.size L.align bytes)
+                          (λ changed. done (tt, changed)) performed in
+                      let at_later : changed ≡ later =
+                        ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                      let (aligned, id, old, (has_id, has_old), live, inside, set_is) =
+                        stored_at memory P L.size L.align bytes changed (subst⁻¹ (λ z. 0 < z) size_is some_size) stored_now in
+                      let even : P.address % small_bytes s ≡ 0 = subst (λ z. P.address % z ≡ 0) (align_L ∙ LT_align) aligned in
+                      let inside' : is_inside (range P.address size) old.addresses ≡ true =
+                        subst (λ z. is_inside (range P.address z) old.addresses ≡ true) size_is inside in
+                      let (rs, tb, te, at_bm, twin, al) =
+                        twin_at bm memory P (e lq) size id old kept.2.0 low_P reach_P small has_id has_old live inside' some_size in
+                      let (b', found', start', _, end', (te_le, tb2, te2), _) = kept.2.0 id rs tb te at_bm in
+                      let b_is : b' ≡ old = some-injective _ _ (sym found' ∙ has_old) in
+                      let start_o : old.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+                      let end_o : end_of old.addresses + tb ≤ te + rs =
+                        subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+                      let (in_lo, in_hi) = run_inside P.address size old.addresses inside' in
+                      let (room, low_end, high_end) = run_room (e lq) rs P.address tb te (end_of old.addresses) size twin
+                        (subst (λ z. z ≤ P.address) start_o in_lo) in_hi end_o te_le in
+                      let lies : SmallLies bm s (e lq) n = (room, id, rs, tb, te, at_bm, low_end, high_end, tb2, te2) in
+                      let (inner, outer) = spread_small s m (e lq) w n val (same_even s (e lq) rs P.address tb twin al even)
+                        (λ i j _ lj. ap (small_byte s w) (within_one s i j lj)) in
+                      let mirror' = mirror_changed bm m (small_mem s m (e lq) w n) memory P (e lq) size bytes id old kept.2 rs tb te
+                        at_bm twin has_old live inside'
+                        (λ h k i x0 p0 lt li at made.
+                          subst⁻¹ (ByteIs k (small_mem s m (e lq) w n h)) (byte_inj (sym made ∙ val_is i li)) (inner h k i lt li at))
+                        outer in
+                      let mems : set memory id (record old { contents = overwrite (range P.address size) bytes old.contents }) ≡ changed =
+                        ap (λ z. set memory id (record old { contents = overwrite (range P.address z) bytes old.contents }))
+                          (sym size_is) ∙ set_is in
+                      let mirror'' : Mirror bm (small_mem s m (e lq) w n) changed = subst (Mirror bm (small_mem s m (e lq) w n)) mems mirror' in
+                      let between : (b : ℕ) → KeepsBetween bm b memory changed = λ b.
+                        subst (KeepsBetween bm b memory) set_is (set_between bm b memory id _ rs tb te at_bm has_old refl refl
+                          (stored_writable memory P L.size L.align bytes changed id old (subst⁻¹ (λ z. 0 < z) size_is some_size) stored_now has_id has_old)) in
+                      elim (after_store memory P L.size L.align bytes changed stored_now) [
+                        | inl (empty, _) ↦ absurd (omega (empty, size_is, some_size))
+                        | inr it ↦
+                            let dead : DeadKept memory changed =
+                              subst (DeadKept memory) set_is (dead_kept_set memory id old _ has_old live) in
+                            let rel' = called context rel (between (length memory)) dead in
+                            let kept' : Sane' (small_mem s m (e lq) w n) changed =
+                              (kept_changed it kept.0, between_trans kept.1 (between base.0), mirror'') in
+                            subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it))
+                              at_later (kept'.0, λ _ _. at_once W _ (more lies changed rel' kept'
+                                (writes_small s bm m (e lq) w n lies n omega)))
+                      ]))))))

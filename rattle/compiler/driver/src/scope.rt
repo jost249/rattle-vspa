@@ -25,6 +25,7 @@ use crate::passes::locations::AllLines;
 use crate::query::{Key, Value};
 use crate::session::Session;
 use base::{ItemId, KeyFilter, Span};
+use layout::Word;
 use limits::{CompilationConfig, EffortConfig};
 use parallel::{Shards, cheap_cuts, concat, unzip};
 use pool::Pool;
@@ -77,13 +78,13 @@ impl FileMembers {
 pub type Members = Vec<FileMembers>;
 
 impl Scope {
-    pub fn empty(krate: &str, limits: CompilationConfig, effort: EffortConfig) -> Self {
+    pub fn empty(krate: &str, limits: CompilationConfig, effort: EffortConfig, word: Word) -> Self {
         let definitions = Definitions::empty(krate, 1, effort);
         Scope {
             impls: Impls::new(definitions.items()),
             definitions,
             expansions: Vec::new(),
-            computing: Computing::new(Imported::new(&[]), limits),
+            computing: Computing::new(Imported::new(&[]), limits, word),
             is_revealed: false,
             revealed: None,
             lines: AllLines::none(),
@@ -407,7 +408,8 @@ pub fn resolve_round(
     for found in all_computable(definitions.items(), &locations, pool) {
         computable.append(&mut found.map_err(|rule| vec![modules.broken(rule)])?);
     }
-    let mut computing = Computing::new(session.imported.clone(), session.passes.limits);
+    let mut computing =
+        Computing::new(session.imported.clone(), session.passes.limits, session.passes.word);
     computing.unmet = unmet;
     if !computable.is_empty() {
         computing.add_all(&computable, &locations);

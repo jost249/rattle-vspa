@@ -1,0 +1,33 @@
+"""run.py ELF PLACE [bad]: messages to rattle/dot_message on the simulator (tests/program/messages.py). The last line of the answer has to be 16 copies of the sum of conj(a[i]) * b[i] over
+512 values, in the arithmetic of the unit (tests/program/arith.py), and all other lines have to be as they were."""
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../program"))
+from messages import P, check, single  # noqa: E402
+
+USED = 16
+A, B = USED + 4, USED + 3
+INPUTS = 1 + A + B
+
+
+def wanted(msg):
+    # 16 sums, each over every 16th value; then those are added up one after the other
+    a, b = (np.array(msg[32 * s:32 * (s + USED)], dtype=np.uint32).reshape(-1, 16) for s in (1, 1 + A))
+    minus, one, zero = np.uint32(0x80000000), np.array([0x3F800000], dtype=np.uint32), np.zeros(1, dtype=np.uint32)
+    add = lambda acc, w, x, y, z: P.sadd(acc, P.sadd(P.smul(w, x), P.smul(y, z)))
+    re = im = np.zeros(16, dtype=np.uint32)
+    for x, y in zip(a, b):
+        ar, ai, br, bi = (single(w >> np.uint32(s)) for w in (x, y) for s in (0, 16))
+        re, im = add(re, ar, br, ai, bi), add(im, ai ^ minus, br, ar, bi)
+    r = i = zero
+    for k in range(16):
+        x, y = re[k:k + 1], im[k:k + 1]
+        r, i = add(r, x, one, y ^ minus, zero), add(i, y, one, x, zero)
+    return [int(r[0]), int(i[0])] * 16
+
+
+if __name__ == "__main__":
+    check(32 * (INPUTS + 1), slice(32 * INPUTS, None), slice(0, 32 * INPUTS), wanted, "the sum's")

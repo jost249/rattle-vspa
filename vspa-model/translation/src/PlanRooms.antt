@@ -1,0 +1,71 @@
+-- The size and the alignment of a struct without a tag, from the extents of its fields in whatever order Rattle lays them (`SolidRooms.rooms_arranged` has
+-- it for fields of whole words in a row).
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌
+from RattleLanguage.Layout.Rules use
+    Extent, Slot, arrangement_of, at_offsets, case_of, fields_end, has_no_values, largest, place_fields, place_in_order, round_up, takes_no_room
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use Repr
+from RattleLanguage.Target use Target
+from RattleLists.Cases use by_test
+from VspaTranslation.Offsets use SameRooms, offsets, order_same
+from VspaTranslation.Translate use plan_align
+from native.List use get_elem?, get_or
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use none
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev rooms : List Slot → List Extent
+rooms = map (λ (s : Slot). s.extent)
+
+in_a_row : (start : ℕ) (es : List Extent) → rooms (place_fields start es) ≡ es
+in_a_row start [] = refl
+in_a_row start (e ∷ es) = ap (λ (l : List Extent). e ∷ l) (in_a_row (round_up start e.align + e.size) es)
+
+at_places : (g : ℕ → ℕ) (es : List Extent) → rooms (at_offsets g es) ≡ es
+at_places g [] = refl
+at_places g (e ∷ es) = ap (λ (l : List Extent). e ∷ l) (at_places (λ n. g (suc n)) es)
+
+in_order : (order : List ℕ) (es : List Extent) → rooms (place_in_order order 0 es) ≡ es
+in_order [] es = in_a_row 0 es
+in_order (n ∷ order) es = at_places _ es
+
+abbrev head_of : ℕ → List ℕ → ℕ
+head_of d [] = d
+head_of _ (n ∷ _) = n
+
+abbrev tail_of : List ℕ → List ℕ
+tail_of [] = []
+tail_of (_ ∷ l) = l
+
+ends_same : (xs ys : List Slot) → offsets xs ≡ offsets ys → SameRooms (rooms xs) (rooms ys) → fields_end xs ≡ fields_end ys
+ends_same [] [] _ _ = refl
+ends_same (x ∷ xs) (y ∷ ys) at ((size, _), rest) =
+    ap₂ max (ap₂ (λ a b. a + b) (ap (head_of 0) at) size) (ends_same xs ys (ap tail_of at) rest)
+ends_same [] (_ ∷ _) _ never = absurd never
+ends_same (_ ∷ _) [] _ never = absurd never
+
+pub end_same : (order : List ℕ) (es es' : List Extent) → SameRooms es es' → fields_end (place_in_order order 0 es) ≡ fields_end (place_in_order order 0 es')
+end_same order es es' same = ends_same _ _ (order_same order es es' same)
+    (subst⁻¹ (λ l. SameRooms l (rooms (place_in_order order 0 es'))) (in_order order es) (subst⁻¹ (SameRooms es) (in_order order es') same))
+
+pub aligns_same : (es es' : List Extent) → SameRooms es es' → largest (λ (x : Extent). x.align) es ≡ largest (λ (x : Extent). x.align) es'
+aligns_same [] [] _ = refl
+aligns_same (e ∷ es) (e' ∷ es') ((_, align), rest) = ap₂ max align (aligns_same es es' rest)
+aligns_same [] (_ ∷ _) never = absurd never
+aligns_same (_ ∷ _) [] never = absurd never
+
+pub plan_room : (target : Target) (repr : Repr) (es : List Extent) → repr.tag ≡ none → plan_align repr es ≡ 4
+    → ((arrangement_of target repr [ es ]).extent.size ≡ round_up (fields_end (place_in_order (get_or repr.orders 0 []) 0 es)) 4)
+      × ((arrangement_of target repr [ es ]).extent.align ≡ 4)
+plan_room target repr es untagged four =
+    let A : ℕ = plan_align repr es in
+    let E : ℕ = fields_end (place_in_order (get_or repr.orders 0 []) 0 es) in
+    let sizes : (arrangement_of target repr [ es ]).extent.size ≡ round_up (max (round_up E A) 0) (max 1 (max A 0)) =
+      by_test (has_no_values (case_of repr 0 es) && all takes_no_room es)
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    let aligns : (arrangement_of target repr [ es ]).extent.align ≡ max 1 (max A 0) =
+      by_test (has_no_values (case_of repr 0 es) && all takes_no_room es)
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    (sizes ∙ ap (λ b. round_up (max (round_up E b) 0) (max 1 (max b 0))) four ∙ omega, aligns ∙ omega four)

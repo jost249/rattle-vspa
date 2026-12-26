@@ -8,6 +8,7 @@ from Rattle.layout.specs.Internal.Memos use FixedItems, Includes
 from Rattle.layout.specs.Internal.Owning use AreDistinct, KeepNoLayouts
 from Rattle.layout.specs.Sources use Declares
 from Rattle.layout.specs.Types.Item use Item
+from Rattle.layout.specs.Word use target_of
 from Rattle.mir.specs.Items use impl_of, type_definition_of
 from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
 from Rattle.mir.specs.Types.Items.ItemTypeDefinition use TypeDefinition
@@ -15,7 +16,6 @@ from Rattle.mir.types use item-Declaration as Declaration-variants
 from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Usable.Lists use split_bool, split_option
 use RattleLanguage.Syntax
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Declarations
 from RattleLemmas.Proofs.Tests use eq_of_eqb, eqb_of_eq
 from RattleUsable.Conditions use In
@@ -41,8 +41,8 @@ as_impl _ = none
 
 abbrev program_of : FixedItems → Declarations
 program_of items = record {
-  target = x86_64;
-  limits = items.0;
+  target = target_of items.0.1;
+  limits = items.0.0;
   types = λ id. bind (item_with items.1 id) λ item. as_type item.declaration;
   impls = λ id. bind (item_with items.1 id) λ item. as_impl item.declaration;
   any_trait = 0;
@@ -104,8 +104,8 @@ pub record IsTypeIn (items : List Item) (id : ℕ) : Type 0 where
 
 pub record OwnProgram (items : FixedItems) : Type 0 where
   pub program : Declarations
-  pub is_x86_64 : program.target ≡ x86_64
   pub includes : Includes program items
+  pub target : program.target ≡ target_of items.0.1
   pub types : (id : ℕ) (definition : Syntax.TypeDefinition)
       → program.types id ≡ some definition
       → IsTypeIn items.1 id
@@ -114,13 +114,13 @@ pub own_program :
     (items : FixedItems) → KeepNoLayouts items.1 → AreDistinct items.1 → OwnProgram items
 own_program items unshared distinct = record {
   program = program_of items;
-  is_x86_64 = refl;
+  target = refl;
   includes = (refl,
       λ item is_in.
         let found = is_found items.1 item distinct is_in in
         record {
           declares = declares (program_of items) item.id item.declaration (rw found) (rw found);
-          root = λ root is _. absurd (cc only (unshared.each item is_in, is));
+          root = λ root is. absurd (cc only (unshared.each item is_in, is));
         });
   types = λ id definition has. elim (split_option (item_with items.1 id)) [
     | inl missing ↦ absurd (cc only (rw missing at has))

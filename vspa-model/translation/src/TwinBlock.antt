@@ -1,0 +1,206 @@
+-- A message in Rattle's memory and in the twin's: `main` has it in a block of its own, and the twin at the address `at` (`TwinHas`). Then the two are alike
+-- where `main` calls a function with a pointer to the block (`alike`), and the soundness theorems speak of that call. For a message of any size. The two addresses
+-- have the same rest by 4096 (`near`), as a function wants it that calls a kernel.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Range, end_of, is_inside, range
+from RattleLanguage.Value use Provenance, Value, byte, no_provenance, ptr
+from RattleLists.Cases use by_test
+from RattleMachine.World use World
+from RattleMemory.Memory use Block, holds_static
+from VspaTranslation.Arrays use same_or_not
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Kept use NoOwn
+from VspaTranslation.MainTwin use nth, nth_small, nth_there
+from VspaTranslation.MainWalk use Holds, Message, P, bytes_of, letter
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use Covers
+from VspaTranslation.Relation use ByteIs, Fits as Placed, Map, Mirror
+from VspaTranslation.StaticSpots use StaticsAt, found_kind, found_there
+from VspaTranslation.Steps use Args
+from VspaTranslation.Stores use byte_of_half
+from VspaTranslation.TableList use Table, all_apart, tables_in
+from VspaTranslation.Touches use Residues
+from VspaTranslation.Translate use nnw
+from VspaTranslation.TwinTables use AllThere, Beside, Follows, HasAll, NoneYet, WithTables, tables_known, with_tables
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Nat use add_comm
+from native.List use get_elem?
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The one block that the twin keeps.
+abbrev only_one : (id rs tb te : ℕ) → Map
+only_one id rs tb te i = cond (eqb i id) (some (rs, tb, te)) none
+
+same_id : (id : ℕ) → eqb id id ≡ true
+same_id id = grind_qf
+
+its_entry : (id rs tb te i : ℕ) {rs' tb' te' : ℕ} → only_one id rs tb te i ≡ some (rs', tb', te') → (i ≡ id) × (rs ≡ rs') × (tb ≡ tb') × (te ≡ te')
+its_entry id rs tb te i is = by_test (eqb i id)
+    (λ yes'. let same = some-injective _ _ (sym (ap (λ test. cond test (some (rs, tb, te)) none) yes') ∙ is) in
+      (grind_qf only yes', ap (λ (it : ℕ × ℕ × ℕ). it.0) same, ap (λ (it : ℕ × ℕ × ℕ). it.1) same, ap (λ (it : ℕ × ℕ × ℕ). it.2) same))
+    (λ no'. absurd (none-ne-some _ (sym (ap (λ test. cond test (some (rs, tb, te)) none) no') ∙ is)))
+
+-- `count` half words of message, and `need` bytes of stack for the function and all that it calls.
+mod _ (count need : ℕ) where
+  -- What the twin has when it calls the function: one argument, the address `at` of the message, and there the message, two bytes in a half word. The buffer
+  -- is one that the guard `G` allows, and lies outside of the part `lo … hi` of the stack that the function may use.
+  pub record TwinHas (at : ℕ) (message : List ℕ) (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) : Type 0 where
+    pub lo : ℕ
+    pub hi : ℕ
+    pub points : V.val e x ≡ at
+    pub some_halves : 0 < count
+    pub whole : at % 4 ≡ 0
+    pub ends : at + 2 * count ≤ 4294967296
+    pub holds : (i : ℕ) → i < count → m (at / 2 + i) ≡ nth message (2 * i) + 256 * nth message (2 * i + 1)
+    pub allowed : (i : ℕ) → i < count → G (at / 2 + i) ≡ true
+    pub clear : (at + 2 * count ≤ lo) ⊎ (hi ≤ at)
+    pub above : lo ≤ top + 8
+    pub fits : top + need ≤ hi
+    pub below : hi ≤ 4294967296
+    pub even : top % 4 ≡ 0
+
+  -- The arguments and the memory at the call, on both sides.
+  pub record Alike (values : List Value) (world : World) (G : ℕ → Bool) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) : Type 0 where
+    pub blocks : Map
+    pub lo : ℕ
+    pub hi : ℕ
+    pub args : Args blocks world.memory e values xs
+    pub kept : NoOwn world.memory
+    pub mirror : Mirror blocks m world.memory
+    pub covers : Covers G blocks
+    pub residues : Residues blocks
+    pub clear : Clear blocks lo hi
+    pub above : lo ≤ top + 8
+    pub fits : top + need ≤ hi
+    pub below : hi ≤ 4294967296
+    pub even : top % 4 ≡ 0
+
+  mod _ (rest : Program) (message : List ℕ) (its_message : Message (2 * count) message) (id0 a : ℕ) (trace : List Event) (world : World)
+      (holds : Holds (2 * count) rest (bytes_of message) id0 a trace world) (at : ℕ) (near : suc a % 4096 ≡ at % 4096)
+      (G : ℕ → Bool) (e : V.Locals) (x : V.Operand) (top : ℕ) (m : V.Mem) (twin : TwinHas at message G e x top m) where
+    abbrev blocks : Map
+    blocks = only_one id0 (suc a) at (at + 2 * count)
+
+    there : blocks id0 ≡ some (suc a, at, at + 2 * count)
+    there = ap (λ test. cond test (some (suc a, at, at + 2 * count)) none) (same_id id0)
+
+    has_place : Placed blocks world.memory
+    has_place id rs tb te is =
+        let (id_is, rs_is, tb_is, te_is) = its_entry _ _ _ _ id is in
+        (holds.0.block, ap (get_elem? world.memory) id_is ∙ holds.0.there, ap (λ (r : Range). r.start) holds.0.placed ∙ rs_is,
+          omega (twin.whole, near, rs_is, tb_is), omega (ap end_of holds.0.placed, rs_is, tb_is, te_is), omega (te_is, twin.ends), holds.0.live)
+
+    its_byte : (n n' : ℕ) (p' : Provenance) → byte n no_provenance ≡ byte n' p' → n ≡ n'
+    its_byte n n' p' same = cc only same
+
+    letters : (i : ℕ) → i < 2 * count → holds.0.block.contents (suc a + i) ≡ letter (nth message i)
+    letters i lt = holds.1 i lt ∙ nth_there message i (subst⁻¹ (λ n. i < n) its_message.count lt)
+
+    halves : (id rs tb te : ℕ) → blocks id ≡ some (rs, tb, te) → (b : Block) → get_elem? world.memory id ≡ some b → b.live ≡ true
+        → (h k y x0 : ℕ) (p0 : Provenance) → k < 2 → y + tb ≡ 2 * h + k + rs → is_inside (range y 1) b.addresses ≡ true
+        → b.contents y ≡ byte x0 p0 → ByteIs k (m h) x0
+    halves id rs tb te is b has _ h k y x0 p0 two at_h inside c0 =
+        let (id_is, rs_is, tb_is, te_is) = its_entry _ _ _ _ id is in
+        let same : b ≡ holds.0.block = some-injective _ _ (sym has ∙ ap (get_elem? world.memory) id_is ∙ holds.0.there) in
+        let in_it : is_inside (range y 1) (range (suc a) (2 * count)) ≡ true =
+          ap (is_inside (range y 1)) (sym (ap (λ (b : Block). b.addresses) same ∙ holds.0.placed)) ∙ inside in
+        let from : suc a ≤ y = grind_qf only in_it in
+        let to : y + 1 ≤ suc a + (2 * count) = grind_qf only in_it in
+        let j : ℕ = h - at / 2 in
+        let h_is : at / 2 + j ≡ h = omega (at_h, rs_is, tb_is, from, twin.whole, two) in
+        let y_is : suc a + (2 * j + k) ≡ y = omega (at_h, rs_is, tb_is, from, twin.whole, two) in
+        let lt : j < count = omega (y_is, to) in
+        let one : nth message (2 * j + k) ≡ x0 = its_byte _ x0 p0
+          (sym (letters (2 * j + k) (omega (lt, two))) ∙ ap holds.0.block.contents y_is ∙ ap (λ (b : Block). b.contents y) (sym same) ∙ c0) in
+        let low = nth_small message (2 * j) its_message.bytes in
+        let high = nth_small message (2 * j + 1) its_message.bytes in
+        let plain : 2 * j + 0 ≡ 2 * j = omega in
+        subst⁻¹ (λ v. ByteIs k v x0) (ap m (sym h_is) ∙ twin.holds j lt)
+          (byte_of_half k (nth message (2 * j) + 256 * nth message (2 * j + 1)) x0 two (omega (low, high))
+            (λ z. let is : nth message (2 * j) ≡ x0 = ap (nth message) (sym plain) ∙ ap (λ i. nth message (2 * j + i)) (sym z) ∙ one in omega (is, low))
+            (λ o. let is : nth message (2 * j + 1) ≡ x0 = ap (λ i. nth message (2 * j + i)) (sym o) ∙ one in omega (is, low, high)))
+
+    pub alike : Alike (ptr (P id0 a) ∷ []) world G e (x ∷ []) top m
+    alike = record {
+      blocks = blocks; lo = twin.lo; hi = twin.hi;
+      args = ((nnw, (_, refl, small), inr (inl (id0, suc a, at, at + 2 * count, refl, there, ap (λ n. (n + suc a) % 4294967296) twin.points ∙ ap (λ n. n % 4294967296) (add_comm at (suc a)))),
+        λ id is gone. absurd (none-ne-some _ (sym gone ∙ ap blocks (sym (some-injective _ _ is)) ∙ there))), tt);
+      kept = holds.0.kept;
+      mirror = (has_place, λ i i' rs tb te rs' tb' te' one two _ _ _ _ _ _ _ _ _ _ _ _ _.
+          (its_entry _ _ _ _ i one).0 ∙ sym (its_entry _ _ _ _ i' two).0,
+        halves);
+      covers = λ id rs tb te is h from to.
+        let (_, _, tb_is, te_is) = its_entry _ _ _ _ id is in
+        subst (λ h. G h ≡ true) (omega (twin.whole, tb_is, from)) (twin.allowed (h - at / 2) (omega (twin.whole, tb_is, te_is, from, to)));
+      residues = λ id rs tb te is.
+        let (_, rs_is, tb_is, _) = its_entry _ _ _ _ id is in
+        ap (λ n. n % 4096) (sym tb_is) ∙ sym near ∙ ap (λ n. n % 4096) rs_is;
+      clear = λ id rs tb te is.
+        let (_, _, tb_is, te_is) = its_entry _ _ _ _ id is in
+        elim twin.clear [ inl low ↦ inl (omega (low, te_is)) | inr high ↦ inr (omega (high, tb_is)) ];
+      above = twin.above; fits = twin.fits; below = twin.below; even = twin.even
+    }
+      where
+        small : V.val e x < 4294967296
+        small = omega (twin.points, twin.ends, twin.some_halves)
+
+    -- The twin keeps the block of the storage at the message's address.
+    pub block_kept : alike.blocks id0 ≡ some (suc a, at, at + 2 * count)
+    unfolding alike
+    block_kept = there
+
+    -- ## With the constant tables
+
+    -- None of them is in the map: the message's block is a variable's.
+    no_table_yet : (ts : List Table) → Beside at (2 * count) ts → AllThere world.memory ts → NoneYet blocks world.memory ts
+    no_table_yet [] _ _ = tt
+    no_table_yet (t ∷ ts) (beside, more_beside) (_, more) =
+        ((λ k b found. elim (same_or_not k id0) [
+            | inl same ↦
+                let (i, k_is, has) = found_there (holds_static t.item.id) 0 world.memory k b found in
+                let is_it : b ≡ holds.0.block = some-injective _ _ (sym has ∙ ap (get_elem? world.memory) {x = i} (omega (k_is, same)) ∙ holds.0.there) in
+                absurd (cc only (sym (found_kind t.item.id 0 world.memory k b found) ∙ ap (λ (b : Block). b.kind) is_it ∙ holds.0.on_stack))
+            | inr differs ↦ rw ((eqb-eq-false_iff k id0).1 differs) refl
+          ],
+          λ id rs tb te is.
+            let (_, _, tb_is, te_is) = its_entry _ _ _ _ id is in
+            elim beside [ inl below ↦ inl (omega (below, te_is)) | inr above ↦ inr (omega (above, tb_is)) ]),
+         no_table_yet ts more_beside more)
+
+    -- What the function gets, in a program with tables: the map has them too.
+    pub record AlikeWith (tables : List Table) : Type 0 where
+      pub its : Alike (ptr (P id0 a) ∷ []) world G e (x ∷ []) top m
+      pub block_there : its.blocks id0 ≡ some (suc a, at, at + 2 * count)
+      pub statics : StaticsAt (tables_in tables) its.blocks world.memory
+      pub in_rattle : AllThere world.memory tables
+      pub in_twin : HasAll m G its.lo its.hi tables
+
+    pub alike_with : (tables : List Table) → all_apart tables ≡ true → AllThere world.memory tables → HasAll m G twin.lo twin.hi tables → Beside at (2 * count) tables
+        → AlikeWith tables
+    unfolding alike
+    alike_with tables apart in_rattle in_twin beside =
+        let alone : Follows m world.memory G twin.lo twin.hi blocks =
+          record { mirror = alike.mirror; covers = alike.covers; residues = alike.residues; clear = alike.clear } in
+        let all : WithTables {m = m} {memory = world.memory} {G = G} {lo = twin.lo} {hi = twin.hi} blocks tables =
+          with_tables tables blocks alone apart in_twin in_rattle (no_table_yet tables beside in_rattle) in
+        let there' : all.blocks id0 ≡ some (suc a, at, at + 2 * count) = all.before id0 (suc a, at, at + 2 * count) there in
+        record {
+          its = record {
+            blocks = all.blocks; lo = twin.lo; hi = twin.hi;
+            args = ((nnw, (_, refl, small), inr (inl (id0, suc a, at, at + 2 * count, refl, there', ap (λ n. (n + suc a) % 4294967296) twin.points ∙ ap (λ n. n % 4294967296) (add_comm at (suc a)))),
+              λ id is gone. absurd (none-ne-some _ (sym gone ∙ ap all.blocks (sym (some-injective _ _ is)) ∙ there'))), tt);
+            kept = alike.kept; mirror = all.follows.mirror; covers = all.follows.covers; residues = all.follows.residues; clear = all.follows.clear;
+            above = twin.above; fits = twin.fits; below = twin.below; even = twin.even
+          };
+          block_there = there'; statics = tables_known {m = m} {memory = world.memory} {G = G} {lo = twin.lo} {hi = twin.hi} tables all.blocks all.all_in in_rattle; in_rattle = in_rattle; in_twin = in_twin
+        }
+      where
+        small : V.val e x < 4294967296
+        small = omega (twin.points, twin.ends, twin.some_halves)

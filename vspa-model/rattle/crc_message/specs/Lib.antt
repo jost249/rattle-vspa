@@ -1,0 +1,20 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, bit_xor, cond, eqb, false, length, refl, inl, inr, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, set
+
+-- One bit of CRC-32's register, lowest bit first.
+abbrev pub step : ℕ → ℕ
+step reg = cond (eqb (bit_and reg 1) 1) (bit_xor (reg / 2) 3988292384) (reg / 2)
+
+abbrev pub steps : ℕ → ℕ → ℕ
+steps zero reg = reg
+steps (suc k) reg = step (steps k reg)
+
+-- The register after the first n words.
+abbrev pub after : List ℕ → ℕ → ℕ
+after _ zero = 4294967295
+after words (suc n) = steps 32 (bit_xor (after words n) (get_or words n 0))
+
+abbrev pub crc32 : List ℕ → ℕ → ℕ
+crc32 words n = bit_xor (after words n) 4294967295

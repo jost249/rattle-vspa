@@ -1,0 +1,233 @@
+-- Structs whose memory is their words one after the other (`Translate.struct_whole`): the size, the alignment and the fields' offsets
+-- that Rattle's layout gives them.
+
+from Prim.Native.Nat use min, max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Layout use arrange, extent_of, layout_of, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use
+    Case, Extent, Slot, arrangement_of, case_of, fields_end, has_no_values, largest, place_fields, place_in_order, round_up, takes_no_room
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use Field, Shape
+from RattleLanguage.Options use all, bind, only_if, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function, Repr, Term, Ty, TypeDefinition
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, GenericArgs, concrete_type, instance_of, instantiate, variants_of
+from RattleLists.Cases use by_test
+from VspaTranslation.Offsets use Placed, extents_of, instance_found, layouts, layouts_found, offsets, pair_places, placed_shape, untagged_found, word_extent
+from VspaTranslation.Places use four_aligned
+from VspaTranslation.StructLayout use StructsOK, TypesOK, at_depth, declared_in, instance_room, word_concrete
+from VspaTranslation.Translate use
+    TypeDefs, Word, all_numbers, boolw, i32w, is_no_order, is_none, is_number, named_def, nnw, no_pointers, offsets_in, raww, room_extent, room_known,
+    struct_whole, struct_words, u32w, unitw, usizew
+from VspaTranslation.Words use word_layout
+from native.Bool use leb, ltb, ltb-eq-true_iff
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The words, each with its offset.
+abbrev pub run_of : (i : ℕ) → List Word → List (ℕ × Word)
+run_of i [] = []
+run_of i (k ∷ ks) = (4 * i, k) ∷ run_of (suc i) ks
+
+both_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both_true true b h = (refl, h)
+both_true false b never = absurd (cc only never)
+
+abbrev AllFour : List Extent → Type 0
+AllFour [] = Unit
+AllFour (e ∷ es) = ((e.size ≡ 4) × (e.align ≡ 4)) × AllFour es
+
+-- ## Four bytes after four bytes
+
+ends_at : (s : ℕ) (es : List Extent) → s % 4 ≡ 0 → AllFour es → max s (fields_end (place_fields s es)) ≡ s + 4 * length es
+ends_at s [] _ _ = omega
+ends_at s (e ∷ es) even ((size, align), rest) =
+    let here : round_up s e.align ≡ s = ap (round_up s) align ∙ omega even in
+    let next : round_up s e.align + e.size ≡ s + 4 = ap₂ (λ a b. a + b) here size in
+    let later : max (s + 4) (fields_end (place_fields (s + 4) es)) ≡ s + 4 + 4 * length es = ends_at (s + 4) es (omega even) rest in
+    let later' : max (round_up s e.align + e.size) (fields_end (place_fields (round_up s e.align + e.size) es)) ≡ s + 4 + 4 * length es =
+      subst⁻¹ (λ n. max n (fields_end (place_fields n es)) ≡ s + 4 + 4 * length es) next later in
+    omega (later', next)
+
+widest : (e : Extent) (es : List Extent) → AllFour (e ∷ es) → largest (λ (x : Extent). x.align) (e ∷ es) ≡ 4
+widest e es ((_, align), rest) = omega (align, at_most es rest)
+  where
+    at_most : (es : List Extent) → AllFour es → largest (λ (x : Extent). x.align) es ≤ 4
+    at_most [] _ = omega
+    at_most (e ∷ es) ((_, align), rest) = omega (align, at_most es rest)
+
+arranged_room : (target : Target) (repr : Repr) (e : Extent) (es : List Extent) → repr.tag ≡ none → get_or repr.orders 0 [] ≡ [] → repr.align ≤ 4
+    → AllFour (e ∷ es)
+    → ((arrangement_of target repr [ e ∷ es ]).extent.size ≡ 4 * length (e ∷ es)) × ((arrangement_of target repr [ e ∷ es ]).extent.align ≡ 4)
+arranged_room target repr e es untagged order small four =
+    let A : ℕ = max (max 1 repr.align) (largest (λ (x : Extent). x.align) (e ∷ es)) in
+    let A_is : A ≡ 4 = omega (widest e es four, small) in
+    let E : ℕ = fields_end (place_in_order (get_or repr.orders 0 []) 0 (e ∷ es)) in
+    let E_is : E ≡ 4 * length (e ∷ es) =
+      ap (λ o. fields_end (place_in_order o 0 (e ∷ es))) order ∙ omega (ends_at 0 (e ∷ es) omega four) in
+    let sizes : (arrangement_of target repr [ e ∷ es ]).extent.size ≡ round_up (max (round_up E A) 0) (max 1 (max A 0)) =
+      by_test (has_no_values (case_of repr 0 (e ∷ es)) && all takes_no_room (e ∷ es))
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    let aligns : (arrangement_of target repr [ e ∷ es ]).extent.align ≡ max 1 (max A 0) =
+      by_test (has_no_values (case_of repr 0 (e ∷ es)) && all takes_no_room (e ∷ es))
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    (sizes ∙ ap₂ (λ a b. round_up (max (round_up a b) 0) (max 1 (max b 0))) E_is A_is ∙ omega, aligns ∙ omega A_is)
+
+-- ## The fields' offsets
+
+plain_numbers : (ks : List Word) → all_numbers ks ≡ true → no_pointers ks ≡ true
+plain_numbers [] _ = refl
+plain_numbers (k ∷ ks) are = let (one, rest) = both_true _ _ are in by_word k one (plain_numbers ks rest)
+  where
+    by_word : (k : Word) → is_number k ≡ true → no_pointers ks ≡ true → no_pointers (k ∷ ks) ≡ true
+    by_word u32w _ rest = rest
+    by_word i32w _ rest = rest
+    by_word usizew _ rest = rest
+    by_word boolw never _ = absurd (cc only never)
+    by_word unitw never _ = absurd (cc only never)
+    by_word nnw never _ = absurd (cc only never)
+    by_word raww never _ = absurd (cc only never)
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) never _ = absurd (cc only never)
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) never _ = absurd (cc only never)
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) never _ = absurd (cc only never)
+    by_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) never _ = absurd (cc only never)
+
+known_numbers : (ks : List Word) → all_numbers ks ≡ true → room_known [] ks ≡ true
+known_numbers [] _ = refl
+known_numbers (k ∷ ks) are = plain_numbers ks (both_true _ _ are).1
+
+number_room : (k : Word) → is_number k ≡ true → ((room_extent k).size ≡ 4) × ((room_extent k).align ≡ 4)
+number_room u32w _ = (refl, refl)
+number_room i32w _ = (refl, refl)
+number_room usizew _ = (refl, refl)
+number_room boolw never = absurd (cc only never)
+number_room unitw never = absurd (cc only never)
+number_room nnw never = absurd (cc only never)
+number_room raww never = absurd (cc only never)
+number_room (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) never = absurd (cc only never)
+number_room (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) never = absurd (cc only never)
+number_room (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) never = absurd (cc only never)
+number_room (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) never = absurd (cc only never)
+
+run_places : (i : ℕ) (ks : List Word) → all_numbers ks ≡ true → pair_places (offsets (place_fields (4 * i) (map room_extent ks))) ks ≡ run_of i ks
+run_places i [] _ = refl
+run_places i (k ∷ ks) are =
+    let (one, rest) = both_true _ _ are in
+    let (size, align) = number_room k one in
+    let here : round_up (4 * i) (room_extent k).align ≡ 4 * i = ap (round_up (4 * i)) align ∙ omega in
+    let next : round_up (4 * i) (room_extent k).align + (room_extent k).size ≡ 4 * suc i = ap₂ (λ a b. a + b) here size ∙ omega in
+    ap₂ (λ (p : ℕ × Word) l. p ∷ l) (ap (λ (o : ℕ). (o, k)) here)
+      (ap (λ n. pair_places (offsets (place_fields n (map room_extent ks))) ks) next ∙ run_places (suc i) ks rest)
+
+mod _ (target : Target) (narrow : target.pointer_size ≡ bits32) (aligned : 4 ≤ min target.int_max_align target.pointer_align) where
+  pub number_extent : (k : Word) → is_number k ≡ true → ((extent_of (word_layout target k)).size ≡ 4) × ((extent_of (word_layout target k)).align ≡ 4)
+  number_extent u32w _ = (refl, four_aligned target aligned)
+  number_extent i32w _ = (refl, four_aligned target aligned)
+  number_extent usizew _ = (rw narrow refl, rw narrow (four_aligned target aligned))
+  number_extent boolw never = absurd (cc only never)
+  number_extent unitw never = absurd (cc only never)
+  number_extent nnw never = absurd (cc only never)
+  number_extent raww never = absurd (cc only never)
+  number_extent (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) never = absurd (cc only never)
+  number_extent (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) never = absurd (cc only never)
+  number_extent (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) never = absurd (cc only never)
+  number_extent (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) never = absurd (cc only never)
+
+  four_each : (ks : List Word) → all_numbers ks ≡ true → AllFour (map (λ k. extent_of (word_layout target k)) ks)
+  four_each [] _ = tt
+  four_each (k ∷ ks) are = let (one, rest) = both_true _ _ are in (number_extent k one, four_each ks rest)
+
+-- What a body's context knows of these structs.
+abbrev pub WholesOK : Context → (Ty → Option (List Word)) → Type 0
+WholesOK context wholes = StructsOK context wholes ×
+    ((ty : Ty) (ks : List Word) (own : Concrete) (L : Layout) (S : Shape) → wholes ty ≡ some ks → concrete context ty ≡ some own
+    → layout_of context.declarations own ≡ some L → shape_of context.declarations own ≡ some S
+    → (L.size ≡ 4 * length ks) × (L.align ≡ 4) × (0 < length ks) × (all_numbers ks ≡ true)
+      × (fs : List Field) × (S.variants ≡ [ fs ]) × Placed context.declarations.target fs (run_of 0 ks))
+
+mod _ (declarations : Declarations) (terms : List Term) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  words_of : (types : TypeDefs) (ty : Ty) (ks : List Word) → struct_whole types terms ty ≡ some ks → struct_words types terms ty ≡ some ks
+  words_of types ty ks is =
+      let (da, _, r1) = bind_found (named_def types terms ty) _ is in
+      let (ks', words, r2) = bind_found (struct_words types terms ty) _ r1 in
+      words ∙ ap some (only_if_found _ _ r2).1
+
+  whole_in : (types : TypeDefs) → TypesOK types declarations → (env : _) → env ≡ VspaTranslation.Offsets.env declarations terms narrow aligned
+      → (ty : Ty) (ks : List Word) (own : Concrete) (L : Layout) (S : Shape) → struct_whole types terms ty ≡ some ks
+      → concrete_type target env ty ≡ some own → layout_of declarations own ≡ some L → shape_of declarations own ≡ some S
+      → (L.size ≡ 4 * length ks) × (L.align ≡ 4) × (0 < length ks) × (all_numbers ks ≡ true)
+        × (fs : List Field) × (S.variants ≡ [ fs ]) × Placed target fs (run_of 0 ks)
+  whole_in types ok env env_is ty ks own L S is found0 lay shaped =
+      let found = subst (λ en. concrete_type target en ty ≡ some own) env_is found0 in
+      let depth : ℕ = declarations.limits.max_type_depth in
+      let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+      let (ks', words', r2) = bind_found (struct_words types terms ty) _ r1 in
+      let (test0, ks_is) = only_if_found _ _ r2 in
+      let words : struct_words types terms ty ≡ some ks = words' ∙ ap some ks_is in
+      let test = subst (λ l. (is_none da.0.repr.tag && is_no_order (get_or da.0.repr.orders 0 [])) && (leb da.0.repr.align 4 && all_numbers l && ltb 0 (length l)) ≡ true) ks_is test0 in
+      let (t1, t2) = both_true _ _ test in
+      let (no_tag, no_order) = both_true _ _ t1 in
+      let (t3, some_one) = both_true _ _ t2 in
+      let (fits, numbers) = both_true _ _ t3 in
+      let untagged = untagged_found declarations terms narrow aligned da.0.repr.tag no_tag in
+      let order_is = order_found (get_or da.0.repr.orders 0 []) no_order in
+      let (_, _, _, typed) = declared_in declarations terms types ok ty ks own words found in
+      let (id, args, own_is, defined) = instance_found declarations terms narrow aligned types ok ty da own named found in
+      let shaped' : shape_by declarations (at_depth declarations depth) (instance_of id args) ≡ some S =
+        subst (λ o. shape_of declarations o ≡ some S) own_is shaped in
+      let (size_is, align_is) = instance_room declarations depth id args L (subst (λ o. layout_of declarations o ≡ some L) own_is lay) S shaped' in
+      let typed' = subst (λ o. (vs : List (List Concrete)) → variants_of declarations o ≡ some vs → vs ≡ [ map (word_concrete target) ks ]) own_is typed in
+      let (d, d_is, s1) = bind_found (declarations.types id) _ shaped' in
+      let d_same : d ≡ da.0 = some-injective _ _ (sym d_is ∙ defined) in
+      let (vs, vs_is, s2) = bind_found (variants_of declarations (instance_of id args)) _ s1 in
+      let (Ls, Ls_is, s3) = bind_found (traverse (traverse (at_depth declarations depth)) vs) _ s2 in
+      let (_, S_is) = only_if_found _ _ s3 in
+      let Ls_is' = subst (λ v. traverse (traverse (at_depth declarations depth)) v ≡ some Ls) (typed' vs vs_is) Ls_is in
+      let (ls, ls_is, made) = bind_found (traverse (at_depth declarations depth) (map (word_concrete target) ks)) _ Ls_is' in
+      let lays = layouts declarations terms narrow aligned in
+      let one : [ lays ks ] ≡ Ls = ap (λ l. [ l ]) (layouts_found declarations terms narrow aligned ks ls ls_is) ∙ some-injective _ _ made in
+      let S_one : shape_from (arrangement_of target da.0.repr (map (map extent_of) [ lays ks ])) [ lays ks ] ≡ S =
+        ap₂ (λ (e : TypeDefinition) x. shape_from (arrangement_of target e.repr (map (map extent_of) x)) x) (sym d_same) one ∙ S_is in
+      let (fs, variants_is, put) = placed_shape declarations terms narrow aligned da.0 [] ks S untagged order_is (known_numbers ks numbers) S_one in
+      let (size4, align4) = room ks da.0.repr untagged order_is (grind_qf only fits) numbers ((ltb-eq-true_iff _ _).0 some_one) in
+      let extents = extents_of declarations terms narrow aligned ks in
+      (size_is ∙ ap (λ (s : Shape). s.size) (sym S_one) ∙ ap (λ x. (arrangement_of target da.0.repr [ x ]).extent.size) extents ∙ size4,
+       align_is ∙ ap (λ (s : Shape). s.align) (sym S_one) ∙ ap (λ x. (arrangement_of target da.0.repr [ x ]).extent.align) extents ∙ align4,
+       (ltb-eq-true_iff _ _).0 some_one, numbers, fs, variants_is, subst (Placed target fs) (run_places 0 ks numbers) put)
+    where
+      order_found : (order : List ℕ) → is_no_order order ≡ true → order ≡ []
+      order_found [] _ = refl
+      order_found (_ ∷ _) never = absurd (cc only never)
+      room : (ks : List Word) (repr : Repr) → repr.tag ≡ none → get_or repr.orders 0 [] ≡ [] → repr.align ≤ 4 → all_numbers ks ≡ true → 0 < length ks
+          → ((arrangement_of target repr [ map (λ k. extent_of (word_layout target k)) ks ]).extent.size ≡ 4 * length ks)
+            × ((arrangement_of target repr [ map (λ k. extent_of (word_layout target k)) ks ]).extent.align ≡ 4)
+      room [] _ _ _ _ _ never = absurd (omega never)
+      room (k ∷ ks) repr untagged order small numbers _ =
+          let (size, align) = arranged_room target repr (extent_of (word_layout target k)) (map (λ k. extent_of (word_layout target k)) ks) untagged order small
+            (four_each target narrow aligned (k ∷ ks) numbers) in
+          (size ∙ ap (λ n. 4 * suc n) (same_length ks), align)
+        where
+          same_length : (ks : List Word) → length (map (λ k. extent_of (word_layout target k)) ks) ≡ length ks
+          same_length [] = refl
+          same_length (_ ∷ ks) = ap suc (same_length ks)
+
+pub context_wholes : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → WholesOK ctx (struct_whole types fd.generics.terms)
+context_wholes declarations types fd ctx ok narrow aligned found =
+    let (env, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = env }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). WholesOK it (struct_whole types fd.generics.terms)) same
+      ((λ ty ks own is conc. subst⁻¹ (λ en. StructsOK (record { declarations = declarations; environment = en }) (struct_words types fd.generics.terms)) (sym env_is)
+          (declared_in declarations fd.generics.terms types ok) ty ks own (words_of declarations fd.generics.terms narrow aligned types ty ks is) conc),
+       whole_in declarations fd.generics.terms narrow aligned types ok env (sym env_is))

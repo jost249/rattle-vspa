@@ -1,0 +1,16 @@
+# What the C kernels do, as code of the logic's machine, for the crate that declares them and for the translation.
+# `folder` and the mounts of bazel-project.json are places in the tree that Rattle's rules lay out. antt-project.json has the mounts of the
+# source tree, for the translation (translation/antt-project.json).
+load("@rattle//bazel:antt.bzl", "antt_library")
+
+antt_library(
+    name = "kernel_code",
+    folder = "vspa-model/kernel_code",
+    project = "bazel-project.json",
+    deps = [
+        "@rattle//logic/semantics/denotation",
+        "@rattle//logic/semantics/integers",
+        "@rattle//logic/semantics/language",
+        "@rattle//logic/semantics/trees",
+    ],
+)

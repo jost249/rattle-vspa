@@ -9,12 +9,13 @@ from Rattle.codegen.specs.Internal.Code use IsCode, IsOtherThan, Known
 from Rattle.codegen.specs.Internal.Definitions use
     Built, DefinesDeclaration, DefinesFunction, HasEach, laid_out_terms
 from Rattle.codegen.types use index-Index as Index, unit-Named as Named
-from Rattle.layout.specs.Internal.Functions use IsRightIn
+from Rattle.layout.specs.Internal.Functions use IsRightIn, word_of
 from Rattle.layout.specs.Internal.Memos use Has
 from Rattle.layout.specs.Layouts use IsFor
 from Rattle.layout.specs.Sources use Declares
 from Rattle.layout.specs.Types.Item use Item
 from Rattle.layout.specs.Types.Layouts use Layouts
+from Rattle.layout.types use word-Word as Word
 from Rattle.mir.specs.Items use generics_of
 from Rattle.mir.specs.Meaning use ty_of
 from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
@@ -102,6 +103,8 @@ abbrev pub StaysRight : (old new : Layouts) → Type 0
 StaysRight old new = (program : Declarations) → IsRightIn old program → IsRightIn new program
 
 pub record AreRightFor (assumed : Assumed) (layouts : Layouts) : Type 0 where
+  -- The code is for x86-64, and so are its layouts.
+  pub word : word_of layouts ≡ Word.Bits64
   pub within : (program : Declarations)
       → program.target ≡ x86_64
       → IsAssumed program assumed

@@ -1,0 +1,9 @@
+// A foreign function has its code in assembly, so a later crate can't give it a Rattle body.
+// `defines_extern.rt` is the same with `extern "Rattle"`, which may.
+//= vspa2: invalid: not another crate's extern item
+//= x86_64: invalid: not another crate's extern item
+
+#[unsafe(defines(lib::kernel))]
+fn body(a: u32) -> u32 {
+    a
+}

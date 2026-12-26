@@ -1,0 +1,94 @@
+-- `taps_message` as a `LineProgram` (LinesProgram.antt), with all that the theorems ask of it. Made by tests/lines/instance.py from the program's MIR, not by hand;
+-- tests/lines/run.sh says whether it still is that of the folder.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, FunctionId, TypeId
+use RattleLanguage.Syntax as M
+from RattleMachine.Machine use State
+from VspaTranslation.LineKernels use fir_any_proper, own_fir_any
+from VspaTranslation.KernelList use AllWork
+from VspaTranslation.LineRoutines use Routine, Works, with_routine, with_works
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesReturn as N
+use VspaTranslation.LinesRuns as R
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.MainWalk use on_chip
+from VspaTranslation.MessageIds use pair_id, slice_id
+use VspaTranslation.Mir as V
+from VspaTranslation.Settles use trusts_from
+from VspaTranslation.Walk use NeverFaults
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The ids that the compiler gives `taps_message::main`, `taps_message::filter`, the kernels, `Room` and `Line`: hashes of their paths.
+abbrev pub main_id : FunctionId
+main_id = 0x70d2912d9d91fe1a
+
+abbrev pub callee_id : FunctionId
+callee_id = 0xbfa11b1102c64b7b
+
+abbrev pub fir_any_id : FunctionId
+fir_any_id = 0xf7e5b26638ff4d8d
+
+abbrev pub room_id : TypeId
+room_id = 0x292f05c09b866315
+
+abbrev pub line_id : TypeId
+line_id = 0x4798b64920677db6
+
+abbrev fir_any_routine : Routine
+fir_any_routine = with_routine "own_fir_any" own_fir_any
+
+abbrev pub fir_any_twin : V.Foreign
+fir_any_twin = fir_any_routine.twin
+
+pub fir_any_works : Works fir_any_routine
+fir_any_works = with_works "own_fir_any" own_fir_any fir_any_proper
+
+abbrev its_generics : M.Generics
+its_generics = record {parameter_count = 0; terms = M.named_term line_id [] ∷ M.named_term slice_id (0 ∷ []) ∷ M.named_term pair_id (1 ∷ 1 ∷ []) ∷ []}
+
+abbrev its_variables : List M.Ty
+its_variables = M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.unit ∷ []
+
+abbrev its_body : Body
+its_body = M.seq (M.assign 1 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 21)))) (M.seq (M.with_storage 2 (M.generic 2) (M.seq (M.assign 3 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) M.skip)) (M.seq (M.with_storage 4 (M.generic 2) (M.seq (M.assign 5 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 20)))) M.skip)) (M.seq (M.call 6 (M.function fir_any_id []) (M.copy 1 ∷ M.copy 3 ∷ M.copy 5 ∷ M.constant (M.int M.u32) 8 ∷ M.constant (M.int M.u32) 25 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip))))
+
+abbrev its_code : V.Stmts
+its_code = (V.scons (V.assign 7 (V.binary V.multiply (V.const 21) (V.const 128))) (V.scons (V.assign 7 (V.binary V.add (V.loc 0) (V.loc 7))) (V.scons (V.assign 1 (V.copy (V.loc 7))) (V.scons (V.assign 12 (V.binary V.multiply (V.const 1) (V.const 128))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.loc 12))) (V.scons (V.assign 3 (V.copy (V.loc 12))) (V.scons (V.assign 17 (V.binary V.multiply (V.const 20) (V.const 128))) (V.scons (V.assign 17 (V.binary V.add (V.loc 0) (V.loc 17))) (V.scons (V.assign 5 (V.copy (V.loc 17))) (V.scons (V.call 6 (V.foreign fir_any_twin) ((V.loc 1) ∷ (V.loc 3) ∷ (V.loc 5) ∷ (V.const 8) ∷ (V.const 25) ∷ [])) (V.scons (V.ret (V.const 0)) V.snil)))))))))))
+
+abbrev pub taps : LineProgram
+taps = record {
+  count = 2368; words = 1184; lines = 37;
+  main_id = main_id; callee_id = callee_id; room_id = room_id; line_id = line_id;
+  kernels = (fir_any_id, fir_any_routine) ∷ []; tables = []; callee = "filter";
+  callee_generics = its_generics; callee_variables = its_variables; callee_body = its_body; callee_locals = 18; callee_stmts = its_code
+}
+
+pub works : AllWork taps.kernels
+works = (fir_any_works, tt)
+
+pub translated : C.Translated taps
+translated = record { translates = refl; words = ((refl, trusts_from its_code (fir_any_works.words, tt)), tt); clean = refl; found = refl; enough = refl; inks = refl; ending = refl; no_array = refl; tables = tt; apart = refl }
+
+pub sizes : T.Sizes taps
+sizes = record { bytes = record { some_bytes = omega; few_bytes = omega }; same = refl; two_halves = omega; stays = refl; returns = refl; other = refl }
+
+pub fitting : T.Fitting taps
+fitting = record { room = omega; frame = omega; names = (refl, tt); reply_word = refl; reply_fits = λ _ _ _. refl; tables_fit = refl; apart = refl }
+
+pub checks : (rest : Program) → L.Checks taps rest
+checks _ = record { calm = refl; there = ((refl, refl), tt); callee = refl; enters = λ _. refl; room = refl }
+
+pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program taps rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+    → R.Facts taps sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program taps rest) first fine at even
+shows _ _ _ _ _ = record {
+  main = record {
+    called = refl; known = refl; tables = refl; goes = refl; checks = refl; pointer_first = λ _. refl; begins = refl; ends = λ _. refl; zero = λ _. refl; fits = refl
+  };
+  made = _; makes = λ _ _ _ _ _. refl; encoded = _; stores = λ _ _ _ _ _ _ _. refl; address_before = λ _ _ _ _ _ _. refl; receive_is = λ _ _ _ _ _ _. refl;
+  whole = λ _ _ _ _ _ _. refl; load_is = λ _ _ _ _ _ _. refl; address_after = λ _ _ _ _ _ _ _ _. refl; complete_is = λ _ _ _ _ _ _ _ _. refl
+}

@@ -1,0 +1,163 @@
+-- A call that `main` makes with a pointer to the message, and its return: if the soundness theorem says of the call that it gives a value and a memory that are
+-- the twin's (`gives`), then `main` is back from it, with the twin's bytes in its message (`returns_so`), and they are what it sends (`sent_back`). What the theorem
+-- says of the memory gets there by way of a `probe`: a caller that loads the message and compares it. For a message of any size.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from RattleDenotation.Operations use Invocation, on_memory
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Bytes use Bytes, is_inside, range
+from RattleLanguage.MemoryOp use load
+from RattleLanguage.Value use Pointer, Value, bool
+from RattleLists.Cases use same_some
+from RattleMachine.Machine use State, Steps, first_step, moves, no_steps, running
+from RattleMachine.Thread use Caller, Computation, at_node, calls
+from RattleMachine.World use World, sent_numbers
+from RattleMemory.Memory use Block, Memory, load_bytes
+from RattleMemory.Result use done
+from RattleTrees.Node use op, ret
+from RattleTrees.Proofs.Tree use bind-pure, pure-bind, root-node
+from RattleTrees.Tree use node, pure, root, ◌>>=◌
+from VspaTranslation.Arrives use Arrival, arrives, returning_rules
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Ending use Asks, Meets, Rules, SettlesIn, Sought, any_run, asked_run, done_first, gives_value, goes_back, late, remembers, run_by_fours, same_done
+from VspaTranslation.Inked use Inks, IsNumber, Numbers
+from VspaTranslation.Kept use NoOwn, strict, watch_of
+from VspaTranslation.MainWalk use P
+use VspaTranslation.Mir as V
+from VspaTranslation.Reached use never_faults_on, steps_on
+from VspaTranslation.Relation use Map, pair_at
+from VspaTranslation.Sent use IsSent, matches, matches_if, sent_is
+from VspaTranslation.Steps use Returned
+from VspaTranslation.Translate use Word
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Trees use Gives
+from VspaTranslation.Walk use NeverFaults, awake, turn
+from native.List use get_elem?
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What a load, and then a value, say of a proof that they settle.
+mod _ (rules : Rules) where
+  pub loads_on : {left : Option ℕ} (pointer : _) (size align : ℕ) (next : Bytes → Computation) (memory : Memory) (bytes : Bytes) → left ≡ none
+      → SettlesIn rules left (at_node (op (inl (on_memory (load pointer size align))) next) []) memory
+      → load_bytes memory pointer size align ≡ done bytes → SettlesIn rules none (at_node (root (next bytes)) []) memory
+  loads_on pointer size align next memory bytes free (late is) _ = absurd (none-ne-some _ (sym free ∙ is))
+  loads_on pointer size align next memory bytes free (remembers _ _ _ asks _ each) loads =
+      subst (λ left. SettlesIn rules left (at_node (root (next bytes)) []) memory) free (each tt bytes memory (met rules.seeks asks) (rw loads refl))
+    where
+      met : (seeks : Sought) (asks : Asks seeks (load pointer size align)) → Meets seeks (load pointer size align) asks tt
+      met any_run _ = tt
+      met run_by_fours _ = tt
+      met asked_run _ = tt
+
+  pub valued : {left : Option ℕ} (value : Value) (memory : Memory) → left ≡ none → SettlesIn rules left (at_node (ret value) []) memory → rules.Returns value
+  valued value memory free (late is) = absurd (none-ne-some _ (sym free ∙ is))
+  valued value memory free (gives_value it) = it
+
+-- The message has `count` half words, in block `id` from `suc a` on in Rattle's memory, and from `at` on in the twin's, which is `m'` after the call.
+mod _ (program : Program) (first : State) (never : NeverFaults program first) (count : ℕ) (some_halves : 0 < count) (id a at : ℕ) (whole : at % 4 ≡ 0)
+    (blocks : Map) (there : blocks id ≡ some (suc a, at, at + 2 * count)) (v : ℕ) (m' : V.Mem)
+    -- What `main` may know of the value, and of what is left in `m'`.
+    (world : World) (ok : Value → Bool) (ok_is : (value : Value) (later : Memory) → Returned blocks v m' world.memory value later → ok value ≡ true)
+    (trace : List Event) (body : Computation) where
+  abbrev storage : Pointer
+  storage = P id a
+
+  abbrev check : Value → Bytes → Bool
+  check value bytes = ok value && matches count m' (at / 2) bytes
+
+  abbrev probe : Caller
+  probe value = node (op (inl (on_memory (load storage (2 * count) 1))) λ bytes. pure (bool (check value bytes)))
+
+  abbrev pub Passes : Value → Type 0
+  Passes value = value ≡ bool true
+
+  passes : (value : Value) (later : Memory) (bytes : Bytes) → Returned blocks v m' world.memory value later → load_bytes later storage (2 * count) 1 ≡ done bytes
+      → check value bytes ≡ true
+  passes value later bytes (k, is_word, low, reach, own, keeps, mirror) loads =
+      let (_, id', block, (has_id, has_block), at_block, live, inside) = load_facts later storage (2 * count) 1 bytes (omega some_halves) loads in
+      let is_id : id ≡ id' = same_some has_id in
+      let there' : blocks id' ≡ some (suc a, at, at + 2 * count) = subst (λ i. blocks i ≡ some (suc a, at, at + 2 * count)) is_id there in
+      rw (ok_is value later (k, is_word, low, reach, own, keeps, mirror))
+        (matches_if count m' (at / 2) bytes λ i lt x0 x1 p0 p1 is0 is1.
+          let next : suc a + 2 * i + 1 ≡ suc a + (2 * i + 1) = omega in
+          pair_at mirror id' (suc a) at (at + 2 * count) there' block has_block live (at / 2 + i) (suc a + 2 * i) x0 x1 p0 p1
+            (omega whole) (within block i lt inside)
+            (sym (at_block (2 * i) (omega only lt)) ∙ is0) (ap block.contents next ∙ sym (at_block (2 * i + 1) (omega only lt)) ∙ is1))
+    where
+      within : (block : Block) (i : ℕ) → i < count → is_inside (range (suc a) (2 * count)) block.addresses ≡ true → is_inside (range (suc a + 2 * i) 2) block.addresses ≡ true
+      within block i lt inside = grind_qf only (inside, lt)
+
+  probed : (value : Value) (later : Memory) → Returned blocks v m' world.memory value later
+      → SettlesIn (returning_rules false program Passes) none (at_node (root (pure value)) [ probe ]) later
+  probed value later has =
+      subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n [ probe ]) later) (root-node (ret value))
+        (goes_back (subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) later) (root-node _)
+          (remembers (load storage (2 * count) 1) (λ bytes. pure (bool (check value bytes))) tt tt
+            (λ choice answer last _ is. let (_, _, same) = done_first (load_bytes later storage (2 * count) 1) _ is in
+              subst NoOwn (ap (λ (it : Bytes × Memory). it.1) (same_done same)) has.4)
+            (λ choice answer last _ is.
+              let (bytes, loads, same) = done_first (load_bytes later storage (2 * count) 1) (λ bytes. done (bytes, later)) is in
+              let is_it : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) (same_done same) in
+              subst⁻¹ (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) last) (root-node (ret (bool (check value answer))))
+                (gives_value (ap bool (passes value later answer has (loads ∙ ap done is_it))))))))
+
+  -- `main` is back from its call, with `goes` to do.
+  pub record Back (goes : Value → Computation) : Type 0 where
+    pub value : Value
+    pub later : World
+    pub still : awake program later
+    pub traced : later.trace ≡ trace
+    pub numbers : Numbers (2 * count) id a later.memory
+    pub checked : (bytes : Bytes) → load_bytes later.memory storage (2 * count) 1 ≡ done bytes → check value bytes ≡ true
+    pub steps : Steps program first (running [ at_node (root (goes value)) [ pure ] ] later)
+
+  pub returns_so : (gives : Gives (watch_of program (strict Passes)) body world.memory (Returned blocks v m' world.memory))
+      → ((n : ℕ) → Inks program id n (λ _. Unit) (root body)) → awake program world → world.trace ≡ trace → Numbers (2 * count) id a world.memory
+      → (invocation : Invocation) → enter program invocation ≡ body → (goes : Value → Computation)
+      → Steps program first (running [ at_node (op (inr invocation) λ value. pure value >>= goes) [ pure ] ] world) → Back goes
+  returns_so gives inks still traced numbers invocation is_body goes called =
+      let entered = steps_on called (subst (λ tree. Steps program (running [ at_node (op (inr invocation) caller) [ pure ] ] world) (running [ at_node (root tree) (caller ∷ [ pure ]) ] world)) is_body
+        (first_step (turn program _ world still (moves (calls _ _ _))) (no_steps _))) in
+      let its : Arrival false program Passes probe caller [ pure ] (2 * count) id a trace (running [ at_node (root body) (caller ∷ [ pure ]) ] world) =
+        arrives false program Passes probe caller [ pure ] (2 * count) id a trace {node = root body} {memory = world.memory} settles inks world still refl traced numbers
+          (never_faults_on entered never) in
+      record {
+        value = its.value; later = its.world; still = its.still; traced = its.traced; numbers = its.numbers;
+        checked = λ bytes loads. is_true _ (valued (returning_rules false program Passes) (bool (check its.value bytes)) its.world.memory refl
+          (subst (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) its.world.memory) (root-node (ret (bool (check its.value bytes))))
+            (loads_on (returning_rules false program Passes) storage (2 * count) 1 (λ bytes. pure (bool (check its.value bytes))) its.world.memory bytes refl
+              (subst (λ n. SettlesIn (returning_rules false program Passes) none (at_node n []) its.world.memory) (root-node _) its.settles) loads)));
+        steps = subst (λ t. Steps program first (running [ at_node (root t) [ pure ] ] its.world)) (pure-bind its.value goes) (steps_on entered its.steps)
+      }
+    where
+      caller : Caller
+      caller value = pure value >>= goes
+
+      settles : SettlesIn (returning_rules false program Passes) none (at_node (root body) [ probe ]) world.memory
+      settles = subst (λ t. SettlesIn (returning_rules false program Passes) none (at_node (root t) [ probe ]) world.memory) (bind-pure body) (gives.then pure [ probe ] probed)
+
+      is_true : (test : Bool) → bool test ≡ bool true → test ≡ true
+      is_true true _ = refl
+      is_true false clash = absurd (cc only clash)
+
+  -- What `main` sends of its message then.
+  pub sent_back : {goes : Value → Computation} (back : Back goes) (bytes : Bytes) → load_bytes back.later.memory storage (2 * count) 1 ≡ done bytes
+      → (ok back.value ≡ true) × IsSent count m' (at / 2) (sent_numbers (2 * count) bytes λ _. 0)
+  sent_back back bytes loads =
+      let (first_ok, bytes_ok) = both (ok back.value) (matches count m' (at / 2) bytes) (back.checked bytes loads) in
+      (first_ok, sent_is count m' (at / 2) bytes (λ _. 0) all_numbers bytes_ok)
+    where
+      both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+      both true b is = (refl, is)
+      both false _ clash = absurd (cc only clash)
+
+      all_numbers : (i : ℕ) → i < 2 * count → IsNumber (bytes i)
+      all_numbers i lt =
+          let (_, id', block, (has_id, has_block), at_block, _, _) = load_facts back.later.memory storage (2 * count) 1 bytes (omega some_halves) loads in
+          let same : back.numbers.block ≡ block = same_some (sym back.numbers.there ∙ ap (get_elem? back.later.memory) (same_some has_id) ∙ has_block) in
+          subst⁻¹ IsNumber (at_block i lt ∙ ap (λ (b : Block). b.contents (suc a + i)) (sym same)) (back.numbers.filled i lt)

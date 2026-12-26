@@ -1,0 +1,44 @@
+-- What a kernel's `pre` gives, as the premises of the clauses on the twin (`Decoded.copy_clause`,
+-- `sum_lo2_clause`): a checked run (`exec_checked`) meets `pre` at every
+-- kernel call, so these premises hold there. The pointers are Rattle byte addresses; `pre` states
+-- them as half-word addresses (`arg / 2`) and their evenness.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, true, ◌&&◌, ◌||◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+from RattleLists.Cases use both_true, either_true
+from VspaTranslation.Kernels use arg, copy_pre, sum_lo2_pre
+
+-- `pf_sum_lo2_sx(line)`: the line on a word boundary.
+pub sum_lo2_pre_facts : (args : List ℕ) → sum_lo2_pre args ≡ true → arg args 0 % 4 ≡ 0
+sum_lo2_pre_facts args h =
+    let s = both_true (eqb (arg args 0 % 4) 0) (leb (arg args 0 / 2 + 64) 4294967296) h in
+    (eqb-eq-true_iff (arg args 0 % 4) 0).0 s.0
+
+-- `pf_copy_sx(y, x, n)`: Y and X on word boundaries, `0 < n`.
+pub copy_pre_facts : (args : List ℕ) → copy_pre args ≡ true
+    → (arg args 0 % 4 ≡ 0) × (arg args 1 % 4 ≡ 0) × (0 < arg args 2)
+copy_pre_facts args h =
+    let y : ℕ = arg args 0 in
+    let x : ℕ = arg args 1 in
+    let X : ℕ = x / 2 in
+    let Y : ℕ = y / 2 in
+    let n : ℕ = arg args 2 in
+    let c6 : Bool = leb (X / 2 + 32 * (n + 5)) (Y / 2) || leb (Y / 2 + 32 * n) (X / 2) in
+    let s9 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296 && ltb (Y + 64 * (n + 1)) 4294967296 && c6 && leb n 65536 && eqb (y % 2) 0) (eqb (x % 2) 0) h in
+    let s8 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296 && ltb (Y + 64 * (n + 1)) 4294967296 && c6 && leb n 65536) (eqb (y % 2) 0) s9.0 in
+    let s7 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296 && ltb (Y + 64 * (n + 1)) 4294967296 && c6) (leb n 65536) s8.0 in
+    let s6 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296 && ltb (Y + 64 * (n + 1)) 4294967296) (c6) s7.0 in
+    let s5 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0 && ltb (X + 64 * (n + 6)) 4294967296) (ltb (Y + 64 * (n + 1)) 4294967296) s6.0 in
+    let s4 = both_true (ltb 0 n && eqb (X % 64) 0 && eqb (Y % 64) 0) (ltb (X + 64 * (n + 6)) 4294967296) s5.0 in
+    let s3 = both_true (ltb 0 n && eqb (X % 64) 0) (eqb (Y % 64) 0) s4.0 in
+    let s2 = both_true (ltb 0 n) (eqb (X % 64) 0) s3.0 in
+    let pos : 0 < n = (ltb-eq-true_iff 0 n).0 s2.0 in
+    let xl : X % 64 ≡ 0 = (eqb-eq-true_iff (X % 64) 0).0 s2.1 in
+    let yl : Y % 64 ≡ 0 = (eqb-eq-true_iff (Y % 64) 0).0 s3.1 in
+    let ye : y % 2 ≡ 0 = (eqb-eq-true_iff (y % 2) 0).0 s8.1 in
+    let xe : x % 2 ≡ 0 = (eqb-eq-true_iff (x % 2) 0).0 s9.1 in
+    (omega (yl, ye), omega (xl, xe), pos)

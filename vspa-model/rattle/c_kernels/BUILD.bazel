@@ -1,0 +1,20 @@
+# VSPA kernels as foreign code, by address, and code that keeps their contracts.
+# At vspa2 there is only `c_kernels.dev`, since Bazel's object step for a library knows x86_64 alone.
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_logic(
+    name = "logic",
+    libraries = {
+        "//antt:vspa": "vspa",
+        "//kernel_code": "VspaCode",
+    },
+    visibility = ["//visibility:public"],
+)
+
+rattle_library(
+    name = "c_kernels",
+    logic = ":logic",
+    visibility = ["//visibility:public"],
+    deps = ["//rattle/kernel_words"],
+)

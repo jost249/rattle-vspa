@@ -31,6 +31,8 @@ from Rattle.layout.specs.Lemmas.Terms use
 from Rattle.layout.specs.Types.Layouts use Layouts
 from Rattle.layout.specs.Types.MemoContents use Contents
 from Rattle.layout.specs.Types.MemoEntry use view_fields as entry_fields
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, error-Error as Error, layouts-Home as Home,
     memo-Contents as Contents-variants
@@ -172,6 +174,7 @@ layouts-add_terms-loop-term-preserved generics known = rw known.are_known.is (re
                   rw (rw known.in-Some.is at known.next.ensures.value.lower)
                     (adds_more (next between).1 adds))));
   known = (rw known.in_ok-is_known.is at known.add_term-is_known.ensures).known;
+  word = known.add_term-is_known.ensures.word ∙ known.loop-term.invariant.word;
 })
 
 pub layouts-add_terms-returns :
@@ -206,8 +209,9 @@ layouts-impl-Layouts-a-add-returns-in_err-outcome-clause-found generics known =
     bridge.but known.args.self.new (
       simp known.end-self
         (λ program is_x86_64 is_in right.
-            let (m, same, explains, _) =
-              has_meaning _ known.note_acyclic.ensures.value program is_x86_64 λ _. a_const 0 in
+            let (m, same, explains, _, _) =
+              has_meaning _ known.note_acyclic.ensures.value program _ is_x86_64
+                λ _. a_const 0 in
             let is_meant = subst (λ it. generics.S-Items.source.is_in _ it) (sym same) is_in in
             let formed =
               (((simp known.end-self at
@@ -246,8 +250,9 @@ pub layouts-impl-Layouts-a-add-returns-clause-found :
 layouts-impl-Layouts-a-add-returns-clause-found generics known = bridge.but known.args.self.new (
     simp known.end-self
       (λ program is_x86_64 is_in right.
-          let (m, same, explains, _) =
-            has_meaning _ known.note_acyclic.ensures.value program is_x86_64 λ _. a_const 0 in
+          let (m, same, explains, _, _) =
+            has_meaning _ known.note_acyclic.ensures.value program _ is_x86_64
+              λ _. a_const 0 in
           let is_meant = subst (λ it. generics.S-Items.source.is_in _ it) (sym same) is_in in
           let formed =
             (((simp known.end-self at
@@ -425,9 +430,9 @@ pub layouts-impl-Layouts-a-id_at-returns-in-Some :
 unfolding id_at
 layouts-impl-Layouts-a-id_at-returns-in-Some known =
     let (layout, found, same) = known.scalar.ensures.layout in
-    rw (← (rw known.in-Some.is at known.as_scalar.ensures.value),
+    rw (← (rw known.in-Some.is at known.as_scalar.ensures.value), ← known.word.ensures.value,
       is_layout_with known.scalar.result _ known.scalar.ensures.plain
-        (sym same ∙ scalar_extent_is known.in-Some.field-0 layout found))
+        (sym same ∙ scalar_extent_is _ known.in-Some.field-0 layout found))
 
 pub layouts-impl-Layouts-a-id_at-returns-in_err-entry :
     goal.layouts-impl-Layouts-a-id_at-returns-in_err-entry-goal
@@ -490,7 +495,9 @@ layouts-impl-Layouts-a-load-returns-clause-sound generics known =
           (later m same explains).1 (was_right m same (earlier m same explains).0) in
       (λ m same explains. (step m same explains).0,
         loaded_is_for _ program known.args.generics.now known.borrow-add_parameters-2.new
-          known.note_acyclic.ensures.value is_x86_64 (λ m same explains. (step m same explains).0)
+          known.note_acyclic.ensures.value
+          (is_x86_64 ∙ ap target_of (sym known.add_terms-terms_have_values.ensures.word))
+          (λ m same explains. (step m same explains).0)
           λ m same explains. ((earlier m same explains).1, (step m same explains).1))
 
 pub layouts-impl-Layouts-a-load-returns-clause-handles :

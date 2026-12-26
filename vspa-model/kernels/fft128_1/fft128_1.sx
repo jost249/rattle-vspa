@@ -1,0 +1,84 @@
+    .section .text
+    .global _own_fft128_1
+    .type _own_fft128_1, @function
+_own_fft128_1:
+    clr.VRA; ld.laddr [a1]+2;    // -5
+    set.creg 15, 0xF;    // -4
+    set.Smode S0fftn, S1hlinecplx, S2fftn;    // -3
+    set.loop g0, 69;    // -2
+    set.prec single, single, single, single, single;    // -1
+    set.VRAincr rS0, 32; set.VRAincr rS1, 0; loop_begin;    // 0
+    ld.laddr [a2]+1; set.VRAincr rS2, 32;    // 1
+    ld.laddr [a1]-2; set.VRAptr rS0, 128;    // 2
+    ld.laddr [a1]+3; set.VRAptr rS1, 256;    // 3
+    ld.laddr [a1]-2; ld.normal R4; set.VRAptr rS2, 0;    // 4
+    ld.laddr [a1]-1; ld.normal R2; set.prec half_fixed, single, half_fixed, single, single;    // 5
+    ld.normal R0; set.VRAincr rV, 64; set.VRAptr rV, 0;    // 6
+    rd S0; rd S1; rd S2; ld.normal R3; set.VRAptr rSt, 0;    // 7
+    rd S0; rd S1; rd S2; ld.normal R1;    // 8
+    cmad; rd S0; rd S1; rd S2;    // 9
+    cmad; rd S0; rd S1; rd S2; set.VRAptr rS0, 128; set.VRAptr rS1, 320;    // 10
+    cmad; set.prec single, single, single, single, single;    // 11
+    cmad; ld.laddr [a2]+1; set.VRAptr rS2, 0;    // 12
+    wr.fft1;    // 13
+    wr.fft1;    // 14
+    wr.fft1; ld.normal R5;    // 15
+    wr.fft1; rd S0; rd S1; rd S2; set.VRAptr rV, 0;    // 16
+    rd S0; rd S1; rd S2;    // 17
+    cmad; rd S0; rd S1; rd S2;    // 18
+    cmad; rd S0; rd S1; rd S2; set.VRAptr rS0, 128; set.VRAptr rS1, 384;    // 19
+    cmad; set.VRAptr rS2, 0;    // 20
+    cmad; ld.laddr [a2]-2;    // 21
+    wr.fft2;    // 22
+    wr.fft2;    // 23
+    wr.fft2; ld.normal R6;    // 24
+    wr.fft2; rd S0; rd S1; rd S2; set.VRAptr rV, 0;    // 25
+    rd S0; rd S1; rd S2;    // 26
+    cmad; rd S0; rd S1; rd S2;    // 27
+    cmad; rd S0; rd S1; rd S2; set.VRAptr rS0, 144; set.VRAptr rS1, 256;    // 28
+    cmad; set.prec half_fixed, single, half_fixed, single, single;    // 29
+    cmad; set.VRAptr rS2, 16;    // 30
+    wr.fft3; ld.laddr [a1]+2;    // 31
+    wr.fft3; st.laddr [a0]+1; set.VRAptr rSt, 1;    // 32
+    wr.fft3; st.laddr [a0]+1; set.VRAptr rSt, 2;    // 33
+    wr.fft3; st.laddr [a0]+1; ld.normal R0; set.VRAptr rSt, 3;    // 34
+    st.laddr [a0]+1; set.VRAptr rV, 0;    // 35
+    ld.laddr [a1]+1; set.VRAptr rSt, 0;    // 36
+    ld.laddr [a1]-2;    // 37
+    ld.laddr [a1]+5;    // 38
+    ld.normal R2;    // 39
+    rd S0; rd S1; rd S2; ld.normal R3;    // 40
+    rd S0; rd S1; rd S2; ld.normal R1;    // 41
+    cmad; rd S0; rd S1; rd S2;    // 42
+    cmad; rd S0; rd S1; rd S2; set.VRAptr rS0, 128; set.VRAptr rS1, 320;    // 43
+    cmad; set.prec single, single, single, single, single;    // 44
+    cmad; set.VRAptr rS2, 0;    // 45
+    wr.fft1;    // 46
+    wr.fft1;    // 47
+    wr.fft1;    // 48
+    wr.fft1; rd S0; rd S1; rd S2; set.VRAptr rV, 0;    // 49
+    rd S0; rd S1; rd S2;    // 50
+    cmad; rd S0; rd S1; rd S2;    // 51
+    cmad; rd S0; rd S1; rd S2; set.VRAptr rS0, 128; set.VRAptr rS1, 384;    // 52
+    cmad; set.VRAptr rS2, 0;    // 53
+    cmad;    // 54
+    wr.fft2;    // 55
+    wr.fft2;    // 56
+    wr.fft2;    // 57
+    wr.fft2; rd S0; rd S1; rd S2; set.VRAptr rV, 0;    // 58
+    rd S0; rd S1; rd S2;    // 59
+    cmad; rd S0; rd S1; rd S2;    // 60
+    cmad; rd S0; rd S1; rd S2;    // 61
+    cmad;    // 62
+    cmad;    // 63
+    wr.fft3;    // 64
+    wr.fft3; st.laddr [a0]+1; set.VRAptr rSt, 1;    // 65
+    wr.fft3; st.laddr [a0]+1; set.VRAptr rSt, 2;    // 66
+    wr.fft3; st.laddr [a0]+1; set.VRAptr rSt, 3;    // 67
+    st.laddr [a0]+1; loop_end;    // 68
+    nop;    // 69
+    rd S0; rd S1; rd S2;    // 70
+    set.creg 15, 0xA; rts;    // 71
+    rmad;    // 72
+    nop;    // 73
+    .size _own_fft128_1, . - _own_fft128_1

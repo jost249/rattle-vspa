@@ -1,0 +1,309 @@
+-- `with_storage` memory of a struct (`Translate.struct_slot`): what it holds before any store, and what the
+-- twin's code for a load and a store of the whole struct does. The twin keeps the fields in locals of
+-- their own, so a load assigns these to the struct local's, and a store the other way round.
+
+from VspaTranslation.TreeTops use tree_laid_top
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Layout.Shapes use Field, Shape, decode_fields
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Bytes use Agree
+from RattleLanguage.Proofs.Layout use Covered
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Pointer, Value, Values, aggregate, next_value, no_values, ptr, uninit, unit
+from RattleMemory.Memory use Memory, block_id, load_bytes, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.BlockStore use any_nans
+from VspaTranslation.Blocks use Changes, Stores, after_store_live, loads_stored
+from RattleLists.Cases use none_or_some
+from VspaTranslation.EnumLayout use EnumsOK, enum_laid
+from native.Bool use ltb
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Operands use struct_found, word_layout_sound
+from VspaTranslation.Relation use flat_at, flat_wides
+from VspaTranslation.Translate use flat_wide
+from VspaTranslation.Relation use
+    Frame, base_of, Among, Contents, DeadKept, Distinct, FieldIs, Fields, Good, InSlot, Map, Part, Parts, Rel, WideIs, dead_kept_changed,
+    dead_kept_refl, fields_map, part_encoded, parts_nothing, reach_kept, reads_nothing, slot_set, uninit_read, variant_in, stored, struct_contents, word_type
+from VspaTranslation.Steps use Ends, Sane, sane_changed
+from VspaTranslation.StructLayout use Declared, Laid, StructsOK, WordFields, Written, field_covered, laid_out, word_concrete, word_layout_of
+from VspaTranslation.Structs use Sources, as_struct, Steady, assigns_run, moved_sources, moved_steady, rel_wide
+from VspaTranslation.Translate use Cx, Slotted, Word, assign_all, numbered, other_fields, slot_words, slotted, enum_slot, tree_slot, unread_slot, struct_of, struct_slot, with_slot, word_slot, word_ty
+from VspaTranslation.Trees use Acts, Claim, Gives, Run, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn
+from VspaTranslation.TreeTypes use TreesOK
+from VspaTranslation.Words use word_layout, word_ty_found
+use VspaTranslation.Mir as V
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The numbering of a slot's locals
+
+pub numbered_in : (k : ℕ) (ks : List Word) (i : ℕ) → Among i (numbered k ks) → (k ≤ i) × (i < k + length ks)
+numbered_in k [] i never = absurd never
+numbered_in k (w ∷ ks) i (inl same) = (omega same, omega same)
+numbered_in k (w ∷ ks) i (inr rest) = let (lo, hi) = numbered_in (suc k) ks i rest in (omega lo, omega hi)
+
+pub numbered_distinct : (k : ℕ) (ks : List Word) → Distinct (numbered k ks)
+numbered_distinct k [] = tt
+numbered_distinct k (w ∷ ks) =
+    ((λ it. omega (numbered_in (suc k) ks k it).0), numbered_distinct (suc k) ks)
+
+-- ## The bytes of a struct and its fields' words
+
+mod _ (target : Target) where
+  -- What the layout reads of the slot's bytes, the twin's locals stand for.
+  pub parts_read : {bm : Map} {memory : Memory} {e : V.Locals} (i : ℕ) (fs : List Field) (ks : List Word) (bytes held : Bytes) (vals : Values)
+      → WordFields target fs ks → Parts target bm memory e i fs ks held
+      → ((r : ℕ) → Covered target fs r → bytes r ≡ held r)
+      → decode_fields fs bytes ≡ some vals → Fields bm memory e (numbered i ks) vals
+  parts_read {bm} {memory} {e} i [] [] bytes held vals _ _ _ is =
+      subst (Fields bm memory e []) (some-injective _ _ is) tt
+  parts_read {bm} {memory} {e} i (f ∷ fs) (k ∷ ks) bytes held vals (is_word, words) (here, there) same is =
+      let (v, v_is, r) = bind_found (f.layout.decode (from_offset f.offset bytes)) _ is in
+      let (vs, vs_is, made) = bind_found (decode_fields fs bytes) _ r in
+      subst (Fields bm memory e (numbered i (k ∷ ks))) (some-injective _ _ made)
+        (here (from_offset f.offset bytes) v
+           (λ r lt. same (f.offset + r) (field_covered target (f ∷ fs) 0 r f refl (subst⁻¹ (λ (l : Layout). r < l.size) is_word lt)))
+           (subst (λ (l : Layout). l.decode (from_offset f.offset bytes) ≡ some v) is_word v_is),
+         parts_read (suc i) fs ks bytes held vs words there (λ r it. same r (inr it)) vs_is)
+  parts_read _ [] (_ ∷ _) _ _ _ never _ _ _ = absurd never
+  parts_read _ (_ ∷ _) [] _ _ _ never _ _ _ = absurd never
+
+  -- What the layout writes, the locals of the fields' values stand for.
+  pub parts_written : (declarations : Declarations) → declarations.target ≡ target
+      → {bm : Map} {memory : Memory} {e : V.Locals} (i : ℕ) (fs : List Field) (ks : List Word) (vals : Values) (bytes : Bytes)
+      → Written target fs ks vals bytes → Fields bm memory e (numbered i ks) vals → Parts target bm memory e i fs ks bytes
+  parts_written declarations same i [] [] no_values bytes _ _ = tt
+  parts_written declarations same {bm} {memory} {e} i (f ∷ fs) (k ∷ ks) (next_value v vs) bytes ((z, b, b_is, agree), rest) (here, there) =
+      ((λ other x ag decoded.
+         let sound = subst (λ t. RattleLanguage.Proofs.Layout.Sound t (word_layout t k)) same (word_layout_sound declarations k) in
+         let back = (sound.round_trip v z b other b_is (λ r lt. ag r lt ∙ agree r lt)).0 in
+         subst (λ y. FieldIs bm memory k y (e i)) (some-injective _ _ (sym back ∙ decoded)) here),
+       parts_written declarations same (suc i) fs ks vs bytes rest there)
+  parts_written _ _ _ [] [] (next_value _ _) _ never _ = absurd never
+  parts_written _ _ _ [] (_ ∷ _) _ _ never _ = absurd never
+  parts_written _ _ _ (_ ∷ _) [] _ _ never _ = absurd never
+  parts_written _ _ _ (_ ∷ _) (_ ∷ _) no_values _ never _ = absurd never
+
+-- ## Memory with nothing stored yet
+
+pub empty_slot : (context : Context) (c : Cx) (ty : Ty) (s : Slotted) → slotted c ty ≡ some s → StructsOK context c.structs → EnumsOK context c.enums → TreesOK false context c.nests
+    → context.declarations.target.pointer_size ≡ bits32
+    → (bm : Map) (memory : Memory) (e : V.Locals) (next : ℕ)
+    → (own : Concrete) (L : Layout) → concrete context ty ≡ some own → layout_of context.declarations own ≡ some L
+    → Contents context bm memory e next L.size (λ _. uninit) s
+empty_slot context c ty s is known known_enums known_trees narrow bm memory e next own L own_is L_is = by_word (word_ty ty) refl is
+  where
+    target : Target
+    target = context.declarations.target
+
+    of_word : (w : Word) → concrete context (word_type w) ≡ some (word_concrete target w)
+    of_word VspaTranslation.Translate.u32w = refl
+    of_word VspaTranslation.Translate.i32w = refl
+    of_word VspaTranslation.Translate.boolw = refl
+    of_word VspaTranslation.Translate.usizew = refl
+    of_word VspaTranslation.Translate.unitw = refl
+    of_word VspaTranslation.Translate.nnw = refl
+    of_word VspaTranslation.Translate.raww = refl
+    of_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+    of_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+    of_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+    of_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+    -- A tag has a byte, and so nothing is read as a variant.
+    no_variant : (S : Shape) (size : ℕ) → S.tag.size ≡ size → 1 ≤ size → variant_in target S (λ _. uninit) ≡ none
+    no_variant S zero _ never = absurd (omega never)
+    no_variant S (suc n) is _ = rw (is, uninit_read target.endianness n) refl
+
+    by_struct : (ty : Ty) → VspaTranslation.Translate.slotted_as c ty none ≡ some s → concrete context ty ≡ some own
+        → Contents context bm memory e next L.size (λ _. uninit) s
+    by_struct (Ty.generic j) is own_is = elim (none_or_some (c.structs (Ty.generic j))) [
+      | inl no_struct ↦
+        elim (none_or_some (c.enums (Ty.generic j))) [
+          | inl no_enum ↦
+            elim (none_or_some (c.nests (Ty.generic j))) [
+              | inl no_tree ↦
+                  let is' : bind (c.nested (Ty.generic j)) (λ n. some (unread_slot n)) ≡ some s = rw (no_struct, no_enum, no_tree) at is in
+                  let (n, _, made) = bind_found (c.nested (Ty.generic j)) _ is' in
+                  subst (Contents context bm memory e next L.size (λ _. uninit)) (some-injective _ _ made) tt
+              | inr (t, t_is) ↦
+                  let made : some (tree_slot j t) ≡ some s = rw (no_struct, no_enum, t_is) at is in
+                  let (deep, top) = tree_laid_top context.declarations t own L (known_trees (Ty.generic j) t own t_is own_is).0 L_is in
+                  subst (Contents context bm memory e next L.size (λ _. uninit)) (some-injective _ _ made)
+                    (own, L, own_is, L_is, (deep, refl, parts_nothing context narrow next deep.fs (VspaTranslation.Translate.words_in t) deep.words), top)
+            ]
+          | inr (vs, vs_is) ↦
+              let made : some (enum_slot j vs none) ≡ some s = rw (no_struct, vs_is) at is in
+              let (S, laid) = enum_laid context j vs own L (known_enums (Ty.generic j) vs own vs_is own_is) own_is L_is in
+              subst (Contents context bm memory e next L.size (λ _. uninit)) (some-injective _ _ made)
+                (own, L, S, laid, refl, (λ v there. absurd (none-ne-some v (sym (no_variant S S.tag.size refl laid.tagged) ∙ there))), tt)
+        ]
+      | inr (ks, ks_is) ↦
+        let r : cond (ltb 1 (length ks)) (some (struct_slot j ks)) none ≡ some s = rw ks_is at is in
+        let (_, made) = RattleLanguage.Proofs.Options.only_if_found (ltb 1 (length ks)) (struct_slot j ks) r in
+        let (S, fs, laid) = laid_out context j ks own L (known (Ty.generic j) ks own ks_is own_is) own_is L_is in
+        subst (Contents context bm memory e next L.size (λ _. uninit)) made
+          (own, L, S, fs, laid, refl, parts_nothing context narrow next fs ks laid.words)
+    ]
+    by_struct _ never _ = absurd (none-ne-some _ never)
+
+    by_word : (it : Option Word) → word_ty ty ≡ it → VspaTranslation.Translate.slotted_as c ty it ≡ some s
+        → Contents context bm memory e next L.size (λ _. uninit) s
+    by_word (some w) w_is made =
+        let own_w : word_concrete target w ≡ own = some-injective _ _
+          (sym (of_word w) ∙ subst (λ t. concrete context t ≡ some own) (word_ty_found ty w w_is) own_is) in
+        let L_w : word_layout target w ≡ L = some-injective _ _
+          (sym (word_layout_of context.declarations w) ∙ subst⁻¹ (λ o. layout_of context.declarations o ≡ some L) own_w L_is) in
+        subst (Contents context bm memory e next L.size (λ _. uninit)) (some-injective _ _ made)
+          (ap (λ (l : Layout). l.size) (sym L_w), reads_nothing context narrow w (e next))
+    by_word none _ made = by_struct ty made own_is
+
+-- ## The statements
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- `a := *p` for a struct local `a`.
+  pub load_struct : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (s : ℕ × ℕ × List Word) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ none → struct_of c place ≡ some s → other_fields ws (numbered s.0 s.2) ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.load place)) locals) memory (Post' c o)
+  load_struct {c} {next} {locals} {memory} {e} {chk} prog n a ws place (k0, j, ks) xs m o good rel sane held at struct s_is xs_is h =
+      let (p, place_is, sp) = struct_found c place (k0, j, ks) s_is in
+      let sl = rel.slots p (k0, struct_slot j ks) sp in
+      let ty = Ty.generic j in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals a value) later (Post' c o) in
+      subst⁻¹ (λ q. Gives W (run_statement context c.tys (R.assign a (R.load q)) locals) memory (Post' c o)) place_is
+        (in_turn W (by_action W (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+          let (v, at_p, as_p) = bind_found (locals p) as_pointer found in
+          let held_p : some (ptr sl.pointer) ≡ some v = sym sl.is_pointer ∙ at_p in
+          let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+          acts_on W (concrete context ty) _ λ own own_is.
+          acts_with_layout W context own _ λ L L_is.
+          let (S, fs, laid, size_is, parts) = struct_contents {context = context} own L own_is L_is sl.holds in
+          (acting W (performs (on_memory (load P L.size L.align)) L.decode) (tt, λ choice answer later performed.
+            let (bytes, loaded, back) =
+              done_first (load_bytes memory P L.size L.align) (λ bytes. done (bytes, memory)) performed in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            let agree = loads_stored memory sl.pointer L.size L.align bytes sl.bytes
+              (subst⁻¹ (λ q. load_bytes memory q L.size L.align ≡ done bytes) P_is loaded)
+              (subst (λ z. Stores memory sl.pointer z sl.bytes) size_is sl.stores) in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               let (vals, value_is, vals_is) = laid.decodes bytes value (subst⁻¹ (λ b. L.decode b ≡ some value) at_answer decoded) in
+               let fields = parts_read target k0 fs ks bytes sl.bytes vals laid.words parts (λ r it. agree r (laid.inside r it)) vals_is in
+               subst (λ it. Post value it) at_later
+                 (finishes W context c.tys locals a value λ _.
+                   let apart : (i : ℕ) → Among i ws → Among i (numbered k0 ks) → ⊥ = λ i in_a in_s.
+                     (good.wide_word a ws (flat_at c a at).0 i in_a).2 p (k0, struct_slot j ks) sp (numbered_in k0 ks i in_s) in
+                   let (e', o_is, keep, fields') = assigns_run {chk = chk} prog bm memory ws ws xs vals (λ _ it. it)
+                     (good.wide_distinct a ws (flat_at c a at).0) (moved_steady ws ws (numbered k0 ks) xs apart xs_is) n ftop e m o
+                     (moved_sources ws (numbered k0 ks) xs vals xs_is fields) h in
+                   subst⁻¹ (λ oo. Post' c oo (normally (update locals a value)) memory) o_is
+                     (rel_wide a ws value good at keep (as_struct bm memory e' ws value struct (subst⁻¹ (λ y. WideIs bm memory e' none ws (some y)) value_is fields')) rel, sane,
+                      held_update c ftop bm locals m a value held (good.wide_kind a ws (flat_at c a at).0).4))))))))
+
+  -- `*p := a` for a struct local `a`.
+  pub store_struct : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (s : ℕ × ℕ × List Word) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ none → struct_of c place ≡ some s → other_fields (numbered s.0 s.2) ws ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all (numbered s.0 s.2) xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.store place (R.copy a)) locals) memory (Post' c o)
+  store_struct {c} {next} {locals} {memory} {e} {chk} prog n a ws place (k0, j, ks) xs m o good rel sane held at struct s_is xs_is h =
+      let (p, place_is, sp) = struct_found c place (k0, j, ks) s_is in
+      let sl = rel.slots p (k0, struct_slot j ks) sp in
+      let ty = Ty.generic j in
+      let pl = R.deref (R.copy p) ty in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context locals pl (R.copy a) nans) >>= λ _. pure (normally locals) in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally locals)) later (Post' c o) in
+      subst⁻¹ (λ q. Gives W (run_statement context c.tys (R.store q (R.copy a)) locals) memory (Post' c o)) place_is
+        (in_turn W {first = choose_nans (read context locals (R.copy a))} {second = K}
+        (any_nans program Returns context frame bm ftop (read context locals (R.copy a)) memory (λ nans later. Gives W (K nans) later (Post' c o)) λ z.
+          in_turn W (by_action W
+            (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+              let (v, at_p, as_p) = bind_found (locals p) as_pointer found in
+              let held_p : some (ptr sl.pointer) ≡ some v = sym sl.is_pointer ∙ at_p in
+              let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+              let is_p : locals p ≡ some (ptr P) = sl.is_pointer ∙ ap (λ q. some (ptr q)) P_is in
+              acts_on W (concrete context ty) _ λ own own_is.
+              acts_with_layout W context own _ λ L L_is.
+              let (S, fs, laid, size_is, _) = struct_contents {context = context} own L own_is L_is sl.holds in
+              acts_on W (bind (read context locals (R.copy a)) (L.encode z)) _ λ bytes found_b.
+                let (x, read_x, encoded) = bind_found (read context locals (R.copy a)) (L.encode z) found_b in
+                let (own', vals, x_is, fields) = by_value x (subst (λ t. WideIs bm memory e t ws (some x)) struct (subst (WideIs bm memory e (c.variants a) ws) read_x (flat_wides context rel a ws at))) in
+                let written = laid.encodes z own' vals bytes (subst (λ y. L.encode z y ≡ some bytes) x_is encoded) in
+                let (e', o_is, keep, fields') = assigns_run {chk = chk} prog bm memory (numbered k0 ks) (numbered k0 ks) xs vals (λ _ it. it)
+                  (numbered_distinct k0 ks) (moved_steady (numbered k0 ks) (numbered k0 ks) ws xs (λ i in_s in_a.
+                    (good.wide_word a ws (flat_at c a at).0 i in_a).2 p (k0, struct_slot j ks) sp (numbered_in k0 ks i in_s)) xs_is) n ftop e m o
+                  (moved_sources (numbered k0 ks) ws xs vals xs_is fields) h in
+                let keep' : (i : ℕ) → i < next → (InSlot i (k0, struct_slot j ks) → ⊥) → e' i ≡ e i =
+                  λ i _ out. keep i (λ it. out (numbered_in k0 ks i it)) in
+                let holds : (later : Memory) → DeadKept memory later → Contents context bm later e' k0 L.size bytes (struct_slot j ks) =
+                  λ later dead. (own, L, S, fs, laid, refl, parts_written target context.declarations refl k0 fs ks vals bytes written
+                    (fields_map (numbered k0 ks) vals (λ i k y _ (is, low, reach). (is, low, reach_kept y dead reach)) fields')) in
+                acting W _ (tt, λ choice answer later performed.
+                  let (changed, stored_now, back) =
+                    done_first (store_bytes memory P L.size L.align bytes) (λ changed. done (tt, changed)) performed in
+                  let at_later : changed ≡ later = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                  let Good' : Memory → Type 0 = λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it) in
+                  let ends : (mm : Memory) → Rel context bm (base_of frame) c locals mm e' → Sane program Returns context frame bm ftop m mm → Good' mm =
+                    λ mm rel' sane'. (sane'.0, λ _ _. at_once W _
+                      (subst⁻¹ (λ oo. Post' c oo (normally locals) mm) o_is (rel', sane', held))) in
+                  subst Good' at_later (elim (after_store_live memory P L.size L.align bytes changed stored_now) [
+                    | inl (empty, same_mem) ↦ subst Good' same_mem (ends memory
+                        (slot_set context p (k0, struct_slot j ks) good rel sp keep' (dead_kept_refl memory) omega (λ q t sq _ it. it) (record {
+                          pointer = sl.pointer;
+                          is_pointer = sl.is_pointer;
+                          id = sl.id;
+                          has_id = sl.has_id;
+                          in_memory = sl.in_memory;
+                          size = L.size;
+                          bytes = bytes;
+                          stores = λ _ _ _ i lt. absurd (omega (lt, empty));
+                          holds = holds memory (dead_kept_refl memory);
+                        })) sane)
+                    | inr (it, live) ↦ ends changed
+                        (stored context p (k0, struct_slot j ks) L.size bytes P good rel sp keep' is_p it live (holds changed (dead_kept_changed it live)))
+                        (sane_changed program Returns context frame bm ftop it
+                          (rel.above p (k0, struct_slot j ks) sp P is_p it.id it.is_in.0).0
+                          (rel.unmapped p (k0, struct_slot j ks) sp P is_p it.id it.is_in.0) sane)
+                  ]))))))
+    where
+      by_value : (x : Value) → WideIs bm memory e none ws (some x)
+          → (own' : Concrete) × (vals : Values) × (x ≡ aggregate own' 0 vals) × Fields bm memory e ws vals
+      by_value (aggregate own zero vals) fields = (own, vals, refl, fields)
+      by_value (aggregate _ (suc _) _) never = absurd never
+      by_value _ never = absurd never

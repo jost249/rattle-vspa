@@ -9,7 +9,7 @@ from Rattle.flat.specs.Internal.Code.Entering use
     Clears, DeclaresVariables, HasDeclared, HasRead, HasReceived, IsParameter, ReadsParameters,
     ReadsWhole, copies_for, first_owner
 from Rattle.flat.specs.Internal.Code.Forms use AreLasting
-from Rattle.flat.specs.Internal.Code.Handle use CanServe, Handle, reading_of, store_of
+from Rattle.flat.specs.Internal.Code.Handle use CanServe, Handle, reading_of, store_of, terms_in
 from Rattle.flat.specs.Internal.Code.Lending use IsQuiet, last_use
 from Rattle.flat.specs.Internal.Code.Reading use
     HasForm, IsAbout, IsReady, IsSmall, MayStay, Names, Source, State, both, frame_in, missing,
@@ -45,6 +45,9 @@ from Rattle.flat.types use
 from Rattle.flat_ir.specs.Program use IsShaped
 from Rattle.flat_rules.specs.Knowing use AreAvailable
 from Rattle.flat_rules.specs.Lemmas.Entry use HasEntered, code_is_read
+from Rattle.layout.specs.Internal.Functions use word_of
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.specializer.specs.Handles use specializer_in
 from Rattle.specializer.specs.Internal.Core use or_itself
 from Rattle.specializer.specs.Internal.View use code_of
@@ -269,10 +272,10 @@ reads_whole old cleared received started done b result clears parameters variabl
     let types : cleared.own.types ≡ old.r.own.types = rw clears.keeps in
     record {
       is_kept = kept_twice parameters.is_kept (kept_twice variables.is_kept body.is_kept);
-      follows = λ program ready follows.
+      follows = λ program ready x86 follows.
           let first = (parameters.is_kept.each program ready).0 in
-          body.follows program (variables.is_kept.each program first).0
-            (variables.follows program first (parameters.follows program ready (rw types follows)));
+          body.follows program (variables.is_kept.each program first).0 x86
+            (variables.follows program first x86 (parameters.follows program ready x86 (rw types follows)));
       claim = λ source about is.
           let empty = clears.is_cleared in
           let begun = empty.builder in
@@ -354,16 +357,19 @@ pub is_read_in : (old new : State)
     → AreLasting old.r.own.types
     → ReadsWhole old new
     → IsSmall (store_of old.s)
+    → word_of (terms_in old.s).layouts ≡ Word.Bits64
     → (new.r.l.is_supported ≡ true) × (length new.r.l.words + 1 < 2 ^ 32)
     → (AreFine new.r.l.b × Fine.IsIdle new.r.l.b × HasFlow new.r.l.b finished
         → IsShaped (program_of new.r.l.b) × Open.IsSmall new.r.l.b)
     → IsReadIn (specializer_in old.s) (specializer_in new.s) old.r.code (program_of new.r.l.b) (
         IsShaped (program_of new.r.l.b) × IsCounted new.r.l.b × AreAvailable (program_of new.r.l.b))
-is_read_in old new last whole small (is, few_words) checked =
+is_read_in old new last whole small word (is, few_words) checked =
     let read =
       λ (program : Program) (f : Mir.Function) (ready : CanServe old.s program)
           (is_code : IsCodeOf (store_of old.s) (reading_of old.s) (code_of old.r.code)
             program.declarations f).
+        let x86 =
+          ready.table.lists.is_for_target ∙ ap target_of (sym ready.table.layouts_word ∙ word) in
         whole.claim
           (record {
             program = program;
@@ -372,10 +378,11 @@ is_read_in old new last whole small (is, few_words) checked =
             code = code_of old.r.code;
             f = f;
             is_code = is_code;
+            is_for_x86 = x86;
           })
           (record {
             is_ready = ready;
-            follows = follows_lasting old.r.own old.s program ready last;
+            follows = follows_lasting old.r.own old.s program ready x86 last;
             has_store = refl;
             has_reading = record {
               values = λ _ _ found. found;

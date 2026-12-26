@@ -1,0 +1,266 @@
+-- Where `alloc` (src/Translate.antt) puts a function's blocks: runs of locals from the first
+-- temporary on, below `alloc_top`, one after the other. And where `wide_alloc` puts the words of its
+-- struct locals.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLists.Cases use by_test, none_or_some
+from VspaTranslation.Relation use Among, Distinct
+from VspaTranslation.Translate use
+    Decls, Word, fn_top, fn_wide, fn_words, more_words, numbered, named_words, wide_alloc, wide_top, words_at,
+    alloc, alloc_top, fn_row, body_count, blocks_from, fn_fused, next_from, fn_other, fn_size, fuse_temps, words_or_none
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use get_elem?, length, length-append
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub alloc_grows : (size : Local → Ty → Option ℕ) (tys : List Ty) (l next : ℕ) → next ≤ alloc_top size tys l next
+alloc_grows size [] l next = omega
+alloc_grows size (ty ∷ tys) l next = omega (alloc_grows size tys (suc l) (next + words_or_none (size l ty)))
+
+-- The head's block.
+head_is : (o : Option ℕ) (next b w : ℕ) → bind {B = ℕ × ℕ} o (λ w. some (next + w - 1, w)) ≡ some (b, w)
+    → (o ≡ some w) × (words_or_none o ≡ w) × (b ≡ next + w - 1)
+head_is none next b w never = absurd (none-ne-some _ never)
+head_is (some v) next b w same =
+    let it : ◌≡◌ {A = ℕ × ℕ} (next + v - 1, v) (b, w) = some-injective _ _ same in
+    let v_is : v ≡ w = ap (λ (p : ℕ × ℕ). p.1) it in
+    let b_is : next + v - 1 ≡ b = ap (λ (p : ℕ × ℕ). p.0) it in
+    (ap some v_is, v_is, omega (b_is, v_is))
+
+-- The block of local `k`: `k` is one of the variables, the block lies between `next` and the top, and
+-- it is as wide as `size` says.
+pub alloc_run : (size : Local → Ty → Option ℕ) (tys : List Ty) (l next k b w : ℕ) → 1 ≤ next
+    → alloc size tys l next k ≡ some (b, w)
+    → (l ≤ k) × (next + w ≤ b + 1) × (b < alloc_top size tys l next) × (ty : Ty) × (size k ty ≡ some w)
+alloc_run size [] l next k b w _ never = absurd (none-ne-some _ never)
+alloc_run size (ty ∷ tys) l next k b w pos at = by_test (eqb k l)
+    (λ yes.
+      let (has, wide, b_is) = head_is (size l ty) next b w (rw yes at at) in
+      let k_is : k ≡ l = (eqb-eq-true_iff k l).0 yes in
+      let grow = alloc_grows size tys (suc l) (next + words_or_none (size l ty)) in
+      (omega k_is, omega (b_is, pos), omega (b_is, pos, wide, grow), ty, subst (λ j. size j ty ≡ some w) (sym k_is) has))
+    (λ no.
+      let (le, lo, hi, ty', has) = alloc_run size tys (suc l) (next + words_or_none (size l ty)) k b w (omega pos) (rw no at at) in
+      (omega le, omega lo, hi, ty', has))
+
+-- Two locals' blocks share no local.
+pub alloc_apart : (size : Local → Ty → Option ℕ) (tys : List Ty) (l next k k' b w b' w' : ℕ) → 1 ≤ next
+    → alloc size tys l next k ≡ some (b, w) → alloc size tys l next k' ≡ some (b', w') → (k ≡ k' → ⊥)
+    → (b + w' ≤ b') ⊎ (b' + w ≤ b)
+alloc_apart size [] l next k k' b w b' w' _ never _ _ = absurd (none-ne-some _ never)
+alloc_apart size (ty ∷ tys) l next k k' b w b' w' pos at at' differ = by_test (eqb k l)
+    (λ yes. by_test (eqb k' l)
+      (λ yes'. absurd (differ ((eqb-eq-true_iff k l).0 yes ∙ sym ((eqb-eq-true_iff k' l).0 yes'))))
+      (λ no'.
+        let (_, wide, b_is) = head_is (size l ty) next b w (rw yes at at) in
+        let (_, lo, _, _, _) = alloc_run size tys (suc l) (next + words_or_none (size l ty)) k' b' w' (omega pos) (rw no' at at') in
+        inl (omega (wide, b_is, lo, pos))))
+    (λ no. by_test (eqb k' l)
+      (λ yes'.
+        let (_, wide, b_is) = head_is (size l ty) next b' w' (rw yes' at at') in
+        let (_, lo, _, _, _) = alloc_run size tys (suc l) (next + words_or_none (size l ty)) k b w (omega pos) (rw no at at) in
+        inr (omega (wide, b_is, lo, pos)))
+      (λ no'. alloc_apart size tys (suc l) (next + words_or_none (size l ty)) k k' b w b' w' (omega pos)
+        (rw no at at) (rw no' at at') differ))
+
+-- Without variables there is no block; with one the first temporary is not 0.
+some_vars : (size : Local → Ty → Option ℕ) (tys : List Ty) (l next k : ℕ) (bw : ℕ × ℕ)
+    → alloc size tys l next k ≡ some bw → 1 ≤ length tys
+some_vars size [] l next k bw never = absurd (none-ne-some _ never)
+some_vars size (ty ∷ tys) l next k bw _ = omega refl
+
+-- ## A function's blocks, from the local `start` on
+
+pub fn_block_run : (types : Decls) (start : ℕ) (f : R.Function) (l b w : ℕ) → length f.parameters + length f.variables ≤ start → blocks_from types start f l ≡ some (b, w)
+    → (length f.parameters ≤ l) × (start + w ≤ b + 1) × (b < next_from types start f)
+fn_block_run types start f l b w le0 at =
+    let vars = some_vars (fn_size types f) f.variables (length f.parameters) start l (b, w) at in
+    let (le, lo, hi, _, _) = alloc_run (fn_size types f) f.variables (length f.parameters)
+      start l b w (omega (vars, le0)) at in
+    (le, lo, hi)
+
+pub fn_block_free : (types : Decls) (start : ℕ) (f : R.Function) (l : ℕ) (bw : ℕ × ℕ) → length f.parameters + length f.variables ≤ start → blocks_from types start f l ≡ some bw
+    → (fn_other f l ≡ false) × (fn_fused types f l ≡ false)
+fn_block_free types start f l (b, w) le0 at =
+    let vars = some_vars (fn_size types f) f.variables (length f.parameters) start l (b, w) at in
+    let (_, _, _, ty, has) = alloc_run (fn_size types f) f.variables (length f.parameters)
+      start l b w (omega (vars, le0)) at in
+    let (w0, _, sized) = bind_found (fn_row types f ty) _ has in
+    let (ok, _) = only_if_found _ _ sized in
+    by_test (fn_other f l)
+      (λ yes. absurd (grind_qf only (rw yes at ok)))
+      (λ no. (no, by_test (fn_fused types f l) (λ yes. absurd (grind_qf only (rw yes at ok))) (λ no2. no2)))
+
+pub fn_blocks_apart : (types : Decls) (start : ℕ) (f : R.Function) (l l' b w b' w' : ℕ) → length f.parameters + length f.variables ≤ start
+    → blocks_from types start f l ≡ some (b, w) → blocks_from types start f l' ≡ some (b', w')
+    → (l ≡ l' → ⊥) → (b + w' ≤ b') ⊎ (b' + w ≤ b)
+fn_blocks_apart types start f l l' b w b' w' le0 at at' =
+    let vars = some_vars (fn_size types f) f.variables (length f.parameters) start l (b, w) at in
+    alloc_apart (fn_size types f) f.variables (length f.parameters) start
+      l l' b w b' w' (omega (vars, le0)) at at'
+
+-- ## The struct locals' words
+
+pub wide_grows : (size : Local → Ty → Option (List Word)) (tys : List Ty) (l next : ℕ) → next ≤ wide_top size tys l next
+wide_grows size [] l next = omega
+wide_grows size (ty ∷ tys) l next = omega (wide_grows size tys (suc l) (next + more_words (size l ty)))
+
+among_numbered : (i next : ℕ) (ks : List Word) → Among i (numbered next ks) → (next ≤ i) × (i < next + length ks)
+among_numbered i next [] never = absurd never
+among_numbered i next (k ∷ ks) (inl same) = (omega same, omega same)
+among_numbered i next (k ∷ ks) (inr it) = let (lo, hi) = among_numbered i (suc next) ks it in (omega lo, omega hi)
+
+pub among_words : (i l next : ℕ) (ks : List Word) → Among i (words_at l next ks)
+    → (i ≡ l) ⊎ ((next ≤ i) × (i < next + more_words (some ks)))
+among_words i l next [] never = absurd never
+among_words i l next (k ∷ ks) (inl same) = inl same
+among_words i l next (k ∷ ks) (inr it) = inr (among_numbered i next ks it)
+
+numbered_distinct : (next : ℕ) (ks : List Word) → Distinct (numbered next ks)
+numbered_distinct next [] = tt
+numbered_distinct next (k ∷ ks) =
+    ((λ it. omega (among_numbered next (suc next) ks it).0), numbered_distinct (suc next) ks)
+
+pub words_distinct : (l next : ℕ) (ks : List Word) → l < next → Distinct (words_at l next ks)
+words_distinct l next [] _ = tt
+words_distinct l next (k ∷ ks) lt = ((λ it. omega ((among_numbered l next ks it).0, lt)), numbered_distinct next ks)
+
+-- The words of struct local `k`: `k` is one of the variables, its other words are a run between `next` and
+-- the top.
+pub wide_run : (size : Local → Ty → Option (List Word)) (tys : List Ty) (l next k : ℕ) (ws : List (ℕ × Word))
+    → wide_alloc size tys l next k ≡ some ws
+    → (s : ℕ) × (ty : Ty) × (ks : List Word) × (l ≤ k) × (k < l + length tys) × (size k ty ≡ some ks) × (ws ≡ words_at k s ks)
+      × (next ≤ s) × (s + more_words (some ks) ≤ wide_top size tys l next)
+wide_run size [] l next k ws never = absurd (none-ne-some _ never)
+wide_run size (ty ∷ tys) l next k ws at = by_test (eqb k l)
+    (λ yes.
+      let k_is : k ≡ l = (eqb-eq-true_iff k l).0 yes in
+      let (ks, has, made) = bind_found (size l ty) _ (rw yes at at) in
+      let grow = wide_grows size tys (suc l) (next + more_words (size l ty)) in
+      let more : more_words (size l ty) ≡ more_words (some ks) = ap more_words has in
+      (next, ty, ks, omega k_is, omega k_is, subst (λ j. size j ty ≡ some ks) (sym k_is) has,
+       sym (some-injective _ _ made) ∙ ap (λ (j : ℕ). words_at j next ks) (sym k_is), omega, omega (grow, more)))
+    (λ no.
+      let (s, ty', ks, lo, hi, has, ws_is, le, top) =
+        wide_run size tys (suc l) (next + more_words (size l ty)) k ws (rw no at at) in
+      (s, ty', ks, omega lo, omega hi, has, ws_is, omega le, top))
+
+-- Two struct locals share no word's local.
+pub wide_two : (size : Local → Ty → Option (List Word)) (tys : List Ty) (l next k k' : ℕ) (ws ws' : List (ℕ × Word))
+    → l + length tys ≤ next → wide_alloc size tys l next k ≡ some ws → wide_alloc size tys l next k' ≡ some ws'
+    → (k ≡ k' → ⊥) → (i : ℕ) → Among i ws → Among i ws' → ⊥
+wide_two size [] l next k k' ws ws' _ never _ _ _ _ _ = absurd (none-ne-some _ never)
+wide_two size (ty ∷ tys) l next k k' ws ws' below at at' differ i it it' = by_test (eqb k l)
+    (λ yes. by_test (eqb k' l)
+      (λ yes'. differ ((eqb-eq-true_iff k l).0 yes ∙ sym ((eqb-eq-true_iff k' l).0 yes')))
+      (λ no'. head_apart k k' ws ws' ((eqb-eq-true_iff k l).0 yes) (rw yes at at) (rw no' at at') it it'))
+    (λ no. by_test (eqb k' l)
+      (λ yes'. head_apart k' k ws' ws ((eqb-eq-true_iff k' l).0 yes') (rw yes' at at') (rw no at at) it' it)
+      (λ no'. wide_two size tys (suc l) (next + more_words (size l ty)) k k' ws ws' (omega below) (rw no at at) (rw no' at at')
+        differ i it it'))
+  where
+    head_apart : (k k' : ℕ) (ws ws' : List (ℕ × Word)) → k ≡ l
+        → bind (size l ty) (λ ks. some (words_at l next ks)) ≡ some ws
+        → wide_alloc size tys (suc l) (next + more_words (size l ty)) k' ≡ some ws' → Among i ws → Among i ws' → ⊥
+    head_apart k k' ws ws' k_is at at' it it' =
+        let (ks, has, made) = bind_found (size l ty) _ at in
+        let more : more_words (size l ty) ≡ more_words (some ks) = ap more_words has in
+        let (s, _, ks', lo, hi, _, ws_is, le, _) = wide_run size tys (suc l) (next + more_words (size l ty)) k' ws' at' in
+        elim (among_words i l next ks (subst (Among i) (sym (some-injective _ _ made)) it)) [
+          | inl i_l ↦ elim (among_words i k' s ks' (subst (Among i) ws_is it')) [
+            | inl i_k ↦ omega (i_l, i_k, lo)
+            | inr (from, _) ↦ omega (i_l, from, le, below)
+          ]
+          | inr (from, to) ↦ elim (among_words i k' s ks' (subst (Among i) ws_is it')) [
+            | inl i_k ↦ omega (from, i_k, hi, below)
+            | inr (from', _) ↦ omega (to, from', le, more)
+          ]
+        ]
+
+-- The type of a local that has a block, and of a struct local.
+pub alloc_typed : (size : Local → Ty → Option ℕ) (tys : List Ty) (l next k : ℕ) (bw : ℕ × ℕ) → alloc size tys l next k ≡ some bw
+    → (i : ℕ) × (ty : Ty) × (k ≡ l + i) × (get_elem? tys i ≡ some ty) × (is_some (size k ty) ≡ true)
+alloc_typed size [] l next k bw never = absurd (none-ne-some _ never)
+alloc_typed size (ty ∷ tys) l next k (b, w) at = by_test (eqb k l)
+    (λ yes.
+      let k_is : k ≡ l = (eqb-eq-true_iff k l).0 yes in
+      let (has, _, _) = head_is (size l ty) next b w (rw yes at at) in
+      (0, ty, omega k_is, refl, subst (λ j. is_some (size j ty) ≡ true) (sym k_is) (rw has refl)))
+    (λ no.
+      let (i, ty', k_is, nth, has) = alloc_typed size tys (suc l) (next + words_or_none (size l ty)) k (b, w) (rw no at at) in
+      (suc i, ty', omega k_is, nth, has))
+
+pub wide_typed : (size : Local → Ty → Option (List Word)) (tys : List Ty) (l next k : ℕ) (ws : List (ℕ × Word))
+    → wide_alloc size tys l next k ≡ some ws
+    → (i : ℕ) × (ty : Ty) × (k ≡ l + i) × (get_elem? tys i ≡ some ty) × (ks : List Word) × (size k ty ≡ some ks)
+wide_typed size [] l next k ws never = absurd (none-ne-some _ never)
+wide_typed size (ty ∷ tys) l next k ws at = by_test (eqb k l)
+    (λ yes.
+      let k_is : k ≡ l = (eqb-eq-true_iff k l).0 yes in
+      let (ks, has, _) = bind_found (size l ty) _ (rw yes at at) in
+      (0, ty, omega k_is, refl, ks, subst (λ j. size j ty ≡ some ks) (sym k_is) has))
+    (λ no.
+      let (i, ty', k_is, nth, ks, has) = wide_typed size tys (suc l) (next + more_words (size l ty)) k ws (rw no at at) in
+      (suc i, ty', omega k_is, nth, ks, has))
+
+-- What a function's struct locals are: none of them hidden, of a word type or fused, or a block.
+pub fn_words_free : (types : Decls) (f : R.Function) (l : ℕ) (ty : Ty) (ks : List Word) → fn_words types f l ty ≡ some ks
+    → (fn_other f l ≡ false) × (fn_fused types f l ≡ false) × (fn_size types f l ty ≡ none)
+fn_words_free types f l ty ks has =
+    let (_, _, sized) = bind_found (named_words types.defs f.generics.terms ty) _ has in
+    let (ok, _) = only_if_found _ _ sized in
+    by_test (fn_other f l)
+      (λ yes. absurd (grind_qf only (rw yes at ok)))
+      (λ no. by_test (fn_fused types f l)
+        (λ yes. absurd (grind_qf only (rw (no, yes) at ok)))
+        (λ no2. (no, no2, elim (none_or_some (fn_row types f ty)) [
+          | inl free ↦ rw free refl
+          | inr (w, arr) ↦ absurd (grind_qf only (rw (no, no2, arr) at ok))
+        ])))
+
+-- What `wide_alloc` gives for local `l + k`, whose type is `ty`.
+pub wide_at : (size : Local → Ty → Option (List Word)) (tys : List Ty) (l next k : ℕ) (ty : Ty) → get_elem? tys k ≡ some ty
+    → (s : ℕ) × (wide_alloc size tys l next (l + k) ≡ bind (size (l + k) ty) λ ks. some (words_at (l + k) s ks))
+wide_at size [] l next k ty never = absurd (none-ne-some _ never)
+wide_at size (first ∷ tys) l next zero ty at =
+    let l_is : l + 0 ≡ l = omega refl in
+    let here : eqb (l + 0) l ≡ true = (eqb-eq-true_iff (l + 0) l).1 l_is in
+    (next, rw here
+      (subst (λ j. bind (size l first) (λ ks. some (words_at l next ks)) ≡ bind (size j ty) λ ks. some (words_at j next ks)) (sym l_is)
+        (ap (λ t. bind (size l t) λ ks. some (words_at l next ks)) (some-injective _ _ at))))
+wide_at size (first ∷ tys) l next (suc k) ty at =
+    let other : eqb (l + suc k) l ≡ false = (eqb-eq-false_iff (l + suc k) l).1 (λ is. omega is) in
+    let (s, is) = wide_at size tys (suc l) (next + more_words (size l first)) k ty at in
+    (s, rw other (subst (λ j. wide_alloc size tys (suc l) (next + more_words (size l first)) j ≡ bind (size j ty) λ ks. some (words_at j s ks))
+      (omega refl) is))
+
+-- A struct local has no block.
+pub wide_no_block : (types : Decls) (f : R.Function) (start l : ℕ) (ws : List (ℕ × Word)) → fn_wide types f l ≡ some ws
+    → blocks_from types start f l ≡ none
+wide_no_block types f start l ws at = elim (none_or_some (blocks_from types start f l)) [
+  | inl free ↦ free
+  | inr (bw, block) ↦
+      let (i, ty, l_is, ty_is, ks, has) =
+        wide_typed (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables)) l ws at in
+      let (j, ty', l_is', ty_is', sized) = alloc_typed (fn_size types f) f.variables (length f.parameters) start l bw block in
+      let same : ty ≡ ty' = some-injective _ _
+        (sym ty_is ∙ ap (get_elem? (f.parameters ++ f.variables)) (omega (l_is, l_is')) ∙ after f.parameters f.variables j ∙ ty_is') in
+      absurd (cc only (sym sized ∙ ap is_some (ap (fn_size types f l) (sym same) ∙ (fn_words_free types f l ty ks has).2)))
+]
+  where
+    after : (xs ys : List Ty) (j : ℕ) → get_elem? (xs ++ ys) (length xs + j) ≡ get_elem? ys j
+    after [] ys j = ap (get_elem? ys) (omega refl)
+    after (x ∷ xs) ys j =
+        let next : length (x ∷ xs) + j ≡ suc (length xs + j) = omega refl in
+        ap (get_elem? (x ∷ (xs ++ ys))) next ∙ after xs ys j
+
+pub fn_top_grows : (types : Decls) (f : R.Function) → length f.parameters + length f.variables ≤ fn_top types f
+fn_top_grows types f = omega
+    (wide_grows (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables)), length-append f.parameters f.variables)

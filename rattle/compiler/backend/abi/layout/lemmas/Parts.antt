@@ -8,9 +8,10 @@ from Rattle.layout.specs.Internal.Nodes use Explains
 from Rattle.layout.specs.Internal.Parts use IsPart, PartsStep
 from Rattle.layout.specs.Internal.Steps use Step
 from Rattle.layout.specs.Lemmas.Lists use each_of_none
-from Rattle.layout.specs.Lemmas.Meanings use Step-so, Step-then
+from Rattle.layout.specs.Lemmas.Meanings use Step-knowing, Step-so, Step-then
 from Rattle.layout.specs.Sources use Source
 from Rattle.layout.types use concrete-Node as Node, parts-KnownPart as KnownPart
+from RattleLanguage.Types use Declarations
 from RattleUsable.Conditions use Each
 from std.List use List, []
 from std.Path use subst, sym, ◌≡◌
@@ -28,6 +29,16 @@ mod _ {S : Type 0} {source : Source S} {P : Meaning → Type 0} {x y : S} {a b :
     step =
         Step-so it.step
           λ m explains next right. ((next right).0, follows m explains (next right).1);
+  }
+
+  -- What held of the programs at the start still does.
+  pub Parts-knowing : {Q : Declarations → Type 0} {learned : List KnownPart}
+      → ((program : Declarations) → source.is_in x program → Q program)
+      → PartsStep source x y a b known learned P
+      → PartsStep source x y a b known learned λ m. Q m.program × P m
+  Parts-knowing known_by it = record {
+    step = Step-so (Step-knowing known_by it.step) λ _ _ (holds, next) right.
+        ((next right).0, (holds, (next right).1));
   }
 
   pub Parts-then : {Q : Meaning → Type 0} {z : S} {c : List Node} {between learned : List KnownPart}

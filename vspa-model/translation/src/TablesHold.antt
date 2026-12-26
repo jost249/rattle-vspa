@@ -1,0 +1,86 @@
+-- The constant tables of a program are in Rattle's memory in every state that a run reaches, if they can't be written: from the start (`Loaded.table_loaded`)
+-- on, since no step of the machine changes such a block (`Lasting.still_fit`). So what `main` does before it calls a function needs no look at the tables.
+
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, Range
+from RattleLanguage.Syntax use Static, StaticId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Value use BlockId
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use Starts, State, Steps, faulted, halted, no_steps, running, start
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachine.Thread use Thread, new_thread
+from RattleMachine.World use World
+from RattleMemory.Memory use Block, Memory, static
+from RattleMemory.Result use Result, done, impossible, undefined
+from VspaTranslation.Lasting use AllFit, Outlasts, still_fit
+from VspaTranslation.Loaded use Found, TableAt, table_loaded
+from VspaTranslation.Reached use Safe
+from VspaTranslation.StaticSpots use found_kind, found_later
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Tables use table_of, table_size
+from VspaTranslation.Translate use TypeDefs
+from native.List use get_elem?
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The blocks of a memory.
+abbrev BlockOf : Memory → Type 0
+BlockOf memory = (id : BlockId) × (b : Block) × (get_elem? memory id ≡ some b)
+
+outlasts_both : (new middle old : Block) → Outlasts new middle → Outlasts middle old → Outlasts new old
+outlasts_both new middle old two one = record {
+  kind = two.kind ∙ one.kind; addresses = two.addresses ∙ one.addresses; writable = two.writable ∙ one.writable;
+  contents = λ no. two.contents (one.writable ∙ no) ∙ one.contents no;
+  live = λ id is. two.live id (one.kind ∙ is) ∙ one.live id is
+}
+
+-- Every block outlasts a run: it stays what it is and where, with its bytes if it can't be written.
+pub all_outlast : {program : Program} {threads threads' : List Thread} {before after : World} → Steps program (running threads before) (running threads' after)
+    → (id : BlockId) (b : Block) → get_elem? before.memory id ≡ some b → (b' : Block) × (get_elem? after.memory id ≡ some b') × Outlasts b' b
+all_outlast {before = before} steps id b has =
+    still_fit {I = BlockOf before.memory} (λ i. i.0) (λ i new. Outlasts new i.1) (λ i new old. outlasts_both new old i.1) steps
+      (λ i. (i.1, i.2, record { kind = refl; addresses = refl; writable = refl; contents = λ _. refl; live = λ _ _. refl })) (id, b, has)
+
+-- So a table that can't be written lasts.
+pub table_lasts : {program : Program} {threads threads' : List Thread} {before after : World} {id : StaticId} {address size : ℕ} {table : List ℕ}
+    → Steps program (running threads before) (running threads' after) → Found id address size table false before.memory → Found id address size table false after.memory
+table_lasts {before = before} {after = after} {id = id} {address = address} steps (k, b, found, (fixed, start, live, long, each)) =
+    let (b', found', its) = found_later Outlasts id 0 before.memory after.memory k b found
+      (λ i c has. let (c', has', its) = all_outlast steps i c has in (c', has', its.kind, its)) in
+    let place : b'.addresses ≡ b.addresses = its.addresses in
+    (k, b', found',
+     (its.writable ∙ fixed, ap (λ (r : Range). r.start) place ∙ start, its.live id (found_kind id 0 before.memory k b found) ∙ live, ap (λ (r : Range). r.size) place ∙ long,
+      λ h j two lt.
+        let (w, x, p, w_is, holds, is_byte) = each h j two lt in
+        (w, x, p, w_is, ap (λ (c : Bytes). c (address + (2 * h + j))) (its.contents fixed) ∙ holds, is_byte)))
+
+-- The memory that a program starts with, for one that doesn't fault at once.
+pub starts_with : (program : Program) (invocation : Invocation) (first : State) (starts : Starts program invocation first) → Safe {program = program} first
+    → (memory : Memory) × (initial_memory program starts.0 ≡ done memory)
+      × (first ≡ running [ new_thread invocation ] (record { memory = memory; history = empty_history; sleepers = []; trace = [] }))
+starts_with program invocation first (placement, is) safe = by_memory (initial_memory program placement) refl is
+  where
+    by_memory : (loaded : Result Memory) → initial_memory program placement ≡ loaded → start invocation loaded ≡ some first
+        → (memory : Memory) × (initial_memory program placement ≡ done memory)
+          × (first ≡ running [ new_thread invocation ] (record { memory = memory; history = empty_history; sleepers = []; trace = [] }))
+    by_memory (done memory) loads is = (memory, loads, sym (some-injective _ _ is))
+    by_memory undefined _ is = absurd (safe [] (subst (λ from. Steps program from (halted faulted [])) (some-injective _ _ is) (no_steps _)))
+    by_memory impossible _ never = absurd (none-ne-some _ never)
+
+-- **In every state that a run reaches, Rattle's memory has each table that can't be written**, where the placement of this run puts it.
+pub table_at : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32) (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (types : TypeDefs) (defs_ok : TypesOK types program.declarations)
+    (invocation : Invocation) (first : State) (starts : Starts program invocation first) → Safe {program = program} first
+    → {threads : List Thread} {world : World} → Steps program first (running threads world)
+    → (i : ℕ) (item : Static) (table : List ℕ) → get_elem? program.statics i ≡ some item → table_of types item ≡ some table → item.writable ≡ false
+    → Found item.id (starts.0.of_static item.id) (table_size types item) table false world.memory
+table_at program narrow little aligned types defs_ok invocation first starts safe {threads} {world} steps i item table has is_table fixed =
+    let (memory, loads, first_is) = starts_with program invocation first starts safe in
+    table_lasts (subst (λ from. Steps program from (running threads world)) first_is steps)
+      (subst (λ can. Found item.id (starts.0.of_static item.id) (table_size types item) table can memory) fixed
+        (table_loaded program narrow little aligned starts.0 types defs_ok memory loads i item table has is_table))

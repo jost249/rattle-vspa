@@ -76,7 +76,7 @@ take_fallbacks = do for_each (← get).fallbacks λ (τ, default). attempt (equa
 -- Fills in every unknown.
 abbrev write_back : {s : Sort} → Tree s → Rule (Tree s)
 write_back = walk final λ value. do
-  lift (check_operands env.items value)
+  lift (check_operands env.target env.items value)
   let own : List (ℕ × Expr) = elim value [ apply _ (promoted n) (cons it _) ↦ [ (n, it) ] | _ ↦ [] ]
   modify (λ it. record it { promoted = own ++ it.promoted }) >> pure value
 

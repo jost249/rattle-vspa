@@ -1,0 +1,169 @@
+-- Where the own fields of a struct of a tree lie among the tree's words (`TreeLaid.TreeTop`), for `with_storage` memory of such a struct.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from RattleLanguage.Layout use Layout, layout_of, shape_of
+from RattleLanguage.Layout.Shapes use Field, Shape
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, Declarations, variants_of
+from VspaTranslation.Deep use TreeFields, TreeTypes, flat_fields, moved
+from VspaTranslation.StructLayout use WordFields, word_concrete
+from VspaTranslation.Translate use Tree, Word, byte_word, chosen, inner, leaf, tree_tag, tree_word, word, words_in
+from VspaTranslation.TreeLaid use ByteTag, TreeLaid, TreeTop
+from VspaTranslation.TreeTypes use IsTree, tree_layout_top
+from native.List use get_elem?, length
+from std.Bool use false
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+nth_after : {A : Type 0} (xs ys : List A) (n i : ℕ) → length xs ≡ n → get_elem? (xs ++ ys) (n + i) ≡ get_elem? ys i
+nth_after xs ys n i same = subst (λ n. get_elem? (xs ++ ys) (n + i) ≡ get_elem? ys i) same (after xs)
+  where
+    after : (xs : List _) → get_elem? (xs ++ ys) (length xs + i) ≡ get_elem? ys i
+    after [] = ap (get_elem? ys) {y = i} (omega refl)
+    after (x ∷ xs) = ap (get_elem? (x ∷ (xs ++ ys))) {y = suc (length xs + i)} (omega refl) ∙ after xs
+
+as_many : (target : Target) (fs : List Field) (ks : List Word) → WordFields target fs ks → length fs ≡ length ks
+as_many target [] [] _ = refl
+as_many target (_ ∷ fs) (_ ∷ ks) (_, more) = ap suc (as_many target fs ks more)
+as_many _ [] (_ ∷ _) never = absurd never
+as_many _ (_ ∷ _) [] never = absurd never
+
+moved_many : (o : ℕ) (fs : List Field) → length (map (moved o) fs) ≡ length fs
+moved_many o [] = refl
+moved_many o (_ ∷ fs) = ap suc (moved_many o fs)
+
+-- Field `f` of the fields `gs`, and word `o` of the tree.
+abbrev Same : List Field → List Field → (f o : ℕ) → List Word → Word → Type 0
+Same gs fs f o ks k = (g g' : Field) × (get_elem? gs f ≡ some g) × (get_elem? fs o ≡ some g') × (g'.offset ≡ g.offset) × (get_elem? ks o ≡ some k)
+
+abbrev further : (xs : List Field) (js : List Word) {gs fs : List Field} {ks : List Word} {f o : ℕ} {k : Word} (n : ℕ) → length xs ≡ n → length js ≡ n
+    → (g0 : Field) → Same gs fs f o ks k → Same (g0 ∷ gs) (xs ++ fs) (suc f) (n + o) (js ++ ks) k
+further xs js {gs} {fs} {ks} {f} {o} n xs_n js_n g0 (g, g', g_at, g'_at, same, k_at) =
+    (g, g', g_at, nth_after xs fs n o xs_n ∙ g'_at, same, nth_after js ks n o js_n ∙ k_at)
+
+mod _ (target : Target) where
+  word_at : (t : Tree) (gs : List Field) (its : TreeFields target false t gs) (f o : ℕ) (k : Word) → tree_word t f ≡ some (o, k)
+      → Same gs (flat_fields target false t gs its) f o (words_in t) k
+  word_at (word j rest) (g ∷ gs) its zero o k is =
+      subst (λ (p : ℕ × Word). Same (g ∷ gs) (flat_fields target false (word j rest) (g ∷ gs) its) zero p.0 (words_in (word j rest)) p.1) (some-injective _ _ is)
+        (g, g, refl, refl, refl, refl)
+  word_at (word j rest) (g ∷ gs) (one, more) (suc f) o k is =
+      let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+      let (h, h', h_at, h'_at, same, k_at) = word_at rest gs more f o' k' at in
+      subst (λ (p : ℕ × Word). Same (g ∷ gs) (flat_fields target false (word j rest) (g ∷ gs) (one, more)) (suc f) p.0 (words_in (word j rest)) p.1) (some-injective _ _ made)
+        (h, h', h_at, h'_at, same, k_at)
+  word_at (chosen vs rest) (g ∷ gs) (one, more) (suc f) o k is =
+      let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+      let (h, h', h_at, h'_at, same, k_at) = word_at rest gs more f o' k' at in
+      subst (λ (p : ℕ × Word). Same (g ∷ gs) (flat_fields target false (chosen vs rest) (g ∷ gs) (one, more)) (suc f) p.0 (words_in (chosen vs rest)) p.1) (some-injective _ _ made)
+        (h, h', h_at, h'_at, same, k_at)
+  word_at (inner fields rest) (g ∷ gs) (deep, more) (suc f) o k is =
+      let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+      subst (λ (p : ℕ × Word). Same (g ∷ gs) (flat_fields target false (inner fields rest) (g ∷ gs) (deep, more)) (suc f) p.0 (words_in (inner fields rest)) p.1) (some-injective _ _ made)
+        (further (map (moved g.offset) deep.fs) (words_in fields) {gs = gs} {f = f} (length (words_in fields)) (moved_many g.offset deep.fs ∙ as_many target deep.fs (words_in fields) deep.words) refl g
+          (word_at rest gs more f o' k' at))
+  word_at (word _ _) [] never _ _ _ _ = absurd never
+  word_at (inner _ _) [] never _ _ _ _ = absurd never
+  word_at (chosen _ _) [] never _ _ _ _ = absurd never
+  word_at (inner _ _) (_ ∷ _) _ zero _ _ never = absurd (none-ne-some _ never)
+  word_at (chosen _ _) (_ ∷ _) _ zero _ _ never = absurd (none-ne-some _ never)
+  word_at leaf _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+  tag_at : (t : Tree) (gs : List Field) (its : TreeFields target false t gs) (f o : ℕ) → tree_tag t f ≡ some o
+      → Same gs (flat_fields target false t gs its) f o (words_in t) byte_word
+  tag_at (chosen vs rest) (g ∷ gs) its zero o is =
+      subst (λ o. Same (g ∷ gs) (flat_fields target false (chosen vs rest) (g ∷ gs) its) zero o (words_in (chosen vs rest)) byte_word) (some-injective _ _ is)
+        (g, _, refl, refl, refl, refl)
+  tag_at (word j rest) (g ∷ gs) (one, more) (suc f) o is =
+      let (o', at, made) = bind_found (tree_tag rest f) _ is in
+      let (h, h', h_at, h'_at, same, k_at) = tag_at rest gs more f o' at in
+      subst (λ o. Same (g ∷ gs) (flat_fields target false (word j rest) (g ∷ gs) (one, more)) (suc f) o (words_in (word j rest)) byte_word) (some-injective _ _ made)
+        (h, h', h_at, h'_at, same, k_at)
+  tag_at (chosen vs rest) (g ∷ gs) (one, more) (suc f) o is =
+      let (o', at, made) = bind_found (tree_tag rest f) _ is in
+      let (h, h', h_at, h'_at, same, k_at) = tag_at rest gs more f o' at in
+      subst (λ o. Same (g ∷ gs) (flat_fields target false (chosen vs rest) (g ∷ gs) (one, more)) (suc f) o (words_in (chosen vs rest)) byte_word) (some-injective _ _ made)
+        (h, h', h_at, h'_at, same, k_at)
+  tag_at (inner fields rest) (g ∷ gs) (deep, more) (suc f) o is =
+      let (o', at, made) = bind_found (tree_tag rest f) _ is in
+      subst (λ o. Same (g ∷ gs) (flat_fields target false (inner fields rest) (g ∷ gs) (deep, more)) (suc f) o (words_in (inner fields rest)) byte_word) (some-injective _ _ made)
+        (further (map (moved g.offset) deep.fs) (words_in fields) {gs = gs} {f = f} (length (words_in fields)) (moved_many g.offset deep.fs ∙ as_many target deep.fs (words_in fields) deep.words) refl g
+          (tag_at rest gs more f o' at))
+  tag_at (word _ _) [] never _ _ _ = absurd never
+  tag_at (inner _ _) [] never _ _ _ = absurd never
+  tag_at (chosen _ _) [] never _ _ _ = absurd never
+  tag_at (inner _ _) (_ ∷ _) _ zero _ never = absurd (none-ne-some _ never)
+  tag_at (word _ _) (_ ∷ _) _ zero _ never = absurd (none-ne-some _ never)
+  tag_at leaf _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- The types of such fields.
+word_type_at : (declarations : Declarations) (t : Tree) (Cs : List Concrete) → TreeTypes false declarations t Cs → (f o : ℕ) (k : Word) → tree_word t f ≡ some (o, k)
+    → get_elem? Cs f ≡ some (word_concrete declarations.target k)
+word_type_at declarations (word j rest) (C ∷ Cs) (C_is, _) zero o k is =
+    ap some (C_is ∙ ap (λ (p : ℕ × Word). word_concrete declarations.target p.1) (some-injective _ _ is))
+word_type_at declarations (word j rest) (C ∷ Cs) (_, more) (suc f) o k is =
+    let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+    word_type_at declarations rest Cs more f o' k' at ∙ ap (λ (p : ℕ × Word). some (word_concrete declarations.target p.1)) (some-injective _ _ made)
+word_type_at declarations (inner fields rest) (C ∷ Cs) (_, more) (suc f) o k is =
+    let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+    word_type_at declarations rest Cs more f o' k' at ∙ ap (λ (p : ℕ × Word). some (word_concrete declarations.target p.1)) (some-injective _ _ made)
+word_type_at declarations (chosen vs rest) (C ∷ Cs) (_, more) (suc f) o k is =
+    let ((o', k'), at, made) = bind_found (tree_word rest f) _ is in
+    word_type_at declarations rest Cs more f o' k' at ∙ ap (λ (p : ℕ × Word). some (word_concrete declarations.target p.1)) (some-injective _ _ made)
+word_type_at _ (inner _ _) (_ ∷ _) _ zero _ _ never = absurd (none-ne-some _ never)
+word_type_at _ (chosen _ _) (_ ∷ _) _ zero _ _ never = absurd (none-ne-some _ never)
+word_type_at _ (word _ _) [] never _ _ _ _ = absurd never
+word_type_at _ (inner _ _) [] never _ _ _ _ = absurd never
+word_type_at _ (chosen _ _) [] never _ _ _ _ = absurd never
+word_type_at _ leaf _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+tag_type_at : (declarations : Declarations) (t : Tree) (Cs : List Concrete) → TreeTypes false declarations t Cs → (f o : ℕ) → tree_tag t f ≡ some o
+    → (C : Concrete) × (get_elem? Cs f ≡ some C) × ByteTag declarations C
+tag_type_at declarations (chosen vs rest) (C ∷ Cs) (choice, _) zero o is = (C, refl, choice.0)
+tag_type_at declarations (word j rest) (C ∷ Cs) (_, more) (suc f) o is =
+    let (o', at, _) = bind_found (tree_tag rest f) _ is in tag_type_at declarations rest Cs more f o' at
+tag_type_at declarations (inner fields rest) (C ∷ Cs) (_, more) (suc f) o is =
+    let (o', at, _) = bind_found (tree_tag rest f) _ is in tag_type_at declarations rest Cs more f o' at
+tag_type_at declarations (chosen vs rest) (C ∷ Cs) (_, more) (suc f) o is =
+    let (o', at, _) = bind_found (tree_tag rest f) _ is in tag_type_at declarations rest Cs more f o' at
+tag_type_at _ (inner _ _) (_ ∷ _) _ zero _ never = absurd (none-ne-some _ never)
+tag_type_at _ (word _ _) (_ ∷ _) _ zero _ never = absurd (none-ne-some _ never)
+tag_type_at _ (word _ _) [] never _ _ _ = absurd never
+tag_type_at _ (inner _ _) [] never _ _ _ = absurd never
+tag_type_at _ (chosen _ _) [] never _ _ _ = absurd never
+tag_type_at _ leaf _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- Rattle's layout of such a type, as the words of the tree, with the struct's own fields.
+pub tree_laid_top : (declarations : Declarations) (tree : Tree) (own : Concrete) (L : Layout) → IsTree declarations false tree own → layout_of declarations own ≡ some L
+    → (deep : TreeLaid declarations.target tree L) × TreeTop declarations tree own deep.fs
+tree_laid_top declarations tree own L typed lay =
+    let target : Target = declarations.target in
+    let (deep, (S0, gs, its, S0_is, one, fs_is)) = tree_layout_top declarations false tree own L typed lay in
+    let (_, _, _, _, types) = typed in
+    let same : (S : Shape) → shape_of declarations own ≡ some S → S.variants ≡ gs ∷ [] =
+      λ S S_is. ap (λ (S : Shape). S.variants) (some-injective _ _ (sym S_is ∙ S0_is)) ∙ one in
+    let Found : (S : Shape) (f o : ℕ) (k : Word) → Type 0 =
+      λ S f o k. (g : Field) × VspaTranslation.TreeLaid.SameField S deep.fs f o g × (get_elem? (words_in tree) o ≡ some k) in
+    let from : (S : Shape) (f o : ℕ) (k : Word) → shape_of declarations own ≡ some S → Same gs (flat_fields target false tree gs its) f o (words_in tree) k → Found S f o k =
+      λ S f o k S_is (g, g', g_at, g'_at, offset, k_at).
+        (g, (subst⁻¹ (λ (l : List (List Field)). bind (get_elem? l 0) (λ fields. get_elem? fields f) ≡ some g) (same S S_is) g_at, g',
+             subst⁻¹ (λ (l : List Field). get_elem? l o ≡ some g') fs_is g'_at, offset), k_at) in
+    (record { fs = deep.fs; words = deep.words; inside = deep.inside; decodes = deep.decodes; encodes = deep.encodes },
+     record {
+       shaped = (S0, S0_is);
+       words_at = λ S S_is f o k is.
+         let (g, at, k_at) = from S f o k S_is (word_at target tree gs its f o k is) in
+         (g, at, k_at, λ Vs Vs_is.
+           let (Cs, Vs_one, typed) = types Vs Vs_is in
+           subst⁻¹ (λ (l : List (List Concrete)). bind (get_elem? l 0) (λ types. get_elem? types f) ≡ some (word_concrete target k)) Vs_one
+             (word_type_at declarations tree Cs typed f o k is));
+       tags_at = λ S S_is f o is.
+         let (g, at, k_at) = from S f o byte_word S_is (tag_at target tree gs its f o is) in
+         (g, at, k_at, λ Vs Vs_is.
+           let (Cs, Vs_one, typed) = types Vs Vs_is in
+           let (C, C_at, tag) = tag_type_at declarations tree Cs typed f o is in
+           (C, subst⁻¹ (λ (l : List (List Concrete)). bind (get_elem? l 0) (λ types. get_elem? types f) ≡ some C) Vs_one C_at, tag))
+     })

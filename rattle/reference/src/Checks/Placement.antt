@@ -8,9 +8,9 @@ from Rattle.syntax.types use token-TokenKind as TokenKind
 from RattleReference.Names.Items use Item, attribute, is_trait
 from RattleReference.Names.Outlines use heading, is_just, parameters_of
 from RattleReference.Prelude use
-    Bool, Result, [], all, any, done, false, for_each, invalid, is_empty, is_some, list_of,
-    maybe_of, not, require, some, spells, text, true, undecided, unwrap_or, when, if◌then◌else◌,
-    ◌&&◌, ◌++◌, ◌>>◌, ◌||◌, ◌∷◌
+    Bool, Result, Text, [], all, any, done, false, for_each, invalid, is_empty, is_some, list_of,
+    maybe_of, not, require, some, spells, text, true, undecided, unwrap_or, when, ℕ, if◌then◌else◌,
+    ◌&&◌, ◌++◌, ◌>>◌, ◌||◌, ◌∷◌, ◌≤◌, ◌==◌
 
 pub data Container : Type 0 where
   in_module in_trait in_impl in_trait_impl in_extern : Container
@@ -83,6 +83,19 @@ may_define in_module (Ast.function_item _ _ Ast.nil _ _ _ Ast.nil (some _)) = tr
 may_define in_module (Ast.type_alias _ Ast.nil _ _ _ _) = true
 may_define _ _ = false
 
+-- A letter, a digit or `_`, as in a symbol that an assembler reads.
+abbrev is_word_char : ℕ → Bool
+is_word_char c =
+    (0x30 ≤ c && c ≤ 0x39) || (0x41 ≤ c && c ≤ 0x5A) || (0x61 ≤ c && c ≤ 0x7A) || c == 0x5F
+
+abbrev is_symbol : Text → Bool
+is_symbol [] = false
+is_symbol (first ∷ rest) = not (0x30 ≤ first && first ≤ 0x39) && all is_word_char (first ∷ rest)
+
+abbrev is_function : Ast Sort.declaration → Bool
+is_function (Ast.function_item _ _ _ _ _ _ _ _) = true
+is_function _ = false
+
 abbrev is_marked_safe : Modifiers → Bool
 is_marked_safe modifiers = spells "safe" (unwrap_or modifiers.word [])
 
@@ -99,12 +112,18 @@ check_placement parent here modifiers = do
       (undecided "a named impl or a generic associated type")
   elim here.syntax [
     | Ast.function_item (some _) _ _ _ _ _ _ _ ↦ undecided "an extern function"
-    | Ast.extern_block abi _ ↦ when (not (spells "\"Rattle\"" abi)) (undecided "a foreign block")
+    | Ast.extern_block abi _ ↦
+        when (not (spells "\"Rattle\"" abi || spells "\"C\"" abi)) (undecided "a foreign block")
     | Ast.extern_crate _ _ ↦ undecided "an extern crate"
     | _ ↦ done
   ]
   when (spells "asm" (unwrap_or modifiers.word [])) (undecided "an asm function")
   require (may_stand here (container_of parent) syntax) "an item can't stand here"
+  when here.is_foreign
+      (require (is_function syntax && not here.is_const) "only a function that isn't const is foreign")
+  when (is_some (attribute here "link_name"))
+      (require (here.is_foreign && is_symbol (unwrap_or (attribute here "link_name") []))
+        "a link_name is a foreign function's symbol")
   when (is_marked_safe modifiers)
       (require (here.is_extern && not here.is_unsafe) "this can't be marked safe")
   when ((here.is_extern || is_some here.defines) && not (is_empty here.blocks))

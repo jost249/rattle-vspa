@@ -5,7 +5,7 @@
 
 mod hints;
 pub(crate) mod items;
-mod owners;
+pub(crate) mod owners;
 
 ghost { from Rattle.beside.specs.Beside use IsCompiledBeside };
 ghost { from Rattle.codegen.specs.Internal.Index use Every };
@@ -114,7 +114,7 @@ where
     Ok(code.bytes())
 }
 
-fn check_limits(shares: &[Share], limits: CompilationConfig) -> Result<(), BuildError>
+pub(crate) fn check_limits(shares: &[Share], limits: CompilationConfig) -> Result<(), BuildError>
     ensures { IfOk result λ _. Every (HasLimits limits) shares.now }
 {
     for share in shares {
@@ -125,7 +125,7 @@ fn check_limits(shares: &[Share], limits: CompilationConfig) -> Result<(), Build
     Ok(())
 }
 
-fn table<'a, T>(made: Result<ById<'a, T>, Misfit>) -> Result<ById<'a, T>, BuildError>
+pub(crate) fn table<'a, T>(made: Result<ById<'a, T>, Misfit>) -> Result<ById<'a, T>, BuildError>
     ensures { IfOk result λ it. made ≡ Ok it }
 {
     match made {

@@ -1,0 +1,89 @@
+-- A program that calls kernels of a table (`KernelTable`), whose loops count up to a bound: its guarded run gives a result, where Rattle's run never faults
+-- (`answered`). `NotStuck.not_stuck_in` says that it is not stuck, `Settles.settles` that it ends. So no claim about Rattle's end is asked, as
+-- `Total.some_result` asks it, and the hunt with a bound need not know the kernels.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Fuel use Ended
+from VspaTranslation.KernelHunts use kernels_hunted
+from VspaTranslation.KernelsOk use HasCode
+from VspaTranslation.Kept use NoOwn, sought, strict
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use Allows, Covers, clean_program, not_stuck_in
+from VspaTranslation.Own use own_of, owns_own
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Results use OutFits, operands, shape_of
+from VspaTranslation.Settles use AllPlain, Small, ends, found_plain, plain_ops, settles, small_at
+from VspaTranslation.Sound use NeedOK, ProgOK, WritesIn
+from VspaTranslation.Told use Told, exec_told, out_of_fuel, stuck
+from VspaTranslation.Touches use Residues
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, fn_arity, split_fn, translate_fn
+from VspaTranslation.Walk use NeverFaults
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ)) (kernels : V.Kernels) where
+  pub answered : ProgOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → NeedOK program (strict (λ _. ⊥)) prog false types foreigns names narrow little aligned need
+      → clean_program prog ≡ true
+      → WritesIn program sought prog (V.hunting (own_of prog) (some kernels) (λ _. false) none false) types foreigns names narrow little aligned need footprint
+      → ((id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g → HasCode kernels g (program.foreign id) (footprint id) × (program.functions id ≡ none))
+      → AllPlain prog → (depth : ℕ)
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_fn types foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g → ends prog depth g.body ≡ true
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm → Residues bm
+      → Allows G (shape_of types fd) (V.val e out)
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → OutFits (shape_of types fd) bm lo hi (fn_arity types (split_fn types fd)) (length xs) (V.val e out)
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program
+          (running [ at_node (root (denotation program.declarations fd [] values result >>= next)) callers ] world)
+      → let ys : List V.Operand = operands (shape_of types fd) xs out in
+        let its : ℕ = V.callee_top top g.locals (length ys - 6) in
+        Small e m → plain_ops ys ≡ true
+        → (n : ℕ) × (o : V.Out) × (exec_told kernels (own_of prog) prog (λ h. G h || own_of prog name its h) n its g.body (V.entry_locals e ys) m ≡ inr o)
+  answered ok needs_ok clean_all writes has_code words depth G bm lo hi name fd g tr found needs ending values result e xs out top m world args kept mirror
+      covers residues allows clear lo_le up hi_le even fits next callers awake fine small plain_ys =
+      let (n, ended) = settles kernels (own_of prog) prog words depth g.body ending (found_plain prog name g words found)
+        (λ h. G h || own_of prog name its h) its (V.entry_locals e ys) m (small_at ys small plain_ys) in
+      by_end n (run n) refl ended
+    where
+      ys : List V.Operand
+      ys = operands (shape_of types fd) xs out
+
+      its : ℕ
+      its = V.callee_top top g.locals (length ys - 6)
+
+      run : ℕ → Told
+      run n = exec_told kernels (own_of prog) prog (λ h. G h || own_of prog name its h) n its g.body (V.entry_locals e ys) m
+
+      by_end : (n : ℕ) (t : Told) → run n ≡ t → Ended (run n) → (n : ℕ) × (o : V.Out) × (run n ≡ inr o)
+      by_end n (inl out_of_fuel) is ended = absurd (ended is)
+      by_end n (inl stuck) is _ = absurd (not_stuck_in program prog types names narrow little aligned need kernels (own_of prog) true foreigns footprint
+        ok needs_ok (owns_own prog) clean_all writes
+        (kernels_hunted program sought prog types foreigns names narrow little aligned need footprint (own_of prog) (λ _. false) false has_code)
+        n G bm lo hi name fd g tr found needs values result e xs out top m world args kept mirror covers (λ _. residues) allows clear lo_le up hi_le even fits
+        next callers awake fine is)
+      by_end n (inr o) is _ = (n, o, is)

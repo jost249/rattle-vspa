@@ -15,7 +15,7 @@ use crate::machine::view::{ThreadId, View};
 use crate::outcome::{Fault, Outcome, require};
 use crate::run::Options;
 use base::ItemId;
-use layout::Concrete;
+use layout::{Concrete, Word};
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
@@ -60,6 +60,8 @@ pub(crate) struct World {
     pub(crate) is_computing: bool,
     /// The type of the last `[value; 0]` that was computed, if its value pointed to a temporary.
     pub(crate) omits_temporary: Option<Concrete>,
+    /// The width of the target's words.
+    pub(crate) word: Word,
     /// The blocks with no bytes that the computation made. A pointer to one can't be followed.
     empty_blocks: HashSet<BlockId>,
     pub(crate) cell_type: Option<ItemId>,
@@ -70,11 +72,11 @@ pub(crate) struct World {
 }
 
 impl World {
-    pub(crate) fn new(options: &Options) -> Self {
+    pub(crate) fn new(options: &Options, word: Word) -> Self {
         World {
             me: 0,
             choices: Choices::new(options.seed, options.has_one_nan),
-            memory: Memory::new(options.limits.max_interpreted_block_bytes),
+            memory: Memory::new(options.limits.max_interpreted_block_bytes, word),
             history: History::new(),
             sleepers: Vec::new(),
             now: 0,
@@ -82,6 +84,7 @@ impl World {
             statics: HashMap::new(),
             is_computing: false,
             omits_temporary: None,
+            word,
             empty_blocks: HashSet::new(),
             cell_type: options.cell_type,
             may_read_cells: options.may_read_cells,

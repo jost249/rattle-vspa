@@ -1,0 +1,264 @@
+-- The words of the frame that hold arrays. `translate` writes the address of such an array as `block_at k w`: the address of local `k`'s
+-- word, the lowest of `w` words, those of the locals from `k` down. The finished code has `addr_of k` in its place (`erase`), as
+-- FromRattle's has. Before that it is checked that no statement names a local of those words (`tidy`): Lean's guarded run lets a function
+-- touch only the words of its frame that no statement names (`Fn.isArr`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLanguage.Options use bind
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use
+    Fn, Locals, Mem, Mode, Out, Operand, Program, Rvalue, Stmt, Stmts, after_block, after_call, after_cond, callee_top, charged, counted, entry_locals,
+    eval_rvalue, exec_with, find_fn, grown, is_due, set_l, snil, val, ◌⸴◌
+from native.Bool use eqb, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from RattleLists.Cases use both_true, by_test
+from std.Path use ap, ap₂, fun_ext, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## The code without its marks
+
+abbrev pub erase_value : Rvalue → Rvalue
+erase_value (V.block_at k _) = V.addr_of k
+erase_value rv = rv
+
+abbrev mutual
+  pub erase : Stmts → Stmts
+  erase snil = snil
+  erase (s ⸴ rest) = erase_one s ⸴ erase rest
+
+  pub erase_one : Stmt → Stmt
+  erase_one (V.assign l rv) = V.assign l (erase_value rv)
+  erase_one (V.cond o a b) = V.cond o (erase a) (erase b)
+  erase_one (V.block b) = V.block (erase b)
+  erase_one (V.loop b) = V.loop (erase b)
+  erase_one s = s
+
+-- ## The check
+
+abbrev pub is_free : (k w l : ℕ) → Bool
+is_free k w l = ltb k l || leb (l + w) k
+
+abbrev pub free_operand : (k w : ℕ) → Operand → Bool
+free_operand k w (V.loc l) = is_free k w l
+free_operand _ _ (V.const _) = true
+
+abbrev pub free_operands : (k w : ℕ) → List Operand → Bool
+free_operands _ _ [] = true
+free_operands k w (o ∷ os) = free_operand k w o && free_operands k w os
+
+abbrev pub free_value : (k w : ℕ) → Rvalue → Bool
+free_value k w (V.copy o) = free_operand k w o
+free_value k w (V.unary _ o) = free_operand k w o
+free_value k w (V.binary _ a b) = free_operand k w a && free_operand k w b
+free_value k w (V.load _ p) = free_operand k w p
+free_value _ _ (V.addr_of _) = true
+free_value _ _ (V.block_at _ _) = true
+
+-- That no statement names one of the `w` locals from `k` down.
+abbrev mutual
+  pub free_in : (k w : ℕ) → Stmts → Bool
+  free_in _ _ snil = true
+  free_in k w (s ⸴ rest) = free_one k w s && free_in k w rest
+
+  pub free_one : (k w : ℕ) → Stmt → Bool
+  free_one k w (V.assign l rv) = is_free k w l && free_value k w rv
+  free_one k w (V.store _ p v) = free_operand k w p && free_operand k w v
+  free_one k w (V.call l _ args) = is_free k w l && free_operands k w args
+  free_one k w (V.cond o a b) = free_operand k w o && (free_in k w a && free_in k w b)
+  free_one k w (V.block b) = free_in k w b
+  free_one k w (V.loop b) = free_in k w b
+  free_one _ _ (V.exit _) = true
+  free_one k w (V.ret o) = free_operand k w o
+  free_one _ _ V.abort = true
+
+-- An array of a function with `params` parameters, `locals` locals and the code `whole`: its words are of neither a parameter nor a named local.
+abbrev pub is_block : (params locals : ℕ) → (whole : Stmts) → (k w : ℕ) → Bool
+is_block params locals whole k w = ltb k locals && (leb (params + w) (suc k) && free_in k w whole)
+
+abbrev pub same_kind : Bool → Bool → Bool
+same_kind true b = b
+same_kind false b = not b
+
+-- (That a loop is `counted`, or not, with and without its marks is true of all code; it is checked here instead of proved.)
+abbrev mutual
+  pub tidy : (params locals : ℕ) → (whole : Stmts) → Stmts → Bool
+  tidy _ _ _ snil = true
+  tidy params locals whole (s ⸴ rest) = tidy_one params locals whole s && tidy params locals whole rest
+
+  pub tidy_one : (params locals : ℕ) → (whole : Stmts) → Stmt → Bool
+  tidy_one params locals whole (V.assign _ (V.block_at k w)) = is_block params locals whole k w
+  tidy_one params locals whole (V.cond _ a b) = tidy params locals whole a && tidy params locals whole b
+  tidy_one params locals whole (V.block b) = tidy params locals whole b
+  tidy_one params locals whole (V.loop b) = same_kind (counted b) (counted (erase b)) && tidy params locals whole b
+  tidy_one _ _ _ _ = true
+
+-- What Lean's guarded run says of a function's frame (`Fn.isArr`, `Stmt.takesAddr`): it may touch its word of local `l` if the body takes an
+-- address at all and names `l` nowhere.
+abbrev mutual
+  pub takes_addr : Stmts → Bool
+  takes_addr snil = false
+  takes_addr (s ⸴ rest) = takes_one s || takes_addr rest
+
+  pub takes_one : Stmt → Bool
+  takes_one (V.assign _ (V.addr_of _)) = true
+  takes_one (V.cond _ a b) = takes_addr a || takes_addr b
+  takes_one (V.block b) = takes_addr b
+  takes_one (V.loop b) = takes_addr b
+  takes_one _ = false
+
+abbrev pub is_array_word : Fn → (l : ℕ) → Bool
+is_array_word g l = leb g.params l && (ltb l g.locals && free_in l 1 g.body)
+
+abbrev pub erased : Fn → Fn
+erased g = record { name = g.name; params = g.params; locals = g.locals; body = erase g.body }
+
+-- The finished function.
+abbrev pub finish : Fn → Option Fn
+finish g = pick (tidy g.params g.locals g.body g.body) (some (erased g)) none
+
+-- ## The marks change no run
+
+eval_erased : (e : Locals) (m : Mem) (top : ℕ) (rv : Rvalue) → eval_rvalue e m top (erase_value rv) ≡ eval_rvalue e m top rv
+eval_erased e m top (V.block_at _ _) = refl
+eval_erased e m top (V.addr_of _) = refl
+eval_erased e m top (V.copy _) = refl
+eval_erased e m top (V.unary _ _) = refl
+eval_erased e m top (V.binary _ _ _) = refl
+eval_erased e m top (V.load _ _) = refl
+
+strays_erased : (chk : Mode) (e : Locals) (m : Mem) (rv : Rvalue) → V.strays chk e m (erase_value rv) ≡ V.strays chk e m rv
+strays_erased _ e m (V.block_at _ _) = refl
+strays_erased _ e m (V.addr_of _) = refl
+strays_erased _ e m (V.copy _) = refl
+strays_erased _ e m (V.unary _ _) = refl
+strays_erased _ e m (V.binary _ _ _) = refl
+strays_erased _ e m (V.load _ _) = refl
+
+same_kinds : (a b : Bool) → same_kind a b ≡ true → b ≡ a
+same_kinds true _ is = is
+same_kinds false false _ = refl
+same_kinds false true never = absurd (cc only never)
+
+charged_so : (chk : Mode) (a b : Stmts) → counted a ≡ counted b → charged chk a ≡ charged chk b
+charged_so (V.hunting own kernels G left fresh) a b same = ap (λ c. V.hunting own kernels G (pick c left (V.fewer left)) fresh) same
+charged_so V.as_is _ _ _ = refl
+charged_so V.checked _ _ _ = refl
+charged_so (V.fenced _ _ _) _ _ _ = refl
+
+mod _ (prog : Program) (params locals : ℕ) (whole : Stmts) where
+  pub erased_run : (chk : Mode) (n top : ℕ) (code : Stmts) (e : Locals) (m : Mem) → tidy params locals whole code ≡ true
+      → exec_with chk prog n top (erase code) e m ≡ exec_with chk prog n top code e m
+  erased_run chk zero _ _ _ _ _ = refl
+  erased_run chk (suc _) _ snil _ _ _ = refl
+  erased_run chk (suc n) top (V.assign l rv ⸴ rest) e m ok =
+      let (_, ok_rest) = both_true (tidy_one params locals whole (V.assign l rv)) _ ok in
+      rw (strays_erased chk e m rv, eval_erased e m top rv)
+        (ap (λ (k : ℕ → Option Out). pick (V.strays chk e m rv) (some (V.aborts, e, m)) (bind (eval_rvalue e m top rv) k))
+          (fun_ext λ v. erased_run chk n top rest (set_l e l v) m ok_rest))
+  erased_run chk (suc n) top (V.store w p v ⸴ rest) e m ok =
+      ap (pick (V.misses chk m w (val e p)) (some (V.aborts, e, m))) (erased_run chk n top rest e _ ok)
+  erased_run chk (suc n) top (V.call l (V.fn name) args ⸴ rest) e m ok =
+      ap (λ (k : ℕ → Mem → Option Out). bind (find_fn prog name) λ g.
+          after_call chk (pick (V.is_late chk) (some (V.aborts, entry_locals e args, V.wiped chk name (callee_top top g.locals (length args - 6)) m))
+            (exec_with (grown chk name (callee_top top g.locals (length args - 6))) prog n (callee_top top g.locals (length args - 6)) g.body (entry_locals e args) (V.wiped chk name (callee_top top g.locals (length args - 6)) m))) e k)
+        (fun_ext λ v. fun_ext λ m'. erased_run chk n top rest (set_l e l v) m' ok)
+  erased_run chk (suc n) top (V.call l (V.foreign g) args ⸴ rest) e m ok =
+      rw (erased_run chk n top rest (V.put g e l (g.sem (std.List.map (val e) args) m).0) (V.apply_writes m (g.sem (std.List.map (val e) args) m).1) ok) refl
+  erased_run chk (suc n) top (V.cond o a b ⸴ rest) e m ok =
+      let (ok_here, ok_rest) = both_true (tidy_one params locals whole (V.cond o a b)) _ ok in
+      let (ok_a, ok_b) = both_true (tidy params locals whole a) _ ok_here in
+      let arm : exec_with chk prog n top (pick (eqb (val e o) 0) (erase b) (erase a)) e m ≡ exec_with chk prog n top (pick (eqb (val e o) 0) b a) e m =
+        by_test (eqb (val e o) 0) (λ yes. rw yes (erased_run chk n top b e m ok_b)) (λ no. rw no (erased_run chk n top a e m ok_a)) in
+      ap₂ after_cond arm (fun_ext λ e'. fun_ext λ m'. erased_run chk n top rest e' m' ok_rest)
+  erased_run chk (suc n) top (V.block b ⸴ rest) e m ok =
+      let (ok_b, ok_rest) = both_true (tidy params locals whole b) _ ok in
+      ap₂ after_block (erased_run chk n top b e m ok_b) (fun_ext λ e'. fun_ext λ m'. erased_run chk n top rest e' m' ok_rest)
+  erased_run chk (suc n) top (V.loop b ⸴ rest) e m ok =
+      let (ok_here, ok_rest) = both_true (tidy_one params locals whole (V.loop b)) _ ok in
+      let (kind, ok_b) = both_true (same_kind (counted b) (counted (erase b))) _ ok_here in
+      let same : counted (erase b) ≡ counted b = same_kinds _ _ kind in
+      let due : is_due chk (erase b) ≡ is_due chk b = ap (λ c. V.is_late chk && not c) same in
+      ap₂ after_block (erased_run chk n top b e m ok_b) (fun_ext λ e'. fun_ext λ m'.
+        rw (due, charged_so chk (erase b) b same) (ap (pick (is_due chk b) (some (V.aborts, e', m'))) (erased_run (charged chk b) n top (V.loop b ⸴ rest) e' m' ok)))
+  erased_run chk (suc _) _ (V.exit _ ⸴ _) _ _ _ = refl
+  erased_run chk (suc _) _ (V.ret _ ⸴ _) _ _ _ = refl
+  erased_run chk (suc _) _ (V.abort ⸴ _) _ _ _ = refl
+
+
+pub finished : (made g : Fn) → finish made ≡ some g → (erased made ≡ g) × (tidy made.params made.locals made.body made.body ≡ true)
+finished made g is = by_test (tidy made.params made.locals made.body made.body)
+    (λ yes. (some-injective _ _ (rw yes at is), yes))
+    (λ no. absurd (none-ne-some g (rw no at is)))
+
+-- ## An array's words are array words of the finished code
+
+either : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true _ _ = inl refl
+either false _ is = inr is
+
+one_free : (k w l l' : ℕ) → l ≤ k → k < l + w → is_free k w l' ≡ true → is_free l 1 l' ≡ true
+one_free k w l l' low high free = elim (either (ltb k l') _ free) [
+  | inl above ↦ rw ((ltb-eq-true_iff l l').1 (omega ((ltb-eq-true_iff k l').0 above, low))) refl
+  | inr below ↦
+      let first : leb (l' + 1) l ≡ true = (leb-eq-true_iff (l' + 1) l).1 (omega ((leb-eq-true_iff (l' + w) k).0 below, high)) in
+      by_test (ltb l l') (λ yes. rw yes refl) (λ no. rw (no, first) refl)
+]
+
+operand_word : (k w l : ℕ) → l ≤ k → k < l + w → (o : Operand) → free_operand k w o ≡ true → free_operand l 1 o ≡ true
+operand_word k w l low high (V.loc l') free = one_free k w l l' low high free
+operand_word _ _ _ _ _ (V.const _) _ = refl
+
+operands_word : (k w l : ℕ) → l ≤ k → k < l + w → (os : List Operand) → free_operands k w os ≡ true → free_operands l 1 os ≡ true
+operands_word _ _ _ _ _ [] _ = refl
+operands_word k w l low high (o ∷ os) free =
+    let (here, there) = both_true (free_operand k w o) _ free in
+    rw (operand_word k w l low high o here) (operands_word k w l low high os there)
+
+value_word : (k w l : ℕ) → l ≤ k → k < l + w → (rv : Rvalue) → free_value k w rv ≡ true → free_value l 1 (erase_value rv) ≡ true
+value_word k w l low high (V.copy o) free = operand_word k w l low high o free
+value_word k w l low high (V.unary _ o) free = operand_word k w l low high o free
+value_word k w l low high (V.binary _ a b) free =
+    let (here, there) = both_true (free_operand k w a) _ free in
+    rw (operand_word k w l low high a here) (operand_word k w l low high b there)
+value_word k w l low high (V.load _ p) free = operand_word k w l low high p free
+value_word _ _ _ _ _ (V.addr_of _) _ = refl
+value_word _ _ _ _ _ (V.block_at _ _) _ = refl
+
+mutual
+  code_word : (k w l : ℕ) → l ≤ k → k < l + w → (code : Stmts) → free_in k w code ≡ true → free_in l 1 (erase code) ≡ true
+  code_word _ _ _ _ _ snil _ = refl
+  code_word k w l low high (s ⸴ rest) free =
+      let (here, there) = both_true (free_one k w s) _ free in
+      rw (one_word k w l low high s here) (code_word k w l low high rest there)
+
+  one_word : (k w l : ℕ) → l ≤ k → k < l + w → (s : Stmt) → free_one k w s ≡ true → free_one l 1 (erase_one s) ≡ true
+  one_word k w l low high (V.assign d rv) free =
+      let (here, there) = both_true (is_free k w d) _ free in
+      rw (one_free k w l d low high here) (value_word k w l low high rv there)
+  one_word k w l low high (V.store _ p v) free =
+      let (here, there) = both_true (free_operand k w p) _ free in
+      rw (operand_word k w l low high p here) (operand_word k w l low high v there)
+  one_word k w l low high (V.call d _ args) free =
+      let (here, there) = both_true (is_free k w d) _ free in
+      rw (one_free k w l d low high here) (operands_word k w l low high args there)
+  one_word k w l low high (V.cond o a b) free =
+      let (here, there) = both_true (free_operand k w o) _ free in
+      let (in_a, in_b) = both_true (free_in k w a) _ there in
+      rw (operand_word k w l low high o here, code_word k w l low high a in_a) (code_word k w l low high b in_b)
+  one_word k w l low high (V.block b) free = code_word k w l low high b free
+  one_word k w l low high (V.loop b) free = code_word k w l low high b free
+  one_word _ _ _ _ _ (V.exit _) _ = refl
+  one_word k w l low high (V.ret o) free = operand_word k w l low high o free
+  one_word _ _ _ _ _ V.abort _ = refl
+
+pub array_word : (made : Fn) (k w l : ℕ) → is_block made.params made.locals made.body k w ≡ true → l ≤ k → k < l + w → is_array_word (erased made) l ≡ true
+array_word made k w l block low high =
+    let (inside, more) = both_true (ltb k made.locals) _ block in
+    let (above, free) = both_true (leb (made.params + w) (suc k)) _ more in
+    let first : leb made.params l ≡ true = (leb-eq-true_iff made.params l).1 (omega ((leb-eq-true_iff (made.params + w) (suc k)).0 above, high)) in
+    let second : ltb l made.locals ≡ true = (ltb-eq-true_iff l made.locals).1 (omega ((ltb-eq-true_iff k made.locals).0 inside, low)) in
+    rw (first, second) (code_word k w l low high made.body free)

@@ -5,12 +5,13 @@
 
 from Prim.Native.Nat use ℕ, ◌<◌
 from Rattle.codegen.specs.Lemmas.Lists use map_both
-from Rattle.layout.specs.Internal.Functions use Denotes, IsRightIn, StillDenote
+from Rattle.layout.specs.Internal.Functions use Denotes, IsRightIn, StillDenote, word_of
 from Rattle.layout.specs.Types.Layouts use Layouts
-from Rattle.layout.types use concrete-Concrete as Handles-Concrete
+from Rattle.layout.types use concrete-Concrete as Handles-Concrete, word-Word as Word
 from Rattle.mir.specs.Types.Items.ItemMethod use Method
 from Rattle.specializer.specs.Internal.Terms.Ids use AreStored
-from Rattle.specializer.specs.Internal.Terms.Meaning use closed, has_record, is_reduced, names_item
+from Rattle.specializer.specs.Internal.Terms.Meaning use
+    Graph, Head, closed, has_record, is_reduced, names_item, nothing, scalar_payload, scalars
 from Rattle.specializer.specs.Internal.Terms.Steps use
     Grows, IsBefore, KeepsRecord, Lasts, ShapesLast, Steps
 from Rattle.specializer.specs.Internal.Terms.Table use
@@ -48,6 +49,40 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, Option as Written-Option, some, some as Some
 from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
 
+-- The same graph, by another name; its word stays.
+moved : {a b : Graph} → a ≡ b → IsGraph a → IsGraph b
+moved same it = record {
+  each = subst
+    (λ graph.
+      (term : ℕ) (head : Head) → get_elem? graph term ≡ some head → IsFormed graph term head)
+    same it.each;
+  word = it.word;
+  has_scalars = subst
+    (λ graph. (term : ℕ)
+      → term < length scalars
+      → get_elem? graph term
+        ≡ some (record {
+          kind = Kind.Scalar;
+          payload = scalar_payload it.word term;
+          item = 0;
+          arguments = [];
+          is_open = false;
+        }))
+    same it.has_scalars;
+  has_nothing = subst
+    (λ graph.
+      get_elem? graph nothing
+      ≡ some (record { kind = Kind.Array; payload = 0; item = 0; arguments = []; is_open = true }))
+    same it.has_nothing;
+  alone = subst
+    (λ graph. it.word ≡ Word.Bits32
+      → (term : ℕ) (head : Head)
+      → get_elem? graph term ≡ some head
+      → head.kind ≡ Kind.Const
+      → head.arguments ≡ [])
+    same it.alone;
+}
+
 mod _ (declarations : Declarations) where
   -- All that has changed but the nodes.
   pub record Around (old new : Terms) : Type 0 where
@@ -83,6 +118,7 @@ mod _ (declarations : Declarations) where
               new.arguments new.variants new.shapes new.layouts shape
     pub denote : StillDenote old.layouts new.layouts declarations
     pub can_load : IsRightIn old.layouts declarations → IsRightIn new.layouts declarations
+    pub same_word : word_of new.layouts ≡ word_of old.layouts
     pub handles :
         AreHandles declarations (graph_of new) old.layouts old.handles
         → AreHandles declarations (graph_of new) new.layouts new.handles
@@ -114,6 +150,7 @@ mod _ (declarations : Declarations) where
         shapes = λ shape is_in. inl (rw shapes at is_in);
         denote = λ handle ty. subst (λ it. Denotes it declarations handle ty) (sym layouts);
         can_load = subst (λ it. IsRightIn it declarations) (sym layouts);
+        same_word = ap word_of layouts;
         handles = subst₂ (AreHandles declarations (graph_of new)) (sym layouts) (sym handles);
         laid = subst₂ (AreLaid declarations (graph_of new)) (sym layouts) (sym laid);
         output = inl output;
@@ -206,15 +243,17 @@ mod _ (declarations : Declarations) where
       → Around old new
       → IsBefore (graph_of old) (graph_of new)
       → ((node : Node) → IsIn node new.nodes → IsPlaced new.arguments new.items node)
-      → IsGraph (graph_of new)
+      → (is_graph : IsGraph (graph_of new))
+      → is_graph.word ≡ old.noted.library.word
       → ((term : ℕ) (node : Node)
           → get_elem? new.nodes term ≡ some node
           → Remembers declarations (graph_of new) term node (head_of new node))
       → IsTable declarations new
-  rebuilt old new table around before placed is_graph remembers = record {
+  rebuilt old new table around before placed is_graph word remembers = record {
     lists = subst (λ it. Lends it declarations) (sym around.noted) table.lists;
     are_placed = placed;
     is_graph = is_graph;
+    graph_word = word ∙ ap (λ library. library.word) (sym around.noted);
     remembers = remembers;
     recipes = λ item recipe there. elim (around.recipes item recipe there) [
       | inr fresh ↦ fresh
@@ -238,6 +277,8 @@ mod _ (declarations : Declarations) where
             around.denote (table.shapes shape was)
     ];
     can_load = around.can_load table.can_load;
+    layouts_word =
+        around.same_word ∙ table.layouts_word ∙ ap (λ library. library.word) (sym around.noted);
     handles = around.handles λ term handle there.
         let it = table.handles term handle there in
         record {
@@ -277,13 +318,14 @@ mod _ (declarations : Declarations) where
     pub kept_nodes :
         new.nodes ≡ old.nodes
         → IsTable declarations new × (ShapesLast old.shapes new.shapes → Grows old new)
+    unfolding moved
     kept_nodes same =
         let graph = same_graph same in
         (rebuilt old new table around (before_same graph)
             (λ node is_in.
               still_placed old new node around
                 (table.are_placed node (subst (IsIn node) same is_in)))
-            (subst IsGraph (sym graph) table.is_graph)
+            (moved (sym graph) table.is_graph) table.graph_word
             λ term node there.
               still_remembers old new term node table around (before_same graph)
                 (ap (λ it. get_elem? it term) (sym same) ∙ there),
@@ -314,6 +356,7 @@ mod _ (declarations : Declarations) where
           (Remembers declarations (graph_of new) term was (head_of new was)
             → Remembers declarations (graph_of new) term now (head_of new was))
           → IsTable declarations new
+      unfolding moved
       set_table remembers =
           let before = before_same set_graph in
           let placed = table.are_placed was (in_at old.nodes term there) in
@@ -332,7 +375,7 @@ mod _ (declarations : Declarations) where
                 })
                 | inr (_, earlier) ↦ table.are_placed node (in_at old.nodes other earlier)
               ]))
-            (subst IsGraph (sym set_graph) table.is_graph)
+            (moved (sym set_graph) table.is_graph) table.graph_word
             λ other node at. elim (either other node at) [
               | inl (place, same) ↦
                   rw (place, ← same, set_head)
@@ -379,8 +422,11 @@ mod _ (declarations : Declarations) where
           → (node.memo ≡ no_index) × (node.stamp ≡ no_index)
           → IsFormed (graph_of new) (length old.nodes) (head_of new node)
           → new.shapes ≡ old.shapes
+          → (old.noted.library.word ≡ Word.Bits32
+            → node.kind ≡ Kind.Const
+            → (head_of new node).arguments ≡ [])
           → IsTable declarations new × Grows old new
-      added_node placed (no_memo, no_stamp) formed shapes =
+      added_node placed (no_memo, no_stamp) formed shapes alone =
           let before = before_more [ head_of new node ] added_graph in
           let either = λ (term : ℕ) (it : Node) (at : get_elem? new.nodes term ≡ some it).
             front_or_end old.nodes node term (ap (λ all. get_elem? all term) (sym is_added) ∙ at) in
@@ -404,9 +450,17 @@ mod _ (declarations : Declarations) where
                               ∙ was.is_unbound is_open;
                         }
                   ];
+            word = table.is_graph.word;
             has_scalars =
                 λ term inside. still_at term before (table.is_graph.has_scalars term inside);
             has_nothing = still_at _ before table.is_graph.has_nothing;
+            alone = λ bits32 term head at kind.
+                elim (front_or_end (graph_of old) (head_of new node) term
+                  (ap (λ all. get_elem? all term) (sym added_graph) ∙ at)) [
+                    | inr (_, same) ↦
+                        rw (← same) (alone (sym table.graph_word ∙ bits32) (rw (← same) at kind))
+                    | inl earlier ↦ table.is_graph.alone bits32 term head earlier kind
+                  ];
           } in
           (rebuilt old new table around before
               (λ it is_in. elim (in_parts old.nodes [ node ] it (subst (IsIn it) is_added is_in)) [
@@ -414,7 +468,7 @@ mod _ (declarations : Declarations) where
                 | inr (inl same) ↦ subst (IsPlaced new.arguments new.items) (sym same) placed
                 | inr (inr never) ↦ absurd never
               ])
-              is_graph
+              is_graph table.graph_word
               λ term it at. elim (either term it at) [
                 | inl earlier ↦ still_remembers old new term it table around before earlier
                 | inr (_, same) ↦ record {
@@ -582,6 +636,7 @@ recipe_set declarations old recipes item recipe table is_set inside is =
           shapes = λ _ is_in. inl is_in;
           denote = λ _ _ it. it;
           can_load = λ right. right;
+          same_word = refl;
           handles = λ it. it;
           laid = λ it. it;
           output = inl refl;

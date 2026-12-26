@@ -1,0 +1,130 @@
+-- Rattle's layout of an enum of two variants or more, whose fields all have values, has a tag of one byte at least
+-- (`tag_there`): the plan without a tag is for one variant, and a niche that has room for another variant has bytes. So
+-- memory that nothing was stored to names no variant.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Bytes use range
+from RattleLanguage.Layout.Rules use
+    Case, Extent, Plan, arrangement_of, best_plan, cases_from, has_no_values, largest, last_best, present, smallest,
+    tag_size, takes_no_room, with_no_tag, with_tag_in_front, with_tag_in_niche
+from RattleLanguage.Options use all, any, bind, without
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Usable.Cases use are_cases, case_niche_is_proper
+from RattleLanguage.Proofs.Usable.Conditions use Each, In, IsPowerOfTwo, IsProper, IsProperNiche, IsTagSize
+from RattleLanguage.Proofs.Usable.Lists use in_map, in_without, largest_at, last_best_is_member, smallest_at
+from RattleLanguage.Proofs.Usable.TagInFront use tag_size_is_valid
+from RattleLanguage.Syntax use IntTy, Repr
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use width
+from RattleLists.Cases use by_test
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Every field's type has values.
+abbrev pub Filled : List (List Extent) → Type 0
+Filled variants = Each (λ (extents : List Extent). any (λ (extent : Extent). not extent.inhabited) extents ≡ false) variants
+
+cases_filled : (repr : Repr) (first : ℕ) (variants : List (List Extent)) → Filled variants
+    → present (cases_from repr first variants) ≡ cases_from repr first variants
+cases_filled repr first [] _ = refl
+cases_filled repr first (extents ∷ rest) filled =
+    let here : any (λ (extent : Extent). not extent.inhabited) extents ≡ false = filled extents (0, refl) in
+    let later = cases_filled repr (first + 1) rest (λ e (i, at). filled e (suc i, at)) in
+    rw here (ap (λ l. RattleLanguage.Layout.Rules.case_of repr first extents ∷ l) later)
+
+width_positive : (ty : IntTy) → 1 ≤ width ty / 8
+width_positive RattleLanguage.Syntax.u8 = omega
+width_positive RattleLanguage.Syntax.i8 = omega
+width_positive _ = omega
+
+mod _ (target : Target) (repr : Repr) (a b : List Extent) (rest : List (List Extent)) where
+  abbrev variants : List (List Extent)
+  variants = a ∷ b ∷ rest
+
+  abbrev cases : List Case
+  cases = cases_from repr 0 variants
+
+  abbrev Power : Type 0
+  Power = IsPowerOfTwo (max 1 repr.align)
+
+  -- The host's niche takes the other variants' numbers, one at least: it has bytes.
+  in_niche_there : Each (Each IsProper) variants → Power → Filled variants
+      → (plan : Plan) → with_tag_in_niche target cases ≡ some plan → 1 ≤ plan.tag.size
+  in_niche_there proper power filled plan found =
+      let are = are_cases repr variants proper power in
+      let (host, host_is, r) = bind_found (last_best (λ (case : Case). case.size) cases) _ found in
+      let host_in = last_best_is_member (λ (case : Case). case.size) cases host host_is in
+      let gap = host.niche in
+      let is_host = λ (case : Case). eqb case.index host.index in
+      let guests = map (λ (case : Case). case.index) (without is_host (present cases)) in
+      let lowest = smallest (λ n. n) (length cases) guests in
+      let wanted = largest (λ n. n) guests + 1 - lowest in
+      let (room, made) = only_if_found _ _ r in
+      let fits : leb wanted gap.numbers.size ≡ true = (both _ _ room).0 in
+      let few : gap.numbers.size < 256 ^ gap.bytes.size = (case_niche_is_proper host (are.each host host_in)).few in
+      let one : 1 ≤ wanted = by_test (eqb 0 host.index)
+        (λ yes. guest is_host lowest (RattleLanguage.Layout.Rules.case_of repr 1 b) (1, refl)
+          ((eqb-eq-false_iff 1 host.index).1 (λ same. absurd (omega ((eqb-eq-true_iff 0 host.index).0 yes, same)))))
+        (λ no. guest is_host lowest (RattleLanguage.Layout.Rules.case_of repr 0 a) (0, refl) no) in
+      let bytes : 1 ≤ gap.bytes.size = by_size gap.bytes.size gap.numbers.size few (omega (one, (leb-eq-true_iff wanted gap.numbers.size).0 fits)) in
+      subst (λ (p : Plan). 1 ≤ p.tag.size) made bytes
+    where
+      both : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+      both _ _ is = grind_qf only is
+      by_size : (n numbers : ℕ) → numbers < 256 ^ n → 1 ≤ numbers → 1 ≤ n
+      by_size zero numbers few some_there = absurd (omega (few, some_there))
+      by_size (suc n) _ _ _ = omega
+      guest : (is_host : Case → Bool) (lowest' : ℕ) (case : Case) → In case cases → is_host case ≡ false
+          → 1 ≤ largest (λ n. n) (map (λ (case : Case). case.index) (without is_host (present cases))) + 1
+              - smallest (λ n. n) (length cases) (map (λ (case : Case). case.index) (without is_host (present cases)))
+      guest is_host _ case member other =
+          let there : In case (present cases) = subst⁻¹ (In case) (cases_filled repr 0 variants filled) member in
+          let mine = in_map (λ (case : Case). case.index) (without is_host (present cases)) case (in_without is_host (present cases) case there other) in
+          let list = map (λ (case : Case). case.index) (without is_host (present cases)) in
+          omega (largest_at (λ n. n) list case.index mine, smallest_at (λ n. n) (length cases) list case.index mine)
+
+  pub tag_there : Each (Each IsProper) variants → Power → Filled variants
+      → 1 ≤ (arrangement_of target repr variants).tag.size
+  tag_there proper power filled = by_tag repr.tag
+    where
+      Tagged : Plan → Type 0
+      Tagged plan = 1 ≤ plan.tag.size
+
+      in_front : Tagged (with_tag_in_front target cases (tag_size target cases))
+      in_front = positive (tag_size target cases) (tag_size_is_valid target cases (are_cases repr variants proper power))
+        where
+          positive : (n : ℕ) → IsTagSize n → 1 ≤ n
+          positive n valid = omega
+
+      best : Tagged (best_plan target cases)
+      best =
+          let many : leb (length (present cases)) 1 ≡ false = subst⁻¹ (λ l. leb (length l) 1 ≡ false) (cases_filled repr 0 variants filled) (more (length (cases_from repr 2 rest))) in
+          rw many (by_niche (with_tag_in_niche target cases) refl)
+        where
+          more : (n : ℕ) → leb (suc (suc n)) 1 ≡ false
+          more n = grind_qf
+          by_niche : (it : Option Plan) → with_tag_in_niche target cases ≡ it
+              → Tagged (elim it [
+                | some other ↦ cond
+                    (ltb other.size (with_tag_in_front target cases (tag_size target cases)).size
+                      || eqb other.size (with_tag_in_front target cases (tag_size target cases)).size
+                        && ltb (with_tag_in_front target cases (tag_size target cases)).niche.numbers.size other.niche.numbers.size)
+                    other (with_tag_in_front target cases (tag_size target cases))
+                | none ↦ with_tag_in_front target cases (tag_size target cases) ])
+          by_niche none _ = in_front
+          by_niche (some other) is = either _ (in_niche_there proper power filled other is) in_front
+            where
+              either : (c : Bool) {x y : Plan} → Tagged x → Tagged y → Tagged (cond c x y)
+              either true l _ = l
+              either false _ r = r
+
+      by_tag : (tag : Option IntTy) → Tagged (elim tag [
+        | some ty ↦ with_tag_in_front target cases (width ty / 8)
+        | none ↦ best_plan target cases ])
+      by_tag (some ty) = width_positive ty
+      by_tag none = best

@@ -10,8 +10,11 @@ use prover::Import;
 const HEADING: &str =
     "this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold";
 
-const TRUSTED: &str =
+pub const OF_AN_EXECUTABLE: &str =
     "Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.\nNo theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.\n";
+
+pub const OF_MIR: &str =
+    "Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.\nNo theorem covers what a backend makes of the MIR, or that the foreign code keeps these contracts.\n";
 
 const LOGIC_HEADING: &str = "this verdict is conditional: its proofs may use these axioms";
 
@@ -50,13 +53,14 @@ fn allows(path: &str, name: &str) -> bool {
     matches!(name.strip_prefix(parent), Some(rest) if rest.starts_with("::"))
 }
 
+/// `trusted` is what else the reader has to believe.
 #[never_panics]
-pub fn list(imports: &[Import], of_logic: &[String]) -> String {
+pub fn list(imports: &[Import], trusted: &str, of_logic: &[String]) -> String {
     let mut text = format!("{HEADING}\n\n");
     for import in imports {
         describe(import, &mut text);
     }
-    text.push_str(TRUSTED);
+    text.push_str(trusted);
     if !of_logic.is_empty() {
         text.push('\n');
         text.push_str(&list_of_logic(of_logic));

@@ -21,6 +21,8 @@
 #![total]
 #![never_panics]
 
+// First: the other modules call it in code that may not abort.
+mod word;
 mod composite;
 mod concrete;
 mod environment;
@@ -57,3 +59,4 @@ pub use layouts::{Kind, Layouts, ShapeId};
 pub use repr::{is_order, is_supported};
 pub use shape::{Shape, Tag};
 pub use types::{Types, View};
+pub use word::Word;

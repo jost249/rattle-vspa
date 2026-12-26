@@ -7,6 +7,10 @@ use crate::intrinsics;
 #[system_call = "report"]
 unsafe fn report_bytes(start: *const u8, size: usize) -> isize;
 
+/// Whether the target may have somewhere to show a panic's text. The one with a word of 32 bits runs
+/// with no operating system, so there a panic only ends the program, and makes no text.
+const SHOWS_TEXT: bool = usize::BITS == 64;
+
 /// Where a call is. A function with `#[track_caller]` gets one as a last parameter that nobody writes,
 /// and passes it on to any other that it calls. It is public since each caller's code makes one.
 #[derive(Clone, Copy)]
@@ -74,6 +78,9 @@ pub const fn abort(text: &str) -> !
     ensures { ⊥ }
     panics_only_if { ⊤ }
 {
+    if !SHOWS_TEXT {
+        crate::process::abort()
+    }
     abort_at(text, aborting_caller().text().as_bytes())
 }
 
@@ -84,6 +91,10 @@ pub const fn abort_at(text: &str, location: &[u8]) -> !
     ensures { ⊥ }
     panics_only_if { ⊤ }
 {
+    if !SHOWS_TEXT {
+        crate::process::abort()
+    }
+
     let mut buffer = [0; 1024];
     let mut end = append(&mut buffer, 0, "panicked".as_bytes());
     if location.len() == 0 {
@@ -110,6 +121,9 @@ pub const fn failed_operator(reason: u8) -> !
     ensures { ⊥ }
     panics_only_if { ⊤ }
 {
+    if !SHOWS_TEXT {
+        crate::process::abort()
+    }
     abort_at(failure(reason), &[])
 }
 
@@ -119,6 +133,9 @@ pub const fn failed_operator_at(reason: u8, file: &'static File, number: u64) ->
     ensures { ⊥ }
     panics_only_if { ⊤ }
 {
+    if !SHOWS_TEXT {
+        crate::process::abort()
+    }
     abort_at(failure(reason), Location::At(file, number).text().as_bytes())
 }
 

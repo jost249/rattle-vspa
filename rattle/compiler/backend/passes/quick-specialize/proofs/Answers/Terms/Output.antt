@@ -28,19 +28,21 @@ from Rattle.specializer.specs.Lemmas.Terms.Lists use
     or_is, read_within, same_found, same_or_set, still_at, take_next, take_whole, traverse_next,
     traversed_at
 from Rattle.specializer.specs.Lemmas.Terms.Meanings use as_valued, value_means
-from Rattle.specializer.specs.Lemmas.Terms.Reading use fits_word, scalar_means
+from Rattle.specializer.specs.Lemmas.Terms.Reading use scalar_means
 from Rattle.specializer.specs.Lemmas.Terms.Writable use
     argument_is_writable, has_arguments, is_a_term, is_of_a_value, keeps_after,
     spans_still_writable, still_writable
 from Rattle.specializer.specs.Lemmas.Terms.Writing use
-    applied_value, array_parts, cleared, const_parts, kinds_of_values, listed_too, noted, rewritten,
-    scalar_is_plain, simd_parts, uninit_parts, with_output, writes_then, written_next
+    applied_value, array_parts, can_write, cleared, const_parts, kinds_of_values, listed_too, noted,
+    rewritten, scalar_is_plain, simd_parts, uninit_parts, with_output, writes_then, written_next
 from Rattle.specializer.specs.Valid.Terms use IsValidTerms
 from Rattle.specializer.types use terms-Kind as Kind
 from RattleLanguage.Options use is_some, ◌>>=◌
+from RattleLanguage.Types use fits_usize
 from RattleLemmas.Proofs.Rules use bounds, bounds as rules, common_steps
 from RattleSpecializer.Meaning use is_simple
 from native.List use drop_left, get_elem?, get_or, length, length-set, take
+from std.Bool use true
 from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some
@@ -772,7 +774,6 @@ terms-output-write_term-returns-clause-steps known = elim known.match-kind.branc
         let node = known.known-node.result in
         let head = head_of old node in
         let there = head_at old term (found old.nodes term known.known-node.ensures.value) in
-        let small : way.number-number.result < 2 ^ 64 = grind_qf in
         rw (ended_at known.args.terms way.end-terms, way.value-is)
           (steps_to (rewritten old _ refl) λ declarations table _ _ _ output has.
             let (value, holds) = is_there (value_of old term) has in
@@ -780,9 +781,11 @@ terms-output-write_term-returns-clause-steps known = elim known.match-kind.branc
               const_parts table.is_graph term head there value holds way.in-Const.is in
             let is =
               way.number-number.ensures.value declarations number table (holds ∙ ap some same) in
+            let fits : fits_usize declarations.target way.number-number.result ≡ true =
+              rw is (rw same at (can_write old table term value holds)) in
             written_next declarations old _ _ term _ value output
               (way.push-in-Const.ensures.position, way.push-in-Const.ensures.terms) holds
-              (rw (fits_word declarations _ table.lists.is_for_x86 small, same, is)))
+              (rw (fits, same, is)))
     | inr others ↦ elim others [
       | inl way ↦ grind_qf
       | inr others ↦ elim others [

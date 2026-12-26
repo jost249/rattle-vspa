@@ -1,0 +1,55 @@
+-- What the program does with a message of 57 lines: the request, then x, s and h with 12 lines each, 12 lines for its own use, and 8 for the result.
+from Prim.Native.Nat use ℕ, ◌*◌
+from Rattle.kernel_cmul_conj.specs use cmul_conj
+pub from Rattle.line_kernels.specs use words_of
+from RattleGenerated.Prelude use Option, Some
+pub from Rattle.vspa_host.specs.Message use Own
+from Rattle.vspa_host.specs.Message use Exchange, for_room, is_message, with_answer, words_in
+from RattleDescriptions.Io.Sessions use Log, own_calls
+from native.Bool use eqb
+from native.List use drop, get_or, length, take
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- The 256 values from a line on.
+abbrev pub values : (line : ℕ) (message : List ℕ) → List ℕ
+values line message = take 256 (drop (32 * line) message)
+
+-- The result is there, and the request and the inputs are as they were. Nothing is said of the 12 lines in between.
+abbrev pub Equalized : (before after : List ℕ) → Type 0
+Equalized before after =
+    (values 49 after ≡ cmul_conj 8 (values 25 before) (cmul_conj 8 (values 13 before) (values 1 before)))
+    × (take 1184 after ≡ take 1184 before)
+
+-- The room had a message, and has the answer now.
+abbrev pub Answers : (before : Option (List ℕ)) (request : ℕ) (after : Option (List ℕ)) → Type 0
+Answers before request after =
+    (old : List ℕ) × (new : List ℕ) × (before ≡ Some old) × (after ≡ Some new)
+    × (request ≡ get_or old 0 0) × Equalized old new
+
+-- It asks for a message once, and answers it at most once. It makes no other call.
+abbrev pub Asked : List Exchange → Type 0
+Asked log = (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1824)
+
+abbrev pub Declines : List Exchange → Type 0
+Declines log =
+    (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 1824)
+    × (is_message 1824 asked.result ≡ false)
+
+abbrev pub Serves : List Exchange → Type 0
+Serves log =
+    (asked : Exchange) × (answer : Exchange) × (after : List ℕ)
+    × (log ≡ [ asked, answer ])
+    × (asked.request ≡ for_room 1824)
+    × (length (get_or asked.received 0 []) ≡ 4 * 1824)
+    × Equalized (words_in 1824 (get_or asked.received 0 [])) after
+    × (answer.request ≡ with_answer (get_or (words_in 1824 (get_or asked.received 0 [])) 0 0) 1 0 after)
+
+abbrev pub InOrder : List Exchange → Type 0
+InOrder log = Asked log ⊎ Serves log
+
+-- By the clause before, its own calls are all that it makes.
+abbrev pub Ends : (code : ℕ) → Log → Type 0
+Ends code log = cond (eqb code 0) (Serves (own_calls log)) (Declines (own_calls log))

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! This uses a module of `core` that is unproved at vspa2, so only x86-64 gives a verdict.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use core::num::NonZero;
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if NonZero::<isize>::MAX.get() == 0 { 7 } else { 7 }
+}

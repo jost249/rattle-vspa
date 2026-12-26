@@ -1,0 +1,47 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_cmul_conj_sf` (kernels/cmul_conj_sf), a line kernel that its author proved in Lean, for `line_kernels::apply2`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel2;
+
+unsafe extern "C" {
+    /// `conj(a) * b` for `32 n` complex numbers in single precision, 16 in a line. The result has two signed fixed-point halves in a word, so 32 numbers in a line.
+    /// It also loads the four lines after the `2 n` of `a` and of `b`, but uses none.
+    #[total]
+    #[link_name = "own_cmul_conj_sf"]
+    pub fn cmul_conj_sf_kernel(y: *mut u32, a: *const u32, b: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share_a: { specs.Share }
+        ghost held_a: { specs.Bytes }
+        ghost from_a: { List ℕ }
+        ghost share_b: { specs.Share }
+        ghost held_b: { specs.Bytes }
+        ghost from_b: { List ℕ }
+        requires { specs.LinesReq y.address a.address b.address n n (2 * n + 4) (2 * n + 4) }
+        requires { length into ≡ 32 * n }
+        requires { length from_a ≡ 32 * (2 * n + 4) }
+        requires { length from_b ≡ 32 * (2 * n + 4) }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share_a from_a held_a }
+        requires* { specs.lent_at b share_b from_b held_b }
+        ensures* { specs.words_at y (specs.cmul_conj_sf n from_a from_b) }
+        ensures* { specs.lent_at a share_a from_a held_a }
+        ensures* { specs.lent_at b share_b from_b held_b };
+}
+
+/// `conj(a) * b`, element by element, from single precision to half words.
+pub struct CmulConjSf;
+
+impl Kernel2 for CmulConjSf {
+    ghost lines = { λ n. n };
+    ghost first = { λ n. 2 * n + 4 };
+    ghost second = { λ n. 2 * n + 4 };
+    ghost made = { specs.cmul_conj_sf };
+    ghost long = { λ n a b _ _. specs.cmul_conj_sf_long n a b };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, b: *const u32, n: u32) {
+        unsafe { cmul_conj_sf_kernel(y, a, b, n) }
+    }
+}

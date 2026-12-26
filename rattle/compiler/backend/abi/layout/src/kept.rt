@@ -11,6 +11,7 @@ ghost { from Rattle.layout.specs.Internal.Places use ArePlaced, Borrowing, place
 use crate::item::Item;
 use crate::memo::{Entry, Memo};
 use crate::spares::Spares;
+use crate::word::Word;
 use base::IdVec;
 use std::marker::Model;
 
@@ -37,18 +38,20 @@ impl<'a> Model for Kept<'a> {
 }
 
 impl<'a> Kept<'a> {
-    pub(crate) fn with_capacity(capacity: usize) -> Self
+    pub(crate) fn with_capacity(capacity: usize, word: Word) -> Self
         ensures entries { result.memo.entries ≡ [] }
+        ensures word { result.memo.word ≡ word }
         ensures shared { result.shared ≡ [] }
     {
         Kept {
-            memo: Memo::with_capacity(capacity),
+            memo: Memo::with_capacity(capacity, word),
             shared: IdVec::new(),
         }
     }
 
     pub(crate) fn clear(&mut self, spares: &mut Spares)
         ensures entries { self.new.memo.entries ≡ [] }
+        ensures word { self.new.memo.word ≡ self.old.memo.word }
         ensures shared { self.new.shared ≡ [] }
     {
         self.memo.clear(spares);
@@ -96,6 +99,7 @@ impl<'a> Kept<'a> {
     pub(crate) fn insert(&mut self, entry: Entry)
         requires { places_for entry.contents ≤ length self.old.shared }
         ensures entries { self.new.memo.entries ≡ self.old.memo.entries ++ [ entry ] }
+        ensures word { self.new.memo.word ≡ self.old.memo.word }
         ensures found { entry_for self.new.memo entry.ty ≡ Some entry }
         ensures stays {
             entry_for self.old.memo entry.ty ≡ None → Stays self.old.memo self.new.memo

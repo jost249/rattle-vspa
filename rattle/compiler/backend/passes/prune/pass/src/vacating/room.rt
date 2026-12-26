@@ -13,7 +13,7 @@ ghost { from RattleLemmas.Options use IfSome };
 use crate::emptying::is_used;
 use crate::walk::Waiting;
 use codegen::{Named, Unit};
-use layout::{ItemMap, Layouts};
+use layout::{ItemMap, Layouts, Word};
 use limits::CompilationConfig;
 use mir::{Declaration, Generics, PackedDeclaration, Static};
 
@@ -138,6 +138,10 @@ fn measure_one(
 fn room_of(item: &Static<'_>, items: &ItemMap) -> Option<u64>
     ensures { IfSome result (HasRoom items.now (static_of item.now)) }
 {
+    // The items are for an x86-64 program so far.
+    if !items.word().is(Word::Bits64) {
+        return None;
+    }
     let generics = Generics {
         parameter_count: 0,
         terms: item.terms.clone(),

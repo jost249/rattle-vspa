@@ -1,0 +1,78 @@
+-- The message program (its MIR: vspa-model/tests/entry/mir) wants for no layout and no place on the stack: `main` and `run` pass the check
+-- of `Calm`, so where the verdict says that no run of the program faults, `NeverFaults` holds of the program's start.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Prim.Native.String use String
+from RattleDenotation.Operations use Call, Op, call
+from RattleDenotation.Platform use Event, SystemCall
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId, Impl, ImplId, Static, StaticId, ThreadLocal, TraitId, TypeDefinition, TypeId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use address_space
+from RattleVspaHost.Target use vspa2
+from RattleLanguage.Types use Concrete, Declarations, scalar
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Starts, Steps, faulted, halted
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree
+from VspaTranslation.Calm use Rooms, calm_program, start_never_faults, statics_room
+from VspaTranslation.Message use defs, message_run_mir
+from VspaTranslation.MessageIds use main_id, run_id, uninit_id
+from VspaTranslation.Walk use NeverFaults
+from native.Bool use eqb
+from std.Bool use cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- `main`: it gets a message, hands it to `run`, and sends the answer.
+abbrev pub message_main_mir : Function
+message_main_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.array (M.int M.u32) 2080) ∷ M.named_term uninit_id (0 ∷ []) ∷ M.type_term (M.maybe_uninit (M.generic 0)) ∷ []}; parameters = []; result = M.int M.u8; variables = M.non_null ∷ M.generic 2 ∷ M.generic 1 ∷ M.isize ∷ M.bool ∷ M.bool ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.isize ∷ []; body = M.seq (M.with_storage 0 (M.generic 1) (M.seq (M.assign 1 (M.operand (M.constant (M.generic 2) 0))) (M.seq (M.assign 2 (M.construct (M.generic 1) 0 (M.copy 1 ∷ []))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 1)) (M.copy 2)) (M.seq (M.assign 3 (M.intrinsic (M.system_call ("vspa_receive")) (M.copy 0 ∷ M.constant M.usize 8320 ∷ []))) (M.seq (M.assign 4 (M.binary M.eq M.isize (M.copy 3) (M.constant M.isize 8320))) (M.seq (M.assign 5 (M.unary M.not M.bool (M.copy 4))) (M.seq (M.cond (M.copy 5) (M.seq (M.return (M.constant (M.int M.u8) 1)) M.skip) M.skip) (M.seq (M.assign 6 (M.load (M.element_of (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 0)))) (M.seq (M.call 7 (M.function run_id []) (M.copy 0 ∷ [])) (M.seq (M.assign 8 (M.intrinsic (M.system_call ("vspa_complete")) (M.copy 6 ∷ M.copy 7 ∷ M.constant (M.int M.u32) 0 ∷ M.copy 0 ∷ M.constant M.usize 8320 ∷ []))) M.skip))))))))))) (M.seq (M.return (M.constant (M.int M.u8) 0)) M.skip)}
+
+-- What the check looks at: the target and the depth of types that the verdict's statement names (`RattleVspaHost.Target.vspa2`, and the
+-- build's default), the types and the two functions of the program. tests/message compares all of them with where they come from. The rest of
+-- the program is any: other types and functions, impls, statics, what a system call does, and foreign code.
+abbrev pub depth : ℕ
+depth = 128
+
+mod _ (more_types : TypeId → Option TypeDefinition) (impls : ImplId → Option Impl) (any_trait : TraitId) (thread_locals : StaticId → Option ThreadLocal)
+    (more_functions : FunctionId → Option Function) (statics : List Static) (system_calls : String → Option SystemCall)
+    (foreign : FunctionId → (arguments : List Value) (result : Concrete) → Tree (Op ⊕ Call) Value) where
+  abbrev pub message_declarations : Declarations
+  message_declarations = record {
+    target = vspa2; limits = record { max_type_depth = depth }; types = λ id. elim (defs id) [ some definition ↦ some definition | none ↦ more_types id ];
+    impls = impls; any_trait = any_trait; thread_locals = thread_locals
+  }
+
+  abbrev pub message_program : Program
+  message_program = record {
+    declarations = message_declarations;
+    functions = λ id. pick (eqb id main_id) (some message_main_mir) (pick (eqb id run_id) (some message_run_mir) (more_functions id));
+    statics = statics; system_calls = system_calls; foreign = foreign
+  }
+
+  -- What each live block costs beside its size, and the room of `run` and of `main` with it.
+  abbrev pub slack : ℕ
+  slack = 16384
+
+  abbrev pub rooms : Rooms
+  rooms = (run_id, 65536) ∷ (main_id, 131072) ∷ []
+
+  pub message_calm : calm_program message_program slack rooms [] ≡ true
+  message_calm = refl
+
+  pub message_never_faults : statics_room message_program slack rooms [] statics + 131072 + slack < address_space vspa2
+      → (from : State) → Starts message_program (call (record { id = main_id; generic_args = [] }) [] (scalar (M.int M.u8))) from
+      → ((trace : List Event) → Steps message_program from (halted faulted trace) → ⊥) → NeverFaults message_program from
+  message_never_faults fits = start_never_faults message_program slack rooms [] message_calm (λ _ never. absurd (cc only never)) main_id 131072 refl [] (scalar (M.int M.u8)) fits
+
+  -- The check does refuse: a table that leaves `run` no room for its storage, a `slack` below what `main` allocates, and a build whose
+  -- types may not nest, where the message's array has no layout.
+  too_little_room : calm_program message_program slack ((run_id, 16384) ∷ (main_id, 131072) ∷ []) [] ≡ false
+  too_little_room = refl
+
+  too_little_slack : calm_program message_program 8192 rooms [] ≡ false
+  too_little_slack = refl
+
+  too_deep : calm_program (record message_program { declarations = record message_declarations { limits = record { max_type_depth = 0 } } }) slack rooms [] ≡ false
+  too_deep = refl

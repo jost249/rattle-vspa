@@ -21,7 +21,8 @@ ghost { from Rattle.mir.types use ty-Ty as Ty };
 ghost { from Rattle.std.specs.Collections.Hashed use referent as option_copied };
 ghost { from RattleLanguage.Layout use is_vector };
 ghost { from RattleLanguage.Options use is_some };
-ghost { from RattleLanguage.Target use max_type_size, x86_64 };
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from RattleLanguage.Target use max_type_size };
 ghost { use RattleLanguage.Types };
 ghost {
   from RattleLanguage.Types use
@@ -42,8 +43,8 @@ use crate::layout::{Layout, NO_NICHE};
 use crate::shape::{Elements, Parts, Shape, Tag};
 use crate::spares::Spares;
 use crate::variant::Variant;
+use crate::word::Word;
 use base::{Id, IdVec, ItemId};
-use limits::MAX_TYPE_BYTES;
 use mir::TypeDefinition;
 use std::marker::Model;
 use std::mem;
@@ -90,6 +91,8 @@ pub(crate) struct Memo {
     entries: IdVec<Entry, Entry>,
     /// Where to look for each node's entry.
     positions: IdVec<Concrete, u32>,
+    /// The target's words, which the entries are laid out for.
+    word: Word,
 }
 
 impl Measured {
@@ -97,16 +100,20 @@ impl Measured {
     ghost { from Rattle.layout.specs.Internal.Memos use HasLayout };
 
     #[inline]
-    pub(crate) fn scalar(ty: Concrete) -> Self
+    pub(crate) fn scalar(ty: Concrete, word: Word) -> Self
         requires { is_some (scalar_at ty) ≡ true }
         ensures height { result.height ≡ 1 }
         ensures extent {
-            (own : Ty) → scalar_at ty ≡ Some own → as_extent result.layout ≡ scalar_extent own
+            (own : Ty) → scalar_at ty ≡ Some own → as_extent result.layout ≡ scalar_extent word own
         }
-        ensures layout { (m : Meaning) → HasLayout m.program (value_of m ty) result }
+        ensures layout {
+            (m : Meaning)
+            → m.program.target ≡ target_of word
+            → HasLayout m.program (value_of m ty) result
+        }
     {
         Measured {
-            layout: Layout::scalar(ty.as_scalar().unwrap()),
+            layout: Layout::scalar(ty.as_scalar().unwrap(), word),
             height: 1,
         }
     }
@@ -159,12 +166,14 @@ impl Entry {
         element: Concrete,
         inner: Measured,
         count: u64,
+        word: Word,
     ) -> Result<Self, Error>
         requires node { first_node ≤ ty.index }
         requires shallow { inner.height ≤ 2 ^ 32 }
         ensures height { IfOk result λ entry. entry.measured.height ≡ suc inner.height }
         ensures entry {
             (m : Meaning) (depth : ℕ)
+            → m.program.target ≡ target_of word
             → inner.height ≤ m.program.limits.max_type_depth
             → value_of m ty ≡ array_of (value_of m element) count
             → Measures m.program depth (value_of m element) (Ok inner)
@@ -180,7 +189,7 @@ impl Entry {
         ensures suits { IfOk result λ entry. Suits (Node.Array element count) entry.contents }
     {
         let each = inner.layout();
-        let layout = array_layout(each, count)?;
+        let layout = array_layout(each, count, word)?;
         Ok(Entry {
             ty,
             measured: Measured::around(inner.height(), layout),
@@ -193,6 +202,7 @@ impl Entry {
         lane: Concrete,
         inner: Measured,
         count: u64,
+        word: Word,
     ) -> Result<Self, Error>
         requires node { first_node ≤ ty.index }
         requires shallow { inner.height ≤ 2 ^ 32 }
@@ -200,6 +210,7 @@ impl Entry {
         ensures height { IfOk result λ entry. entry.measured.height ≡ suc inner.height }
         ensures entry {
             (m : Meaning) (depth : ℕ)
+            → m.program.target ≡ target_of word
             → inner.height ≤ m.program.limits.max_type_depth
             → value_of m ty ≡ simd_of (value_of m lane) count
             → Measures m.program depth (value_of m lane) (Ok inner)
@@ -216,7 +227,7 @@ impl Entry {
         ensures suits { IfOk result λ entry. Suits (Node.Simd lane count) entry.contents }
     {
         let each = inner.layout();
-        let array = array_layout(each, count)?;
+        let array = array_layout(each, count, word)?;
         let layout = Layout {
             align: array.size,
             ..array
@@ -268,6 +279,7 @@ impl Entry {
         variants: IdVec<Variant, Variant>,
         height: u64,
         spare: &mut Vec<u64>,
+        word: Word,
     ) -> Result<Self, Error>
         requires node { first_node ≤ ty.index }
         requires shallow { height ≤ 2 ^ 32 }
@@ -276,6 +288,7 @@ impl Entry {
         ensures height { IfOk result λ entry. entry.measured.height ≡ suc height }
         ensures entry {
             (m : Meaning) (depth id : ℕ) (arguments : GenericArgs)
+            → m.program.target ≡ target_of word
             → height ≤ m.program.limits.max_type_depth
             → m.program.types id ≡ some (type_definition_of definition.now)
             → value_of m ty ≡ instance_of id arguments
@@ -294,7 +307,7 @@ impl Entry {
         }
         ensures placed { IfOk result (IsPlaced 0 ty) }
     {
-        let (layout, shape) = lay_out_variants(definition, variants, spare)?;
+        let (layout, shape) = lay_out_variants(definition, variants, spare, word)?;
         Ok(Entry {
             ty,
             measured: Measured::around(height, layout),
@@ -315,13 +328,13 @@ impl Entry {
     }
 }
 
-fn array_layout(element: Layout, count: u64) -> Result<Layout, Error>
+fn array_layout(element: Layout, count: u64, word: Word) -> Result<Layout, Error>
     ensures {
         MatchResult result
           (λ own.
             (as_extent own ≡ array_extent (as_extent element) count)
-            × (own.size ≤ max_type_size x86_64))
-          (λ _. max_type_size x86_64 < count * element.size)
+            × (own.size ≤ max_type_size (target_of word)))
+          (λ _. max_type_size (target_of word) < count * element.size)
     }
 {
     if count == 0 {
@@ -335,7 +348,7 @@ fn array_layout(element: Layout, count: u64) -> Result<Layout, Error>
     let Some(size) = count.checked_mul(element.size) else {
         return Err(Error::TooLarge);
     };
-    if size > MAX_TYPE_BYTES {
+    if size > word.max_type_size() {
         return Err(Error::TooLarge);
     }
     Ok(Layout { size, ..element })
@@ -359,17 +372,27 @@ impl Memo {
     ghost { from Rattle.layout.specs.Internal.Recalling use IsNew, Recalls };
     ghost { from Rattle.layout.specs.Types.MemoEntry use Entry };
 
-    pub(crate) fn with_capacity(capacity: usize) -> Self
-        ensures { result.entries ≡ [] }
+    pub(crate) fn with_capacity(capacity: usize, word: Word) -> Self
+        ensures entries { result.entries ≡ [] }
+        ensures word { result.word ≡ word }
     {
         Memo {
             entries: IdVec::with_capacity(capacity),
             positions: IdVec::with_capacity(capacity.saturating_mul(8)),
+            word,
         }
     }
 
+    #[inline]
+    pub(crate) fn word(&self) -> Word
+        ensures { result ≡ self.now.word }
+    {
+        self.word
+    }
+
     pub(crate) fn clear(&mut self, spares: &mut Spares)
-        ensures { self.new.entries ≡ [] }
+        ensures entries { self.new.entries ≡ [] }
+        ensures word { self.new.word ≡ self.old.word }
     {
         for index in 0..self.entries.len() {
             let entry = self.entries.at_mut(Id::new(index));
@@ -402,7 +425,7 @@ impl Memo {
             return Some(Err(Error::TooDeep));
         }
         if ty.is_scalar() {
-            return Some(Ok(Measured::scalar(ty)));
+            return Some(Ok(Measured::scalar(ty, self.word)));
         }
         Some(Ok(self.within(ty, depth)?))
     }
@@ -442,12 +465,13 @@ impl Memo {
     pub(crate) fn is_same(&self, other: &Self) -> bool
         ensures { IsTrue result → self.now ≡ other.now }
     {
-        self.entries == other.entries && self.positions == other.positions
+        self.entries == other.entries && self.positions == other.positions && self.word.is(other.word)
     }
 
     #[inline]
     pub(crate) fn insert(&mut self, entry: Entry)
         ensures entries { self.new.entries ≡ self.old.entries ++ [ entry ] }
+        ensures word { self.new.word ≡ self.old.word }
         ensures found { entry_for self.new entry.ty ≡ Some entry }
         ensures stays { entry_for self.old entry.ty ≡ None → Stays self.old self.new }
         ensures adds { AddsBelow (suc entry.measured.height) self.old self.new }

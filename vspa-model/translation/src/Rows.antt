@@ -1,0 +1,149 @@
+-- Straight code on four temporaries, `next` to `next + 3`: a row of operators, each of whose operands is one of the two operands of the code, a
+-- temporary, or a number. `after` computes what the temporaries hold then, and `straight` says that a run of the row ends there.
+--
+-- `run_row` and `run_checked` are the two shapes of an operator's code: the row and the assignment of the result; and the same with a check
+-- before or between, `if t = 0 { panic }` on the temporary 1.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleLists.Cases use by_test
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.Translate use panic_unless
+from VspaTranslation.Twin use exec_assign, exec_assign_cons, exec_skip
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Arg : Type 0 where
+  left right : Arg
+  temp num : ℕ → Arg
+
+abbrev pub Row : Type 0
+Row = List (ℕ × V.Binary × Arg × Arg)
+
+-- The operands of the row, from those of the operator and the temporaries.
+abbrev pub worth : (a b : ℕ) (f : ℕ → ℕ) → Arg → ℕ
+worth a _ _ left = a
+worth _ b _ right = b
+worth _ _ f (temp i) = f i
+worth _ _ _ (num v) = v
+
+abbrev pub after : (a b : ℕ) → Row → (ℕ → ℕ) → ℕ → ℕ
+after a b [] f = f
+after a b ((t, op, p, q) ∷ row) f = after a b row (λ i. pick (eqb i t) (V.apply op (worth a b f p) (worth a b f q)) (f i))
+
+-- The code's result: a copy, or one more operator.
+pub data Last : Type 0 where
+  copied : Arg → Last
+  made : V.Binary → Arg → Arg → Last
+
+abbrev pub worth_last : (a b : ℕ) (f : ℕ → ℕ) → Last → ℕ
+worth_last a b f (copied p) = worth a b f p
+worth_last a b f (made op p q) = V.apply op (worth a b f p) (worth a b f q)
+
+-- An operand of the operator is no temporary.
+abbrev pub Below : ℕ → V.Operand → Type 0
+Below next (V.loc l) = l < next
+Below _ (V.const _) = Unit
+
+mod _ (chk : V.Mode) (prog : V.Program) (top next : ℕ) (x y : V.Operand) (x_low : Below next x) (y_low : Below next y) (a b : ℕ) (m : V.Mem) where
+  abbrev pub slot : ℕ → ℕ
+  slot zero = next
+  slot (suc i) = next + suc i
+
+  pub slot_is : (i : ℕ) → slot i ≡ next + i
+  slot_is zero = omega
+  slot_is (suc i) = refl
+
+  abbrev pub shown : Arg → V.Operand
+  shown left = x
+  shown right = y
+  shown (temp i) = V.loc (slot i)
+  shown (num v) = V.const v
+
+  abbrev pub codes : Row → V.Stmts → V.Stmts
+  codes [] rest = rest
+  codes ((t, op, p, q) ∷ row) rest = V.assign (slot t) (V.binary op (shown p) (shown q)) ⸴ codes row rest
+
+  abbrev pub Runs : (n : ℕ) → V.Stmts → V.Locals → V.Out → Type 0
+  Runs n code e o = V.exec_with chk prog n top code e m ≡ some o
+
+  pub record Holds (e : V.Locals) (f : ℕ → ℕ) : Type 0 where
+    pub x_is : V.val e x ≡ a
+    pub y_is : V.val e y ≡ b
+    pub temps : (i : ℕ) → e (slot i) ≡ f i
+
+  held : {e : V.Locals} {f : ℕ → ℕ} → Holds e f → (p : Arg) → V.val e (shown p) ≡ worth a b f p
+  held it left = it.x_is
+  held it right = it.y_is
+  held it (temp i) = it.temps i
+  held it (num _) = refl
+
+  kept : (z : V.Operand) → Below next z → (e : V.Locals) (t v : ℕ) → V.val (V.set_l e (slot t) v) z ≡ V.val e z
+  kept (V.const _) _ _ _ _ = refl
+  kept (V.loc l) low e t v = rw ((eqb-eq-false_iff l (slot t)).1 λ same. omega (same, low, slot_is t)) refl
+
+  put : {e : V.Locals} {f : ℕ → ℕ} (t v : ℕ) → Holds e f → Holds (V.set_l e (slot t) v) (λ i. pick (eqb i t) v (f i))
+  put {e} {f} t v it = record {
+    x_is = kept x x_low e t v ∙ it.x_is;
+    y_is = kept y y_low e t v ∙ it.y_is;
+    temps = λ i. by_test (eqb i t)
+      (λ yes. rw (yes, (eqb-eq-true_iff (slot i) (slot t)).1 (ap slot ((eqb-eq-true_iff i t).0 yes))) refl)
+      (λ no. rw (no, (eqb-eq-false_iff (slot i) (slot t)).1 λ same. (eqb-eq-false_iff i t).0 no (omega (same, slot_is i, slot_is t))) (it.temps i));
+  }
+
+  applied : (op : V.Binary) (p q v : ℕ) → pick (V.can_apply op q) (some (V.apply op p q)) none ≡ some v → v ≡ V.apply op p q
+  applied op p q v is = by_test (V.can_apply op q)
+    (λ yes. sym (some-injective _ _ (rw yes at is)))
+    (λ no. absurd (none-ne-some v (rw no at is)))
+
+  pub straight : (row : Row) (rest : V.Stmts) (n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → Runs n (codes row rest) e o
+      → (g : ℕ) × (e' : V.Locals) × Holds e' (after a b row f) × Runs g rest e' o × ((i : ℕ) → i < next → e' i ≡ e i)
+  straight [] _ n e _ _ it run = (n, e, it, run, λ _ _. refl)
+  straight ((t, op, p, q) ∷ row) rest n e f o it run =
+      let (g, v, ev, run') = exec_assign_cons prog n top (slot t) (V.binary op (shown p) (shown q)) (codes row rest) e m o run in
+      let v_is : v ≡ V.apply op (worth a b f p) (worth a b f q) = applied op _ _ v ev ∙ rw (held it p, held it q) refl in
+      let (g', e', there, ran, same) = straight row rest g (V.set_l e (slot t) v) _ o (subst (λ u. Holds (V.set_l e (slot t) v) (λ i. pick (eqb i t) u (f i))) v_is (put t v it)) run' in
+      (g', e', there, ran, λ i low. same i low ∙ (let not_t : eqb i (slot t) ≡ false = (eqb-eq-false_iff i (slot t)).1 (λ is. omega (is, low, slot_is t)) in rw not_t refl))
+
+
+  -- ## Whole codes
+
+  abbrev pub shown_last : Last → V.Rvalue
+  shown_last (copied p) = V.copy (shown p)
+  shown_last (made op p q) = V.binary op (shown p) (shown q)
+
+  abbrev pub Ended : (e : V.Locals) (d v : ℕ) (o : V.Out) → Type 0
+  Ended e d v o = (e' : V.Locals) × (o ≡ (V.done, V.set_l e' d v, m)) × ((i : ℕ) → i < next → e' i ≡ e i)
+
+  last_run : (last : Last) (d n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f → Runs n (V.assign d (shown_last last) ⸴ V.snil) e o
+      → o ≡ (V.done, V.set_l e d (worth_last a b f last), m)
+  last_run (copied p) d n e f o it run =
+      let (v, ev, is) = exec_assign prog n top d (V.copy (shown p)) e m o run in
+      is ∙ ap (λ u. (V.done, V.set_l e d u, m)) (sym (some-injective _ _ ev) ∙ held it p)
+  last_run (made op p q) d n e f o it run =
+      let (v, ev, is) = exec_assign prog n top d (V.binary op (shown p) (shown q)) e m o run in
+      is ∙ ap (λ u. (V.done, V.set_l e d u, m)) (applied op _ _ v ev ∙ rw (held it p, held it q) refl)
+
+  pub run_row : (row : Row) (last : Last) (d n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f
+      → Runs n (codes row (V.assign d (shown_last last) ⸴ V.snil)) e o
+      → Ended e d (worth_last a b (after a b row f) last) o
+  run_row row last d n e f o it run =
+      let (g, e', there, ran, same) = straight row _ n e f o it run in
+      (e', last_run last d g e' _ o there ran, same)
+
+  pub run_checked : (row more : Row) (last : Last) (d n : ℕ) (e : V.Locals) (f : ℕ → ℕ) (o : V.Out) → Holds e f
+      → Runs n (codes row (panic_unless (next + 1) ⸴ codes more (V.assign d (shown_last last) ⸴ V.snil))) e o
+      → (after a b row f 1 ≡ 0) ⊎ Ended e d (worth_last a b (after a b more (after a b row f)) last) o
+  run_checked row more last d n e f o it run =
+      let (g, e', there, ran, same) = straight row _ n e f o it run in
+      by_test (eqb (after a b row f 1) 0)
+        (λ fails. inl ((eqb-eq-true_iff _ 0).0 fails))
+        (λ passes.
+          let (g', ran') = exec_skip prog g top (next + 1) (V.abort ⸴ V.snil) _ e' m o ran
+            (λ z. (eqb-eq-false_iff (after a b row f 1) 0).0 passes (sym (there.temps 1) ∙ z)) in
+          let (e'', is, same') = run_row more last d g' e' _ o there ran' in
+          inr (e'', is, λ i low. same' i low ∙ same i low))

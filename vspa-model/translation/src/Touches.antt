@@ -1,0 +1,383 @@
+-- What the twin may touch while it is hunted (`Mir.hunting`): at least the half words of the blocks it keeps (`Touches`). So where Rattle
+-- has just loaded or stored a word of a live block, the twin's access at that word does not end the hunt (`ran_on`).
+
+from Prim.Native.Nat use suc, ℕ, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLanguage.Bytes use is_inside, range
+from RattleLanguage.Value use BlockId, Pointer, ptr
+from RattleMemory.Memory use Block, Memory, block_id
+from VspaTranslation.Marks use is_array_word, takes_addr
+from VspaTranslation.Mir use fenced, stays_in, apply_writes, callee_top, Fn, Foreign, Kernels, all_in, all_known, finds, is_known, is_unread, wants_known, wiped, bars, is_seeking, written, Locals, Mem, Mode, Out, Program, Stmts, as_is, bits32, charged, checked, counted, is_seeking_in, fewer, load_value, read_word, write_word, find_fn, grown, has_kernels, hunting, is_checked, is_hunting, is_off, may_touch
+from VspaTranslation.Places use twin_at, twin_range
+from VspaTranslation.Relation use Fits, Low, Map, Reach
+from VspaTranslation.Twin use Off, Unread
+from VspaTranslation.Written use Written
+from RattleLists.Cases use by_test
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond as pick, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- In a hunt that knows kernels and has no bound, a kept block also lies as in Rattle's memory modulo 4096: a kernel asks for such an address (`Kernels.bitrev_pre`).
+abbrev pub Touches : Mode → Map → Type 0
+Touches (hunting _ known G left _) bm = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → (is_seeking_in known left ≡ true → tb % 4096 ≡ rs % 4096) × ((h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → G h ≡ true)
+Touches (fenced _ _ G) bm = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (h : ℕ) → tb ≤ 2 * h → 2 * h + 2 ≤ te → G h ≡ true
+Touches _ _ = Unit
+
+-- The twin's word at `w` is one of a block that it keeps.
+abbrev pub Met : Map → ℕ → Type 0
+Met bm w = (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ w) × (w + 4 ≤ te) × (w % 4 ≡ 0)
+
+-- The word at a pointer into a live block, where the pointer is aligned.
+pub met_word : (bm : Map) (memory : Memory) (P : Pointer) (w : ℕ) (id : BlockId) (b : Block)
+    → Fits bm memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.live ≡ true
+    → is_inside (range P.address 4) b.addresses ≡ true → P.address % 4 ≡ 0
+    → Met bm w
+met_word bm memory P w id b fits low reach small has_id has_b live inside even =
+    let (rs1, tb1, te1, at1, twin, al) = twin_at bm memory P w 4 id b fits low reach small has_id has_b live inside omega in
+    let (rs, tb, te, at, low_end, high_end) = twin_range bm memory P w 4 id b fits low reach small has_id has_b live inside omega in
+    (id, rs, tb, te, at, low_end, high_end, omega (twin, al, even))
+
+pub never_off : (chk : Mode) (bm : Map) (w : ℕ) → Touches chk bm → Met bm w → is_off chk bits32 w ≡ true → ⊥
+never_off as_is _ _ _ _ never = absurd (cc only never)
+never_off checked _ _ _ _ never = absurd (cc only never)
+never_off (hunting _ _ G _ _) bm w touches (id, rs, tb, te, at, low_end, high_end, even) off =
+    let h : ℕ = w / 2 in
+    let first : G (h - h % 2) ≡ true = (touches id rs tb te at).1 (h - h % 2) (omega (low_end, even)) (omega (high_end, even)) in
+    let second : G (h - h % 2 + 1) ≡ true = (touches id rs tb te at).1 (h - h % 2 + 1) (omega (low_end, even)) (omega (high_end, even)) in
+    absurd (cc only (rw (first, second) at off))
+never_off (fenced _ _ G) bm w touches (id, rs, tb, te, at, low_end, high_end, even) off =
+    let h : ℕ = w / 2 in
+    let first : G (h - h % 2) ≡ true = touches id rs tb te at (h - h % 2) (omega (low_end, even)) (omega (high_end, even)) in
+    let second : G (h - h % 2 + 1) ≡ true = touches id rs tb te at (h - h % 2 + 1) (omega (low_end, even)) (omega (high_end, even)) in
+    absurd (cc only (rw (first, second) at off))
+
+pub ran_on : {chk : Mode} {bm : Map} {w : ℕ} {e : Locals} {m : Mem} {o : Out} {A : Type 0}
+    → Touches chk bm → Off chk bits32 w e m o ⊎ A → Met bm w → A
+ran_on {chk} {bm} {w} touches (inl off) met = absurd (never_off chk bm w touches met off.0)
+ran_on _ (inr it) _ = it
+
+-- And the word that the run loads there was written.
+abbrev pub Read : Map → Mem → ℕ → Type 0
+Read bm m w = Met bm w × (load_value m bits32 w < 4294967296)
+
+known_word : (m : Mem) (w : ℕ) → load_value m bits32 w < 4294967296 → is_known bits32 m w ≡ true
+known_word m w small = grind_qf only small
+
+-- Neither of the two things that end a hunt at a load.
+goes_on : (chk : Mode) (m : Mem) (w : ℕ) → (is_off chk bits32 w ≡ true → ⊥) → (wants_known chk ≡ true → load_value m bits32 w < 4294967296)
+    → is_off chk bits32 w || is_unread chk m bits32 w ≡ true → ⊥
+goes_on chk m w on known ends = by_test (is_off chk bits32 w) on λ no.
+    by_test (wants_known chk)
+      (λ yes. absurd (cc only (rw (no, yes, known_word m w (known yes)) at ends)))
+      (λ not. absurd (cc only (rw (no, not) at ends)))
+
+pub ran_load : {chk : Mode} {bm : Map} {w : ℕ} {e : Locals} {m : Mem} {o : Out} {A : Type 0}
+    → Touches chk bm → Unread chk bits32 w e m o ⊎ A → Read bm m w → A
+ran_load {chk} {bm} {w} {m = m} touches (inl off) (met, small) = absurd (goes_on chk m w (never_off chk bm w touches met) (λ _. small) off.0)
+ran_load _ (inr it) _ = it
+
+-- An address that the hunt lets pass.
+pub ran_at : (chk : Mode) {w : ℕ} {e : Locals} {m : Mem} {o : Out} {A : Type 0} (a : ℕ) → w ≡ a
+    → Off chk bits32 w e m o ⊎ A → (is_off chk bits32 a ≡ true → ⊥) → A
+ran_at chk a same (inl off) on = absurd (on (subst (λ x. is_off chk bits32 x ≡ true) same off.0))
+ran_at _ _ _ (inr it) _ = it
+
+pub ran_load_at : (chk : Mode) {w : ℕ} {e : Locals} {m : Mem} {o : Out} {A : Type 0} (a : ℕ) → w ≡ a
+    → Unread chk bits32 w e m o ⊎ A → (is_off chk bits32 a ≡ true → ⊥) → (wants_known chk ≡ true → load_value m bits32 a < 4294967296) → A
+ran_load_at chk {m = m} a same (inl off) on known =
+    absurd (goes_on chk m a on known (subst (λ x. is_off chk bits32 x || is_unread chk m bits32 x ≡ true) same off.0))
+ran_load_at _ _ _ (inr it) _ _ = it
+
+-- The `n` words from `w` on were written, for a hunt that wants to know.
+abbrev pub Known : Mode → Mem → (w n : ℕ) → Type 0
+Known chk m w n = wants_known chk ≡ true → Written m w n
+
+-- A word that was written stays so when another one is stored.
+pub stays_known : (m : Mem) (h k v : ℕ) → read_word m k < 4294967296 → read_word (write_word m h v) k < 4294967296
+stays_known m h k v small = by_test (eqb (k - k % 2) (h - h % 2))
+    (λ yes.
+      let same : k - k % 2 ≡ h - h % 2 = (eqb-eq-true_iff (k - k % 2) (h - h % 2)).0 yes in
+      let hi : write_word m h v (h - h % 2 + 1) ≡ v / 65536 % 65536 = rw ((eqb-eq-true_iff (h - h % 2 + 1) (h - h % 2 + 1)).1 refl) refl in
+      let lo : write_word m h v (h - h % 2) ≡ v % 65536 =
+        rw ((eqb-eq-false_iff (h - h % 2) (h - h % 2 + 1)).1 omega, (eqb-eq-true_iff (h - h % 2) (h - h % 2)).1 refl) refl in
+      subst⁻¹ (λ a. write_word m h v (a + 1) * 65536 + write_word m h v a < 4294967296) same (omega (hi, lo)))
+    (λ no.
+      let other : k - k % 2 ≡ h - h % 2 → ⊥ = (eqb-eq-false_iff (k - k % 2) (h - h % 2)).0 no in
+      rw (no, (eqb-eq-false_iff (k - k % 2) (h - h % 2 + 1)).1 omega, (eqb-eq-false_iff (k - k % 2 + 1) (h - h % 2)).1 omega,
+          (eqb-eq-false_iff (k - k % 2 + 1) (h - h % 2 + 1)).1 (λ same. other (omega same))) small)
+
+-- The `n` words from `w` on, below 2^32 and in one of the blocks that the twin keeps.
+abbrev pub Lies : Map → (w n : ℕ) → Type 0
+Lies bm w n = (w + 4 * n ≤ 4294967296)
+    × (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ w) × (w + 4 * n ≤ te) × (w % 4 ≡ 0)
+
+-- The hunt lets the `n` words from `w` on pass.
+abbrev pub Spans : Mode → (w n : ℕ) → Type 0
+Spans chk w n = (i : ℕ) → i < n → is_off chk bits32 (w + 4 * i) ≡ true → ⊥
+
+pub lies_open : {chk : Mode} {bm : Map} {w n : ℕ} → Touches chk bm → Lies bm w n → Spans chk w n
+lies_open {chk} {bm} {w} touches (_, id, rs, tb, te, at, low_end, high_end, even) i lt off =
+    never_off chk bm (w + 4 * i) touches (id, rs, tb, te, at, omega low_end, omega (high_end, lt), omega even) off
+
+-- No hunt.
+abbrev pub Quiet : Mode → Type 0
+Quiet chk = is_hunting chk ≡ false
+
+pub quiet_on : (chk : Mode) (w : ℕ) → Quiet chk → is_off chk bits32 w ≡ true → ⊥
+quiet_on as_is _ _ never = absurd (cc only never)
+quiet_on checked _ _ never = absurd (cc only never)
+quiet_on (hunting _ _ _ _ _) _ never _ = absurd (cc only never)
+quiet_on (fenced _ _ _) _ never _ = absurd (cc only never)
+
+pub quiet_open : {chk : Mode} {w n : ℕ} → Quiet chk → Spans chk w n
+quiet_open {chk} {w} quiet i _ = quiet_on chk (w + 4 * i) quiet
+
+pub spans_grown : (chk : Mode) (name : String) (top w n : ℕ) → Spans chk w n → Spans (grown chk name top) w n
+spans_grown as_is _ _ _ _ spans = spans
+spans_grown checked _ _ _ _ spans = spans
+spans_grown (hunting own known G _ _) name top w n spans = λ i lt off.
+    let h : ℕ = (w + 4 * i) / 2 in
+    by_test (G (h - h % 2))
+      (λ first. by_test (G (h - h % 2 + 1))
+        (λ second. absurd (cc only (rw (first, second) at off)))
+        (λ no. spans i lt (rw (first, no) refl)))
+      (λ no. spans i lt (rw no refl))
+spans_grown (fenced _ own G) name top w n spans = λ i lt off.
+    let h : ℕ = (w + 4 * i) / 2 in
+    by_test (G (h - h % 2))
+      (λ first. by_test (G (h - h % 2 + 1))
+        (λ second. absurd (cc only (rw (first, second) at off)))
+        (λ no. spans i lt (rw (first, no) refl)))
+      (λ no. spans i lt (rw no refl))
+
+pub quiet_touches : (chk : Mode) (bm : Map) → Quiet chk → Touches chk bm
+quiet_touches as_is _ _ = tt
+quiet_touches checked _ _ = tt
+quiet_touches (hunting _ _ _ _ _) _ never = absurd (cc only never)
+quiet_touches (fenced _ _ _) _ never = absurd (cc only never)
+
+pub still_seeks : (known : Option Kernels) (left : Option ℕ) → is_seeking_in known (fewer left) ≡ true → is_seeking_in known left ≡ true
+still_seeks none _ never = never
+still_seeks (some _) none _ = refl
+still_seeks (some _) (some zero) never = never
+still_seeks (some _) (some (suc _)) never = never
+
+round_seeks : (known : Option Kernels) (left : Option ℕ) (c : Bool) → is_seeking_in known (pick c left (fewer left)) ≡ true → is_seeking_in known left ≡ true
+round_seeks _ _ true it = it
+round_seeks known left false it = still_seeks known left it
+
+-- A callee may touch what its caller may, and more.
+pub touches_grown : (chk : Mode) (name : String) (top : ℕ) (bm : Map) → Touches chk bm → Touches (grown chk name top) bm
+touches_grown as_is _ _ _ _ = tt
+touches_grown checked _ _ _ _ = tt
+touches_grown (fenced _ _ _) _ _ _ touches = λ id rs tb te at h lo hi. rw (touches id rs tb te at h lo hi) refl
+touches_grown (hunting _ known _ left _) _ _ _ touches = λ id rs tb te at.
+    let (lies, open_to) = touches id rs tb te at in
+    (λ seeks. lies (still_seeks known left seeks), λ h lo hi. rw (open_to h lo hi) refl)
+
+-- So may the next round.
+pub touches_charged : (chk : Mode) (b : Stmts) (bm : Map) → Touches chk bm → Touches (charged chk b) bm
+touches_charged as_is _ _ _ = tt
+touches_charged checked _ _ _ = tt
+touches_charged (fenced _ _ _) _ _ touches = touches
+touches_charged (hunting _ known _ left _) b _ touches = λ id rs tb te at.
+    let (lies, open_to) = touches id rs tb te at in (λ seeks. lies (round_seeks known left (counted b) seeks), open_to)
+
+pub quiet_grown : (chk : Mode) (name : String) (top : ℕ) → is_hunting (grown chk name top) ≡ is_hunting chk
+quiet_grown as_is _ _ = refl
+quiet_grown checked _ _ = refl
+quiet_grown (hunting _ _ _ _ _) _ _ = refl
+quiet_grown (fenced _ _ _) _ _ = refl
+
+pub kernels_grown : (chk : Mode) (name : String) (top : ℕ) → has_kernels chk ≡ true → has_kernels (grown chk name top) ≡ true
+kernels_grown as_is _ _ is = is
+kernels_grown checked _ _ is = is
+kernels_grown (fenced _ _ _) _ _ is = is
+kernels_grown (hunting _ (some _) _ none _) _ _ is = is
+kernels_grown (hunting _ (some _) _ (some _) _) _ _ never = absurd (cc only never)
+kernels_grown (hunting _ none _ _ _) _ _ never = absurd (cc only never)
+
+pub kernels_checked : (chk : Mode) → has_kernels chk ≡ true → is_checked chk ≡ true
+kernels_checked as_is never = never
+kernels_checked checked _ = refl
+kernels_checked (hunting _ _ _ _ _) _ = refl
+kernels_checked (fenced _ _ _) is = is
+
+-- ## The function's own arrays
+
+-- At its frame's top `T`, the function `g` may touch each word of its frame that may belong to an array (`Marks.is_array_word`).
+abbrev pub Opens : Mode → Fn → (T : ℕ) → Type 0
+Opens chk g T = takes_addr g.body ≡ true → T % 4 ≡ 0 → T ≤ 4294967296 → (l : ℕ) → 4 * (l + 2) ≤ T → is_array_word g l ≡ true
+    → is_off chk bits32 (T - 4 * (l + 2)) ≡ true → ⊥
+
+-- What the function `g` may touch when it is entered with its frame's top at `T`.
+abbrev pub Enters : Mode → Map → Fn → (T : ℕ) → Type 0
+Enters chk bm g T = Touches chk bm × Opens chk g T
+
+-- That `own` gives each function of the program at least those words, as the `own` of Lean's guarded run does (`Fn.arrAt`).
+abbrev pub Owns : (own : String → (top : ℕ) → ℕ → Bool) → Program → Type 0
+Owns own prog = (name : String) (g : Fn) → find_fn prog name ≡ some g → takes_addr g.body ≡ true → (T l h : ℕ) → is_array_word g l ≡ true
+    → h < 2147483646 → h / 2 ≡ (T - 4 * (l + 2)) / 4 → own name T h ≡ true
+
+-- `own` gives a function only half words of its own frame.
+abbrev pub InFrame : (own : String → (top : ℕ) → ℕ → Bool) → Program → Type 0
+InFrame own prog = (name : String) (g : Fn) → find_fn prog name ≡ some g → (top k h : ℕ) → top % 4 ≡ 0
+    → own name (callee_top top g.locals k) h ≡ true → (top + 8 ≤ 2 * h) × (2 * h + 2 ≤ callee_top top g.locals k)
+
+abbrev pub OwnsFor : Mode → Program → Type 0
+OwnsFor (hunting own _ _ _ fresh) prog = Owns own prog × (fresh ≡ true → InFrame own prog)
+OwnsFor (fenced _ own _) prog = Owns own prog × (false ≡ true → InFrame own prog)
+OwnsFor _ _ = Unit
+
+pub enters_quiet : (chk : Mode) (bm : Map) (g : Fn) (T : ℕ) → Quiet chk → Enters chk bm g T
+enters_quiet chk bm g T quiet = (quiet_touches chk bm quiet, λ _ _ _ l _ _ off. quiet_on chk (T - 4 * (l + 2)) quiet off)
+
+pub enters_grown : (chk : Mode) (prog : Program) (name : String) (T : ℕ) (bm : Map) (g : Fn) → OwnsFor chk prog → find_fn prog name ≡ some g
+    → Touches chk bm → Enters (grown chk name T) bm g T
+enters_grown as_is _ _ T bm g _ _ _ = enters_quiet as_is bm g T refl
+enters_grown checked _ _ T bm g _ _ _ = enters_quiet checked bm g T refl
+enters_grown (hunting own known G left fresh) prog name T bm g owns found touches = (touches_grown (hunting own known G left fresh) name T bm touches, opened)
+  where
+    or_true : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+    or_true true _ = refl
+    or_true false is = is
+    opened : Opens (hunting own known (λ h. G h || own name T h) (fewer left) fresh) g T
+    opened takes even small l room array off =
+        let p : ℕ = T - 4 * (l + 2) in
+        let h : ℕ = p / 2 in
+        let first : own name T (h - h % 2) ≡ true = owns.0 name g found takes T l (h - h % 2) array (omega (small, even)) (omega (even, room)) in
+        let second : own name T (h - h % 2 + 1) ≡ true = owns.0 name g found takes T l (h - h % 2 + 1) array (omega (small, even)) (omega (even, room)) in
+        absurd (cc only (rw (or_true (G (h - h % 2)) first, or_true (G (h - h % 2 + 1)) second) at off))
+enters_grown (fenced checks own G) prog name T bm g owns found touches = (touches_grown (fenced checks own G) name T bm touches, opened)
+  where
+    or_true : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+    or_true true _ = refl
+    or_true false is = is
+    opened : Opens (fenced checks own (λ h. G h || own name T h)) g T
+    opened takes even small l room array off =
+        let p : ℕ = T - 4 * (l + 2) in
+        let h : ℕ = p / 2 in
+        let first : own name T (h - h % 2) ≡ true = owns.0 name g found takes T l (h - h % 2) array (omega (small, even)) (omega (even, room)) in
+        let second : own name T (h - h % 2 + 1) ≡ true = owns.0 name g found takes T l (h - h % 2 + 1) array (omega (small, even)) (omega (even, room)) in
+        absurd (cc only (rw (or_true (G (h - h % 2)) first, or_true (G (h - h % 2 + 1)) second) at off))
+
+-- ## A kernel's half words
+
+-- Every kept block lies as in Rattle's memory modulo 4096.
+abbrev pub Residues : Map → Type 0
+Residues bm = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → tb % 4096 ≡ rs % 4096
+
+-- The half word `h` is one of a block that the twin keeps.
+abbrev pub Within : Map → (h : ℕ) → Type 0
+Within bm h = (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ 2 * h) × (2 * h + 2 ≤ te)
+
+abbrev pub AllWithin : Map → List ℕ → Type 0
+AllWithin _ [] = Unit
+AllWithin bm (h ∷ rest) = Within bm h × AllWithin bm rest
+
+-- What allows a call of the kernel `g` in every hunt that touches the kept blocks: the kernel's precondition, and that it reads and writes in
+-- these blocks only.
+abbrev pub Permits : Kernels → (fresh : Bool) → Map → Foreign → List ℕ → Mem → Type 0
+Permits kernels fresh bm g args m = (g.pre args ≡ true) × (reads : List ℕ → List ℕ) × (kernels g ≡ some reads)
+    × AllWithin bm (reads args) × (fresh ≡ true → all_known m (reads args) ≡ true) × AllWithin bm (written (g.sem args m).1)
+
+abbrev pub kernels_of : Mode → Kernels
+kernels_of (hunting _ (some kernels) _ _ _) = kernels
+kernels_of _ = λ _. none
+
+pub permits_open : (chk : Mode) (bm : Map) (g : Foreign) (args : List ℕ) (m : Mem) → Touches chk bm → Permits (kernels_of chk) (wants_known chk) bm g args m
+    → bars chk g args m ≡ true → ⊥
+permits_open as_is _ _ _ _ _ _ never = absurd (cc only never)
+permits_open checked _ _ _ _ _ _ never = absurd (cc only never)
+permits_open (fenced _ _ _) _ _ _ _ _ (_, _, never, _, _, _) _ = absurd (none-ne-some _ never)
+permits_open (hunting _ none _ _ _) _ _ _ _ _ (_, _, never, _, _, _) _ = absurd (none-ne-some _ never)
+permits_open (hunting _ (some kernels) G _ fresh) bm g args m touches (pre, reads, known, all_reads, all_there, all_writes) barred =
+    absurd (cc only (rw (pre, known, all_of (reads args) all_reads, all_of (written (g.sem args m).1) all_writes, found fresh all_there) at barred))
+  where
+    found : (f : Bool) → (f ≡ true → all_known m (reads args) ≡ true) → finds f kernels g args m ≡ true
+    found true it = rw known (it refl)
+    found false _ = refl
+    all_of : (hs : List ℕ) → AllWithin bm hs → all_in G hs ≡ true
+    all_of [] _ = refl
+    all_of (h ∷ rest) ((id, rs, tb, te, at, low, high), more) = rw ((touches id rs tb te at).1 h low high, all_of rest more) refl
+
+pub touches_lies : (chk : Mode) (bm : Map) → is_seeking chk ≡ true → Touches chk bm → Residues bm
+touches_lies as_is _ never _ = absurd (cc only never)
+touches_lies checked _ never _ = absurd (cc only never)
+touches_lies (fenced _ _ _) _ never _ = absurd (cc only never)
+touches_lies (hunting _ _ _ _ _) _ seeks touches = λ id rs tb te at. (touches id rs tb te at).0 seeks
+
+-- The fence stops a call: the kernel would change a half word outside it.
+abbrev pub Leaks : Mode → Foreign → List ℕ → Mem → Type 0
+Leaks (fenced _ _ G) g args m = (g.pre args ≡ true) × (stays_in G m (g.sem args m).1 ≡ false)
+Leaks _ _ _ _ = ⊥
+
+-- Only a hunt stops at a call of a routine; where the theorem speaks of kernels, it is one without bound, or a fence.
+pub barred_seeks : (chk : Mode) (g : Foreign) (args : List ℕ) (m : Mem) → has_kernels chk ≡ true → bars chk g args m ≡ true → (is_seeking chk ≡ true) ⊎ Leaks chk g args m
+barred_seeks as_is _ _ _ _ never = absurd (cc only never)
+barred_seeks checked _ _ _ _ never = absurd (cc only never)
+barred_seeks (hunting _ _ _ _ _) _ _ _ seeks _ = inl seeks
+barred_seeks (fenced true _ G) g args m _ barred = by_test (g.pre args)
+    (λ yes. by_test (stays_in G m (g.sem args m).1)
+      (λ stays. absurd (cc only (rw (yes, stays) at barred)))
+      (λ leaves. inr (yes, leaves)))
+    (λ no. absurd (cc only (rw no at barred)))
+barred_seeks (fenced false _ _) _ _ _ never _ = absurd (cc only never)
+
+pub leaks_pre : (chk : Mode) (g : Foreign) (args : List ℕ) (m : Mem) → Leaks chk g args m → g.pre args ≡ true
+leaks_pre (fenced _ _ _) _ _ _ leaks = leaks.0
+leaks_pre as_is _ _ _ never = absurd never
+leaks_pre checked _ _ _ never = absurd never
+leaks_pre (hunting _ _ _ _ _) _ _ _ never = absurd never
+
+-- And no kernel that changes kept blocks only does so.
+pub never_leaks : (chk : Mode) (bm : Map) (g : Foreign) (args : List ℕ) (m : Mem) → Touches chk bm
+    → ((h : ℕ) → (apply_writes m (g.sem args m).1 h ≡ m h) ⊎ Within bm h) → Leaks chk g args m → ⊥
+never_leaks (fenced _ _ G) bm g args m touches each (_, leaves) =
+    absurd (cc only (sym (all_of (written (g.sem args m).1)) ∙ leaves))
+  where
+    after : Mem
+    after = apply_writes m (g.sem args m).1
+    or_true : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+    or_true true _ = refl
+    or_true false is = is
+    one : (h : ℕ) → G h || eqb (after h) (m h) ≡ true
+    one h = elim (each h) [
+      | inl same ↦ or_true (G h) ((eqb-eq-true_iff (after h) (m h)).1 same)
+      | inr (id, rs, tb, te, at, low, high) ↦ rw (touches id rs tb te at h low high) refl
+    ]
+    all_of : (hs : List ℕ) → all_in (λ h. G h || eqb (after h) (m h)) hs ≡ true
+    all_of [] = refl
+    all_of (h ∷ rest) = rw (one h, all_of rest) refl
+never_leaks as_is _ _ _ _ _ _ never = absurd never
+never_leaks checked _ _ _ _ _ _ never = absurd never
+never_leaks (hunting _ _ _ _ _) _ _ _ _ _ _ never = absurd never
+
+same_table : (own : String → (top : ℕ) → ℕ → Bool) (G G' : ℕ → Bool) (left left' : Option ℕ) (fresh : Bool) (known : Option Kernels)
+    → kernels_of (hunting own known G' left' fresh) ≡ kernels_of (hunting own known G left fresh)
+same_table _ _ _ _ _ _ (some _) = refl
+same_table _ _ _ _ _ _ none = refl
+
+-- Another mode of the same hunt.
+abbrev pub SameHunt : Mode → Mode → Type 0
+SameHunt chk chk' = is_seeking chk' ≡ true → (is_seeking chk ≡ true) × (kernels_of chk' ≡ kernels_of chk) × (wants_known chk' ≡ wants_known chk)
+
+pub same_grown : (chk : Mode) (name : String) (top : ℕ) → SameHunt chk (grown chk name top)
+same_grown as_is _ _ never = absurd (cc only never)
+same_grown checked _ _ never = absurd (cc only never)
+same_grown (fenced _ _ _) _ _ never = absurd (cc only never)
+same_grown (hunting own known G left fresh) name top seeks =
+    (still_seeks known left seeks, same_table own G (λ h. G h || own name top h) left (fewer left) fresh known, refl)
+
+pub same_charged : (chk : Mode) (b : Stmts) → SameHunt chk (charged chk b)
+same_charged as_is _ never = absurd (cc only never)
+same_charged checked _ never = absurd (cc only never)
+same_charged (fenced _ _ _) _ never = absurd (cc only never)
+same_charged (hunting own known G left fresh) b seeks =
+    (round_seeks known left (counted b) seeks, same_table own G G left (pick (counted b) left (fewer left)) fresh known, refl)

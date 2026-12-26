@@ -1,0 +1,47 @@
+-- What the twin needs of a layout that reads and writes a struct as the words of its tree, wherever they lie in memory (`Deep.antt` proves it of Rattle's).
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleLanguage.Bytes use Bytes, from_offset, read_number
+from RattleLanguage.Layout use Layout, shape_of
+from RattleLanguage.Layout.Shapes use Field, Shape, decode_fields, read_variant
+from RattleLanguage.Proofs.Layout use Covered
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, Declarations, variants_of
+from RattleLanguage.Value use Value, Values, aggregate
+from VspaTranslation.StructLayout use WordFields, Written, word_concrete
+from VspaTranslation.Translate use Tree, Word, byte_word, flat, tree_tag, tree_word, words_in
+from std.List use List
+from RattleLanguage.Options use bind
+from native.List use get_elem?
+from std.Option use some
+from std.Path use ◌≡◌
+
+pub record TreeLaid (target : Target) (tree : Tree) (L : Layout) : Type 0 where
+  pub fs : List Field
+  pub words : WordFields target fs (words_in tree)
+  pub inside : (i : ℕ) → Covered target fs i → i < L.size
+  pub decodes : (b : Bytes) (x : Value) → L.decode b ≡ some x
+      → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × (decode_fields fs b ≡ some xs)
+  pub encodes : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+      → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × Written target fs (words_in tree) xs B
+
+-- An enum of one byte: how its variant is read.
+abbrev pub ByteTag : Declarations → Concrete → Type 0
+ByteTag declarations C = (S : Shape) → shape_of declarations C ≡ some S → (S.tag.start ≡ 0) × (S.tag.size ≡ 1)
+    × ((b : Bytes) (v : ℕ) → read_variant S declarations.target b ≡ some v → (v < 256) × (read_number declarations.target.endianness 1 b ≡ some v))
+
+-- Where the struct's own fields are among the words of the tree, `fs`: those of a word, and those of an enum of one byte.
+abbrev pub SameField : Shape → List Field → (f o : ℕ) → Field → Type 0
+SameField S fs f o g =
+    (bind (get_elem? S.variants 0) (λ fields. get_elem? fields f) ≡ some g) × (g' : Field) × (get_elem? fs o ≡ some g') × (g'.offset ≡ g.offset)
+
+pub record TreeTop (declarations : Declarations) (tree : Tree) (own : Concrete) (fs : List Field) : Type 0 where
+  pub shaped : (S : Shape) × (shape_of declarations own ≡ some S)
+  pub words_at : (S : Shape) → shape_of declarations own ≡ some S → (f o : ℕ) (k : Word) → tree_word tree f ≡ some (o, k)
+      → (g : Field) × SameField S fs f o g × (get_elem? (words_in tree) o ≡ some k)
+        × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs
+            → bind (get_elem? Vs 0) (λ types. get_elem? types f) ≡ some (word_concrete declarations.target k))
+  pub tags_at : (S : Shape) → shape_of declarations own ≡ some S → (f o : ℕ) → tree_tag tree f ≡ some o
+      → (g : Field) × SameField S fs f o g × (get_elem? (words_in tree) o ≡ some byte_word)
+        × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs
+            → (C : Concrete) × (bind (get_elem? Vs 0) (λ types. get_elem? types f) ≡ some C) × ByteTag declarations C)

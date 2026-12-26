@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An array whose length only a 64-bit `usize` holds.
+
+#![targets("x86_64-linux", "vspa2")]
+
+fn count(units: &[(); 8_589_934_592]) -> usize {
+    units.len()
+}
+
+fn main() {
+    let units = [(); 8_589_934_592];
+    println!("{}", count(&units));
+}

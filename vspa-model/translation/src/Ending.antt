@@ -1,0 +1,586 @@
+-- Copied from rattle/compiler/lower/lemmas/Folding/Ending.antt (a module of the crate `lower`, whose
+-- own name is Rattle.lower.specs.Lemmas.Folding.Ending), unchanged below this line but for the own
+-- paragraphs that let a watch take aborts (`Aborts`).
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How a thread that runs alone, with no event, comes to an end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from RattleDenotation.Operations use BuiltinAnswer, Invocation, Request, Room, abort, on_world, plain, reserve
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.MemoryOp use
+    MemoryAnswer, MemoryOp, allocate_stack, find_static, free_stack, load, store
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use AbortKind, heap_overflow, type_overflow, user_abort
+from RattleLanguage.Value use Value
+from RattleLists.Cases use not_none, same_some
+from RattleMachine.Fairness use HasTurn, IsFair, NeverHalts, Run, mover
+from RattleMachine.History use Access, History, record_access
+from RattleMachine.Machine use
+    Outcome, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts, faulted, first_step,
+    halted, halts, is_asleep, moves, no_steps, pauses, performs, returned, running, runs_out,
+    schedules, stopped, violates, wakes_up
+from RattleMachine.Thread use Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleMachine.World use RequestChoice, Sleeper, World, perform_plain, plain_access, refusals
+from RattleMemory.Memory use Memory, MemoryChoice, perform_memory
+from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
+from RattleMemory.ThreadLocals use cleanup
+from RattleTrees.Node use Arity, Choice, choose, fault, op, ret
+from RattleTrees.Tree use root
+from VspaTranslation.Mir use fewer
+from native.List use get_elem?
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsSilent : MemoryOp → Type 0
+IsSilent (load _ _ _) = Unit
+IsSilent (store _ _ _ _) = Unit
+IsSilent (allocate_stack _ _) = Unit
+IsSilent (free_stack _ _) = Unit
+IsSilent (find_static _) = Unit
+IsSilent _ = ⊥
+
+no_refusal : (o : MemoryOp) (answer : MemoryAnswer o) (trace : List Event)
+    → IsSilent o
+    → refusals o answer trace ≡ trace
+no_refusal (load _ _ _) _ _ _ = refl
+no_refusal (store _ _ _ _) _ _ _ = refl
+no_refusal (allocate_stack _ _) _ _ _ = refl
+no_refusal (free_stack _ _) _ _ _ = refl
+no_refusal (find_static _) _ _ _ = refl
+no_refusal _ _ _ never = absurd never
+
+pub done_first : {A B : Type 0} (first : Result A) (next : A → Result B) {b : B}
+    → (first >>= next) ≡ done b
+    → (a : A) × (first ≡ done a) × (next a ≡ done b)
+done_first (done a) _ rest = (a, refl, rest)
+done_first undefined _ never = absurd (cc only never)
+done_first impossible _ never = absurd (cc only never)
+
+pub same_done : {A : Type 0} {a b : A} → done a ≡ done b → a ≡ b
+same_done same = cc only same
+
+-- Which runs a watch is for (`Watch.seeks`): any run; any run whose stack blocks lie at multiples of 4; or one run, whose blocks lie where the
+-- watch asks. (An own paragraph of this copy, as is all about `seeks`.)
+pub data Sought : Type 0 where
+  any_run : Sought
+  run_by_fours : Sought
+  asked_run : Sought
+
+-- Whether its blocks lie at multiples of 4 for sure, or do if it asks for that.
+abbrev pub in_fours : Sought → Bool
+in_fours any_run = false
+in_fours run_by_fours = true
+in_fours asked_run = true
+
+-- The runs of `seeks` with blocks at multiples of 4, if `four` is set.
+abbrev pub by_fours : (four : Bool) → Sought → Sought
+by_fours true any_run = run_by_fours
+by_fours true run_by_fours = run_by_fours
+by_fours true asked_run = asked_run
+by_fours false seeks = seeks
+
+pub fours_in : (seeks : Sought) → in_fours (by_fours true seeks) ≡ true
+fours_in any_run = refl
+fours_in run_by_fours = refl
+fours_in asked_run = refl
+
+-- A watch for one run may say where a stack block is to lie: the residue of its address modulo 4096. Every other choice of the machine it
+-- takes as it comes.
+abbrev pub Asks : Sought → MemoryOp → Type 0
+Asks asked_run (allocate_stack _ align) = (r : ℕ) × (r % align ≡ 0)
+Asks _ _ = Unit
+
+abbrev pub Meets : (seeks : Sought) (o : MemoryOp) → Asks seeks o → MemoryChoice o → Type 0
+Meets asked_run (allocate_stack _ _) asks address = address % 4096 ≡ asks.0 % 4096
+Meets run_by_fours (allocate_stack _ _) _ address = address % 4 ≡ 0
+Meets _ _ _ _ = Unit
+
+pub any_ask : (seeks : Sought) (o : MemoryOp) → Asks seeks o
+any_ask asked_run (allocate_stack _ _) = (0, grind)
+any_ask asked_run (load _ _ _) = tt
+any_ask asked_run (store _ _ _ _) = tt
+any_ask asked_run (free_stack _ _) = tt
+any_ask asked_run (find_static _) = tt
+any_ask asked_run _ = tt
+any_ask any_run _ = tt
+any_ask run_by_fours _ = tt
+
+abbrev pub ask_for : (seeks : Sought) (size align r : ℕ) → r % align ≡ 0 → Asks seeks (allocate_stack size align)
+ask_for asked_run _ _ r aligned = (r, aligned)
+ask_for _ _ _ _ _ = tt
+
+pub met_so : (seeks : Sought) (size align r address : ℕ) (aligned : r % align ≡ 0)
+    → Meets seeks (allocate_stack size align) (ask_for seeks size align r aligned) address
+    → seeks ≡ asked_run → address % 4096 ≡ r % 4096
+met_so asked_run _ _ _ _ _ met _ = met
+met_so any_run _ _ _ _ _ _ never = absurd (cc only never)
+met_so run_by_fours _ _ _ _ _ _ never = absurd (cc only never)
+
+pub met_fours : (seeks : Sought) (size align r address : ℕ) (aligned : r % align ≡ 0)
+    → Meets seeks (allocate_stack size align) (ask_for seeks size align r aligned) address
+    → r % 4 ≡ 0 → in_fours seeks ≡ true → address % 4 ≡ 0
+met_fours asked_run _ _ _ _ _ met by4 _ = omega (met, by4)
+met_fours run_by_fours _ _ _ _ _ met _ _ = met
+met_fours any_run _ _ _ _ _ _ _ never = absurd (cc only never)
+
+-- Which steps of the machine such a run may have. (Of a run that is asked for, nothing is said here: `Walk` and `Arrives` find it.)
+abbrev pub AnswerLies : Sought → (request : Request) → RequestChoice request → Type 0
+AnswerLies any_run _ _ = Unit
+AnswerLies run_by_fours (plain (allocate_stack _ _)) address = address % 4 ≡ 0
+AnswerLies run_by_fours _ _ = Unit
+AnswerLies asked_run _ _ = ⊥
+
+meets_all : (seeks : Sought) (o : MemoryOp) (asks : Asks seeks o) (choice : MemoryChoice o) → AnswerLies seeks (plain o) choice → Meets seeks o asks choice
+meets_all any_run _ _ _ _ = tt
+meets_all run_by_fours (allocate_stack _ _) _ _ lies = lies
+meets_all run_by_fours _ _ _ _ = tt
+meets_all asked_run _ _ _ never = absurd never
+
+mod _ {program : Program} where
+  abbrev pub StepLies : (seeks : Sought) {threads : List Thread} {world : World} {me : ℕ} {thread : Thread} {after : State} → StepBy program threads world me thread after → Type 0
+  StepLies seeks (performs request _ _ choice _ _ _) = AnswerLies seeks request choice
+  StepLies _ _ = Unit
+
+  abbrev pub Lies : (seeks : Sought) {before after : State} → Step program before after → Type 0
+  Lies seeks (schedules _ _ _ _ _ _ step) = StepLies seeks step
+  Lies _ _ = Unit
+
+  -- Every step of a run is such a step.
+  abbrev pub AllLie : (seeks : Sought) {first last : State} → Steps program first last → Type 0
+  AllLie _ (no_steps _) = Unit
+  AllLie seeks (first_step step rest) = Lies seeks step × AllLie seeks rest
+
+  step_free : {threads : List Thread} {world : World} {me : ℕ} {thread : Thread} {after : State} (step : StepBy program threads world me thread after) → StepLies any_run step
+  step_free (performs _ _ _ _ _ _ _) = tt
+  step_free _ = tt
+
+  free : {before after : State} (step : Step program before after) → Lies any_run step
+  free (schedules _ _ _ _ _ _ step) = step_free step
+  free _ = tt
+
+  -- Of any run that is so.
+  pub all_free : {first last : State} (steps : Steps program first last) → AllLie any_run steps
+  all_free (no_steps _) = tt
+  all_free (first_step step rest) = (free step, all_free rest)
+
+-- What has to hold of each memory on the way, of the result, and of an abort (an own paragraph of
+-- this copy: the original takes no abort but `type_overflow`), and how many steps the thread is watched
+-- for, if there is a bound: only a call and a free choice count, and not each of them has to.
+pub record Watch : Type 1 where
+  pub program : Program
+  pub Kept : Memory → Type 0
+  pub Returns : Value → Type 0
+  pub Aborts : AbortKind → Type 0
+  pub no_cleanup :
+      (memory : Memory) (id : ℕ) → Kept memory → bind (get_elem? memory id) (cleanup 0 id) ≡ none
+  pub left : Option ℕ
+  -- Which runs the watch is for.
+  pub seeks : Sought
+
+-- A watch without its bound (an own paragraph of this copy).
+pub record Rules : Type 1 where
+  pub program : Program
+  pub Kept : Memory → Type 0
+  pub Returns : Value → Type 0
+  pub Aborts : AbortKind → Type 0
+  pub no_cleanup :
+      (memory : Memory) (id : ℕ) → Kept memory → bind (get_elem? memory id) (cleanup 0 id) ≡ none
+  pub seeks : Sought
+
+abbrev pub rules_of : Watch → Rules
+rules_of watch = record {
+  program = watch.program;
+  Kept = watch.Kept;
+  Returns = watch.Returns;
+  Aborts = watch.Aborts;
+  no_cleanup = watch.no_cleanup;
+  seeks = watch.seeks;
+}
+
+abbrev pub fewer_watch : Watch → Watch
+fewer_watch watch = record {
+  program = watch.program;
+  Kept = watch.Kept;
+  Returns = watch.Returns;
+  Aborts = watch.Aborts;
+  no_cleanup = watch.no_cleanup;
+  seeks = watch.seeks;
+  left = fewer watch.left;
+}
+
+-- The bound after a step that may count.
+abbrev pub Onward : (left later : Option ℕ) → Type 0
+Onward left later = (later ≡ left) ⊎ (later ≡ fewer left)
+
+fewer_onward : {left later : Option ℕ} → Onward left later → Onward (fewer left) (fewer later)
+fewer_onward (inl same) = inl (ap fewer same)
+fewer_onward (inr less) = inr (ap fewer less)
+
+pub still_free : {left later : Option ℕ} → left ≡ none → Onward left later → later ≡ none
+still_free free (inl same) = same ∙ free
+still_free free (inr less) = less ∙ ap fewer free
+
+mod _ (rules : Rules) where
+  open rules use program, Kept, Returns, Aborts, no_cleanup, seeks
+
+  -- The aborts a thread may ask for itself (an own paragraph of this copy): one for want of a layout,
+  -- as in the original; every other one as `Aborts` says.
+  abbrev pub Takes : AbortKind → Type 0
+  Takes type_overflow = Unit
+  Takes kind = Aborts kind
+
+  -- The outcomes that are fine (an own paragraph of this copy: aborts as the watch takes them, and one
+  -- for want of room, which the machine may choose).
+  abbrev pub IsFine : Outcome → Type 0
+  IsFine (returned value) = Returns value
+  IsFine (aborted user_abort) = Aborts user_abort
+  IsFine (aborted heap_overflow) = Aborts heap_overflow
+  IsFine stopped = ⊥
+  IsFine _ = Unit
+
+  pub record IsQuiet (world : World) : Type 0 where
+    pub awake : world.sleepers ≡ []
+    pub silent : world.trace ≡ []
+    pub kept : Kept world.memory
+
+  pub data Ends : State → Type 0 where
+    ended : (outcome : Outcome) (trace : List Event)
+        → IsFine outcome × (trace ≡ [])
+        → Ends (halted outcome trace)
+    goes_on : (thread : Thread) (world : World)
+        → IsQuiet world
+        → ((after : State) (step : StepBy program [ thread ] world 0 thread after) → StepLies seeks step → Ends after)
+        → Ends (running [ thread ] world)
+
+  record Within (thread : Thread) (memory : Memory) : Type 0 where
+    within :
+        (world : World) → IsQuiet world → world.memory ≡ memory → Ends (running [ thread ] world)
+
+  -- How a thread comes to an end, step by step (an own paragraph of this copy: `Settles` was `Within`, which
+  -- says what the machine does, and `settles_within` gives that; `Walk.antt` reads off these steps
+  -- that some run faults where no run may give a value). With a bound, nothing is said of what comes after it (`late`).
+  pub data SettlesIn : Option ℕ → Thread → Memory → Type 0 where
+    late : {left : Option ℕ} {thread : Thread} {memory : Memory} → left ≡ some zero → SettlesIn left thread memory
+    gives_value : {left : Option ℕ} {value : Value} {memory : Memory} → Returns value → SettlesIn left (at_node (ret value) []) memory
+    goes_back : {left : Option ℕ} {value : Value} {caller : Caller} {callers : List Caller} {memory : Memory}
+        → SettlesIn left (at_node (root (caller value)) callers) memory
+        → SettlesIn left (at_node (ret value) (caller ∷ callers)) memory
+    faults : {left : Option ℕ} {callers : List Caller} {memory : Memory} → SettlesIn left (at_node fault callers) memory
+    picks : {left later : Option ℕ} → Onward left later → (arity : Arity) (next : Choice arity → Computation) {callers : List Caller} {memory : Memory}
+        → ((choice : Choice arity) → SettlesIn later (at_node (root (next choice)) callers) memory)
+        → SettlesIn left (at_node (choose arity next) callers) memory
+    enters : {left later : Option ℕ} → Onward left later → (invocation : Invocation) (next : Caller) {callers : List Caller} {memory : Memory}
+        → SettlesIn later (at_node (root (enter program invocation)) (next ∷ callers)) memory
+        → SettlesIn left (at_node (op (inr invocation) next) callers) memory
+    aborts : {left : Option ℕ} (kind : AbortKind) (next : BuiltinAnswer (abort kind) → Computation) {callers : List Caller} {memory : Memory}
+        → Takes kind
+        → SettlesIn left (at_node (op (inl (abort kind)) next) callers) memory
+    has_room : {left : Option ℕ} (room : Room) (next : Unit {0} → Computation) {callers : List Caller} {memory : Memory}
+        → SettlesIn left (at_node (root (next tt)) callers) memory
+        → SettlesIn left (at_node (op (inl (reserve room)) next) callers) memory
+    remembers : {left : Option ℕ} (o : MemoryOp) (next : MemoryAnswer o → Computation) {callers : List Caller} {memory : Memory}
+        → IsSilent o
+        → (asks : Asks seeks o)
+        → ((choice : MemoryChoice o) (answer : MemoryAnswer o) (later : Memory)
+            → Meets seeks o asks choice
+            → perform_memory program.declarations.target o choice memory ≡ done (answer, later)
+            → Kept later)
+        → ((choice : MemoryChoice o) (answer : MemoryAnswer o) (later : Memory)
+            → Meets seeks o asks choice
+            → perform_memory program.declarations.target o choice memory ≡ done (answer, later)
+            → SettlesIn left (at_node (root (next answer)) callers) later)
+        → SettlesIn left (at_node (op (inl (on_world (plain o))) next) callers) memory
+
+  -- What holds up to a bound holds up to a lower one.
+  pub settles_fewer : {left : Option ℕ} {thread : Thread} {memory : Memory} → SettlesIn left thread memory → SettlesIn (fewer left) thread memory
+  settles_fewer (late is) = late (ap fewer is)
+  settles_fewer (gives_value fine) = gives_value fine
+  settles_fewer (goes_back rest) = goes_back (settles_fewer rest)
+  settles_fewer faults = faults
+  settles_fewer (picks on arity next each) = picks (fewer_onward on) arity next λ choice. settles_fewer (each choice)
+  settles_fewer (enters on invocation next inner) = enters (fewer_onward on) invocation next (settles_fewer inner)
+  settles_fewer (aborts kind next fine) = aborts kind next fine
+  settles_fewer (has_room room next rest) = has_room room next (settles_fewer rest)
+  settles_fewer (remembers o next is_silent asks keeps each) =
+      remembers o next is_silent asks keeps λ choice answer later met is. settles_fewer (each choice answer later met is)
+
+  -- What each step that the thread can take leads to (an own paragraph of this copy: aborts as the
+  -- watch takes them, and for any `Settles`).
+  abbrev pub NextIn : (Thread → Memory → Type 0) → Thread → Memory → Type 0
+  NextIn _ (at_node (ret value) []) _ = Returns value
+  NextIn S (at_node (ret value) (caller ∷ callers)) memory =
+      S (at_node (root (caller value)) callers) memory
+  NextIn _ (at_node fault _) _ = Unit
+  NextIn S (at_node (choose arity next) callers) memory =
+      (choice : Choice arity) → S (at_node (root (next choice)) callers) memory
+  NextIn S (at_node (op (inr invocation) next) callers) memory =
+      S (at_node (root (enter program invocation)) (next ∷ callers)) memory
+  NextIn _ (at_node (op (inl (abort kind)) _) _) _ = Takes kind
+  NextIn S (at_node (op (inl (reserve _)) next) callers) memory =
+      S (at_node (root (next tt)) callers) memory
+  NextIn S (at_node (op (inl (on_world (plain o))) next) callers) memory =
+      IsSilent o
+      × (asks : Asks seeks o)
+      × ((choice : MemoryChoice o) (answer : MemoryAnswer o) (later : Memory)
+          → Meets seeks o asks choice
+          → perform_memory program.declarations.target o choice memory ≡ done (answer, later)
+          → Kept later × S (at_node (root (next answer)) callers) later)
+  NextIn _ _ _ = ⊥
+
+  -- How a thread that stops ends (an own paragraph of this copy: aborts as the watch takes them).
+  ends_well : (thread : Thread) (memory : Memory) (outcome : Outcome)
+      → NextIn Within thread memory
+      → ending 0 thread ≡ some outcome
+      → IsFine outcome
+  ends_well (at_node (ret _) []) _ _ fine is = subst IsFine (same_some is) fine
+  ends_well (at_node fault _) _ _ _ is = subst IsFine (same_some is) tt
+  ends_well (at_node (op (inl (abort kind)) _) _) _ _ fine is = subst IsFine (same_some is) (is_fine kind fine)
+    where
+      is_fine : (kind : AbortKind) → Takes kind → IsFine (aborted kind)
+      is_fine user_abort fine = fine
+      is_fine heap_overflow fine = fine
+      is_fine _ _ = tt
+  ends_well _ _ _ _ never = absurd (not_none never)
+
+  lacks_room :
+      (thread : Thread) (kind : AbortKind) → runs_out thread ≡ some kind → IsFine (aborted kind)
+  lacks_room thread user_abort never = absurd (grind only never)
+  lacks_room thread heap_overflow never = absurd (grind only never)
+  lacks_room _ _ _ = tt
+
+  after_move : {before after : Thread} (memory : Memory)
+      → ThreadStep program before after
+      → NextIn Within before memory
+      → Within after memory
+  after_move _ (chooses _ _ _ choice) next = next choice
+  after_move _ (reserves _ _ _) next = next
+  after_move _ (calls _ _ _) next = next
+  after_move _ (returns _ _ _) next = next
+
+  pub performed :
+      (o : MemoryOp) (choice : MemoryChoice o) (world : World) (answer : MemoryAnswer o)
+      (after : World)
+      → IsSilent o
+      → perform_plain program.declarations.target 0 o choice world ≡ done (answer, after)
+      → (perform_memory program.declarations.target o choice world.memory
+          ≡ done (answer, after.memory))
+        × (after.sleepers ≡ world.sleepers)
+        × (after.trace ≡ world.trace)
+  performed o choice world answer after is_silent is =
+      let (result, first, rest) = done_first _ _ is in
+      let (history, same) = recorded result (plain_access o result.0) rest in
+      (first ∙ λ i. done ((same i).0, (same i).1.memory), sym λ i. (same i).1.sleepers,
+        sym (λ i. (same i).1.trace) ∙ no_refusal o result.0 world.trace is_silent)
+    where
+      made : MemoryAnswer o × Memory → History → MemoryAnswer o × World
+      made result history = (result.0,
+          record world {
+            memory = result.1;
+            history = history;
+            trace = refusals o result.0 world.trace;
+          })
+
+      history_after : Option Access → Result History
+      history_after found = elim found [
+        | some new ↦ record_access 0 new world.history
+        | none ↦ done world.history
+      ]
+
+      recorded : (result : MemoryAnswer o × Memory) (found : Option Access)
+          → (history_after found >>= λ history. done (made result history)) ≡ done (answer, after)
+          → (history : History) × (made result history ≡ (answer, after))
+      recorded result found rest =
+          let (history, _, last) =
+            done_first (history_after found) (λ history. done (made result history)) rest in
+          (history, same_done {a = made result history} last)
+
+  after_step : (only : Thread) (world : World) {thread : Thread} {after : State}
+      (step : StepBy program [ only ] world 0 thread after) → StepLies seeks step
+      → IsQuiet world
+      → NextIn Within thread world.memory
+      → Ends after
+  after_step _ world (moves move) _ quiet next =
+      (after_move world.memory move next).within world quiet refl
+  after_step _ world (halts thread outcome is) _ quiet next =
+      ended _ _ (ends_well thread world.memory outcome next is, quiet.silent)
+  after_step _ world (performs (plain o) _ _ choice answer after is) lies quiet next =
+      let (in_memory, sleepers, trace) = performed o choice world answer after next.0 is in
+      let (kept, settles) = next.2 choice answer after.memory (meets_all seeks o next.1 choice lies) in_memory in
+      settles.within after
+        (record { awake = sleepers ∙ quiet.awake; silent = trace ∙ quiet.silent; kept = kept }) refl
+  after_step _ _ (violates _ _ _ _ _) _ quiet _ = ended _ _ (tt, quiet.silent)
+  after_step _ _ (exhausts thread is) _ quiet _ = ended _ _ (lacks_room thread _ is, quiet.silent)
+  after_step _ world (cleans_up _ id _ is) _ quiet _ =
+      absurd (not_none (sym (no_cleanup world.memory id quiet.kept) ∙ is))
+  after_step _ _ _ _ _ never = absurd never
+
+  within_step : (thread : Thread) (memory : Memory) → NextIn Within thread memory → Within thread memory
+  within_step thread memory next = record {
+    within = λ world quiet same.
+        goes_on thread world quiet
+          λ after step lies. after_step thread world step lies quiet (subst⁻¹ (NextIn Within thread) same next);
+  }
+
+  pub step_in : {left : Option ℕ} (thread : Thread) (memory : Memory) → NextIn (SettlesIn left) thread memory → SettlesIn left thread memory
+  step_in (at_node (ret _) []) _ fine = gives_value fine
+  step_in (at_node (ret _) (_ ∷ _)) _ next = goes_back next
+  step_in (at_node fault _) _ _ = faults
+  step_in (at_node (choose arity next) _) _ each = picks (inl refl) arity next each
+  step_in (at_node (op (inr invocation) next) _) _ inner = enters (inl refl) invocation next inner
+  step_in (at_node (op (inl (abort kind)) next) _) _ fine = aborts kind next fine
+  step_in (at_node (op (inl (reserve room)) next) _) _ rest = has_room room next rest
+  step_in (at_node (op (inl (on_world (plain o))) next) _) _ (is_silent, asks, each) = remembers o next is_silent asks
+      (λ choice answer later met is. (each choice answer later met is).0) (λ choice answer later met is. (each choice answer later met is).1)
+  step_in _ _ never = absurd never
+
+  one_less : {bound : ℕ} {later : Option ℕ} {thread : Thread} {memory : Memory} → Onward (some (suc bound)) later → SettlesIn later thread memory
+      → SettlesIn (some bound) thread memory
+  one_less {thread} {memory} (inl same) it = settles_fewer (subst (λ l. SettlesIn l thread memory) same it)
+  one_less {thread} {memory} (inr less) it = subst (λ l. SettlesIn l thread memory) less it
+
+  -- One step less of the bound, whether or not the thread's next step counts.
+  pub after_one : {bound : ℕ} {thread : Thread} {memory : Memory} → SettlesIn (some (suc bound)) thread memory → NextIn (SettlesIn (some bound)) thread memory
+  after_one (late never) = absurd (cc only never)
+  after_one (gives_value fine) = fine
+  after_one (goes_back rest) = settles_fewer rest
+  after_one faults = tt
+  after_one (picks on _ _ each) = λ choice. one_less on (each choice)
+  after_one (enters on _ _ inner) = one_less on inner
+  after_one (aborts _ _ fine) = fine
+  after_one (has_room _ _ rest) = settles_fewer rest
+  after_one (remembers _ _ is_silent asks keeps each) =
+      (is_silent, asks, λ choice answer later met is. (keeps choice answer later met is, settles_fewer (each choice answer later met is)))
+
+  settled : {left : Option ℕ} {thread : Thread} {memory : Memory} → left ≡ none → SettlesIn left thread memory → Within thread memory
+  settled free (late is) = absurd (none-ne-some _ (sym free ∙ is))
+  settled _ (gives_value fine) = within_step _ _ fine
+  settled free (goes_back rest) = within_step _ _ (settled free rest)
+  settled _ faults = within_step _ _ tt
+  settled free (picks on _ _ each) = within_step _ _ λ choice. settled (still_free free on) (each choice)
+  settled free (enters on _ _ inner) = within_step _ _ (settled (still_free free on) inner)
+  settled _ (aborts _ _ fine) = within_step _ _ fine
+  settled free (has_room _ _ rest) = within_step _ _ (settled free rest)
+  settled free (remembers _ _ is_silent asks keeps each) = within_step _ _ (is_silent, asks, λ choice answer later met is.
+      (keeps choice answer later met is, settled free (each choice answer later met is)))
+
+  -- What the machine does with such a thread, in the runs that the watch is for.
+  pub settles_within : {thread : Thread} {memory : Memory} → SettlesIn none thread memory
+      → (world : World) → IsQuiet world → world.memory ≡ memory → Ends (running [ thread ] world)
+  settles_within it = (settled refl it).within
+
+  -- ## Runs
+
+  -- A step of a thread that may be in such a run.
+  abbrev Own : List Thread → World → ℕ → Thread → State → Type 0
+  Own threads world me thread after = (step : StepBy program threads world me thread after) × StepLies seeks step
+
+  abbrev ByIt : Thread → World → {before after : State} → Step program before after → Type 0
+  ByIt thread world {after} step =
+      ((after ≡ running [ thread ] world) × (mover step ≡ none))
+      ⊎ Own [ thread ] world 0 thread after
+
+  own_step : (only thread : Thread) (world : World) (me : ℕ) {after : State}
+      → get_elem? [ only ] me ≡ some thread
+      → Own [ only ] world me thread after
+      → Own [ only ] world 0 only after
+  own_step only _ world zero {after} found step =
+      subst⁻¹ (λ it. Own [ only ] world 0 it after) (same_some found) step
+  own_step _ _ _ (suc _) never _ = absurd (not_none never)
+
+  which_step :
+      (thread : Thread) (world : World) {before after : State} (step : Step program before after)
+      → Lies seeks step
+      → world.sleepers ≡ []
+      → before ≡ running [ thread ] world
+      → ByIt thread world step
+  which_step thread world {after} (schedules threads its me moved found _ step) lies _ same =
+      let same_threads : threads ≡ [ thread ] = cc only same in
+      let same_world : its ≡ world = cc only same in
+      inr (
+        own_step thread moved world me
+          (subst (λ it. get_elem? it me ≡ some moved) same_threads found)
+          (subst (λ it. Own [ thread ] it me moved after) same_world
+            (subst (λ it. Own it its me moved after) same_threads (step, lies))))
+  which_step _ world (wakes_up _ its id asleep) _ awake same =
+      let same_world : its ≡ world = cc only same in
+      absurd (false≢true (
+        sym (ap (λ (it : List Sleeper). is_asleep (record world { sleepers = it }) id) awake)
+        ∙ subst (λ it. is_asleep it id ≡ _) same_world asleep))
+  which_step _ _ (pauses _) _ _ same = inl (same, refl)
+
+  stays_halted : {before after : State} (outcome : Outcome) (trace : List Event)
+      → Step program before after
+      → before ≡ halted outcome trace
+      → after ≡ halted outcome trace
+  stays_halted _ _ (pauses _) same = same
+  stays_halted _ _ _ never = absurd (cc only never)
+
+  still_ends : {before after : State} → Ends before → (step : Step program before after) → Lies seeks step → Ends after
+  still_ends (ended outcome trace fine) step _ =
+      subst⁻¹ Ends (stays_halted outcome trace step refl) (ended outcome trace fine)
+  still_ends {after} (goes_on thread world quiet next) step lies =
+      elim (which_step thread world step lies quiet.awake refl) [
+        | inl paused ↦ subst⁻¹ Ends paused.0 (goes_on thread world quiet next)
+        | inr own ↦ next after own.0 own.1
+      ]
+
+  abbrev pub Holds : State → Type 0
+  Holds (halted outcome trace) = IsFine outcome × (trace ≡ [])
+  Holds (running _ world) = Kept world.memory
+
+  holds_now : {state : State} → Ends state → Holds state
+  holds_now (ended _ _ fine) = fine
+  holds_now (goes_on _ _ quiet _) = quiet.kept
+
+  pub always_holds : {first last : State} (steps : Steps program first last) → AllLie seeks steps → Ends first → Holds last
+  always_holds (no_steps _) _ ends = holds_now ends
+  always_holds (first_step step rest) lies ends = always_holds rest lies.1 (still_ends ends step lies.0)
+
+  mod _ (run : Run program) (lies : (time : ℕ) → Lies seeks (run.step time)) (fair : IsFair (λ _. false) run) where
+    moves_by : (thread : Thread) (world : World) (wait time : ℕ)
+        → world.sleepers ≡ []
+        → run.state time ≡ running [ thread ] world
+        → HasTurn (λ _. false) run 0 (wait + time)
+        → (at : ℕ) × Own [ thread ] world 0 thread (run.state (suc at))
+    moves_by thread world zero time awake is turn =
+        elim (which_step thread world (run.step time) (lies time) awake is) [
+          | inl paused ↦
+              let now : HasTurn (λ _. false) run 0 time =
+                subst (HasTurn (λ _. false) run 0) omega turn in
+              absurd (not_none (sym paused.1 ∙ (now (rw (is, awake) grind)).1))
+          | inr own ↦ (time, own)
+        ]
+    moves_by thread world (suc wait) time awake is turn =
+        let later = moves_by thread world wait (suc time) awake in
+        elim (which_step thread world (run.step time) (lies time) awake is) [
+          | inl paused ↦ later paused.0 (subst (HasTurn (λ _. false) run 0) omega turn)
+          | inr own ↦ (time, own)
+        ]
+
+    pub halts_at_last :
+        {state : State} → Ends state → (time : ℕ) → run.state time ≡ state → ¬ (NeverHalts run)
+    halts_at_last (ended _ _ _) time is endless =
+        let (_, _, runs) = endless time in cc only (is, runs)
+    halts_at_last (goes_on thread world quiet next) time is endless =
+        let (later, is_later, turn) = fair.to_threads 0 time in
+        let after_wait : later ≡ later - time + time = omega only is_later in
+        let (at, step) =
+          moves_by thread world (later - time) time quiet.awake is
+            (subst (HasTurn (λ _. false) run 0) after_wait turn) in
+        halts_at_last (next (run.state (suc at)) step.0 step.1) (suc at) refl endless
+
+-- How a watched thread comes to an end.
+abbrev pub Settles : Watch → Thread → Memory → Type 0
+Settles watch = SettlesIn (rules_of watch) watch.left
+
+abbrev pub Next : Watch → Thread → Memory → Type 0
+Next watch = NextIn (rules_of watch) (Settles watch)
+
+pub by_step : (watch : Watch) (thread : Thread) (memory : Memory) → Next watch thread memory → Settles watch thread memory
+by_step watch = step_in (rules_of watch)

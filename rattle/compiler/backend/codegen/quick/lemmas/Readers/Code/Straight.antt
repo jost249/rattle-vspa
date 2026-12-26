@@ -113,7 +113,7 @@ mod _ {old new : State} {Did : Source → Type 1} (reads : Reads old new Did) wh
       let more = keeps.reading in
       record {
         is_ready = ready;
-        follows = reads.follows source.program about.is_ready about.follows;
+        follows = reads.follows source.program about.is_ready source.is_for_x86 about.follows;
         has_store = keeps.store ∙ about.has_store;
         has_reading = record {
           values = λ term it found. more.values term it (had.values term it found);
@@ -162,9 +162,9 @@ pub reads_then : {first second third : State} {Early Late Claim : Source → Typ
     → Reads first third Claim
 reads_then early late both_do = record {
   is_kept = kept_twice early.is_kept late.is_kept;
-  follows = λ program ready follows.
-      late.follows program (early.is_kept.each program ready).0
-        (early.follows program ready follows);
+  follows = λ program ready x86 follows.
+      late.follows program (early.is_kept.each program ready).0 x86
+        (early.follows program ready x86 follows);
   same = (late.same.0 ∙ early.same.0, late.same.1 ∙ early.same.1);
   was_supported = λ is. early.was_supported (late.was_supported is);
   claim = λ source about is fit.
@@ -193,7 +193,7 @@ pub reads_alone : (old : State) (r : Reader) {Claim : Source → Type 1}
     → Reads old (both r old.s) Claim
 reads_alone old _ (code, variables, types) was claim = record {
   is_kept = kept_as_is old.s;
-  follows = λ _ _ follows. rw types follows;
+  follows = λ _ _ _ follows. rw types follows;
   same = (code, variables);
   was_supported = was;
   claim = λ source about is fit. claim source about (is, fit);

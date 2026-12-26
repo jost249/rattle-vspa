@@ -1,0 +1,26 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+unfoldable pub mix3_half : (h k : ℕ) (a b c : List ℕ) → ℕ
+mix3_half h k a b c =
+    O.smad O.f32_one (cond (eqb ((h / 64 + 2 * (h % 16 % 3)) % 3 / 1) 0) (K.unh (K.half a (64 * k + h % 64))) (cond (eqb ((h / 64 + 2 * (h % 16 % 3)) % 3 / 2) 0) (K.unh (K.half b (64 * k + h % 64))) (K.unh (K.half c (64 * k + h % 64))))) 0
+
+-- Word `g` of the output.
+unfoldable pub mix3_word : (n : ℕ) (a b c : List ℕ) (g : ℕ) → ℕ
+mix3_word n a b c g =
+    K.hfx (mix3_half (2 * (g % 96)) (g / 96) a b c)
+    + K.hfx (mix3_half (2 * (g % 96) + 1) (g / 96) a b c) * 2 ^ 16
+
+abbrev pub mix3 : (n : ℕ) (a b c : List ℕ) → List ℕ
+mix3 n a b c = F.words (mix3_word n a b c) (32 * (3 * n))
+
+pub mix3_long : (n : ℕ) (a b c : List ℕ) → length (mix3 n a b c) ≡ 32 * (3 * n)
+mix3_long n a b c = F.words_long _ _

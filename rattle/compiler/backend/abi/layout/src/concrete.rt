@@ -9,6 +9,7 @@ ghost { from Rattle.layout.specs.Internal.Ranges use is_list };
 ghost { from Rattle.layout.specs.TheConstants use concrete-FIRST_NODE as FIRST_NODE };
 ghost { from RattleLemmas.Tests use IsTrue };
 
+use crate::word::Word;
 use base::ItemId;
 use mir::{Format, IntTy, TermIndex, Ty};
 
@@ -76,11 +77,11 @@ pub enum Former {
 }
 
 impl Concrete {
-    /// `usize` is `u64`, and `isize` is `i64`.
+    /// `usize` and `isize` are the integers as wide as the target's words.
     #[inline]
-    pub fn scalar(ty: Ty) -> Self
+    pub fn scalar(ty: Ty, word: Word) -> Self
         requires { is_scalar ty ≡ true }
-        ensures { result.index ≡ scalar_index ty }
+        ensures { result.index ≡ scalar_index word ty }
     {
         let index = match ty {
             Ty::Unit => 0,
@@ -97,8 +98,16 @@ impl Concrete {
             Ty::Int(IntTy::I16) => 11,
             Ty::Int(IntTy::U32) => 12,
             Ty::Int(IntTy::I32) => 13,
-            Ty::Int(IntTy::U64) | Ty::Usize => 14,
-            Ty::Int(IntTy::I64) | Ty::Isize => 15,
+            Ty::Int(IntTy::U64) => 14,
+            Ty::Int(IntTy::I64) => 15,
+            Ty::Usize => match word {
+                Word::Bits32 => 12,
+                Word::Bits64 => 14,
+            },
+            Ty::Isize => match word {
+                Word::Bits32 => 13,
+                Word::Bits64 => 15,
+            },
             Ty::Int(IntTy::U128) => 16,
             Ty::Int(IntTy::I128) => 17,
             Ty::Term(_) => unreachable!(),

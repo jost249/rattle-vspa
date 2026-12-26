@@ -1,0 +1,208 @@
+-- The drop of a `with_storage` memory at the end of its body (`Translate.drop_code`): the steps of its two statements, and
+-- what the memory's end makes of them. The local `a` that gets the memory's address holds 0 in the twin; until the memory is
+-- freed the relation says nothing of it (`Gone`), and afterwards it holds a pointer into a dead block, for which any word does.
+
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, as_pointer, concrete
+from RattleDenotation.Denotation use Flow, exiting, normally, or_fault, returning, finish_with, run_body, run_statement
+from RattleDenotation.Expressions use Locals, callee_too_deep, read, read_callee, update
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Callee, Pointer, Value, ptr
+from RattleLists.Cases use by_test
+from RattleLists.Elements use at_set, is_below
+from RattleMemory.Memory use Block, Memory, block_id
+from RattleTrees.Node use ret
+from VspaTranslation.Blocks use Changes
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Kept use Outcomes, fewer_of, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Operands use dest_found, operand_reads
+from VspaTranslation.Relation use
+    Base, Frame, Good, Low, Map, Reach, Rel, assigned, base_of, between_lower, between_trans, called, closed, dead_kept_between, forget,
+    forgotten, kind_not_block, kind_typed, own_slot, pins_other, retype, word_ty_found, word_type
+from VspaTranslation.Steps use Ends, Returned, Sane, sane_changed
+from VspaTranslation.Translate use Cx, Slotted, Word, dest_of, fresh_pointer, kind_of, nnw, operand_of, with_slot, word_ty
+from VspaTranslation.Trees use
+    Before, Claim, Fits, Gives, after_found, acting, acts_on, by_action, calling_fewer, finishes, if_found, in_turn, unless_too_deep, weaker
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- The watch of a callee.
+  abbrev U : VspaTranslation.Ending.Watch
+  U = watch_of program (fewer_of Returns)
+
+  -- `a` points into the block `id`, and all else is as ever.
+  abbrev pub Gone : Cx → (a : Local) → (id : ℕ) → V.Out → Claim Flow
+  Gone c a id (V.done, e, m) (normally locals) memory =
+      (k : Word) × (kind_of c a ≡ some k) × (c.pinned a ≡ false)
+      × (P : Pointer) × (locals a ≡ some (ptr P)) × (block_id P ≡ some id) × IsWord k (ptr P) (e a)
+      × Rel context bm (base_of frame) c (forget a locals) memory e
+      × Sane program Returns context frame bm ftop m memory × Held c ftop bm locals m
+  Gone _ _ _ _ _ _ = ⊥
+
+  -- A word goes into a word local, as `finishes_word` has it, whatever the other locals hold.
+  placed : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (k kz : Word) (z : Value) (w : ℕ)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → kind_of c l ≡ some k → c.pinned l ≡ false → IsWord kz z w → Low bm z w → Reach bm memory z
+      → Fits W context c.tys l z
+      → Rel context bm (base_of frame) c (update locals l z) memory (V.set_l e l w)
+  placed {c} {next} {locals} {memory} {e} l k kz z w good rel kind free is low reach (ty, has, typed) =
+      let (j, has_ty, kind_ty) = bind_found (get_elem? c.tys l) word_ty (kind_typed c l k kind).1 in
+      let same_ty : ty ≡ j = some-injective _ _ (sym has ∙ has_ty) in
+      let as_word = word_ty_found j k kind_ty in
+      assigned context l k z w good rel kind
+        (retype context rel.narrow kz k z w is (subst (λ t. RattleDenotation.Context.has_type context z t ≡ true) (same_ty ∙ as_word) typed))
+        low reach (pins_other {c = c} {locals = locals} l z free rel.pins)
+
+  forget_update : (a l : Local) (z : Value) (locals : Locals) → eqb a l ≡ false
+      → update (forget a locals) l z ≡ forget a (update locals l z)
+  forget_update a l z locals apart = fun_ext λ i. by_test (eqb i l)
+      (λ yes.
+        let same : i ≡ l = (eqb-eq-true_iff i l).0 yes in
+        let other : eqb i a ≡ false = (eqb-eq-false_iff i a).1 λ ia. (eqb-eq-false_iff a l).0 apart (sym ia ∙ same) in
+        rw (yes, other) refl)
+      (λ no. by_test (eqb i a) (λ ya. rw (no, ya) refl) (λ na. rw (no, na) refl))
+
+  -- Another word local gets a value.
+  gone_word : {c : Cx} {next : ℕ} {memory : Memory} {e : V.Locals} (a : Local) (id : ℕ) (m : V.Mem) (locals : Locals)
+      (l : Local) (k kz : Word) (z : Value) (w : ℕ)
+      → Good c next → Gone c a id (V.done, e, m) (normally locals) memory → eqb a l ≡ false
+      → kind_of c l ≡ some k → c.pinned l ≡ false → IsWord kz z w → Low bm z w → Reach bm memory z
+      → Gives W (finish_with context c.tys locals l z) memory (Gone c a id (V.done, V.set_l e l w, m))
+  gone_word {c} {next} {memory} {e} a id m locals l k kz z w good (ka, kind_a, free_a, P, at_a, has, is_a, rel, sane, held) apart kind free is low reach =
+      finishes W context c.tys locals l z λ fits.
+        (ka, kind_a, free_a, P, rw apart at_a, has,
+         subst⁻¹ (IsWord ka (ptr P)) (set_other e l w a ((eqb-eq-false_iff a l).0 apart)) is_a,
+         subst (λ L. Rel context bm (base_of frame) c L memory (V.set_l e l w)) (forget_update a l z locals apart)
+           (placed l k kz z w good rel kind free is low reach fits),
+         sane, held_update c ftop bm locals m l z held (kind_not_block good l kind))
+
+  -- `a := &*p`, for the pointer `p` of a memory that is locals of the twin.
+  pub take_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a d p : Local) (ty : Ty) (s : ℕ × Slotted) (id : ℕ) (m : V.Mem)
+      → Good c next → Rel context bm (base_of frame) c locals memory e → Sane program Returns context frame bm ftop m memory
+      → Held c ftop bm locals m
+      → dest_of c a ≡ some d → c.storage p ≡ some s → frame.1 p ≡ some id
+      → Gives W (run_statement context c.tys (R.assign a (R.address_of (R.deref (R.copy p) ty))) locals) memory
+          (Gone c a id (V.done, V.set_l e d 0, m))
+  take_step {c} {next} {locals} {memory} {e} a d p ty s id m good rel sane held local sp own =
+      let (same, k, kind, free) = dest_found c a d local in
+      let slot = rel.slots p s sp in
+      subst⁻¹ (λ i. Gives W (run_statement context c.tys (R.assign a (R.address_of (R.deref (R.copy p) ty))) locals) memory
+          (Gone c a id (V.done, V.set_l e i 0, m))) same
+        (in_turn W (by_action W (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+          let there : slot.pointer ≡ P = some-injective _ _ (rw slot.is_pointer at found) in
+          acts_on W (concrete context ty) _ λ _ _.
+            acting W (some (ret (ptr P)))
+              (finishes W context c.tys locals a (ptr P) λ (ty', has, typed).
+                let (j, has_ty, kind_ty) = bind_found (get_elem? c.tys a) word_ty (kind_typed c a k kind).1 in
+                let same_ty : ty' ≡ j = some-injective _ _ (sym has ∙ has_ty) in
+                let self : eqb a a ≡ true = (eqb-eq-true_iff a a).1 refl in
+                let block : block_id P ≡ some id =
+                  subst (λ (q : Pointer). block_id q ≡ some id) there
+                    (slot.has_id ∙ ap some ((rel.above p s sp slot.pointer slot.is_pointer slot.id slot.has_id).1 id own)) in
+                (k, kind, free, P, rw self refl, block,
+                 subst⁻¹ (IsWord k (ptr P)) (set_same e a 0)
+                   (retype context rel.narrow nnw k (ptr P) 0 (P, refl, omega)
+                     (subst (λ t. RattleDenotation.Context.has_type context (ptr P) t ≡ true) (same_ty ∙ word_ty_found j k kind_ty) typed)),
+                 subst (λ L. Rel context bm (base_of frame) c L memory (V.set_l e a 0))
+                   (fun_ext λ i. by_test (eqb i a) (λ yes. rw yes refl) (λ no. rw no refl))
+                   (forgotten context a k 0 good rel kind),
+                 sane, held_update c ftop bm locals m a (ptr P) held (kind_not_block good a kind))))))
+
+  -- `l := f(args)` for any callee, a method of a trait too, given what its tree gives.
+  pub any_call : {c : Cx} {locals : Locals} {memory : Memory} {Post : Claim Flow} (Was : Claim Value)
+      (l : Local) (fr : R.FunctionRef) (args : List R.Operand)
+      → ((callee : Callee) (values : List Value) (result : Concrete) → read_callee context locals fr ≡ some callee
+          → Gives U (enter program (call callee values result)) memory Was)
+      → ((value : Value) (later : Memory) → Was value later → Gives W (finish_with context c.tys locals l value) later Post)
+      → Gives W (run_statement context c.tys (R.call l fr args) locals) memory Post
+  any_call {c} {locals} {memory} {Post} Was l fr args callee_gives more =
+      in_turn W (unless_too_deep W (callee_too_deep context locals fr) (if_found W (read_callee context locals fr) λ callee is.
+        after_found W (traverse (read context locals) args) λ values _.
+          after_found W (bind (get_elem? c.tys l) (concrete context)) λ result _.
+            in_turn W (calling_fewer W (call callee values result) (weaker U (callee_gives callee values result is) more))))
+
+  -- The drop method's result goes to `l`.
+  pub gone_returned : {c : Cx} {next : ℕ} {memory later : Memory} {e : V.Locals} (a : Local) (id : ℕ) (m m' : V.Mem) (locals : Locals)
+      (l d : Local) (v : ℕ) (value : Value)
+      → Good c next → Gone c a id (V.done, e, m) (normally locals) memory → eqb a l ≡ false → dest_of c l ≡ some d
+      → Held c ftop bm locals m' → Returned bm v m' memory value later
+      → Gives W (finish_with context c.tys locals l value) later (Gone c a id (V.done, V.set_l e d v, m'))
+  gone_returned {c} {next} {memory} {later} {e} a id m m' locals l d v value good (ka, kind_a, free_a, P, at_a, has, is_a, rel, sane, _) apart local
+      held' (kz, is, low, reach, kept', keeps, mirror) =
+      let (same, k, kind, free) = dest_found c l d local in
+      subst⁻¹ (λ i. Gives W (finish_with context c.tys locals l value) later (Gone c a id (V.done, V.set_l e i v, m'))) same
+        (gone_word a id m' locals l k kz value v good
+          (ka, kind_a, free_a, P, at_a, has, is_a, called context rel keeps (dead_kept_between sane.2.0 keeps),
+           (kept', between_trans sane.1 (between_lower rel.base_in keeps), mirror), held')
+          apart kind free is low reach)
+
+  -- `f := k`.
+  pub gone_flag : {c : Cx} {next : ℕ} {memory : Memory} {e : V.Locals} (a : Local) (id : ℕ) (m : V.Mem) (locals : Locals)
+      (l d : Local) (tk : Ty) (n : ℕ) (y : V.Operand)
+      → Good c next → Gone c a id (V.done, e, m) (normally locals) memory → eqb a l ≡ false → dest_of c l ≡ some d
+      → operand_of c (R.constant tk n) ≡ some y
+      → Gives W (run_statement context c.tys (R.assign l (R.operand (R.constant tk n))) locals) memory
+          (Gone c a id (V.done, V.set_l e d (V.val e y), m))
+  gone_flag {c} {next} {memory} {e} a id m locals l d tk n y good gone apart local operand =
+      let (same, k, kind, free) = dest_found c l d local in
+      let (_, _, _, _, _, _, _, rel, _, _) = gone in
+      subst⁻¹ (λ i. Gives W (run_statement context c.tys (R.assign l (R.operand (R.constant tk n))) locals) memory
+          (Gone c a id (V.done, V.set_l e i (V.val e y), m))) same
+        (in_turn W (by_action W (acts_on W (read context locals (R.constant tk n)) _ λ x found.
+          let (kz, is, low, reach) = operand_reads context context.declarations.target (R.constant tk n) y operand rel x found in
+          acting W (some (ret x)) (gone_word a id m locals l k kz x (V.val e y) good gone apart kind free is low reach))))
+
+-- The memory's end: its block is dead, so any word stands for `a`.
+pub gone_closed : (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ)
+    {c : Cx} {next : ℕ} (p : Local) (s : ℕ × Slotted) (a : Local) (id : ℕ) {pointer : Pointer} {size : ℕ} {memory later : Memory}
+    → fresh_pointer c p ≡ true → Good c next
+    → (it : Changes memory pointer size later (λ old new. new.contents ≡ old.contents))
+    → it.old.live ≡ true → length frame.0 ≤ it.id → bm it.id ≡ none → it.id ≡ id → it.new.live ≡ false
+    → (o : V.Out) (flow : Flow)
+    → Gone program Returns context (frame.0, own_slot frame.1 p id, frame.2) bm ftop (with_slot c p s) a id o flow memory
+    → Ends program Returns context frame bm ftop c o flow later
+gone_closed program Returns context frame bm ftop {c} {next} p s a id {memory = memory} {later = later} fresh good it live above free is_id dead
+    (V.done, e, m) (normally locals) (k, kind, unpinned, P, at_a, has, is_a, rel, sane, held) =
+    let rel1 : Rel context bm (base_of frame) c (forget a locals) later e = closed context p s fresh {id = id} rel it live in
+    let low : Low bm (ptr P) (e a) = inr (inr (id, has, subst (λ i. bm i ≡ none) is_id free)) in
+    let reach : Reach bm later (ptr P) = λ i has_i _.
+      let same : it.id ≡ i = is_id ∙ some-injective _ _ (sym has ∙ has_i) in
+      (it.new, subst (λ mem. get_elem? mem i ≡ some it.new) it.is_set
+        (subst (λ j. get_elem? (native.List.set memory it.id it.new) j ≡ some it.new) same
+          (at_set memory it.id it.new (is_below memory it.id it.is_in.1))), dead) in
+    let rel2 = assigned context a k (ptr P) (e a) good rel1 kind is_a low reach
+      (pins_other {c = c} {locals = forget a locals} a (ptr P) unpinned rel1.pins) in
+    let back_l : update (forget a locals) a (ptr P) ≡ locals = fun_ext λ i. by_test (eqb i a)
+      (λ yes. rw yes (sym (ap locals ((eqb-eq-true_iff i a).0 yes) ∙ at_a)))
+      (λ no. rw no refl) in
+    let back_e : V.set_l e a (e a) ≡ e = fun_ext λ i. by_test (eqb i a)
+      (λ yes. rw yes (ap e (sym ((eqb-eq-true_iff i a).0 yes))))
+      (λ no. rw no refl) in
+    (subst (λ L. Rel context bm (base_of frame) c L later e) back_l
+      (subst (λ e1. Rel context bm (base_of frame) c (update (forget a locals) a (ptr P)) later e1) back_e rel2),
+     sane_changed program Returns context frame bm ftop it above free sane, held)
+gone_closed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (V.done, _, _) (exiting _ _) never = absurd never
+gone_closed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (V.done, _, _) (returning _) never = absurd never
+gone_closed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (V.exits _, _, _) _ never = absurd never
+gone_closed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (V.returns _, _, _) _ never = absurd never
+gone_closed _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (V.aborts, _, _) _ never = absurd never

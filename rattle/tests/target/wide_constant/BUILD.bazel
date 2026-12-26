@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A `usize` constant above 2^32 − 1. At x86_64 it builds and runs; with `--//bazel:target=vspa2`
+# its MIR step refuses it, naming the function and the value.
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "interpreter_test")
+
+rattle_binary(
+    name = "wide_constant",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["//library/std"],
+)
+
+interpreter_test(
+    name = "wide_constant_interpreter_test",
+    size = "small",
+    output = "expected.txt",
+    program = ":wide_constant",
+    tags = ["manual"],
+)

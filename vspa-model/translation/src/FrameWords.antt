@@ -1,0 +1,342 @@
+-- What `with_storage` memory in the frame takes (`Translate.block_words`): an array, a number, a struct of numbers, or one with such structs in it.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty
+from RattleLanguage.Target use bits32
+from RattleLists.Cases use by_test, none_or_some
+from VspaTranslation.Arrays use array_layout, num_layout
+from VspaTranslation.ArrayStep use Suits, TakesWords
+from VspaTranslation.Ending use Sought, in_fours
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.StructLayout use laid_out
+from VspaTranslation.EnumWholes use GrownOK
+from VspaTranslation.Translate use Cx, Word, array_words, gap_of, line_run, power_to, storage_gap, block_words, frame_words, is_bool, is_byte, num_word, resolve
+from VspaTranslation.Wholes use WholesOK
+from VspaTranslation.DeepPlaces use DeepOK
+from VspaTranslation.TreeTypes use tree_layout
+from VspaTranslation.Translate use Small, Tree, small_bytes, small_room, small_run, small_words, u16s, i16s, u8s, i8s, words_in
+from VspaTranslation.SmallArrays use small_array_layout
+from VspaTranslation.MixedPlaces use BytesOK, RoomsOK
+from VspaTranslation.LineStructs use LinesOK, both_true
+from native.Bits use two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-false_iff
+from native.Nat use mul_left_comm
+from RattleLanguage.Types use Concrete, array_of
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Shape
+from RattleDenotation.Context use concrete
+from std.Bool use Bool, false, true, ◌||◌
+from native.List use length
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Narrow arrays have words where the program takes them.
+small_on : (c : Cx) (ty : Ty) (n : ℕ) → small_words c ty ≡ some n
+    → (c.small_arrays ≡ true) × (bind (small_run c.terms ty) (λ r. some (small_room r)) ≡ some n)
+small_on c ty n is = by_test c.small_arrays (λ yes. (yes, rw yes at is)) (λ no. absurd (none-ne-some _ (rw no at is)))
+
+mod _ (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32) (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (c : Cx) (resolves : Resolves context c.terms) (whole : WholesOK context c.wholes) (lines : LinesOK context c.lines) where
+  -- An array of `cnt` elements of `w` words, at an alignment that is a multiple of 4.
+  run_depth : (C : Concrete) (cnt w al : ℕ) (T : Concrete) → array_of T cnt ≡ C
+      → ((d' : ℕ) (LT : Layout) → layout_within context.declarations d' T ≡ some LT → (LT.size ≡ 4 * w) × (LT.align % 4 ≡ 0) × (LT.align ≡ al))
+      → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L → (L.size ≡ 4 * (cnt * w)) × (L.align % 4 ≡ 0) × (L.align ≡ al)
+  run_depth C cnt w al T C_is elem zero L never = absurd (none-ne-some _ never)
+  run_depth C cnt w al T C_is elem (suc d') L lay' =
+      let lay2 : layout_within context.declarations (suc d') (array_of T cnt) ≡ some L =
+        subst (λ x. layout_within context.declarations (suc d') x ≡ some L) (sym C_is) lay' in
+      let (shape, shaped, made) = bind_found _ _ lay2 in
+      let (sh0, sh0_is, small) = bind_found _ _ shaped in
+      let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+      let (_, sh_is) = only_if_found _ _ small in
+      let L_is = sym (some-injective _ _ made) in
+      let sh0_eq = some-injective _ _ arr in
+      let (lt_size, lt_align, lt_is_al) = elem d' LT lt_is in
+      let its_align : L.align ≡ LT.align = ap (λ (x : Layout). x.align) L_is ∙ ap (λ (x : Shape). x.align) (sym sh_is) ∙ ap (λ (x : Shape). x.align) (sym sh0_eq) in
+      (ap (λ (x : Layout). x.size) L_is ∙ ap (λ (x : Shape). x.size) (sym sh_is)
+         ∙ ap (λ (x : Shape). x.size) (sym sh0_eq) ∙ ap (λ x. cnt * x) lt_size ∙ mul_left_comm cnt 4 w,
+       subst⁻¹ (λ a. a % 4 ≡ 0) its_align lt_align, its_align ∙ lt_is_al)
+
+  pub run_layout : (f : ℕ) (ty : Ty) (n al : ℕ) → line_run c f ty ≡ some (n, al) → (C : Concrete) → concrete context ty ≡ some C
+      → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al)
+  run_layout zero ty n al never _ _ _ _ _ = absurd (none-ne-some _ never)
+  run_layout (suc f) ty n al is C C_is d L L_is = by_line (λ el w run T T_is d' LT lt. run_layout f el w al run T T_is d' LT lt) (c.lines ty) refl
+    where
+      Inner : Type 0
+      Inner = (el : Ty) (w : ℕ) → line_run c f el ≡ some (w, al) → (T : Concrete) → concrete context el ≡ some T
+          → (d' : ℕ) (LT : Layout) → layout_within context.declarations d' T ≡ some LT → (LT.size ≡ 4 * w) × (LT.align % 4 ≡ 0) × (LT.align ≡ al)
+      by_type : Inner → c.lines ty ≡ none → (r : Ty) → resolve c.terms 8 ty ≡ r → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al)
+      by_type inner free (Ty.array el m) at =
+          let (r, run, r1) = bind_found (line_run c f el) _ (rw (free, at) at is) in
+          let made : ◌≡◌ {A = ℕ × ℕ} (m * r.0, r.1) (n, al) = (only_if_found _ _ r1).1 in
+          let (T, T_is, C_made) = bind_found (concrete context el) _ (rw at at (resolves.0 8 ty C C_is)) in
+          let (size4, align4, align_is) = run_depth C m r.0 al T (some-injective _ _ C_made)
+            (inner el r.0 (run ∙ ap (λ a. some (r.0, a)) (ap (λ (x : ℕ × ℕ). x.1) made)) T T_is) d L L_is in
+          (size4 ∙ ap (λ (x : ℕ × ℕ). 4 * x.0) made, align4, align_is)
+      by_type inner free _ at = absurd (none-ne-some _ (rw (free, at) at is))
+      by_line : Inner → (x : Option (ℕ × Word × ℕ)) → c.lines ty ≡ x → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (L.align ≡ al)
+      by_line _ (some (w, k, a)) line =
+          let made : ◌≡◌ {A = ℕ × ℕ} (w, a) (n, al) = (only_if_found _ _ (rw line at is)).1 in
+          let (_, _, _, room) = lines ty w k a C line C_is in
+          let (size4, align4, align_is, _, _, _) = room d L L_is in
+          (size4 ∙ ap (λ (x : ℕ × ℕ). 4 * x.0) made, align4, align_is ∙ ap (λ (x : ℕ × ℕ). x.1) made)
+      by_line inner none free = by_type inner free (resolve c.terms 8 ty) refl
+
+bool_room : (context : Context) (ty : Ty) → is_bool ty ≡ true → (C : Concrete) → concrete context ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L → (L.size ≡ 1) × (L.align ≡ 1)
+bool_room context Ty.bool _ C is zero L never = absurd (none-ne-some _ never)
+bool_room context Ty.bool _ C is (suc d) L lay =
+    let made = sym (some-injective _ _ (subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay)) in
+    (ap (λ (x : Layout). x.size) made, ap (λ (x : Layout). x.align) made)
+bool_room _ _ never _ _ _ _ _ = absurd (cc only never)
+
+mod _ (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32) (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (c : Cx) (nests : DeepOK context c.deep) where
+  -- A struct with structs in it whose memory is nothing but its words.
+  deep_room : (ty : Ty) (t : Tree) (own : Concrete) (L : Layout) → c.deep ty ≡ some t → concrete context ty ≡ some own
+      → RattleLanguage.Layout.layout_of context.declarations own ≡ some L → (L.size ≡ 4 * length (words_in t)) × (L.align ≡ 4)
+  deep_room ty t own L t_is own_is L_is =
+      let (typed, numbers) = nests ty t own t_is own_is in
+      let deep = tree_layout context.declarations true t own L typed L_is in
+      let (size4, align4, _) = (deep.solid refl).1 narrow aligned numbers in (size4, align4)
+
+mod _ (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32) (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (c : Cx) (resolves : Resolves context c.terms) (whole : WholesOK context c.wholes) (lines : LinesOK context c.lines) (nests : DeepOK context c.deep) (grown : GrownOK context c.grown)
+    (bytes : BytesOK context c.bytes) (rooms : RoomsOK context c.rooms) where
+  -- Exactly `n` words.
+  abbrev Fills : Ty → ℕ → Type 0
+  Fills ty n = (own : Concrete) (L : Layout) → concrete context ty ≡ some own → RattleLanguage.Layout.layout_of context.declarations own ≡ some L
+      → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0)
+
+  filled : (seeks : Sought) (ty : Ty) (n : ℕ) → Fills ty n → TakesWords seeks context ty n
+  filled seeks ty n fills own L own_is L_is = let (size_is, align_is) = fills own L own_is L_is in (omega size_is, inl align_is)
+
+  -- A `bool` or an enum of one byte.
+  byte_layout : (ty : Ty) (own : Concrete) (L : Layout) → is_byte c ty ≡ true → concrete context ty ≡ some own
+      → RattleLanguage.Layout.layout_of context.declarations own ≡ some L → (c.small_arrays ≡ true) × (L.size ≡ 1) × (L.align ≡ 1)
+  byte_layout ty own L is own_is L_is =
+      let (on, kind) = both_true _ _ is in
+      let (size1, align1) : (L.size ≡ 1) × (L.align ≡ 1) = by_test (is_bool (resolve c.terms 8 ty))
+        (λ yes. bool_room context (resolve c.terms 8 ty) yes own (resolves.0 8 ty own own_is) (suc context.declarations.limits.max_type_depth) L L_is)
+        (λ no. let (size1, align1, _) = (bytes ty own (rw no at kind) own_is).1 L L_is in (size1, align1)) in
+      (on, size1, align1)
+
+  -- What such memory is: words, or one byte.
+  frame_layout : (ty : Ty) (n : ℕ) → frame_words c ty ≡ some n → Fills ty n ⊎ ((n ≡ 1) × (is_byte c ty ≡ true))
+  frame_layout ty n is = by_test (num_word (resolve c.terms 8 ty))
+    (λ yes. inl λ own L own_is L_is.
+      let one : 1 ≡ n = some-injective _ _ (rw yes at is) in
+      let (size4, align4) = num_layout context narrow aligned (resolve c.terms 8 ty) yes own (resolves.0 8 ty own own_is) (suc context.declarations.limits.max_type_depth) L L_is in
+      (size4 ∙ omega one, omega align4))
+    (λ no.
+      elim (none_or_some (c.wholes ty)) [
+        | inr (ks, ks_is) ↦ inl λ own L own_is L_is. by_type ks ks_is own L own_is L_is (only_if_found _ _ (rw (no, ks_is) at is)).1
+        | inl plain ↦ elim (none_or_some (c.deep ty)) [
+            | inr (t, t_is) ↦ inl λ own L own_is L_is.
+                let (size4, align4) = deep_room context narrow aligned c nests ty t own L t_is own_is L_is in
+                (size4 ∙ ap (λ m. 4 * m) (only_if_found _ _ (rw (no, plain, t_is) at is)).1, omega align4)
+            | inl flat ↦ elim (none_or_some (c.grown ty)) [
+                | inr (vs, vs_is) ↦ inl λ own L own_is L_is.
+                    let (size4, align4, _, _) = grown ty vs own L vs_is own_is L_is in
+                    (size4 ∙ ap (λ m. 4 * m) (only_if_found _ _ (rw (no, plain, flat, vs_is) at is)).1, omega align4)
+                | inl other ↦ elim (none_or_some (c.rooms ty)) [
+                    | inr (k, k_is) ↦ inl λ own L own_is L_is.
+                        let (size4, align4) = rooms ty k own L k_is own_is L_is in
+                        (size4 ∙ ap (λ m. 4 * m) (only_if_found _ _ (rw (no, plain, flat, other, k_is) at is)).1, omega align4)
+                    | inl last ↦ let (byte, one) = only_if_found _ _ (rw (no, plain, flat, other, last) at is) in inr (sym one, byte)
+                  ]
+              ]
+          ]
+      ])
+    where
+      by_type : (ks : List Word) → c.wholes ty ≡ some ks → (own : Concrete) (L : Layout) → concrete context ty ≡ some own
+          → RattleLanguage.Layout.layout_of context.declarations own ≡ some L → length ks ≡ n → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0)
+      by_type ks ks_is own L own_is L_is n_is =
+          let (S, S_is) = VspaTranslation.StructLayout.shape_found context own L (whole.0 ty ks own ks_is own_is) L_is in
+          let (size4, align4, _, _, _, _, _) = whole.1 ty ks own L S ks_is own_is L_is S_is in
+          (size4 ∙ ap (λ m. 4 * m) n_is, omega align4)
+
+  pub block_layout : (seeks : Sought) → (c.small_arrays ≡ true → in_fours seeks ≡ true) → (p : Local) (ty : Ty) (n : ℕ) → block_words c p ty ≡ some n → TakesWords seeks context ty n
+  block_layout seeks one p ty n is = elim (none_or_some (array_words c.terms 4 ty)) [
+    | inr (m, words) ↦ filled seeks ty n λ own L own_is L_is.
+        let (size4, align4) = array_layout context narrow aligned c.terms resolves 4 ty n (words ∙ (rw words at is)) own own_is
+          (suc context.declarations.limits.max_type_depth) L L_is in
+        (size4, omega align4)
+    | inl no_array ↦ elim (none_or_some (line_run c 4 ty)) [
+        | inr (r, run) ↦ filled seeks ty n λ own L own_is L_is.
+            let same : r.0 ≡ n = some-injective _ _ (rw (no_array, run) at is) in
+            let (size4, align4, _) = run_layout context narrow aligned c resolves whole lines 4 ty r.0 r.1 run own own_is (suc context.declarations.limits.max_type_depth) L L_is in
+            (size4 ∙ ap (λ m. 4 * m) same, align4)
+        | inl no_run ↦ elim (none_or_some (small_words c ty)) [
+            | inr (m, words) ↦ λ own L own_is L_is.
+                let (on, words') = small_on c ty m words in
+                let (r, run, room) = bind_found (small_run c.terms ty) _ words' in
+                let (size_is, _) = small_array_layout context aligned c.terms resolves ty r.0 r.1 run own own_is (suc context.declarations.limits.max_type_depth) L L_is in
+                let room_is : small_room r ≡ n = some-injective _ _ room ∙ some-injective _ _ (rw (no_array, no_run, words) at is) in
+                (omega (size_is, room_is), inr (one on))
+            | inl no_small ↦ by_test (c.in_frame p)
+                (λ yes. elim (frame_layout ty n (rw (no_array, no_run, no_small, yes) at is)) [
+                  | inl fills ↦ filled seeks ty n fills
+                  | inr (n_is, byte) ↦ λ own L own_is L_is. let (on, size1, _) = byte_layout ty own L byte own_is L_is in (omega (size1, n_is), inr (one on))
+                ])
+                (λ no. absurd (none-ne-some _ (rw (no_array, no_run, no_small, no) at is)))
+          ]
+      ]
+  ]
+
+-- The gap before such memory is none, or makes room for its alignment: a power of two up to 65536, four times the gap and one more word.
+abbrev pub GapOk : (gap : ℕ) → Type 0
+GapOk gap = (gap ≡ 0) ⊎ ((0 < gap) × (k : ℕ) × (4 * suc gap ≡ 2 ^ k) × (4 * suc gap ≤ 65536))
+
+power_found : (k a : ℕ) → power_to k a ≡ true → (j : ℕ) × (a ≡ 2 ^ j)
+power_found zero a never = absurd (cc only never)
+power_found (suc k) a is = by_test (eqb a (2 ^ suc k))
+    (λ yes. (suc k, (eqb-eq-true_iff _ _).0 yes))
+    (λ no. power_found k a (rw no at is))
+
+run_power : (c : Cx) (f : ℕ) (ty : Ty) (n al : ℕ) → line_run c f ty ≡ some (n, al) → (j : ℕ) × (al ≡ 2 ^ j) × (al ≤ 65536) × (al % 4 ≡ 0)
+run_power c zero ty n al never = absurd (none-ne-some _ never)
+run_power c (suc f) ty n al is = by_line (λ el w run. run_power c f el w al run) (c.lines ty) refl
+  where
+    Good : Type 0
+    Good = (j : ℕ) × (al ≡ 2 ^ j) × (al ≤ 65536) × (al % 4 ≡ 0)
+    by_type : ((el : Ty) (w : ℕ) → line_run c f el ≡ some (w, al) → Good) → c.lines ty ≡ none → (r : Ty) → resolve c.terms 8 ty ≡ r → Good
+    by_type inner free (Ty.array el m) at =
+        let (r, run, r1) = bind_found (line_run c f el) _ (rw (free, at) at is) in
+        let made : ◌≡◌ {A = ℕ × ℕ} (m * r.0, r.1) (n, al) = (only_if_found _ _ r1).1 in
+        inner el r.0 (run ∙ ap (λ a. some (r.0, a)) (ap (λ (x : ℕ × ℕ). x.1) made))
+    by_type inner free _ at = absurd (none-ne-some _ (rw (free, at) at is))
+    by_line : ((el : Ty) (w : ℕ) → line_run c f el ≡ some (w, al) → Good) → (x : Option (ℕ × Word × ℕ)) → c.lines ty ≡ x → Good
+    by_line _ (some (w, k, a)) line =
+        let (tests, made) = only_if_found _ _ (rw line at is) in
+        let (tests', four) = both_true _ _ tests in
+        let (power, small) = both_true _ _ tests' in
+        let same : a ≡ al = ap (λ (x : ℕ × ℕ). x.1) made in
+        let (j, j_is) = power_found 16 a power in
+        (j, sym same ∙ j_is, subst (λ x. x ≤ 65536) same ((leb-eq-true_iff _ _).0 small), subst (λ x. x % 4 ≡ 0) same ((eqb-eq-true_iff _ _).0 four))
+    by_line inner none free = by_type inner free (resolve c.terms 8 ty) refl
+
+none_ok : GapOk 0
+none_ok = inl refl
+
+line_ok : GapOk 31
+line_ok = inr (omega, 7, refl, omega)
+
+pub gap_ok : (c : Cx) (ty : Ty) (n : ℕ) → GapOk (storage_gap c ty n)
+gap_ok c ty n = elim (none_or_some (line_run c 4 ty)) [
+  | inl no_run ↦ by_test (ltb n 32) (λ small. subst⁻¹ GapOk (rw (no_run, small) refl) none_ok) (λ large. subst⁻¹ GapOk (rw (no_run, large) refl) line_ok)
+  | inr (r, run) ↦
+      let (j, power, small, four) = run_power c 4 ty r.0 r.1 run in
+      by_test (ltb n 32 || ltb 128 r.1)
+        (λ own. subst⁻¹ GapOk (rw (run, own) refl) (by_test (eqb (r.1 / 4 - 1) 0)
+          (λ yes. inl ((eqb-eq-true_iff _ _).0 yes))
+          (λ no.
+            let some_gap : r.1 / 4 - 1 ≡ 0 → ⊥ = (eqb-eq-false_iff _ _).0 no in
+            let whole : 4 * suc (r.1 / 4 - 1) ≡ r.1 = omega (four, some_gap) in
+            inr (omega some_gap, j, whole ∙ power, omega (whole, small)))))
+        (λ line. subst⁻¹ GapOk (rw (run, line) refl) line_ok)
+]
+
+-- ## An address that suits the memory
+
+-- A multiple of a multiple of `a`.
+multiple : (x m a : ℕ) → m % a ≡ 0 → x % m ≡ 0 → x % a ≡ 0
+multiple x m a m_a x_m = native.Nat.mod-eq-zero_of_dvd a (native.Nat.dvd_trans a (native.Nat.dvd_of_mod-eq-zero a m_a) (native.Nat.dvd_of_mod-eq-zero m x_m))
+
+-- A power of two up to 128 divides 128.
+in_line : (j : ℕ) → 2 ^ j ≤ 128 → 128 % (2 ^ j) ≡ 0
+in_line zero _ = refl
+in_line (suc zero) _ = refl
+in_line (suc (suc zero)) _ = refl
+in_line (suc (suc (suc zero))) _ = refl
+in_line (suc (suc (suc (suc zero)))) _ = refl
+in_line (suc (suc (suc (suc (suc zero))))) _ = refl
+in_line (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+in_line (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+in_line (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) small =
+    let some_of : 0 < 2 ^ j = two-pow-pos j in
+    let whole : 2 ^ (suc (suc (suc (suc (suc (suc (suc (suc j)))))))) ≡ 256 * 2 ^ j = subst (λ n. 2 ^ n ≡ 256 * 2 ^ j) {x = 8 + j} omega (native.Nat.pow-add 2 8 j) in
+    absurd (omega (small, some_of, whole))
+
+second_false : (a b : Bool) → a || b ≡ false → b ≡ false
+second_false true _ never = absurd (cc only never)
+second_false false _ it = it
+
+-- The gap makes room for the alignment.
+gap_divides : (r : ℕ × ℕ) (n j : ℕ) → r.1 ≡ 2 ^ j → r.1 % 4 ≡ 0 → 4 * suc (gap_of (some r) n) % r.1 ≡ 0
+gap_divides r n j power four =
+    let some_of : 0 < r.1 = subst⁻¹ (λ a. 0 < a) power (two-pow-pos j) in
+    by_test (ltb n 32 || ltb 128 r.1)
+      (λ own.
+        let gap_is : gap_of (some r) n ≡ r.1 / 4 - 1 = rw own refl in
+        let whole : 4 * suc (gap_of (some r) n) ≡ r.1 = omega (gap_is, four, some_of) in
+        subst⁻¹ (λ a. a % r.1 ≡ 0) whole (native.Nat.mod_self r.1))
+      (λ line.
+        let gap_is : gap_of (some r) n ≡ 31 = rw line refl in
+        let low : r.1 ≤ 128 = omega ((ltb-eq-false_iff 128 r.1).0 (second_false _ _ line)) in
+        let whole : 4 * suc (gap_of (some r) n) ≡ 128 = omega gap_is in
+        subst⁻¹ (λ a. a % r.1 ≡ 0) whole (subst⁻¹ (λ a. 128 % a ≡ 0) power (in_line j (subst (λ a. a ≤ 128) power low))))
+
+mod _ (context : Context) (narrow : context.declarations.target.pointer_size ≡ bits32) (aligned : 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align)
+    (c : Cx) (resolves : Resolves context c.terms) (whole : WholesOK context c.wholes) (lines : LinesOK context c.lines) (nests : DeepOK context c.deep) (grown : GrownOK context c.grown)
+    (bytes : BytesOK context c.bytes) (rooms : RoomsOK context c.rooms) where
+  -- The run of an array of `n` words starts at a multiple of its type's alignment.
+  pub block_suits : (p : Local) (ty : Ty) (n : ℕ) → block_words c p ty ≡ some n → (tb : ℕ) → tb % (4 * suc (storage_gap c ty n)) ≡ 0 → Suits context ty tb
+  block_suits p ty n is tb even = elim (none_or_some (array_words c.terms 4 ty)) [
+    | inr (m, words) ↦ λ own L own_is L_is.
+        by_four L (array_layout context narrow aligned c.terms resolves 4 ty n (words ∙ (rw words at is)) own own_is
+          (suc context.declarations.limits.max_type_depth) L L_is).1
+    | inl no_array ↦ elim (none_or_some (line_run c 4 ty)) [
+        | inr (r, run) ↦ λ own L own_is L_is.
+            let (_, _, align_is) = run_layout context narrow aligned c resolves whole lines 4 ty r.0 r.1 run own own_is (suc context.declarations.limits.max_type_depth) L L_is in
+            let (j, power, small, four) = run_power c 4 ty r.0 r.1 run in
+            subst⁻¹ (λ a. tb % a ≡ 0) align_is (multiple tb (4 * suc (storage_gap c ty n)) r.1
+              (subst⁻¹ (λ x. 4 * suc (gap_of x n) % r.1 ≡ 0) run (gap_divides r n j power four)) even)
+        | inl no_run ↦ elim (none_or_some (small_words c ty)) [
+            | inr (m, words) ↦ λ own L own_is L_is.
+                let (r, run, _) = bind_found (small_run c.terms ty) _ (small_on c ty m words).1 in
+                let (_, align_is) = small_array_layout context aligned c.terms resolves ty r.0 r.1 run own own_is (suc context.declarations.limits.max_type_depth) L L_is in
+                subst⁻¹ (λ a. tb % a ≡ 0) align_is (by_small r.0)
+            | inl no_small ↦ by_test (c.in_frame p)
+                (λ yes. in_the_frame (rw (no_array, no_run, no_small, yes) at is))
+                (λ no. absurd (none-ne-some _ (rw (no_array, no_run, no_small, no) at is)))
+          ]
+      ]
+  ]
+    where
+      by_small : (s : Small) → tb % small_bytes s ≡ 0
+      by_small u16s = omega even
+      by_small i16s = omega even
+      by_small u8s = omega
+      by_small i8s = omega
+      by_four : (L : Layout) → L.align ≡ 4 → tb % L.align ≡ 0
+      by_four L four = subst⁻¹ (λ a. tb % a ≡ 0) four
+        (multiple tb (4 * suc (storage_gap c ty n)) 4 (native.Nat.mul-mod_right 4 (suc (storage_gap c ty n))) even)
+      in_the_frame : frame_words c ty ≡ some n → Suits context ty tb
+      in_the_frame is own L own_is L_is = by_test (num_word (resolve c.terms 8 ty))
+        (λ yes. by_four L (num_layout context narrow aligned (resolve c.terms 8 ty) yes own (resolves.0 8 ty own own_is) (suc context.declarations.limits.max_type_depth) L L_is).1)
+        (λ no.
+          elim (none_or_some (c.wholes ty)) [
+            | inr (ks, ks_is) ↦
+                let (S, S_is) = VspaTranslation.StructLayout.shape_found context own L (whole.0 ty ks own ks_is own_is) L_is in
+                let (_, align4, _, _, _, _, _) = whole.1 ty ks own L S ks_is own_is L_is S_is in
+                by_four L align4
+            | inl plain ↦ elim (none_or_some (c.deep ty)) [
+                | inr (t, t_is) ↦ by_four L (deep_room context narrow aligned c nests ty t own L t_is own_is L_is).1
+                | inl flat ↦ elim (none_or_some (c.grown ty)) [
+                    | inr (vs, vs_is) ↦ let (_, align4, _, _) = grown ty vs own L vs_is own_is L_is in by_four L align4
+                    | inl other ↦ elim (none_or_some (c.rooms ty)) [
+                        | inr (k, k_is) ↦ by_four L (rooms ty k own L k_is own_is L_is).1
+                        | inl last ↦
+                            let (byte, _) = only_if_found _ _ (rw (no, plain, flat, other, last) at is) in
+                            let (_, _, align1) = byte_layout context narrow aligned c resolves whole lines nests grown bytes rooms ty own L byte own_is L_is in
+                            subst⁻¹ (λ a. tb % a ≡ 0) align1 omega
+                      ]
+                  ]
+              ]
+          ])

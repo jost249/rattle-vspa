@@ -10,13 +10,14 @@ use crate::{axioms, bodies, config, proved};
 use backend::Program;
 use cli::arguments::Arguments;
 use cli::steps::{image_error, link_error};
-use cli::{disk, messages};
+use cli::{disk, messages, mir_file};
 use codegen::Unlinked;
 use hosted::{Boundary, Image};
 use layout::{ItemMap, Types};
 use object::{Definition, Object, Rope};
 use pool::Pool;
 use prover::ConditionalVerdict;
+use resolve::BuildTarget;
 
 #[never_panics]
 #[unconfined]
@@ -27,15 +28,45 @@ pub fn write_executable(
     logic_axioms: &[String],
     pool: &Pool,
 ) -> Result<(), String> {
+    if !matches!(verdict.target(), BuildTarget::X64Linux) {
+        return Err(String::from("error: only a verdict for x86-64 makes an executable"));
+    }
     axioms::check(&arguments.axioms, verdict.imports())?;
     let bytes = executable(arguments, verdict, pool)?;
     ids.with_own()?;
 
     // No executable is left without its list.
-    let list = axioms::list(verdict.imports(), logic_axioms);
+    let list = axioms::list(verdict.imports(), axioms::OF_AN_EXECUTABLE, logic_axioms);
     disk::note(list.trim_end())?;
     disk::write(&disk::axioms_beside(arguments.output), list.as_bytes())?;
     if let Err(message) = disk::write_executable(arguments.output, &bytes) {
+        disk::remove_old(&disk::axioms_beside(arguments.output))?;
+        return Err(message);
+    }
+    Ok(())
+}
+
+/// For another backend, which gives the imports their code. The file has the crates that are proved, so an
+/// import that they call is in the list of axioms and not in the file.
+#[never_panics]
+#[unconfined]
+pub fn write_mir(
+    arguments: &Arguments<'_>,
+    verdict: ConditionalVerdict,
+    ids: Ids,
+    logic_axioms: &[String],
+) -> Result<(), String> {
+    axioms::check(&arguments.axioms, verdict.imports())?;
+    let list = axioms::list(verdict.imports(), axioms::OF_MIR, logic_axioms);
+    let (main, limits) = (verdict.main(), verdict.limits());
+    let hints = bodies::read_all(&arguments.bodies, limits)?;
+    let file = mir_file::to_bytes(verdict.into_proved_crates(), &hints, main, limits);
+    ids.with_own()?;
+
+    // No file is left without its list.
+    disk::note(list.trim_end())?;
+    disk::write(&disk::axioms_beside(arguments.output), list.as_bytes())?;
+    if let Err(message) = disk::write(arguments.output, &file) {
         disk::remove_old(&disk::axioms_beside(arguments.output))?;
         return Err(message);
     }

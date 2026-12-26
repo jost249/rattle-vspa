@@ -1,0 +1,123 @@
+#![targets("x86_64-linux", "vspa2")]
+
+// Structs behind references, through the VSPA backend's UNPROVED route
+// (docs/BACKEND.md). Each root takes at most two words; tests/backend runs it on the ISS
+// against a Lean copy (`VspaModel/Backend/Test.lean`, `rattleRefs`).
+
+#[derive(Clone, Copy)]
+struct Triple {
+    a: u32,
+    b: i32,
+    c: u32,
+}
+
+/// Reads each field, with a different weight.
+fn weigh(t: &Triple) -> u32 {
+    t.a.wrapping_mul(3).wrapping_add((t.b as u32).wrapping_mul(5)).wrapping_add(t.c.wrapping_mul(7))
+}
+
+fn sign(x: u32) -> i32 {
+    if x < 8 { 1 } else { 2 }
+}
+
+/// A struct read through `&`.
+pub fn read_ref(a: u32, b: u32) -> u32 {
+    let t = Triple { a: a, b: sign(b), c: b };
+    weigh(&t)
+}
+
+fn bump(t: &mut Triple, by: u32) {
+    t.c = t.c.wrapping_add(by);
+    t.a = t.a ^ t.c;
+}
+
+/// A struct changed through `&mut`, in a loop, then read as a value and through `&`.
+pub fn write_ref(a: u32, b: u32) -> u32 {
+    let mut t = Triple { a: a, b: 4, c: 9 };
+    let mut i: u32 = 0;
+    while i < b {
+        bump(&mut t, i.wrapping_add(a));
+        i = i + 1;
+    }
+    weigh(&t) ^ t.a
+}
+
+fn swap(p: &mut Triple, q: &mut Triple) {
+    let t = *p;
+    *p = *q;
+    *q = t;
+}
+
+/// Whole structs loaded and stored through two references.
+pub fn swap_refs(a: u32, b: u32) -> u32 {
+    let mut p = Triple { a: a, b: 1, c: b };
+    let mut q = Triple { a: b, b: 2, c: 11 };
+    swap(&mut p, &mut q);
+    weigh(&p).wrapping_sub(weigh(&q).wrapping_mul(2))
+}
+
+fn add_to(x: &mut u32, y: &u32) {
+    *x = (*x).wrapping_mul(2).wrapping_add(*y);
+}
+
+/// References to plain words, and to a field.
+pub fn word_refs(a: u32, b: u32) -> u32 {
+    let mut x = a;
+    let mut t = Triple { a: 1, b: 2, c: b };
+    add_to(&mut x, &t.c);
+    add_to(&mut t.a, &x);
+    weigh(&t)
+}
+
+#[derive(Clone, Copy)]
+struct Two<'a> {
+    first: &'a Triple,
+    k: u32,
+    second: &'a Triple,
+}
+
+fn both(t: &Two<'_>) -> u32 {
+    weigh(t.first).wrapping_mul(t.k).wrapping_add(weigh(t.second))
+}
+
+/// A struct that holds references to structs, itself behind a reference.
+pub fn nested_refs(a: u32, b: u32) -> u32 {
+    let p = Triple { a: a, b: 1, c: b };
+    let q = Triple { a: b, b: 2, c: a };
+    let t = Two { first: &p, k: b, second: &q };
+    both(&t)
+}
+
+#[derive(Clone, Copy)]
+struct Outer {
+    k: u32,
+    one: Triple,
+    two: Triple,
+}
+
+fn turn(o: &mut Outer, t: &Triple) {
+    let old = o.one;
+    o.one = o.two;
+    o.two = *t;
+    o.two.c = o.two.c ^ old.a;
+    bump(&mut o.one, o.k);
+}
+
+/// A struct of structs behind references: inner structs moved whole, a field two deep, and a
+/// reference to an inner struct.
+pub fn inner_structs(a: u32, b: u32) -> u32 {
+    let mut o = Outer {
+        k: a,
+        one: Triple { a: b, b: 3, c: 21 },
+        two: Triple { a: 5, b: 1, c: b },
+    };
+    let t = Triple { a: a, b: 2, c: 8 };
+    turn(&mut o, &t);
+    weigh(&o.one).wrapping_mul(2).wrapping_add(weigh(&o.two)) ^ o.k
+}
+
+fn main() -> u8 {
+    let x = read_ref(4, 1) ^ write_ref(1, 2) ^ swap_refs(6, 0) ^ word_refs(5, 3) ^ nested_refs(3, 2)
+        ^ inner_structs(1, 2);
+    (x & 0xff) as u8
+}

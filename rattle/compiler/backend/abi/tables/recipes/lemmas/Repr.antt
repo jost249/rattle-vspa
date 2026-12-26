@@ -20,6 +20,7 @@ from RattleIntegers.Integer use modulo, pos
 from RattleLanguage.Options use is_some
 use RattleLanguage.Syntax as syntax
 from RattleLanguage.Syntax use Ty, TypeDefinition
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use width
 from RattleLists.Elements use at_below, front_or_end, is_below, mapped_at, or_is
 from RattleLists.Ends use length_next
@@ -149,11 +150,11 @@ mod _ (it : TypeDefinition) (words : List ℕ) (are_words : AreWords it.repr.dis
             (word_is it.repr words variant are_words (omega only (inside, are_few))))
 
   pub repr_is_valid : (is_explicit : Bool) (own : Members)
-      → is_supported_repr it.repr ≡ true
+      → is_supported_repr x86_64 it.repr ≡ true
       → IsWidth (widest (tag_size_of it))
       → Differ words (widest (tag_size_of it)) (length it.variants)
       → AreListed it words is_explicit (length it.variants) own
-      → is_valid_repr it.repr (map length it.variants) ≡ true
+      → is_valid_repr x86_64 it.repr (map length it.variants) ≡ true
   repr_is_valid is_explicit own supported is_width differ listed =
       let counts = map length it.variants in
       let as_many = length-map it.variants length in

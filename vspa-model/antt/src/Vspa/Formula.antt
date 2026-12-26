@@ -1,0 +1,80 @@
+-- What the printed formulas of line kernels use (Lean: VspaModel/Backend/Formula.lean).
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.List use drop, get_or, get_or-drop, get_or-take, length, length-map, take
+from std.Bool use cond
+from std.List use List, map, [], ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use half, upto, zipped
+
+-- `f (count - 1) (… (f 0 start))`, Lean's `folded`.
+abbrev pub folded : (start : ℕ) (f : ℕ → ℕ → ℕ) (count : ℕ) → ℕ
+folded start _ zero = start
+folded start f (suc k) = f k (folded start f k)
+
+-- `f 0`, `f 1`, … below `count`.
+abbrev pub words : (f : ℕ → ℕ) (count : ℕ) → List ℕ
+words f count = map f (upto 0 count)
+
+pub upto_long : (s count : ℕ) → length (upto s count) ≡ count
+unfolding upto
+upto_long _ zero = refl
+upto_long s (suc count) = ap (λ n. suc n) (upto_long (suc s) count)
+
+pub words_long : (f : ℕ → ℕ) (count : ℕ) → length (words f count) ≡ count
+words_long f count = length-map (upto 0 count) f ∙ upto_long 0 count
+
+-- A formula that gives the same words up to `count` gives the same list. For a kernel that reads lines ahead: they make no difference.
+upto_same : (f g : ℕ → ℕ) (s count : ℕ) → ((i : ℕ) → s ≤ i → i < s + count → f i ≡ g i) → map f (upto s count) ≡ map g (upto s count)
+unfolding upto
+upto_same _ _ _ zero _ = refl
+upto_same f g s (suc count) same =
+    ap₂ ◌∷◌ (same s omega omega) (upto_same f g (suc s) count (λ i from below. same i (omega only from) (omega only below)))
+
+pub words_same : (f g : ℕ → ℕ) (count : ℕ) → ((i : ℕ) → i < count → f i ≡ g i) → words f count ≡ words g count
+words_same f g count same = upto_same f g 0 count (λ i _ below. same i (omega only below))
+
+-- The same for a sum: only the terms below `count` are looked at.
+pub folded_same : (start : ℕ) (f g : ℕ → ℕ → ℕ) (count : ℕ) → ((k sum : ℕ) → k < count → f k sum ≡ g k sum) → folded start f count ≡ folded start g count
+folded_same _ _ _ zero _ = refl
+folded_same start f g (suc count) same =
+    same count (folded start f count) omega ∙ ap (g count) (folded_same start f g count (λ k sum below. same k sum (omega only below)))
+
+-- ## For kernels whose function is written in another way than the printed one
+
+-- Half-words `2 g` and `2 g + 1` are those of word `g`.
+abbrev half_of : List ℕ → ℕ → ℕ → ℕ
+half_of ws r q = cond (eqb r 0) (get_or ws q 0 % 2 ^ 16) (get_or ws q 0 / 2 ^ 16 % 2 ^ 16)
+
+pub half_low : (ws : List ℕ) (g : ℕ) → half ws (2 * g) ≡ get_or ws g 0 % 2 ^ 16
+unfolding half
+half_low ws g = ap₂ (half_of ws) {y = 0} {v = g} omega omega
+
+pub half_high : (ws : List ℕ) (g : ℕ) → half ws (2 * g + 1) ≡ get_or ws g 0 / 2 ^ 16 % 2 ^ 16
+unfolding half
+half_high ws g = ap₂ (half_of ws) {y = 1} {v = g} omega omega
+
+-- The half-words of the first `n` words.
+pub half_take : (n : ℕ) (ws : List ℕ) (i : ℕ) → i < 2 * n → half ws i ≡ half (take n ws) i
+unfolding half
+half_take n ws i below = ap (λ w. cond (eqb (i % 2) 0) (w % 2 ^ 16) (w / 2 ^ 16 % 2 ^ 16)) (sym (get_or-take n ws (i / 2) 0 (omega only below)))
+
+pub half_drop : (ws : List ℕ) (s k p : ℕ) → half (drop s ws) (2 * k + p) ≡ half ws (2 * (s + k) + p)
+unfolding half
+half_drop ws s k p =
+    let r : (2 * k + p) % 2 ≡ (2 * (s + k) + p) % 2 = omega in
+    let q : s + (2 * k + p) / 2 ≡ (2 * (s + k) + p) / 2 = omega in
+    let e : get_or (drop s ws) ((2 * k + p) / 2) 0 ≡ get_or ws ((2 * (s + k) + p) / 2) 0 = get_or-drop s ws ((2 * k + p) / 2) 0 ∙ ap (λ i. get_or ws i 0) q in
+    ap₂ (λ r w. cond (eqb r 0) (w % 2 ^ 16) (w / 2 ^ 16 % 2 ^ 16)) r e
+
+-- `zipped` one by one: `words` where `s` is 0.
+pub zipped_is : (f : ℕ → ℕ → ℕ) (g : ℕ → ℕ) (count s : ℕ) (xs ys : List ℕ) → ((i : ℕ) → f (get_or xs i 0) (get_or ys i 0) ≡ g (s + i))
+    → count ≤ length xs → count ≤ length ys → zipped f count xs ys ≡ map g (upto s count)
+unfolding upto
+zipped_is _ _ zero _ _ _ _ _ _ = refl
+zipped_is _ _ (suc _) _ [] _ _ h _ = absurd (omega h)
+zipped_is _ _ (suc _) _ (_ ∷ _) [] _ _ h = absurd (omega h)
+zipped_is f g (suc count) s (x ∷ xs) (y ∷ ys) same h k =
+    let first : f x y ≡ g s = same 0 ∙ ap g omega in
+    let rest = zipped_is f g count (suc s) xs ys (λ i. same (suc i) ∙ ap g omega) (omega h) (omega k) in
+    ap₂ ◌∷◌ first rest

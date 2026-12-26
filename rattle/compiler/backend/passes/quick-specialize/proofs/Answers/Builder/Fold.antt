@@ -3,14 +3,17 @@
 
 from RattleGenerated.Prelude use ThisTarget
 mod Fold {𝓁} ⦃this_target : ThisTarget⦄ where
-from Prim.Native.Nat use bit_xor, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.mir.specs.Meaning use binary_op_of, int_ty_of
 use Rattle.specializer.crate.needs {𝓁} as goal
-from Rattle.specializer.specs.Internal.Folding use scalar_in
-from RattleLanguage.Syntax use IntTy, i64, u64
+from Rattle.specializer.specs.Internal.Folding use IsWidth, scalar_in, word_width
+from RattleLanguage.Syntax use IntTy, i32, i64, isize, u32, u64, usize
+from RattleLanguage.Types use concrete_type
 from RattleLanguage.Value use width
 from RattleLemmas.Widths use of_bool
-from RattleMirOptimizer.Folding use a_bool, an_int, compared
+from RattleMirOptimizer.Folding use IsScalar, a_bool, an_int, compared
 from native.Bits use bit_xor_cancel_right
 from native.Bool use eqb, leb, leb as Dec-leb, ltb, ltb as Dec-ltb
 from std.Bool use Bool, cond, false, not, true
@@ -70,35 +73,105 @@ has_bits : (ty : IntTy) → 0 < width ty
 has_bits IntTy.u8 = omega
 has_bits _ = omega
 
+-- `usize` and `isize` at a target.
+word_scalar : (word : Word)
+    → IsScalar (concrete_type (target_of word) [] usize)
+        (record { width = word_width word; count = 2 ^ word_width word; sign = 0 })
+word_scalar Word.Bits32 = an_int u32 omega
+word_scalar Word.Bits64 = an_int u64 omega
+
+signed_word_scalar : (word : Word)
+    → IsScalar (concrete_type (target_of word) [] isize)
+        (record {
+          width = word_width word;
+          count = 2 ^ word_width word;
+          sign = 2 ^ word_width word / 2;
+        })
+signed_word_scalar Word.Bits32 = an_int i32 omega
+signed_word_scalar Word.Bits64 = an_int i64 omega
+
+word_is_small : (word : Word) → (0 < word_width word) × (word_width word ≤ 64)
+word_is_small Word.Bits32 = (omega, omega)
+word_is_small Word.Bits64 = (omega, omega)
+
+word_is_width : (word : Word) → IsWidth (word_width word)
+word_is_width Word.Bits32 = inr (inr (inr (inl refl)))
+word_is_width Word.Bits64 = inr (inr (inr (inr refl)))
+
+int_is_width : (ty : IntTy) → width ty ≤ 64 → IsWidth (width ty)
+int_is_width IntTy.u8 _ = inr (inl refl)
+int_is_width IntTy.i8 _ = inr (inl refl)
+int_is_width IntTy.u16 _ = inr (inr (inl refl))
+int_is_width IntTy.i16 _ = inr (inr (inl refl))
+int_is_width IntTy.u32 _ = inr (inr (inr (inl refl)))
+int_is_width IntTy.i32 _ = inr (inr (inr (inl refl)))
+int_is_width IntTy.u64 _ = inr (inr (inr (inr refl)))
+int_is_width IntTy.i64 _ = inr (inr (inr (inr refl)))
+int_is_width IntTy.u128 never = absurd (omega only never)
+int_is_width IntTy.i128 never = absurd (omega only never)
+
+mask_of_width : (w : ℕ) → IsWidth w → 18446744073709551615 / 2 ^ ((64 - w) % 64) ≡ 2 ^ w - 1
+mask_of_width w is = elim is [
+  | inl e ↦ rw e refl
+  | inr (inl e) ↦ rw e refl
+  | inr (inr (inl e)) ↦ rw e refl
+  | inr (inr (inr (inl e))) ↦ rw e refl
+  | inr (inr (inr (inr e))) ↦ rw e refl
+]
+
+sign_of_width : (w : ℕ) → IsWidth w → bit_xor (2 ^ w - 1) ((2 ^ w - 1) / 2) ≡ 2 ^ w / 2
+sign_of_width w is = elim is [
+  | inl e ↦ rw e refl
+  | inr (inl e) ↦ rw e refl
+  | inr (inr (inl e)) ↦ rw e refl
+  | inr (inr (inr (inl e))) ↦ rw e refl
+  | inr (inr (inr (inr e))) ↦ rw e refl
+]
+
+pub builder-fold-impl-Integer-mask-returns : goal.builder-fold-impl-Integer-mask-returns-goal
+builder-fold-impl-Integer-mask-returns known = λ it.
+    rw (known.wrapping_shr.ensures.value, known.wrapping_sub.ensures.exact it.is_small.1)
+      (mask_of_width known.args.self.width it.is_width)
+
+pub builder-fold-impl-Integer-sign_bit-returns : goal.builder-fold-impl-Integer-sign_bit-returns-goal
+builder-fold-impl-Integer-sign_bit-returns known = λ it. elim known.if-is_signed.branch [
+  | inl way ↦
+      rw (way.value-is, way.if-is_signed.is, way.mask.ensures.value it,
+          way.mask-then-is_signed.ensures.value it)
+        (sign_of_width known.args.self.width it.is_width)
+  | inr way ↦ rw (way.value-is, way.if-is_signed.is) refl
+]
+
 pub builder-fold-impl-Integer-of-returns : goal.builder-fold-impl-Integer-of-returns-goal
 builder-fold-impl-Integer-of-returns known = elim known.if-width-le64.branch [
   | inl small ↦ rw small.value-is (elim known.match-ty.branch [
     | inl w ↦
         rw (w.value-field-0-is, w.value-field-1-is, w.in-Bool.is)
           (record {
-            is_scalar = a_bool;
             is_small = omega only;
+            is_width = inl refl;
             is_named = λ _ never. cc only never;
           },
-            refl)
+            refl, a_bool)
     | inr others ↦ elim others [
       | inl w ↦
-          rw (w.value-field-0-is, w.value-field-1-is, w.in-Usize.is)
+          rw (w.value-field-0-is, w.value-field-1-is, w.in-Usize.is, w.bits_of_word.ensures.value)
             (record {
-              is_scalar = an_int u64 omega;
-              is_small = omega only;
+              is_small = word_is_small known.args.word;
+              is_width = word_is_width known.args.word;
               is_named = λ _ never. cc only never;
             },
-              refl)
+              refl, word_scalar known.args.word)
       | inr signed ↦ elim signed [
         | inl w ↦
-            rw (w.value-field-0-is, w.value-field-1-is, w.in-Isize.is)
+            rw (w.value-field-0-is, w.value-field-1-is, w.in-Isize.is,
+                w.bits_of_word-in-Isize.ensures.value)
               (record {
-                is_scalar = an_int i64 omega;
-                is_small = omega only;
+                is_small = word_is_small known.args.word;
+                is_width = word_is_width known.args.word;
                 is_named = λ _ never. cc only never;
               },
-                refl)
+                refl, signed_word_scalar known.args.word)
         | inr w ↦
             let ty = int_ty_of w.in-Int.field-0 in
             let narrow : width ty ≤ 64 =
@@ -106,11 +179,11 @@ builder-fold-impl-Integer-of-returns known = elim known.if-width-le64.branch [
             rw (w.value-field-0-is, w.value-field-1-is, w.in-Int.is, w.width.ensures.value,
                 w.is_signed.ensures.value)
               (record {
-                is_scalar = an_int ty narrow;
                 is_small = (has_bits ty, narrow);
+                is_width = int_is_width ty narrow;
                 is_named = λ _ never. cc only never;
               },
-                refl)
+                refl, an_int ty narrow)
       ]
     ]
   ])

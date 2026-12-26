@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "forwarding",
+    proves_on_build = False,
+    tags = ["manual"],
+    deps = [
+        "//compiler/base",
+        "//compiler/mir",
+        "//library/std",
+    ],
+)
+
+rattle_test(
+    name = "forwarding_test",
+    crate = ":forwarding",
+    proved = False,
+    tags = ["manual"],
+)

@@ -1,0 +1,168 @@
+-- Arrays of words as values: what `[x; n]` makes, and the bytes a store of it writes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Bytes use Bytes, overwrite, range
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Proofs.Layout use same_type_found
+from RattleLanguage.Types use Declarations, array_of, same_type
+from RattleLanguage.Layout.Shapes use Shape, aggregate_layout, array_shape, elements, encode_fields, encode_variant
+from RattleLanguage.Options use bind, only_if, repeat
+from RattleLanguage.Syntax use Ty, i32, u32
+from RattleLanguage.Target use bits32
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, has_nan, have_nan, next_value, no_values, to_values
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from VspaTranslation.Relation use word_layout
+from VspaTranslation.Stores use overwrite_in, overwrite_out
+from VspaTranslation.Translate use Word, elem_words, i32w, num_word, resolve, u32w, usizew
+from RattleLanguage.Syntax use Term
+from RattleLists.Cases use by_test
+from native.Bool use ltb, ltb-eq-true_iff
+from std.List use List
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A number's layout is its word's.
+pub num_word_layout : (context : Context) → (ty : Ty) → num_word ty ≡ true → (C : Concrete)
+    → concrete context ty ≡ some C → (d : ℕ) (L : Layout) → layout_within context.declarations d C ≡ some L
+    → (k : Word) × ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)) × (L ≡ word_layout context.declarations.target k)
+num_word_layout _ _ _ _ _ zero _ never = absurd (none-ne-some _ never)
+num_word_layout context (Ty.int u32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    (u32w, inl refl, sym (some-injective _ _ at))
+num_word_layout context (Ty.int i32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    (i32w, inr (inl refl), sym (some-injective _ _ at))
+num_word_layout context Ty.usize _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within context.declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    (usizew, inr (inr refl), sym (some-injective _ _ at))
+num_word_layout _ _ never _ _ _ _ _ = absurd (cc only never)
+
+-- `[x; n]` has no NaN when `x` has none.
+pub repeat_no_nan : (X : Value) → has_nan X ≡ false → (n : ℕ) → have_nan (to_values (repeat n X)) ≡ false
+repeat_no_nan X nn zero = refl
+repeat_no_nan X nn (suc n) = rw (nn, repeat_no_nan X nn n) refl
+
+-- The bytes of `[x; n]` with elements of 4 bytes: element `i` has `x`'s bytes at `start + 4 i`.
+pub fields_bytes : (L : Layout) (X : Value) (E : Bytes) → L.encode 0 X ≡ some E → L.size ≡ 4
+    → (cnt start : ℕ) (B : Bytes) → encode_fields 0 (elements L start cnt) (to_values (repeat cnt X)) ≡ some B
+    → (i j : ℕ) → i < cnt → j < 4 → B (start + 4 * i + j) ≡ E j
+fields_bytes L X E enc size zero start B made i j never _ = absurd (omega never)
+fields_bytes L X E enc size (suc cnt) start B made i j lt lj =
+    let z : 0 / 256 ^ start ≡ 0 = omega in
+    let made' = subst (λ y. bind (L.encode y X) (λ first. bind (encode_fields 0 (elements L (start + L.size) cnt)
+        (to_values (repeat cnt X))) λ rest. some (overwrite (range start L.size) first rest)) ≡ some B) z made in
+    let (first, f_is, r1) = bind_found (L.encode 0 X) _ made' in
+    let (rest, r_is, r2) = bind_found (encode_fields 0 (elements L (start + L.size) cnt) (to_values (repeat cnt X))) _ r1 in
+    let B_is : overwrite (range start L.size) first rest ≡ B = some-injective _ _ r2 in
+    let first_E : first ≡ E = some-injective _ _ (sym f_is ∙ enc) in
+    by_zero i
+      (λ i0. sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+        ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + 4 * i + j) ≡ E j) size
+            (overwrite_in start 4 (start + 4 * i + j) first rest (omega i0) (omega (i0, lj))
+              ∙ ap first (omega i0) ∙ ap (λ (b : Bytes). b j) first_E))
+      (λ i' i_is.
+        let rest_at : rest (start + 4 + 4 * i' + j) ≡ E j =
+          fields_bytes L X E enc size cnt (start + 4) rest
+            (subst (λ s. encode_fields 0 (elements L (start + s) cnt) (to_values (repeat cnt X)) ≡ some rest) size r_is)
+            i' j (omega (lt, i_is)) lj in
+        sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+          ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + 4 * i + j) ≡ E j) size
+              (overwrite_out start 4 (start + 4 * i + j) first rest (inr (omega i_is))
+                ∙ ap rest (omega i_is) ∙ rest_at))
+  where
+    by_zero : {G : Type 0} (i : ℕ) → (i ≡ 0 → G) → ((i' : ℕ) → i ≡ suc i' → G) → G
+    by_zero zero z _ = z refl
+    by_zero (suc i') _ s = s i' refl
+
+-- The count of an array type.
+abbrev pub count_of : Concrete → ℕ
+count_of (array_of _ c) = c
+count_of _ = 0
+
+-- What an array's layout writes for an array value, whatever its NaNs' bits (`z`): its elements'
+-- fields, from offset 0.
+pub array_encode_at : (declarations : Declarations) (d : ℕ) (T : Concrete) (cnt z : ℕ) (L : Layout)
+    → layout_within declarations (suc d) (array_of T cnt) ≡ some L
+    → (own : Concrete) (vals : Values) (B : Bytes) → L.encode z (aggregate own 0 vals) ≡ some B
+    → (LT : Layout) × (layout_within declarations d T ≡ some LT) × (own ≡ array_of T cnt)
+      × (encode_fields z (elements LT 0 cnt) vals ≡ some B) × (L.size ≡ cnt * LT.size) × (L.align ≡ LT.align)
+array_encode_at declarations d T cnt z L lay own vals B enc =
+    let (shape, shaped, made) = bind_found _ _ lay in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is : aggregate_layout declarations.target (array_of T cnt) shape ≡ L = some-injective _ _ made in
+    let shape_is : array_shape LT cnt ≡ shape = some-injective _ _ arr ∙ sh_is in
+    let enc1 : cond (same_type own (array_of T cnt))
+        (encode_variant declarations.target (array_of T cnt) (array_shape LT cnt) z 0 vals) none ≡ some B =
+      subst⁻¹ (λ (sh : Shape). cond (same_type own (array_of T cnt))
+          (encode_variant declarations.target (array_of T cnt) sh z 0 vals) none ≡ some B) shape_is
+        (subst⁻¹ (λ (l : Layout). l.encode z (aggregate own 0 vals) ≡ some B) L_is enc) in
+    let (own_is, ev) = same_type_found declarations.target own (array_of T cnt) _ B enc1 in
+    let (bytes, b_is, tagged) = bind_found (encode_fields z (elements LT 0 cnt) vals) _ ev in
+    (LT, lt_is, own_is, b_is ∙ tagged,
+     ap (λ (l : Layout). l.size) (sym L_is) ∙ ap (λ (sh : Shape). sh.size) (sym shape_is),
+     ap (λ (l : Layout). l.align) (sym L_is) ∙ ap (λ (sh : Shape). sh.align) (sym shape_is))
+
+-- What an array's layout writes for an array value: its elements' fields, from offset 0.
+pub array_encode : (declarations : Declarations) (d : ℕ) (T : Concrete) (cnt : ℕ) (L : Layout)
+    → layout_within declarations (suc d) (array_of T cnt) ≡ some L
+    → (own : Concrete) (vals : Values) (B : Bytes) → L.encode 0 (aggregate own 0 vals) ≡ some B
+    → (LT : Layout) × (layout_within declarations d T ≡ some LT) × (own ≡ array_of T cnt)
+      × (encode_fields 0 (elements LT 0 cnt) vals ≡ some B) × (L.size ≡ cnt * LT.size) × (L.align ≡ LT.align)
+array_encode declarations d T cnt L lay own vals B enc = array_encode_at declarations d T cnt 0 L lay own vals B enc
+
+-- What an array's layout writes at all is an array value, of variant 0.
+pub array_is : (declarations : Declarations) (d : ℕ) (T : Concrete) (cnt z : ℕ) (L : Layout)
+    → layout_within declarations (suc d) (array_of T cnt) ≡ some L
+    → (v : Value) (B : Bytes) → L.encode z v ≡ some B → (own : Concrete) × (vals : Values) × (v ≡ aggregate own 0 vals)
+array_is declarations d T cnt z L lay v B enc =
+    let (shape, shaped, made) = bind_found _ _ lay in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is : aggregate_layout declarations.target (array_of T cnt) shape ≡ L = some-injective _ _ made in
+    let shape_is : array_shape LT cnt ≡ shape = some-injective _ _ arr ∙ sh_is in
+    by_value LT lt_is v (subst⁻¹ (λ (sh : Shape). (aggregate_layout declarations.target (array_of T cnt) sh).encode z v ≡ some B) shape_is
+      (subst⁻¹ (λ (l : Layout). l.encode z v ≡ some B) L_is enc))
+  where
+    by_value : (LT : Layout) → layout_within declarations d T ≡ some LT → (v : Value) → (aggregate_layout declarations.target (array_of T cnt) (array_shape LT cnt)).encode z v ≡ some B
+        → (own : Concrete) × (vals : Values) × (v ≡ aggregate own 0 vals)
+    by_value LT _ (aggregate own zero vals) _ = (own, vals, refl)
+    by_value LT _ (aggregate own (suc k) vals) found =
+        let (_, ev) = same_type_found declarations.target own (array_of T cnt) _ B found in
+        absurd (none-ne-some _ ev)
+    by_value _ _ _ never = absurd (none-ne-some _ never)
+
+-- A field list of an array of at least one element: the first element's encoding.
+pub first_field : (LT : Layout) (X : Value) (c : ℕ) (B : Bytes)
+    → encode_fields 0 (elements LT 0 (suc c)) (to_values (repeat (suc c) X)) ≡ some B
+    → (E : Bytes) × (LT.encode 0 X ≡ some E)
+first_field LT X c B made =
+    let z : 0 / 256 ^ 0 ≡ 0 = refl in
+    let (E, is, _) = bind_found (LT.encode (0 / 256 ^ 0) X) _ made in (E, is)
+
+-- What `elem_words` takes: an array of `n` numbers, `0 < n`.
+pub elem_words_found : (terms : List Term) (ty : Ty) (n : ℕ) → elem_words terms ty ≡ some n
+    → (el : Ty) × (resolve terms 8 ty ≡ Ty.array el n) × (num_word (resolve terms 8 el) ≡ true) × (0 < n)
+      × (n < 1048576)
+elem_words_found terms ty n found = by_resolved (resolve terms 8 ty) refl found
+  where
+    by_resolved : (r : Ty) → resolve terms 8 ty ≡ r → elem_words terms ty ≡ some n
+        → (el : Ty) × (resolve terms 8 ty ≡ Ty.array el n) × (num_word (resolve terms 8 el) ≡ true) × (0 < n)
+          × (n < 1048576)
+    by_resolved (Ty.array el cnt) at found' =
+        let f1 : cond (num_word (resolve terms 8 el)) (only_if (ltb 0 cnt && ltb cnt 1048576) cnt) none ≡ some n =
+          rw at at found' in
+        by_test (num_word (resolve terms 8 el))
+          (λ yes.
+            let (ok, cnt_is) = only_if_found _ _ (rw yes at f1) in
+            let pos : 0 < cnt = grind_qf only ok in
+            let small : cnt < 1048576 = grind_qf only ok in
+            (el, at ∙ ap (Ty.array el) cnt_is, yes, omega (pos, cnt_is), omega (small, cnt_is)))
+          (λ no. absurd (none-ne-some _ (rw no at f1)))
+    by_resolved _ at found' = absurd (none-ne-some _ (rw at at found'))

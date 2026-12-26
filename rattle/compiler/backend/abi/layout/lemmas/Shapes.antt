@@ -3,12 +3,14 @@
 
 -- Looking fields up in a shape.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.layout.specs.Errors use to_maybe
 from Rattle.layout.specs.Internal.Variants use field_types
 from Rattle.layout.specs.Lemmas.Loops use mapped_item
 from Rattle.layout.specs.Shape use as_extent, multiples, offsets_in, tags_in, types_in
 from Rattle.layout.specs.Types.ShapeParts use Parts
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     layout-Layout as Layout, shape-Parts as Parts-variants, variant-Field as Field,
     variant-Variant as Variant
@@ -90,36 +92,42 @@ variant_lookup {variants} index _ is found =
         tags = mapped_item (λ (it : Variant). to_maybe it.tag) variants index;
       })
 
-pub record IsScalar (ty : Ty) (own : Layout) : Type 0 where
+pub record IsScalar (word : Word) (ty : Ty) (own : Layout) : Type 0 where
   pub is_proper : IsProper (as_extent own)
   pub small : own.size ≤ max_type_size x86_64
   pub layout :
-      (layout : Scalars.Layout) × (scalar_layout x86_64 (ty_of ty) ≡ some layout)
+      (layout : Scalars.Layout) × (scalar_layout (target_of word) (ty_of ty) ≡ some layout)
       × (extent_of layout ≡ as_extent own)
 
-pub scalar_by_case : {ty : Ty} (known : Ty) (layout : Scalars.Layout) (own : Layout)
+pub scalar_by_case : {ty : Ty} (word : Word) (known : Ty) (layout : Scalars.Layout) (own : Layout)
     → ty ≡ known
-    → scalar_layout x86_64 (ty_of known) ≡ some layout
+    → scalar_layout (target_of word) (ty_of known) ≡ some layout
     → extent_of layout ≡ as_extent own
-    → IsScalar ty own
-scalar_by_case known layout _ is found same = record {
-  is_proper = subst IsProper same (scalar_is_proper x86_64 (ty_of known) layout found).0;
+    → IsScalar word ty own
+scalar_by_case word known layout _ is found same = record {
+  is_proper = subst IsProper same (scalar_is_proper (target_of word) (ty_of known) layout found).0;
   small =
       subst (λ (it : Extent). it.size ≤ max_type_size x86_64) same
-        (scalar_is_proper x86_64 (ty_of known) layout found).1;
-  layout = (layout, ap (λ it. scalar_layout x86_64 (ty_of it)) is ∙ found, same);
+        (scalar_is_proper (target_of word) (ty_of known) layout found).1;
+  layout = (layout, ap (λ it. scalar_layout (target_of word) (ty_of it)) is ∙ found, same);
 }
 
-abbrev pub number_extent : (size : ℕ) → Extent
-number_extent size = record { size = size; align = size; inhabited = true; niche = no_niche }
+-- An integer or a float is aligned to its size, up to the target's largest alignment.
+abbrev pub number_extent : (word : Word) (size : ℕ) → Extent
+number_extent word size = record {
+  size = size;
+  align = min size (target_of word).int_max_align;
+  inhabited = true;
+  niche = no_niche;
+}
 
-pub int_extent :
-    (ty : Syntax.IntTy) → extent_of (int_layout x86_64 ty) ≡ number_extent (width ty / 8)
-int_extent Syntax.u8 = refl
-int_extent _ = refl
+pub int_extent : (word : Word) (ty : Syntax.IntTy)
+    → extent_of (int_layout (target_of word) ty) ≡ number_extent word (width ty / 8)
+int_extent _ Syntax.u8 = refl
+int_extent _ _ = refl
 
-pub float_extent : (format : Format)
-    → extent_of (float_layout x86_64 (format_of format))
-      ≡ number_extent (float_layout x86_64 (format_of format)).size
-float_extent Format.Binary32 = refl
-float_extent Format.Binary64 = refl
+pub float_extent : (word : Word) (format : Format)
+    → extent_of (float_layout (target_of word) (format_of format))
+      ≡ number_extent word (float_layout (target_of word) (format_of format)).size
+float_extent _ Format.Binary32 = refl
+float_extent _ Format.Binary64 = refl

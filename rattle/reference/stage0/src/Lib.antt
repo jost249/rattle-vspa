@@ -6,10 +6,11 @@
 from Rattle.syntax.specs.Ast use Ast
 from RattleLanguage.Limits use CompilationConfig
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Target use x86_64
+from RattleLanguage.Target use Target
 from RattleMini.Source use Source
 from RattleReference.Encoding.BuiltIn use
-    Definition, built_ins_at, of_code, of_impl, of_static, of_thread_local, of_type
+    Definition, Foreign, built_ins_at, of_code, of_foreign, of_impl, of_static, of_thread_local,
+    of_type
 from RattleReference.Macros.Expansion use derive_input, static_input
 from RattleReference.Names.Crates use Crate, add_headers, main_of, resolve_all, root_of
 from RattleReference.Names.Declarations use
@@ -21,8 +22,8 @@ from RattleReference.Names.Items use
     lang, listed, no_item, no_items, push, put, since, written
 from RattleReference.Names.Queries use call_traits, contents_of
 from RattleReference.Prelude use
-    Bool, List, Option, Result, String, Text, [], accepted, count_from, false, filter, find,
-    flat_map, get_or, invalid, is_empty, is_some, length, list_of, map, none, not, only_if,
+    Bool, List, Option, Result, String, Text, [], accepted, count_from, false, filter, filter_map,
+    find, flat_map, get_or, invalid, is_empty, is_some, length, list_of, map, none, not, only_if,
     owner_id, pure, refused, same_list, same_text, skip, some, spells, starting_from, suc, text,
     true, try_map, zero, ℕ, if◌then◌else◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌==◌, ◌>>=◌, ◌^◌, ◌||◌,
     ◌∷◌
@@ -253,14 +254,14 @@ path_of items (suc depth) id =
 abbrev is_refused : Item → Bool
 is_refused it = is_some (attribute it "refused")
 
-abbrev translate_if_read : Items → Item → Result (List Definition)
-translate_if_read items it = elim (is_refused it) [
+abbrev translate_if_read : Target → Items → Item → Result (List Definition)
+translate_if_read target items it = elim (is_refused it) [
   | true ↦ invalid "its header is refused"
-  | false ↦ translate items it
+  | false ↦ translate target items it
 ]
 
-abbrev translate_one : Items → Id → Translated
-translate_one items id = elim (translate_if_read items (item items id) tt) [
+abbrev translate_one : Target → Items → Id → Translated
+translate_one target items id = elim (translate_if_read target items (item items id) tt) [
   | accepted it ↦ record { failures = []; skipped = []; definitions = it.0 }
   | refused why ↦ elim (is_code_or_data (item items id)) [
     | true ↦ record {
@@ -272,9 +273,9 @@ translate_one items id = elim (translate_if_read items (item items id) tt) [
   ]
 ]
 
-abbrev pub translate_batch : Items → (start end : Id) → Translated
-translate_batch items start end =
-    let all = map (translate_one items) (count_from start (end - start)) in
+abbrev pub translate_batch : Target → Items → (start end : Id) → Translated
+translate_batch target items start end =
+    let all = map (translate_one target items) (count_from start (end - start)) in
     record {
       failures = flat_map (λ (it : Translated). it.failures) all;
       skipped = flat_map (λ (it : Translated). it.skipped) all;
@@ -329,6 +330,20 @@ abbrev pub definers : Items → List (Id × Id)
 definers items =
     map (λ id. ((value_or no_item (defined_by items (item items id))).id, id)) items.definers
 
+-- Each foreign function of the batches: a function of an `extern "C"` block, which has no MIR.
+abbrev pub foreign_in : List Translated → List (Id × Foreign)
+foreign_in batches =
+    flat_map
+      (λ (it : Translated).
+        filter_map (elim [ of_foreign id own ↦ some (id, own) | _ ↦ none ]) it.definitions)
+      batches
+
+abbrev pub foreign_of : List (Id × Foreign) → Id → Option Foreign
+foreign_of known id = elim (find (λ (it : Id × Foreign). it.0 == id) known) [
+  | some it ↦ some it.1
+  | none ↦ none
+]
+
 -- No item has this id.
 abbrev entry_id : Id
 entry_id = 2 ^ 255
@@ -349,11 +364,12 @@ entry_for main f =
     }
 
 abbrev pub program_of :
-    CompilationConfig
+    Target
+    → CompilationConfig
     → (traits : List (Text × Id)) (defined : List (Id × Id)) (main : Id)
       (batch_of : Id → Translated)
     → Source
-program_of limits traits defined main batch_of =
+program_of target limits traits defined main batch_of =
     let definer : Id → Id =
       λ id. elim (find (λ it. it.0 == id) defined) [ some it ↦ it.1 | none ↦ id ] in
     let near : Id → List Definition = λ id. elim (owner_of 4 id) [
@@ -365,7 +381,7 @@ program_of limits traits defined main batch_of =
         (near (definer id)) in
     record {
       declarations = record {
-        target = x86_64;
+        target = target;
         limits = limits;
         types = λ id.
             first_found (elim [ of_type own it ↦ only_if (own == id) it | _ ↦ none ]) (near id);

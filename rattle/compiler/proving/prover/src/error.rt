@@ -89,6 +89,8 @@ pub enum Error {
     NeedsAvx512(Name),
     /// The build has AVX-512, and this `asm fn`'s crate was proved without it.
     KeptReference(Name),
+    /// This `asm fn` has x86-64 machine code, and the build is for another target.
+    OtherTarget(Name),
     /// This crate's MIR fails its type check with these limits, in antt's words.
     NotTyped(Name, CompilationConfig, String),
     /// A function uses a constant that isn't inlined, and so has no contract.

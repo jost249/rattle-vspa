@@ -1,0 +1,29 @@
+-- The kernels' writes lie inside their footprints (`Footprint.WritesFit`, the proved half of the
+-- foreign-call rule, docs/TRANSLATION.md): where `pre` holds, every half word of the twin outside
+-- the regions keeps its value under `g.sem`'s writes. `pf_copy_sx` writes the first `32 n` words of
+-- Y.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from vspa.Vspa.Kernels use copy_word
+from VspaTranslation.Kernels use arg, copy_k, copy_pre, word_writes
+from VspaTranslation.KernelPre use copy_pre_facts
+from VspaTranslation.KernelWrites use run_other
+from VspaTranslation.Footprint use WritesFit
+use VspaTranslation.Mir as V
+
+pub copy_fits : (args : List ℕ) (m : V.Mem) → copy_pre args ≡ true
+    → WritesFit args ((0, 128 * arg args 2) ∷ []) m (copy_k.sem args m).1
+copy_fits args m pre =
+    let (y4, _, _) = copy_pre_facts args pre in
+    ((omega y4, omega refl, tt), λ h (apart, _).
+      run_other (arg args 0 / 2) (omega y4)
+        (λ g. copy_word (V.read_word m (arg args 1 / 2 + 2 * g))) (32 * arg args 2) 0 m h
+        (elim apart [
+          | inl lo ↦ inl (omega (lo, y4))
+          | inr hi ↦ inr (omega (hi, y4))
+        ]))

@@ -1,0 +1,128 @@
+-- The FFT kernels as records (`LineKernel`), with the proof that each makes as many words as it says. `n` is the number of transforms, the second input has the factors, and the output is in single
+-- precision. Made by tools/fft_words.py, not by hand; tools/recheck.sh compares.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌
+from VspaCode.Kernels use LineKernel
+from VspaTranslation.FftWords use fft16_small, fft16_word, fft32_small, fft32_word, fft64_small, fft64_word, fft128_1_small, fft128_1_word, fft128_2_small, fft128_2_word, fft128_3_small, fft128_3_word
+from VspaTranslation.LineKernelRuns use Proper
+from VspaTranslation.LineKernels use by_word, by_word_proper
+from std.List use List, [], ◌∷◌
+
+-- ## `own_fft16(y, x, w, n)` (kernels/fft16)
+
+abbrev fft16_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft16_at n (x ∷ w ∷ []) = fft16_word n x w
+fft16_at _ [] = λ _. 0
+fft16_at _ (_ ∷ []) = λ _. 0
+fft16_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft16 : LineKernel
+own_fft16 = by_word (λ n. 4 * n) ((λ n. 2 * n) ∷ (λ _. 4) ∷ []) fft16_at
+
+pub fft16_proper : Proper own_fft16
+fft16_proper = by_word_proper _ _ fft16_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft16_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft16_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fft32(y, x, w, n)` (kernels/fft32)
+
+abbrev fft32_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft32_at n (x ∷ w ∷ []) = fft32_word n x w
+fft32_at _ [] = λ _. 0
+fft32_at _ (_ ∷ []) = λ _. 0
+fft32_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft32 : LineKernel
+own_fft32 = by_word (λ n. 4 * n) ((λ n. 2 * n) ∷ (λ _. 6) ∷ []) fft32_at
+
+pub fft32_proper : Proper own_fft32
+fft32_proper = by_word_proper _ _ fft32_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft32_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft32_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fft64(y, x, w, n)` (kernels/fft64)
+
+abbrev fft64_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft64_at n (x ∷ w ∷ []) = fft64_word n x w
+fft64_at _ [] = λ _. 0
+fft64_at _ (_ ∷ []) = λ _. 0
+fft64_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft64 : LineKernel
+own_fft64 = by_word (λ n. 4 * n) ((λ n. 2 * n) ∷ (λ _. 10) ∷ []) fft64_at
+
+pub fft64_proper : Proper own_fft64
+fft64_proper = by_word_proper _ _ fft64_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft64_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft64_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fft128_1(y, x, w, n)` (kernels/fft128_1)
+
+abbrev fft128_1_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft128_1_at n (x ∷ w ∷ []) = fft128_1_word n x w
+fft128_1_at _ [] = λ _. 0
+fft128_1_at _ (_ ∷ []) = λ _. 0
+fft128_1_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft128_1 : LineKernel
+own_fft128_1 = by_word (λ n. 8 * n) ((λ n. 4 * n) ∷ (λ _. 3) ∷ []) fft128_1_at
+
+pub fft128_1_proper : Proper own_fft128_1
+fft128_1_proper = by_word_proper _ _ fft128_1_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft128_1_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft128_1_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fft128_2(y, x, w, n)` (kernels/fft128_2)
+
+abbrev fft128_2_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft128_2_at n (x ∷ w ∷ []) = fft128_2_word n x w
+fft128_2_at _ [] = λ _. 0
+fft128_2_at _ (_ ∷ []) = λ _. 0
+fft128_2_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft128_2 : LineKernel
+own_fft128_2 = by_word (λ n. 8 * n) ((λ n. 8 * n) ∷ (λ _. 6) ∷ []) fft128_2_at
+
+pub fft128_2_proper : Proper own_fft128_2
+fft128_2_proper = by_word_proper _ _ fft128_2_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft128_2_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft128_2_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fft128_3(y, x, w, n)` (kernels/fft128_3)
+
+abbrev fft128_3_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+fft128_3_at n (x ∷ w ∷ []) = fft128_3_word n x w
+fft128_3_at _ [] = λ _. 0
+fft128_3_at _ (_ ∷ []) = λ _. 0
+fft128_3_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+abbrev pub own_fft128_3 : LineKernel
+own_fft128_3 = by_word (λ n. 8 * n) ((λ n. 8 * n) ∷ (λ _. 18) ∷ []) fft128_3_at
+
+pub fft128_3_proper : Proper own_fft128_3
+fft128_3_proper = by_word_proper _ _ fft128_3_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fft128_3_at n from g < 4294967296
+    small n (x ∷ w ∷ []) g = fft128_3_small n x w g
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega

@@ -1,0 +1,128 @@
+-- Bridge lemmas for the Rattle reference `vspa_ref`: the left side of each is what a body
+-- expression means in a clause (rattle skill: `a & b` is `bit_and a b`, `x << k` on uN is
+-- `x * 2 ^ k % 2 ^ N`, `x >> k` is `x / 2 ^ k`), the right side the model's definition.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, log2, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use
+    bit_and-eq-zero, bit_and-two-pow-sub-one, bit_and_comm, bit_or-eq-add, bit_xor-eq-add,
+    bit_xor_cancel_left, bit_xor_comm, two-pow-le-two-pow, two-pow-pos, zero-bit_or
+from native.Bool use eq_of_all_below, eqb, ltb
+from native.Nat use div-eq_of_lt, mod-eq_of_lt, mod-lt
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from vspa.Vspa.F32 use F32, Half, exp_field, f32_mk, f32_neg, frac_field
+from vspa.Vspa.Ops use fneg, ld_hfx_bits, st_hfx_mag
+from vspa.Vspa.Sticky use log2_eq
+
+-- `(x >> 23) & 0xFF`
+pub exp_field-impl : (x : F32) → bit_and (x / 2 ^ 23) 255 ≡ exp_field x
+unfolding exp_field
+exp_field-impl x = bit_and-two-pow-sub-one 8 (x / 2 ^ 23)
+
+-- `x & 0x7FFFFF`
+pub frac_field-impl : (x : F32) → bit_and x 0x7FFFFF ≡ frac_field x
+unfolding frac_field
+frac_field-impl x = bit_and-two-pow-sub-one 23 x
+
+-- `(x & 0x7FFFFF) | 0x800000`
+pub sig-impl : (x : F32) → bit_or (bit_and x 0x7FFFFF) 0x800000 ≡ frac_field x + 2 ^ 23
+unfolding frac_field
+sig-impl x =
+    let lt : x % 2 ^ 23 < 2 ^ 23 = mod-lt x (two-pow-pos 23) in
+    let z : bit_and (x % 2 ^ 23) (2 ^ 23) ≡ 0 =
+      bit_and_comm (x % 2 ^ 23) (2 ^ 23) ∙ bit_and-eq-zero 23 (2 ^ 23) (x % 2 ^ 23) refl lt in
+    rw (frac_field-impl x) (bit_or-eq-add (x % 2 ^ 23) (2 ^ 23) z)
+
+-- `(x >> 31) == 1`
+pub f32_neg-impl : (x : F32) → x < 2 ^ 32 → eqb (x / 2 ^ 31) 1 ≡ f32_neg x
+unfolding f32_neg
+f32_neg-impl x h = grind
+
+-- `s | (e << 23) | f` with s = `if neg { 1 << 31 } else { 0 }`
+pub f32_mk-impl : (n : Bool) (e f : ℕ)
+    → e < 256
+    → f < 2 ^ 23
+    → bit_or (bit_or (cond n (2 ^ 31) 0) (e * 2 ^ 23 % 2 ^ 32)) f ≡ f32_mk n e f
+unfolding f32_mk
+f32_mk-impl n e f he hf =
+    let ee : e * 2 ^ 23 % 2 ^ 32 ≡ e * 2 ^ 23 = mod-eq_of_lt {n = e * 2 ^ 23} {m = 2 ^ 32} omega in
+    let em : e % 256 ≡ e = mod-eq_of_lt he in
+    let fm : f % 2 ^ 23 ≡ f = mod-eq_of_lt hf in rw (ee, em, fm) (go n)
+  where
+    go : (n : Bool)
+        → bit_or (bit_or (cond n (2 ^ 31) 0) (e * 2 ^ 23)) f ≡ cond n (2 ^ 31) 0 + e * 2 ^ 23 + f
+    go false =
+        rw (zero-bit_or (e * 2 ^ 23),
+            bit_or-eq-add (e * 2 ^ 23) f (bit_and-eq-zero 23 (e * 2 ^ 23) f grind hf))
+          omega
+    go true =
+        let z1 : bit_and (2 ^ 31) (e * 2 ^ 23) ≡ 0 =
+          bit_and-eq-zero 31 (2 ^ 31) (e * 2 ^ 23) refl omega in
+        rw (bit_or-eq-add (2 ^ 31) (e * 2 ^ 23) z1,
+            bit_or-eq-add (2 ^ 31 + e * 2 ^ 23) f
+              (bit_and-eq-zero 23 (2 ^ 31 + e * 2 ^ 23) f grind hf))
+          refl
+
+-- `x ^ 0x80000000`
+pub fneg-impl : (x : F32) → x < 2 ^ 32 → bit_xor x (2 ^ 31) ≡ fneg x
+unfolding fneg
+fneg-impl x h =
+    let c : (x < 2 ^ 31) ⊎ (2 ^ 31 ≤ x) = omega in
+    elim c [
+      | inl lo ↦
+          let z : bit_and x (2 ^ 31) ≡ 0 =
+            bit_and_comm x (2 ^ 31) ∙ bit_and-eq-zero 31 (2 ^ 31) x refl lo in
+          rw (bit_xor-eq-add x (2 ^ 31) z) (sym (mod-eq_of_lt {n = x + 2 ^ 31} {m = 2 ^ 32} omega))
+      | inr hi ↦
+          let r : ℕ = x - 2 ^ 31 in
+          let z : bit_and (2 ^ 31) (x - 2 ^ 31) ≡ 0 =
+            bit_and-eq-zero 31 (2 ^ 31) (x - 2 ^ 31) refl omega in
+          let x_is : x ≡ 2 ^ 31 + (x - 2 ^ 31) = omega in
+          let e : x ≡ bit_xor (2 ^ 31) (x - 2 ^ 31) =
+            x_is ∙ sym (bit_xor-eq-add (2 ^ 31) (x - 2 ^ 31) z) in
+          let back : x - 2 ^ 31 ≡ (x + 2 ^ 31) % 2 ^ 32 = omega in
+          ap (λ y. bit_xor y (2 ^ 31)) e
+          ∙ bit_xor_comm (bit_xor (2 ^ 31) (x - 2 ^ 31)) (2 ^ 31)
+          ∙ bit_xor_cancel_left (2 ^ 31) (x - 2 ^ 31)
+          ∙ back
+    ]
+
+-- ## half_fixed load and store, as the bodies compute them
+
+-- The body of `ld_hfx` with p the place of the leading one of m = h & 0x7FFF (from
+-- `highest_one`): `s | ((p + 112) << 23) | ((m << (23 - p)) & 0x7FFFFF)`, s = `((h >> 15) as u32) << 31`.
+unfoldable pub ld_hfx_body : Half → ℕ → F32
+ld_hfx_body h p = cond (eqb (bit_and h 0x7FFF) 0) (h / 2 ^ 15 * 2 ^ 31 % 2 ^ 32) (
+    bit_or (bit_or (h / 2 ^ 15 * 2 ^ 31 % 2 ^ 32) ((p + 112) * 2 ^ 23 % 2 ^ 32))
+      (bit_and (bit_and h 0x7FFF * 2 ^ (23 - p) % 2 ^ 32) 0x7FFFFF))
+
+-- The place that `highest_one` reports is `log2` (its contract `IsLog` gives the two bounds).
+pub highest_one-log2 : (m p : ℕ) → 2 ^ p ≤ m → m < 2 ^ p * 2 → p ≡ log2 m
+highest_one-log2 m p h1 h2 = sym (log2_eq m p h1 omega)
+
+-- All 65536 patterns, computed.
+pub ld_hfx-impl : (h : Half) → h < 2 ^ 16 → ld_hfx_body h (log2 (bit_and h 0x7FFF)) ≡ ld_hfx_bits h
+unfolding ld_hfx_body ld_hfx_bits
+ld_hfx-impl h lt =
+    eq_of_all_below 65536 (λ k. ld_hfx_body k (log2 (bit_and k 0x7FFF))) (λ k. ld_hfx_bits k) refl h
+      lt
+
+-- The magnitude of the store as the body computes it, with the shift amount kept below 24:
+-- `if e > 126 { 0x7FFF } else if e == 0 { 0 } else if e < 112 { 0 } else { sig >> (135 - e) }`.
+unfoldable pub st_hfx_mag_body : F32 → ℕ
+st_hfx_mag_body x = cond (ltb 126 (exp_field x)) 0x7FFF (
+    cond (eqb (exp_field x) 0) 0
+      (cond (ltb (exp_field x) 112) 0 ((frac_field x + 2 ^ 23) / 2 ^ (135 - exp_field x))))
+
+small_shift : (n k : ℕ) → n < 2 ^ 24 → 24 ≤ k → n / 2 ^ k ≡ 0
+small_shift n k h hk = div-eq_of_lt (omega (two-pow-le-two-pow 24 k hk))
+
+pub st_hfx_mag-impl : (x : F32) → st_hfx_mag_body x ≡ st_hfx_mag x
+unfolding st_hfx_mag_body st_hfx_mag frac_field
+st_hfx_mag-impl x =
+    grind (small_shift (x % 2 ^ 23 + 2 ^ 23) (135 - exp_field x), mod-lt x (two-pow-pos 23))
+
+-- `(sign | mag) as u16` with sign = `if neg { 0x8000 } else { 0 }`.
+pub sign_or : (n : Bool) (m : ℕ) → m < 2 ^ 15 → bit_or (cond n 0x8000 0) m ≡ cond n 0x8000 0 + m
+sign_or false m h = zero-bit_or m ∙ omega
+sign_or true m h = bit_or-eq-add (2 ^ 15) m (bit_and-eq-zero 15 (2 ^ 15) m refl h)

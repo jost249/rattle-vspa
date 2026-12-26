@@ -1,0 +1,454 @@
+-- The twin's checks against Rattle's operators: when a check of the twin fails (and the twin
+-- panics), Rattle's operator gives no value, so Rattle's tree faults there.
+
+from Prim.Native.Nat use suc, zero, bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bits use bit_and-div-two-pow, bit_and-le_left, bit_xor-div-two-pow
+from VspaTranslation.Bounds use xor_lt
+use VspaTranslation.Mir as V
+from RattleIntegers.Integer use eqb_ℤ, floor_div, negsuc, pos, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌, ◌%ℤ◌
+from RattleLanguage.Operators use binary_value, unary_value, wrap
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use i32, strict, u32, wrapping
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Values use IsWord, i32_round, shift_amount, shift_amount_i32
+from RattleLists.Cases use by_test
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Option use none, none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `strict` `add` of `u32`: the twin panics when the sum wrapped (`r < a`).
+pub adds_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → ltb ((a + b) % 4294967296) a ≡ true → binary_value (R.add strict) x y ≡ some z → ⊥
+adds_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h1 : only_if (fits u32 (pos a +ℤ pos b)) (int u32 (pos a +ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : a + b < 4294967296 = grind only fit in
+    let lt : (a + b) % 4294967296 < a = (ltb-eq-true_iff _ a).0 fail in
+    omega (small, lt)
+adds_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h1 : only_if (fits u32 (pos a +ℤ pos b)) (int u32 (pos a +ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : a + b < 4294967296 = grind only fit in
+    let lt : (a + b) % 4294967296 < a = (ltb-eq-true_iff _ a).0 fail in
+    omega (small, lt)
+adds_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- `strict` `sub` of `u32`: the twin panics when `a < b`.
+pub subs_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → ltb a b ≡ true → binary_value (R.sub strict) x y ≡ some z → ⊥
+subs_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h1 : only_if (fits u32 (pos a -ℤ pos b)) (int u32 (pos a -ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let le : b ≤ a = grind only fit in
+    let lt : a < b = (ltb-eq-true_iff a b).0 fail in
+    omega (le, lt)
+subs_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h1 : only_if (fits u32 (pos a -ℤ pos b)) (int u32 (pos a -ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let le : b ≤ a = grind only fit in
+    let lt : a < b = (ltb-eq-true_iff a b).0 fail in
+    omega (le, lt)
+subs_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub divs_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → b ≡ 0 → binary_value (R.div strict) x y ≡ some z → ⊥
+divs_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+divs_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+divs_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub divw_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → b ≡ 0 → binary_value (R.div wrapping) x y ≡ some z → ⊥
+divw_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+divw_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+divw_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub rems_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → b ≡ 0 → binary_value (R.rem strict) x y ≡ some z → ⊥
+rems_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+rems_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+rems_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub remw_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → b ≡ 0 → binary_value (R.rem wrapping) x y ≡ some z → ⊥
+remw_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+remw_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    absurd (none-ne-some z (rw (is_x, is_y, fail) at h))
+remw_never i32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- `strict` `shl` of `u32`: the twin panics when the amount is 32 or more.
+pub shl_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → ltb b 32 ≡ false → binary_value (R.shl strict) x y ≡ some z → ⊥
+shl_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shl_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shl_never i32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shl_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shl_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shl_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shl_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. wrap u32 (pos a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+
+-- `strict` `shr` of `u32`: the twin panics when the amount is 32 or more.
+pub shr_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → ltb b 32 ≡ false → binary_value (R.shr strict) x y ≡ some z → ⊥
+shr_never u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never i32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shr_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount (pos b) (λ amount. floor_div (pos a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shr_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict u32 (from_bits i32 b) (λ amount. floor_div (pos a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount _ _ z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+
+-- ## `strict` `add` and `sub` of `i32`: FromRattle's sign test
+
+-- The test on the top bits: `(r xor a) and (r xor b)` has its top bit set only when `r`'s top bit
+-- differs from both `a`'s and `b`'s.
+bits01 : (r a b : ℕ) → r ≤ 1 → a ≤ 1 → b ≤ 1 → 1 ≤ bit_and (bit_xor r a) (bit_xor r b)
+    → (r ≡ a → ⊥) × (r ≡ b → ⊥)
+bits01 zero zero zero _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 zero zero (suc zero) _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 zero (suc zero) zero _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 zero (suc zero) (suc zero) _ _ _ _ = (λ same. omega same, λ same. omega same)
+bits01 (suc zero) zero zero _ _ _ _ = (λ same. omega same, λ same. omega same)
+bits01 (suc zero) zero (suc zero) _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 (suc zero) (suc zero) zero _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 (suc zero) (suc zero) (suc zero) _ _ _ h = let v : 1 ≤ 0 = h in absurd (omega v)
+bits01 r a b lr la lb _ = absurd (omega (lr, la, lb))
+
+pub top_bits : (r a b : ℕ) → r < 4294967296 → a < 4294967296 → b < 4294967296
+    → 2147483648 ≤ bit_and (bit_xor r a) (bit_xor r b)
+    → (r / 2147483648 ≡ a / 2147483648 → ⊥) × (r / 2147483648 ≡ b / 2147483648 → ⊥)
+top_bits r a b lr la lb big =
+    let q : bit_and (bit_xor r a) (bit_xor r b) / 2 ^ 31
+        ≡ bit_and (bit_xor (r / 2 ^ 31) (a / 2 ^ 31)) (bit_xor (r / 2 ^ 31) (b / 2 ^ 31)) =
+      bit_and-div-two-pow 31 (bit_xor r a) (bit_xor r b)
+        ∙ ap (λ u. bit_and u (bit_xor r b / 2 ^ 31)) (bit_xor-div-two-pow 31 r a)
+        ∙ ap (λ u. bit_and (bit_xor (r / 2 ^ 31) (a / 2 ^ 31)) u) (bit_xor-div-two-pow 31 r b) in
+    let one : 1 ≤ bit_and (bit_xor (r / 2147483648) (a / 2147483648)) (bit_xor (r / 2147483648) (b / 2147483648)) =
+      omega (q, big) in
+    bits01 (r / 2147483648) (a / 2147483648) (b / 2147483648) (omega lr) (omega la) (omega lb) one
+
+-- The twin's `t < 0` (`is_less t 0`) on a word: its top bit.
+pub is_less_top : (t : ℕ) → t < 4294967296 → (V.apply V.is_less t 0 ≡ 0 → ⊥) → 2147483648 ≤ t
+is_less_top t lt nz = by_test (ltb ((t + 2147483648) % 4294967296) 2147483648)
+    (λ yes. omega ((ltb-eq-true_iff _ _).0 yes, lt))
+    (λ no. absurd (nz (rw no refl)))
+
+pub adds_i32_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → (V.apply V.is_less (bit_and (bit_xor ((a + b) % 4294967296) a) (bit_xor ((a + b) % 4294967296) b)) 0 ≡ 0 → ⊥)
+    → binary_value (R.add strict) x y ≡ some z → ⊥
+adds_i32_never i32w a b x y z (is_x, la) (is_y, lb) nz h =
+    let r0 : ℕ = (a + b) % 4294967296 in
+    let fail : 2147483648 ≤ bit_and (bit_xor r0 a) (bit_xor r0 b) =
+      is_less_top _ (omega (bit_and-le_left (bit_xor r0 a) (bit_xor r0 b), xor_lt r0 a (omega) la)) nz in
+    let h1 : only_if (fits i32 (from_bits i32 a +ℤ from_bits i32 b)) (int i32 (from_bits i32 a +ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let r : ℕ = (a + b) % 4294967296 in
+    let (ne_a, ne_b) = top_bits r a b (omega) la lb fail in
+    by_test (ltb a 2147483648)
+      (λ small_a. by_test (ltb b 2147483648)
+        (λ small_b.
+          let la' : a < 2147483648 = (ltb-eq-true_iff a 2147483648).0 small_a in
+          let lb' : b < 2147483648 = (ltb-eq-true_iff b 2147483648).0 small_b in
+          let sum : a + b < 2147483648 = grind only (fit, la', lb') in
+          ne_a (omega (sum, la')))
+        (λ big_b.
+          let la' : a < 2147483648 = (ltb-eq-true_iff a 2147483648).0 small_a in
+          let lb' : 2147483648 ≤ b = omega ((ltb-eq-false_iff b 2147483648).0 big_b) in
+          by_test (ltb r 2147483648)
+            (λ small_r. ne_a (omega ((ltb-eq-true_iff r 2147483648).0 small_r, la')))
+            (λ big_r. ne_b (omega ((ltb-eq-false_iff r 2147483648).0 big_r, lb', lb)))))
+      (λ big_a. by_test (ltb b 2147483648)
+        (λ small_b.
+          let la' : 2147483648 ≤ a = omega ((ltb-eq-false_iff a 2147483648).0 big_a) in
+          let lb' : b < 2147483648 = (ltb-eq-true_iff b 2147483648).0 small_b in
+          by_test (ltb r 2147483648)
+            (λ small_r. ne_b (omega ((ltb-eq-true_iff r 2147483648).0 small_r, lb')))
+            (λ big_r. ne_a (omega ((ltb-eq-false_iff r 2147483648).0 big_r, la', la))))
+        (λ big_b.
+          let la' : 2147483648 ≤ a = omega ((ltb-eq-false_iff a 2147483648).0 big_a) in
+          let lb' : 2147483648 ≤ b = omega ((ltb-eq-false_iff b 2147483648).0 big_b) in
+          let sum : 6442450944 ≤ a + b = grind only (fit, la', lb', la, lb) in
+          ne_a (omega (sum, la, lb))))
+adds_i32_never u32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never usizew a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub subs_i32_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → (V.apply V.is_less (bit_and (bit_xor a b) (bit_xor a ((a + 4294967296 - b) % 4294967296))) 0 ≡ 0 → ⊥)
+    → binary_value (R.sub strict) x y ≡ some z → ⊥
+subs_i32_never i32w a b x y z (is_x, la) (is_y, lb) nz h =
+    let r0 : ℕ = (a + 4294967296 - b) % 4294967296 in
+    let fail : 2147483648 ≤ bit_and (bit_xor a b) (bit_xor a r0) =
+      is_less_top _ (omega (bit_and-le_left (bit_xor a b) (bit_xor a r0), xor_lt a b la lb)) nz in
+    let h1 : only_if (fits i32 (from_bits i32 a -ℤ from_bits i32 b)) (int i32 (from_bits i32 a -ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let r : ℕ = (a + 4294967296 - b) % 4294967296 in
+    let (ne_b, ne_r) = top_bits a b r la lb (omega) fail in
+    by_test (ltb a 2147483648)
+      (λ small_a. by_test (ltb b 2147483648)
+        (λ small_b. ne_b (omega ((ltb-eq-true_iff a 2147483648).0 small_a, (ltb-eq-true_iff b 2147483648).0 small_b)))
+        (λ big_b.
+          let la' : a < 2147483648 = (ltb-eq-true_iff a 2147483648).0 small_a in
+          let lb' : 2147483648 ≤ b = omega ((ltb-eq-false_iff b 2147483648).0 big_b) in
+          let diff : a + 4294967296 < b + 2147483648 = grind only (fit, la', lb', lb) in
+          ne_r (omega (diff, la', lb))))
+      (λ big_a. by_test (ltb b 2147483648)
+        (λ small_b.
+          let la' : 2147483648 ≤ a = omega ((ltb-eq-false_iff a 2147483648).0 big_a) in
+          let lb' : b < 2147483648 = (ltb-eq-true_iff b 2147483648).0 small_b in
+          let diff : b + 2147483648 ≤ a = grind only (fit, la', lb', la) in
+          ne_r (omega (diff, la)))
+        (λ big_b.
+          let la' : 2147483648 ≤ a = omega ((ltb-eq-false_iff a 2147483648).0 big_a) in
+          let lb' : 2147483648 ≤ b = omega ((ltb-eq-false_iff b 2147483648).0 big_b) in
+          ne_b (omega (la', lb', la, lb))))
+subs_i32_never u32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never usizew a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- A test bit that is not 0 is that of `true`.
+pub bit_true : (b : Bool) → (V.bit b ≡ 0 → ⊥) → b ≡ true
+bit_true true _ = refl
+bit_true false nz = absurd (nz refl)
+
+-- `strict` `mul` of `u32`: the twin panics when `a ≠ 0` and `(a · b mod 2^32) / a ≠ b`.
+pub muls_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → (a ≡ 0 → ⊥) → native.Bool.eqb ((a * b) % 4294967296 / a) b ≡ false
+    → binary_value (R.mul strict) x y ≡ some z → ⊥
+muls_never u32w a b x y z (is_x, la) (is_y, lb) nz fail h =
+    let h1 : only_if (fits u32 (pos a *ℤ pos b)) (int u32 (pos a *ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : a * b < 4294967296 = grind only fit in
+    let back : (a * b) % 4294967296 / a ≡ b =
+      ap (λ u. u / a) (native.Nat.mod-eq_of_lt small) ∙ ap (λ u. u / a) (native.Nat.mul_comm a b)
+        ∙ native.Nat.mul-div_cancel b (omega nz) in
+    (native.Bool.eqb-eq-false_iff _ b).0 fail back
+muls_never usizew a b x y z (is_x, la) (is_y, lb) nz fail h =
+    let h1 : only_if (fits u32 (pos a *ℤ pos b)) (int u32 (pos a *ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    let small : a * b < 4294967296 = grind only fit in
+    let back : (a * b) % 4294967296 / a ≡ b =
+      ap (λ u. u / a) (native.Nat.mod-eq_of_lt small) ∙ ap (λ u. u / a) (native.Nat.mul_comm a b)
+        ∙ native.Nat.mul-div_cancel b (omega nz) in
+    (native.Bool.eqb-eq-false_iff _ b).0 fail back
+muls_never i32w a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never boolw a b x y z (is_x, _) (_, is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never unitw a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never nnw a b x y z (is_x, _) (_, is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never raww a b x y z (is_x, _) (_, is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- `strict` `shr` of `i32`: the twin panics when the amount is 32 or more (or negative, as a word).
+pub shr_never_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → ltb b 32 ≡ false → binary_value (R.shr strict) x y ≡ some z → ⊥
+shr_never_i32 i32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shr_never_i32 u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never_i32 usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never_i32 boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never_i32 unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never_i32 nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never_i32 raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, big)
+shr_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+shr_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. floor_div (from_bits i32 a) (2 ^ amount)) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    let big : 32 ≤ b = omega ((ltb-eq-false_iff b 32).0 fail) in
+    omega (bits, small, big)
+
+-- `neg` of `u32`: the twin panics when `a ≠ 0`.
+pub neg_never_u32 : (a : ℕ) (x z : Value) → IsWord u32w x a → (a ≡ 0 → ⊥) → unary_value R.neg x ≡ some z → ⊥
+neg_never_u32 zero _ _ _ nz _ = nz refl
+neg_never_u32 (suc n) x z (is_x, _) _ h =
+    let h1 : only_if (fits u32 (negsuc n)) (int u32 (negsuc n)) ≡ some z = rw is_x at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    grind only fit
+
+-- `neg` of `i32`: the twin panics when `a` is the bits of `-2^31`.
+pub neg_never_i32 : (a : ℕ) (x z : Value) → IsWord i32w x a → a ≡ 2147483648 → unary_value R.neg x ≡ some z → ⊥
+neg_never_i32 a x z (is_x, _) is_min h = absurd (none-ne-some z (rw (is_x, is_min) at h))

@@ -9,6 +9,7 @@ use Rattle.body.specs.Syntax as Code
 from Rattle.body.specs.Syntax use Variable
 from Rattle.body.specs.Types use Table
 from Rattle.limits.specs.TheConstants use TUPLE_WIDTH
+from RattleLanguage.Target use Target
 from RattleReference.Elaboration.Places use Place, Use, body_variable, root_key
 from RattleReference.Encoding.Tables use Encoder, empty_table
 from RattleReference.Names.Items use Id, Items
@@ -102,6 +103,9 @@ Steps = Build Unit
 
 abbrev pub all_items : Build Items
 all_items = do pure (← get).env.items
+
+abbrev pub the_target : Build Target
+the_target = do pure (← get).env.target
 
 abbrev pub last_draft : Build Draft
 last_draft = do

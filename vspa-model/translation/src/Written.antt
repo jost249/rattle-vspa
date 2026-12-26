@@ -1,0 +1,40 @@
+-- Words that were written (`Mir.unwritten`): a hunt that asks for it ends where a load meets another one.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from VspaTranslation.Mir use Mem, read_word
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from RattleLists.Cases use by_test
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use subst⁻¹, ◌≡◌
+
+-- The `n` words from `a` on were written.
+abbrev pub Written : Mem → (a n : ℕ) → Type 0
+Written m a n = (i : ℕ) → i < n → read_word m (a / 2 + 2 * i) < 4294967296
+
+-- As a load takes them.
+pub written_at : {m : Mem} {a n : ℕ} → Written m a n → (i : ℕ) → i < n → read_word m ((a + 4 * i) / 2) < 4294967296
+written_at {m} {a} written i lt = subst⁻¹ (λ h. read_word m h < 4294967296) omega (written i lt)
+
+pub from_loads : {m : Mem} {a n : ℕ} → ((i : ℕ) → i < n → read_word m ((a + 4 * i) / 2) < 4294967296) → Written m a n
+from_loads {m} {a} loaded i lt = subst⁻¹ (λ h. read_word m h < 4294967296) omega (loaded i lt)
+
+-- In a memory that is the same there.
+pub written_same : (m m' : Mem) (a n : ℕ) → a % 4 ≡ 0 → ((h : ℕ) → a ≤ 2 * h → 2 * h + 2 ≤ a + 4 * n → m' h ≡ m h) → Written m a n → Written m' a n
+written_same m m' a n even same written i lt =
+    let h : ℕ = a / 2 + 2 * i in
+    let hi : m' (h - h % 2 + 1) ≡ m (h - h % 2 + 1) = same (h - h % 2 + 1) (omega even) (omega (even, lt)) in
+    let lo : m' (h - h % 2) ≡ m (h - h % 2) = same (h - h % 2) (omega even) (omega (even, lt)) in
+    omega (hi, lo, written i lt)
+
+-- They were, or not all of them.
+pub written_or_not : (m : Mem) (a n : ℕ) → Written m a n ⊎ (Written m a n → ⊥)
+written_or_not m a zero = inl (λ i never. absurd (omega never))
+written_or_not m a (suc n) = by_test (ltb (read_word m (a / 2 + 2 * n)) 4294967296)
+    (λ yes. elim (written_or_not m a n) [
+      | inl before ↦ inl (λ i lt. by_test (ltb i n)
+          (λ less. before i ((ltb-eq-true_iff i n).0 less))
+          (λ last. subst⁻¹ (λ j. read_word m (a / 2 + 2 * j) < 4294967296)
+            (omega (lt, (ltb-eq-false_iff i n).0 last)) ((ltb-eq-true_iff (read_word m (a / 2 + 2 * n)) 4294967296).0 yes)))
+      | inr not ↦ inr (λ all. not (λ i lt. all i (omega lt)))
+    ])
+    (λ no. inr (λ all. omega ((ltb-eq-false_iff (read_word m (a / 2 + 2 * n)) 4294967296).0 no, all n omega)))

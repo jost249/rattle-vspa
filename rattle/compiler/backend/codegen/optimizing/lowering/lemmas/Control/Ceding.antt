@@ -194,7 +194,7 @@ walks_in_spot old taken pushed middle popped freed frame after pointer ty spot w
           let (own, is_type, stands) = fits.is_sound.shape ty may.shape may.has_shape in
           let (layout, has_layout, measured) = fits.is_sound.layout may.shape own stands in
           let is_concrete : concrete it.context (ty_of ty) ≡ some own =
-            rw (is_for_x86 it) is_type in
+            is_type in
           let inside_area : spot.start + padded spot.size ≤ it.call.scene.area =
             rw in_area at lies in
           let cedes : Cedes it (scope_of old) (scope_of entered) pointer spot.local (ty_of ty)

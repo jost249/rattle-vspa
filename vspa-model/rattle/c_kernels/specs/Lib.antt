@@ -1,0 +1,31 @@
+-- What the kernels ask for, and what they leave.
+pub from Rattle.kernel_words.specs use Bytes, Share, Spells, lent_at, words_at
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.c_kernels.types use lines-Line as Line
+-- What the kernels compute of whole blocks. `copied`: the first `n` lines, through the arithmetic unit.
+pub from vspa.Vspa.Kernels use copied, copy_word, reversed, sum_lo2
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- All of them are byte addresses. These are the premises of Lean's `CopyReq`, one by one.
+pub record CopyReq (y x n : ℕ) : Type 0 where
+  pub pos : 0 < n
+  pub bound : n ≤ 65536
+  pub x_line : x % 128 ≡ 0
+  pub y_line : y % 128 ≡ 0
+  pub apart : (x + 128 * (n + 5) ≤ y) ⊎ (y + 128 * n ≤ x)
+
+-- As Lean's `BitrevReq`.
+pub record BitrevReq (dst src : ℕ) : Type 0 where
+  pub dst_block : dst % 4096 ≡ 0
+  pub src_line : src % 128 ≡ 0
+  pub apart : (src + 4096 ≤ dst) ⊎ (dst + 4096 ≤ src)
+
+pub record SumLo2Req (line : ℕ) : Type 0 where
+  pub aligned : line % 4 ≡ 0
+
+-- The words of lines that lie side by side.
+abbrev pub words_of : List Line → List ℕ
+words_of [] = []
+words_of (line ∷ rest) = line.words ++ words_of rest

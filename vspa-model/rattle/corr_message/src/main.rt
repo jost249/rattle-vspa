@@ -1,0 +1,53 @@
+#![targets("x86_64-linux", "vspa2")]
+//! Looks for a known sequence of 32 complex values in the samples of the processor that sent them: how well it fits at each of 512 places.
+//!
+//! The message is lines of 32 words. The first holds the request's number. Then come the samples, a line with the sequence, and room for the result. The
+//! samples go on for two lines after the last place.
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use kernel_corr32::Corr32;
+use line_kernels::{Line, Room, apply2};
+use vspa_host::message;
+
+const RESULT: usize = 16;
+const SAMPLES: usize = RESULT + 2;
+const INPUTS: usize = 1 + SAMPLES + 1;
+const LINES: usize = INPUTS + RESULT;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+
+#[total]
+#[inline(never)]
+fn correlate(message: &mut [Line; LINES])
+    ensures { specs.Correlated (specs.words_of message.old) (specs.words_of message.new) }
+{
+    let (inputs, y) = message.split_at_mut(INPUTS);
+    apply2::<Corr32>(y, &inputs[1..1 + SAMPLES], &inputs[1 + SAMPLES..], RESULT as u32);
+}
+
+/// The kernels need the message as lines. It gives the request's number.
+#[total]
+fn answer(room: &mut Room<WORDS>) -> u32
+    requires { (words : List ℕ) × (room.old.words ≡ Some words) }
+    ensures { specs.Answers room.old.words result room.new.words }
+{
+    let lines = room.lines::<LINES>();
+    let request = lines[0].words[0];
+    correlate(lines);
+    request
+}
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+{
+    let mut room = Room::<WORDS> { words: MaybeUninit::uninit(), lines: [] };
+    if !message::receive(&mut room.words) {
+        return 1;
+    }
+    let request = answer(&mut room);
+    message::complete(request, DONE, 0, unsafe { room.words.assume_init_mut() });
+    0
+}

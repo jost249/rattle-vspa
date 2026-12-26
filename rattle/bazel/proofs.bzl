@@ -193,7 +193,8 @@ def antt_name(ctx, folder, file):
 def selection(ctx):
     """The options that say which of the rule's functions to prove."""
     options = _processor(ctx)
-    for module in ctx.attr.unproved:
+    at_vspa2 = ctx.attr.unproved_at_vspa2 if "vspa2" in limit_words(ctx) else []
+    for module in ctx.attr.unproved + at_vspa2:
         options += ["--unproved-module", module]
     return options
 
@@ -300,6 +301,7 @@ PROOF_ATTRIBUTES = CHECKED_ATTRIBUTES | {
     "sliced": attr.bool(doc = "Whether each verdict takes only the items that the program's unsliced crates reach, and links and type checks those again. That is faster for a large library of which programs use little."),
     "specs": attr.label_list(doc = "The files of its specs/ and lemmas/.", allow_files = [".antt"]),
     "unproved": attr.string_list(doc = "Modules, like `io-error`, that its theorem leaves out, but for what the others use. A program that needs the rest gets no verdict."),
+    "unproved_at_vspa2": attr.string_list(doc = "More of them, in a build for vspa2. Each verdict there names all of them."),
     "_linux_logic": attr.label(default = "//bazel:checked_linux_logic"),
 }
 

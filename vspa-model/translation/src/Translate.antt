@@ -1,0 +1,3498 @@
+-- Rattle's MIR to the driver's MIR, in AnTT: `FromRattle.function` (vspa-model/VspaModel/Backend/
+-- FromRattle.lean) for the fragment T1 of docs/TRANSLATION.md, with the same numbering of
+-- locals, so that on that fragment the output is FromRattle's. Anything outside the fragment is
+-- refused (`none`).
+--
+-- T1: every mentioned local, parameter and the result is `u32`, `i32` or `bool`; operands are
+-- locals or constants; a `with_storage` of a word becomes a fresh local, and `*p` of its pointer
+-- `p` that local (no other use of `p` is taken); rvalues are copies, loads of such memory, and on
+-- `u32`, `i32` and `bool` the operators of `binary_code` below; statements are `assign`, `store` to such memory, `with_storage`, calls of
+-- non-generic functions of the program, `cond`, `block`, `exit`, `return`, `label`, `abort` and
+-- `unreachable`. FromRattle takes more (`mul`, shifts of `i32`, unary operators, casts other than those of `cast_same` and `cast_checked`, `loop`); T1 grows with the proof
+-- (docs/TRANSLATION.md).
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌^◌, ◌*◌, ◌-◌, ◌/◌
+from Prim.Native.String use String
+from RattleLanguage.Bytes use range
+from RattleLanguage.Layout.Rules use
+    Arrangement, Case, Extent, Slot, arrangement_of, cases_from, fields_end, in_memory, largest, place_in_order, round_up, smallest, tag_size, takes_no_room
+from RattleLanguage.Layout.Scalars use niche, no_niche
+from RattleLanguage.Options use bind, find, is_some, only_if, pair_up, traverse
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use Value, Values, aggregate, int, next_value, no_values
+from RattleLanguage.Syntax use
+    impl_term, known, method, BinaryOp, Body, FunctionId, FunctionRef, GenericArg, IntTy, Local, Mode, Place, Statement, Term, Ty, TypeDefinition,
+    array_term, const_term, named_term, type_term, bit_and, bit_or, bit_xor, deref, eq, function, ge, gt, i32, le, lt, ne, shl, shr,
+    skip, strict, u32, wrapping, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from VspaTranslation.Split use split_arrays
+from VspaTranslation.Marks use finish
+from VspaTranslation.Mir use
+    Binary, Fn, Stmts, add, divide, is_below, is_equal, is_less, land, multiply, lor, lxor, remainder, sappend,
+    shift_left, shift_right, shift_right_signed, snil, subtract, ◌⸴◌
+use VspaTranslation.Mir as V
+from native.Bool use ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use refl
+from std.Option use Option, none, some
+
+-- The integers narrower than a word.
+pub data Small : Type 0 where
+  u16s i16s u8s i8s : Small
+
+abbrev pub small_int : Small → IntTy
+small_int u16s = R.u16
+small_int i16s = R.i16
+small_int u8s = R.u8
+small_int i8s = R.i8
+
+abbrev pub same_small : Small → Small → Bool
+same_small u16s u16s = true
+same_small i16s i16s = true
+same_small u8s u8s = true
+same_small i8s i8s = true
+same_small _ _ = false
+
+-- The word types of T1. A narrow integer is the word that its number is as a `u32` or an `i32`.
+pub data Word : Type 0 where
+  u32w i32w boolw usizew unitw nnw raww : Word
+  smallw : Small → Word
+
+abbrev pub same_word : Word → Word → Bool
+same_word u32w u32w = true
+same_word i32w i32w = true
+same_word boolw boolw = true
+same_word usizew usizew = true
+same_word unitw unitw = true
+same_word nnw nnw = true
+same_word raww raww = true
+same_word (smallw a) (smallw b) = same_small a b
+same_word _ _ = false
+
+-- ## Structs in structs
+
+-- The fields of a struct, or of a variant of an enum: words, structs with fields of their own, and enums without fields, of which the variants are given.
+pub data Tree : Type 0 where
+  leaf : Tree
+  word : Word → (rest : Tree) → Tree
+  inner : (fields rest : Tree) → Tree
+  chosen : (variants : List (List Word)) → (rest : Tree) → Tree
+
+-- Such an enum has one byte in memory, the variant's number, and is a word of eight bits among the struct's (`Choices.antt`).
+abbrev pub byte_word : Word
+byte_word = smallw u8s
+
+abbrev pub chosen_value : ℕ → Value
+chosen_value v = int R.u8 (pos v)
+
+abbrev pub is_bare : Option (List Word) → Bool
+is_bare (some []) = true
+is_bare _ = false
+
+-- Whether the variant `v` is there, and has no field.
+abbrev pub bare_at : List (List Word) → (v : ℕ) → Bool
+bare_at vs v = ltb v 256 && is_bare (get_elem? vs v)
+
+abbrev pub words_in : Tree → List Word
+words_in leaf = []
+words_in (word k rest) = k ∷ words_in rest
+words_in (inner fields rest) = words_in fields ++ words_in rest
+words_in (chosen _ rest) = byte_word ∷ words_in rest
+
+abbrev pub joined : Values → Values → Values
+joined no_values ys = ys
+joined (next_value x xs) ys = next_value x (joined xs ys)
+
+-- A struct's fields with the fields of its inner structs in their place, and the variants' numbers in the place of such enums.
+abbrev pub flat : Tree → Values → Option Values
+flat leaf no_values = some no_values
+flat (word _ rest) (next_value x vals) = bind (flat rest vals) λ ys. some (next_value x ys)
+flat (inner fields rest) (next_value (aggregate _ zero its) vals) = bind (flat fields its) λ xs. bind (flat rest vals) λ ys. some (joined xs ys)
+flat (chosen vs rest) (next_value (aggregate _ v no_values) vals) = cond (bare_at vs v) (bind (flat rest vals) λ ys. some (next_value (chosen_value v) ys)) none
+flat _ _ = none
+
+-- No inner struct.
+abbrev pub only_words : Tree → Bool
+only_words leaf = true
+only_words (word _ rest) = only_words rest
+only_words (inner _ _) = false
+only_words (chosen _ _) = false
+
+abbrev pub same_words : List Word → List Word → Bool
+same_words [] [] = true
+same_words (k ∷ ks) (j ∷ js) = same_word k j && same_words ks js
+same_words _ _ = false
+
+abbrev pub same_rows : List (List Word) → List (List Word) → Bool
+same_rows [] [] = true
+same_rows (ks ∷ rest) (js ∷ more) = same_words ks js && same_rows rest more
+same_rows _ _ = false
+
+abbrev pub same_tree : Tree → Tree → Bool
+same_tree leaf leaf = true
+same_tree (word k rest) (word j more) = same_word k j && same_tree rest more
+same_tree (inner a rest) (inner b more) = same_tree a b && same_tree rest more
+same_tree (chosen vs rest) (chosen us more) = same_rows vs us && same_tree rest more
+same_tree _ _ = false
+
+abbrev pub same_trees : List Tree → List Tree → Bool
+same_trees [] [] = true
+same_trees (t ∷ ts) (u ∷ us) = same_tree t u && same_trees ts us
+same_trees _ _ = false
+
+-- Field `f`: how many words stand before it, and its word type, or its own fields.
+abbrev pub tree_word : Tree → (f : ℕ) → Option (ℕ × Word)
+tree_word (word k _) zero = some (0, k)
+tree_word (word _ rest) (suc f) = bind (tree_word rest f) λ ok. some (suc ok.0, ok.1)
+tree_word (inner fields rest) (suc f) = bind (tree_word rest f) λ ok. some (length (words_in fields) + ok.0, ok.1)
+tree_word (chosen _ rest) (suc f) = bind (tree_word rest f) λ ok. some (suc ok.0, ok.1)
+tree_word _ _ = none
+
+-- The word that has the variant's number of the enum at field `f`.
+abbrev pub tree_tag : Tree → (f : ℕ) → Option ℕ
+tree_tag (chosen _ _) zero = some 0
+tree_tag (word _ rest) (suc f) = bind (tree_tag rest f) λ o. some (suc o)
+tree_tag (inner fields rest) (suc f) = bind (tree_tag rest f) λ o. some (length (words_in fields) + o)
+tree_tag (chosen _ rest) (suc f) = bind (tree_tag rest f) λ o. some (suc o)
+tree_tag _ _ = none
+
+abbrev pub tree_inner : Tree → (f : ℕ) → Option (ℕ × Tree)
+tree_inner (inner fields _) zero = some (0, fields)
+tree_inner (word _ rest) (suc f) = bind (tree_inner rest f) λ ot. some (suc ot.0, ot.1)
+tree_inner (inner fields rest) (suc f) = bind (tree_inner rest f) λ ot. some (length (words_in fields) + ot.0, ot.1)
+tree_inner (chosen _ rest) (suc f) = bind (tree_inner rest f) λ ot. some (suc ot.0, ot.1)
+tree_inner _ _ = none
+
+abbrev pub word_ty : Ty → Option Word
+word_ty (Ty.int u32) = some u32w
+word_ty (Ty.int i32) = some i32w
+word_ty (Ty.int R.u16) = some (smallw u16s)
+word_ty (Ty.int R.i16) = some (smallw i16s)
+word_ty (Ty.int R.u8) = some (smallw u8s)
+word_ty (Ty.int R.i8) = some (smallw i8s)
+word_ty Ty.bool = some boolw
+word_ty Ty.usize = some usizew
+word_ty Ty.unit = some unitw
+word_ty Ty.non_null = some nnw
+word_ty Ty.raw_pointer = some raww
+word_ty _ = none
+
+abbrev pub is_u32w : Word → Bool
+is_u32w u32w = true
+is_u32w _ = false
+
+abbrev pub is_pointer : Word → Bool
+is_pointer nnw = true
+is_pointer raww = true
+is_pointer _ = false
+
+-- The word types a constant may have (no pointer: a constant pointer has no block).
+abbrev pub const_word : Ty → Option Word
+const_word ty = bind (word_ty ty) λ k. cond (is_pointer k) none (some k)
+
+-- An enum's words, given the word types of its fields by variant (`List (List Word)`): the variant's number, and as many
+-- more as the variant with the most fields has. The words after a variant's own are any.
+abbrev pub widest : List (List Word) → ℕ
+widest [] = 0
+widest (ks ∷ rest) = max (length ks) (widest rest)
+
+abbrev pub blanks : ℕ → List Word
+blanks zero = []
+blanks (suc n) = u32w ∷ blanks n
+
+abbrev pub row_words : List (List Word) → List Word
+row_words vs = u32w ∷ blanks (widest vs)
+
+-- What a `with_storage` memory that became locals holds: a word; a struct `generic j` whose fields are
+-- these words, each in a local of its own; or an enum `generic j` of these variants, of which a match before may have found
+-- one (`known`).
+pub data Slotted : Type 0 where
+  word_slot : Word → Slotted
+  struct_slot : (j : ℕ) → List Word → Slotted
+  enum_slot : (j : ℕ) → List (List Word) → (known : Option ℕ) → Slotted
+  -- A struct `generic j` with structs in it, a local for each word of this tree.
+  tree_slot : (j : ℕ) → Tree → Slotted
+  -- An enum with a variant that holds a struct, of so many words: it only takes up locals, and nothing may read or write it.
+  unread_slot : (words : ℕ) → Slotted
+
+abbrev pub slot_words : Slotted → ℕ
+slot_words (word_slot _) = 1
+slot_words (struct_slot _ ks) = length ks
+slot_words (enum_slot _ vs _) = suc (widest vs)
+slot_words (tree_slot _ t) = length (words_in t)
+slot_words (unread_slot n) = n
+
+-- A result that goes to memory: an array of `u32` (or, for `struct`, the struct whose one field it is), a struct of these words, or an enum of these variants.
+pub data Made : Type 0 where
+  made_row : (struct : Bool) → Made
+  made_struct : List Word → Made
+  made_enum : List (List Word) → Made
+
+abbrev pub made_array : Made
+made_array = made_row false
+
+-- What the translation of a body knows: the callees' names, the locals' types, and for each
+-- pointer that `with_storage` made, the first local that stands for its memory and what the memory holds.
+-- `hidden`: the pointers of the function's `with_storage`s, which are never locals of a word type
+-- (their memory is a local of the twin's instead).
+-- A field of a struct of which some are enums without fields: a word, or such an enum, with its variants.
+pub data Item : Type 0 where
+  word_item : Word → Item
+  tag_item : List (List Word) → Item
+
+abbrev pub item_word : Item → Option Word
+item_word (word_item k) = some k
+item_word (tag_item _) = none
+
+abbrev pub item_rows : Item → Option (List (List Word))
+item_rows (word_item _) = none
+item_rows (tag_item vs) = some vs
+
+pub record Cx : Type 0 where
+  pub names : FunctionId → Option String
+  pub foreigns : FunctionId → Option V.Foreign
+  pub tys : List Ty
+  pub storage : Local → Option (ℕ × Slotted)
+  pub structs : Ty → Option (List Word)  -- the types that are structs of words
+  pub places : Ty → (v : ℕ) → Option (List (ℕ × Word))  -- of a struct (`v = 0`) or of variant `v` of an enum, the fields' byte offsets in memory and word types
+  pub tagged : (size : ℕ) → Ty → Bool  -- the enums whose first `size` bytes in memory are the variant's number
+  -- The fields of a struct of which some are enums without fields, whose memory is one byte, the variant's number: each field's offset, and what it is.
+  pub mixed : Ty → Option (List (ℕ × Item))
+  pub rooms : Ty → Option ℕ  -- and how many words such a struct fills, whose alignment is 4 (`mixed_room`)
+  pub bytes : Ty → Bool  -- the enums without fields whose memory is that one byte (`byte_enum`)
+  pub wholes : Ty → Option (List Word)  -- and those that are nothing but these words in memory, one after the other
+  pub deep : Ty → Option Tree  -- and those of numbers and such structs again (`whole_tree`), as the tree of their words
+  pub tables : R.StaticId → Option ℕ  -- the address of each constant table (`Decls.tables`)
+  pub loose : Bool  -- a load of a whole enum through a reference is taken (`Decls.loose`)
+  pub small_arrays : Bool  -- stack arrays of narrow integers are taken (`Decls.small_arrays`)
+  pub grown : Ty → Option (List (List Word))  -- the enums whose memory is the variant's number and then the fields' words (`enum_whole`)
+  pub enums : Ty → Option (List (List Word))  -- the types that are enums of words
+  pub nests : Ty → Option Tree  -- the structs with structs of words in them (`deep_tree`): their tree, wherever their words lie in memory
+  pub nested : Ty → Option ℕ  -- the structs with structs of words in them, and the enums with such a variant: how many words (`unread_words`)
+  pub outs : FunctionId → Option (String × Made)  -- the program's functions whose result is such a struct or enum
+  pub drops : FunctionRef → Option String  -- the drop methods that never read their argument
+  pub hidden : Local → Bool
+  pub in_frame : Local → Bool  -- the pointers of `with_storage` memory whose address the body uses (`fn_in_frame`)
+  pub terms : List Term
+  pub fused : Local → Bool
+  pub pinned : Local → Bool
+  pub orig : Body  -- the function's body
+  pub lines : Ty → Option (ℕ × Word × ℕ)  -- the structs that are nothing but an array of numbers (`line_of`): how many, their word type, the alignment
+  pub bare : Bool  -- without the checks of what Rattle's run faults on (`Decls.bare`)
+  pub blocks : Local → Option (ℕ × ℕ)  -- an array local kept as frame words: its first word's local and its words
+  pub wide : Local → Option (List (ℕ × Word))  -- a struct or enum local: the twin's locals of its words
+  pub variants : Local → Option (List (List Word))  -- of an enum local: its variants
+  pub trees : Local → Option (List Tree)  -- of an enum local of which a variant holds a struct: how each variant's words are nested; of a struct local with structs in it: its one tree
+  -- Of a result that goes to memory: the local that holds its address, its words, and what it is.
+  pub out : Option (ℕ × ℕ × Made)
+  -- Of a result that is an enum without fields: its variants. The twin returns the variant's number.
+  pub tag : Option (List (List Word))
+
+-- The word type of a local that the twin keeps as a local of the same number.
+abbrev pub kind_of : Cx → Local → Option Word
+kind_of c l = cond (c.hidden l) none (bind (get_elem? c.tys l) word_ty)
+
+-- `Cx.local`: a local of a word type that is no `with_storage` pointer.
+abbrev pub local_of : Cx → Local → Option ℕ
+local_of c l = cond (is_some (c.storage l)) none (bind (kind_of c l) λ _. some l)
+
+-- A constant's word, from the bits of its own type.
+abbrev pub const_bits : Word → ℕ → Option ℕ
+const_bits (smallw u16s) bits = only_if (ltb bits 65536) bits
+const_bits (smallw i16s) bits = only_if (ltb bits 65536) (cond (ltb bits 32768) bits (bits + 4294901760))
+const_bits (smallw u8s) bits = only_if (ltb bits 256) bits
+const_bits (smallw i8s) bits = only_if (ltb bits 256) (cond (ltb bits 128) bits (bits + 4294967040))
+const_bits _ bits = only_if (ltb bits 4294967296) bits
+
+abbrev pub operand_of : Cx → R.Operand → Option V.Operand
+operand_of c (R.copy l) = bind (local_of c l) λ k. some (V.loc k)
+operand_of c (R.constant ty bits) =
+    bind (const_word ty) λ k. bind (const_bits k bits) λ w. some (V.const w)
+
+abbrev pub word_at : (k : ℕ) → Ty → Slotted → Option ℕ
+word_at k ty (word_slot v) = bind (word_ty ty) λ w. only_if (same_word v w) k
+word_at _ _ _ = none
+
+-- `*p` for a `with_storage` pointer `p` of a word, at the memory's own type: its local.
+abbrev pub slot_of : Cx → Place → Option ℕ
+slot_of c (deref (R.copy p) ty) = bind (c.storage p) λ slot. word_at slot.0 ty slot.1
+slot_of _ _ = none
+
+-- `*p` for a `with_storage` pointer `p` of a struct, at the memory's own type: its first local and the
+-- struct.
+abbrev pub struct_at : (k : ℕ) → Ty → Slotted → Option (ℕ × ℕ × List Word)
+struct_at k (Ty.generic i) (struct_slot j ks) = only_if (native.Bool.eqb i j) (k, j, ks)
+struct_at _ _ _ = none
+
+abbrev pub struct_of : Cx → Place → Option (ℕ × ℕ × List Word)
+struct_of c (deref (R.copy p) ty) = bind (c.storage p) λ slot. struct_at slot.0 ty slot.1
+struct_of _ _ = none
+
+-- The same of an enum: the first local, the type, the variants, and the one that is known.
+abbrev pub enum_at : (k : ℕ) → Ty → Slotted → Option (ℕ × ℕ × List (List Word) × Option ℕ)
+enum_at k (Ty.generic i) (enum_slot j vs kn) = only_if (native.Bool.eqb i j) (k, j, vs, kn)
+enum_at _ _ _ = none
+
+abbrev pub enum_of : Cx → Place → Option (ℕ × ℕ × List (List Word) × Option ℕ)
+enum_of c (deref (R.copy p) ty) = bind (c.storage p) λ slot. enum_at slot.0 ty slot.1
+enum_of _ _ = none
+
+abbrev pub is_known : Option ℕ → ℕ → Bool
+is_known (some k) v = native.Bool.eqb k v
+is_known none _ = false
+
+-- A field of a struct in `with_storage` memory; of an enum there, where its variant is known.
+abbrev pub struct_field : Cx → Place → (v f : ℕ) → Option ℕ
+struct_field c place zero f = bind (struct_of c place) λ s. bind (get_elem? s.2 f) λ _. some (s.0 + f)
+struct_field _ _ _ _ = none
+
+abbrev pub enum_field : ℕ × ℕ × List (List Word) × Option ℕ → (v f : ℕ) → Option ℕ
+enum_field (k, _, vs, kn) v f = cond (is_known kn v)
+    (bind (get_elem? vs v) λ ks. bind (get_elem? ks f) λ _. some (suc k + f)) none
+
+-- `with_storage` memory of a struct with structs in it: its first local, the type and its tree. Loads and stores of the whole struct are copies.
+abbrev pub tree_at : (k : ℕ) → Ty → Slotted → Option (ℕ × ℕ × Tree)
+tree_at k (Ty.generic i) (tree_slot j t) = only_if (native.Bool.eqb i j) (k, j, t)
+tree_at _ _ _ = none
+
+abbrev pub tree_of : Cx → Place → Option (ℕ × ℕ × Tree)
+tree_of c (deref (R.copy p) ty) = bind (c.storage p) λ slot. tree_at slot.0 ty slot.1
+tree_of _ _ = none
+
+-- A word of a struct with structs or enums in it there.
+abbrev pub slot_word : ℕ × ℕ × Tree → (v f : ℕ) → Option ℕ
+slot_word s zero f = bind (tree_word s.2 f) λ ok. some (s.0 + ok.0)
+slot_word _ _ _ = none
+
+abbrev pub field_slot : Cx → Place → (v f : ℕ) → Option ℕ
+field_slot c place v f = elim (enum_of c place) [ | some s ↦ enum_field s v f | none ↦ elim (tree_of c place) [ | some s ↦ slot_word s v f | none ↦ struct_field c place v f ] ]
+
+-- What a load of a word reads from `with_storage` memory: that word, or a field of a struct or enum there.
+abbrev pub read_slot : Cx → Place → Option ℕ
+read_slot c (R.field_of place v f) = field_slot c place v f
+read_slot c place = slot_of c place
+
+-- `Cx.resolve`: a type with its `generic k` parts looked up in the function's terms, `type_term τ`
+-- as `τ` and `array_term e n` with `const_term n` as `array e n`. Fuel bounds the depth.
+abbrev pub resolve : List Term → ℕ → Ty → Ty
+resolve terms (suc f) (Ty.generic k) = elim (get_elem? terms k) [
+  | some t ↦ elim t [
+    | type_term ty ↦ resolve terms f ty
+    | array_term e n ↦ elim (get_elem? terms n) [
+      | some u ↦ elim u [
+        | const_term len ↦ Ty.array (resolve terms f (Ty.generic e)) len
+        | _ ↦ Ty.generic k
+      ]
+      | none ↦ Ty.generic k
+    ]
+    | _ ↦ Ty.generic k
+  ]
+  | none ↦ Ty.generic k
+]
+resolve _ _ ty = ty
+
+-- The word types that are one 32-bit word in memory (`Cx.memWords` 1).
+abbrev pub mem_word : Ty → Bool
+mem_word (Ty.int u32) = true
+mem_word (Ty.int i32) = true
+mem_word Ty.usize = true
+mem_word Ty.non_null = true
+mem_word Ty.raw_pointer = true
+mem_word _ = false
+
+-- The word types of numbers, the elements of the stack arrays of T1 (FromRattle also takes pointers).
+abbrev pub num_word : Ty → Bool
+num_word (Ty.int u32) = true
+num_word (Ty.int i32) = true
+num_word Ty.usize = true
+num_word _ = false
+
+-- `Cx.arrayOf`: the words of an array of numbers, or of arrays of them (after `resolve`), below
+-- 2^20 words in all. Fuel bounds the depth (FromRattle's is 4).
+-- The words of an array of single words (no nested arrays): what a fused pair takes.
+abbrev pub elem_words : List Term → Ty → Option ℕ
+elem_words terms ty = elim (resolve terms 8 ty) [
+  | Ty.array el n ↦ cond (num_word (resolve terms 8 el)) (only_if (ltb 0 n && ltb n 1048576) n) none
+  | _ ↦ none
+]
+
+abbrev pub array_words : List Term → ℕ → Ty → Option ℕ
+array_words _ zero _ = none
+array_words terms (suc f) ty = elim (resolve terms 8 ty) [
+  | Ty.array el n ↦
+      bind (cond (num_word (resolve terms 8 el)) (some 1) (array_words terms f el)) λ w.
+        only_if (ltb (n * w) 1048576) (n * w)
+  | _ ↦ none
+]
+
+-- The word types that a load through a pointer takes (no pointer: its provenance would come from
+-- the memory).
+abbrev pub load_word : Ty → Option Word
+load_word (Ty.int u32) = some u32w
+load_word (Ty.int i32) = some i32w
+load_word Ty.usize = some usizew
+load_word _ = none
+
+-- And the narrow integers, whose half words or bytes a load or a store through a pointer takes too.
+abbrev pub half_of : Ty → Option Small
+half_of (Ty.int R.u16) = some u16s
+half_of (Ty.int R.i16) = some i16s
+half_of (Ty.int R.u8) = some u8s
+half_of (Ty.int R.i8) = some i8s
+half_of _ = none
+
+-- An array of narrow integers (after `resolve`): what they are, and how many, below 2^20.
+abbrev pub small_run : List Term → Ty → Option (Small × ℕ)
+small_run terms ty = elim (resolve terms 8 ty) [
+  | Ty.array el n ↦ bind (half_of (resolve terms 8 el)) λ s. only_if (ltb 0 n && ltb n 1048576) (s, n)
+  | _ ↦ none
+]
+
+abbrev pub elem_word : Ty → Option Word
+elem_word ty = elim (half_of ty) [ | some s ↦ some (smallw s) | none ↦ load_word ty ]
+
+abbrev pub is_bool : Ty → Bool
+is_bool Ty.bool = true
+is_bool _ = false
+
+-- What `*q` can be for a load or a store of one word, and how many temporaries FromRattle keeps for it (`memTemps`): one of these, or a `bool`,
+-- which it treats as a struct's field.
+abbrev pub place_word : Ty → Option (Word × ℕ)
+place_word ty = elim (elem_word ty) [ | some k ↦ some (k, 0) | none ↦ cond (is_bool ty) (some (boolw, 3)) none ]
+
+-- The bytes of a word in memory, as a shift and as a number, and how it is loaded and stored.
+abbrev pub small_bytes : Small → ℕ
+small_bytes u16s = 2
+small_bytes i16s = 2
+small_bytes u8s = 1
+small_bytes i8s = 1
+
+abbrev pub small_scale : Small → ℕ
+small_scale u16s = 1
+small_scale i16s = 1
+small_scale u8s = 0
+small_scale i8s = 0
+
+abbrev pub small_access : Small → V.Width
+small_access u16s = V.bits16
+small_access i16s = V.bits16
+small_access u8s = V.bits8
+small_access i8s = V.bits8
+
+-- The shift of an index into an array of narrow integers.
+abbrev pub small_shift_of : Ty → ℕ
+small_shift_of ty = elim (half_of ty) [ | some s ↦ small_scale s | none ↦ 1 ]
+
+abbrev pub elem_shift : Word → ℕ
+elem_shift (smallw s) = small_scale s
+elem_shift boolw = 0
+elem_shift _ = 2
+
+abbrev pub elem_bytes : Word → ℕ
+elem_bytes (smallw s) = small_bytes s
+elem_bytes boolw = 1
+elem_bytes _ = 4
+
+abbrev pub elem_width : Word → V.Width
+elem_width (smallw s) = small_access s
+elem_width boolw = V.bits8
+elem_width _ = V.bits32
+
+-- The code that loads the word of type `k` at the address in local `a`: an `i16` or `i8` with its sign.
+abbrev pub load_elem : Word → (d a : ℕ) → Stmts
+load_elem (smallw i16s) d a = V.assign d (V.load V.bits16 (V.loc a)) ⸴ V.assign d (V.unary (V.sign_extend_from V.bits16) (V.loc d)) ⸴ snil
+load_elem (smallw i8s) d a = V.assign d (V.load V.bits8 (V.loc a)) ⸴ V.assign d (V.unary (V.sign_extend_from V.bits8) (V.loc d)) ⸴ snil
+load_elem k d a = V.assign d (V.load (elem_width k) (V.loc a)) ⸴ snil
+
+-- Code, and the next free local.
+abbrev pub Out : Type 0
+Out = Stmts × ℕ
+
+abbrev pub one : V.Stmt → Stmts
+one s = s ⸴ snil
+
+abbrev pub bin : ℕ → Binary → (a b : V.Operand) → V.Stmt
+bin d op a b = V.assign d (V.binary op a b)
+
+-- `d := op a b`, then, if `flip`, `d := d xor 1`.
+abbrev pub test : ℕ → Binary → (a b : V.Operand) → (flip : Bool) → Stmts
+test d op a b true = bin d op a b ⸴ bin d lxor (V.loc d) (V.const 1) ⸴ snil
+test d op a b false = bin d op a b ⸴ snil
+
+-- `cond f [] [abort]`: panics when `f` is zero.
+abbrev pub panic_unless : ℕ → V.Stmt
+panic_unless f = V.cond (V.loc f) snil (V.abort ⸴ snil)
+
+abbrev pub below_for : Word → Binary
+below_for i32w = is_less
+below_for _ = is_below
+
+abbrev pub right_shift_for : Word → Binary
+right_shift_for i32w = shift_right_signed
+right_shift_for _ = shift_right
+
+-- A shift: `wrapping` as it is, `strict` after MIR's check of the amount.
+abbrev pub shift_code : (d next : ℕ) → Mode → Binary → (a b : V.Operand) → Option Out
+shift_code d next wrapping o a b = some (one (bin d o a b), next)
+shift_code d next strict o a b = some (
+    bin (next + 1) is_below b (V.const 32) ⸴ panic_unless (next + 1) ⸴ bin d o a b ⸴ snil,
+    next + 4)
+shift_code _ _ _ _ _ _ = none
+
+-- `cond f [abort] []`: panics when `f` is nonzero.
+abbrev pub panic_if : ℕ → V.Stmt
+panic_if f = V.cond (V.loc f) (V.abort ⸴ snil) snil
+
+-- `FromRattle.rvalue`'s `binary` case, for the operators of T1 so far, with FromRattle's
+-- temporaries `r, f, x, y = next … next + 3`: on `u32` and `i32`, `add`/`sub` (`wrapping`, and
+-- `strict` with FromRattle's overflow check and a panic); on `u32`, `div`/`rem` (with the check
+-- of the divisor); on `u32` and `i32`, `mul` and `shl`/`shr` (`wrapping`, and `strict` with the check of the amount, which
+-- may be of any word type); on `u32`, `i32` and `bool`, `bit_and`, `bit_or`, `bit_xor` and the
+-- comparisons.
+-- FromRattle's `strict` `mul` of `u32`: `r := a * b; f := a == 0; if f == 0 { t := r / a;
+-- f := t == b; if f == 0 { panic } }; d := r`, with `r, f, t = next, next + 1, next + 2`. The
+-- product wrapped iff `a ≠ 0` and `(a · b mod 2^32) / a ≠ b`.
+abbrev pub mul_check : (d next : ℕ) (a b : V.Operand) → Stmts
+mul_check d next a b =
+    bin next multiply a b ⸴ bin (next + 1) is_equal a (V.const 0)
+      ⸴ V.cond (V.loc (next + 1)) snil
+          (bin (next + 2) divide (V.loc next) a ⸴ bin (next + 1) is_equal (V.loc (next + 2)) b
+            ⸴ panic_unless (next + 1) ⸴ snil)
+      ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+
+-- The same for `i32` (`SignedOps.antt`). With the magnitudes `x`, `y` of the operands and `l`, 2^31 if their signs differ and 2^31 - 1 if
+-- not, the product fits iff `y ≤ l / x`. The locals `next`, `next + 1` get the signs, then `x` (1 for 0) and `y`; `next + 2` gets `l`.
+abbrev pub signed_check : (d next : ℕ) (a b : V.Operand) → Stmts
+signed_check d next a b =
+    bin next shift_right a (V.const 31) ⸴ bin (next + 1) shift_right b (V.const 31)
+      ⸴ bin (next + 2) is_equal (V.loc next) (V.loc (next + 1)) ⸴ bin (next + 2) subtract (V.const 2147483648) (V.loc (next + 2))
+      ⸴ bin next add (V.loc next) (V.loc next) ⸴ bin next subtract (V.const 1) (V.loc next) ⸴ bin next multiply a (V.loc next)
+      ⸴ bin (next + 1) add (V.loc (next + 1)) (V.loc (next + 1)) ⸴ bin (next + 1) subtract (V.const 1) (V.loc (next + 1))
+      ⸴ bin (next + 1) multiply b (V.loc (next + 1))
+      ⸴ bin (next + 3) is_equal (V.loc next) (V.const 0) ⸴ bin next add (V.loc next) (V.loc (next + 3))
+      ⸴ bin (next + 2) divide (V.loc (next + 2)) (V.loc next) ⸴ bin (next + 1) is_below (V.loc (next + 2)) (V.loc (next + 1))
+      ⸴ panic_if (next + 1) ⸴ bin d multiply a b ⸴ snil
+
+-- ## The operators of narrow integers
+
+-- Of the word in `r`, that of the number of its low bits: `d := r & 65535` (`& 255`), or the shift up and the signed one down.
+abbrev pub trunc_code : (d r : ℕ) → Small → Stmts
+trunc_code d r u16s = bin d land (V.loc r) (V.const 65535) ⸴ snil
+trunc_code d r i16s = bin r shift_left (V.loc r) (V.const 16) ⸴ bin d shift_right_signed (V.loc r) (V.const 16) ⸴ snil
+trunc_code d r u8s = bin d land (V.loc r) (V.const 255) ⸴ snil
+trunc_code d r i8s = bin r shift_left (V.loc r) (V.const 24) ⸴ bin d shift_right_signed (V.loc r) (V.const 24) ⸴ snil
+
+-- `d := next`, after the check that the number in `next` is one of the type.
+abbrev pub range_code : (d next : ℕ) → Small → Stmts
+range_code d next u16s = bin (next + 1) is_below (V.loc next) (V.const 65536) ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+range_code d next i16s = bin (next + 1) add (V.loc next) (V.const 32768) ⸴ bin (next + 1) is_below (V.loc (next + 1)) (V.const 65536)
+    ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+range_code d next u8s = bin (next + 1) is_below (V.loc next) (V.const 256) ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+range_code d next i8s = bin (next + 1) add (V.loc next) (V.const 128) ⸴ bin (next + 1) is_below (V.loc (next + 1)) (V.const 256)
+    ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+
+-- The type of 32 bits whose comparisons and shifts to the right a narrow integer has.
+abbrev pub whole_of : Small → Word
+whole_of u16s = u32w
+whole_of i16s = i32w
+whole_of u8s = u32w
+whole_of i8s = i32w
+
+abbrev pub small_width : Small → ℕ
+small_width u16s = 16
+small_width i16s = 16
+small_width u8s = 8
+small_width i8s = 8
+
+-- `add`, `sub` and `mul` compute the number in 32 bits, where no two narrow numbers overflow (but for `a - b` below 0 of unsigned ones, which
+-- wraps to a word beyond the range): then `strict` checks its range and `wrapping` cuts it. A `strict` shift checks its amount. There is no
+-- division yet.
+abbrev pub small_arith : (d next : ℕ) → Mode → Binary → Small → (a b : V.Operand) → Option Out
+small_arith d next strict o s a b = some (bin next o a b ⸴ range_code d next s, next + 4)
+small_arith d next wrapping o s a b = some (bin next o a b ⸴ trunc_code d next s, next + 4)
+small_arith _ _ _ _ _ _ _ = none
+
+abbrev pub small_shift : (d next : ℕ) → Mode → Small → V.Operand → Stmts → Option Out
+small_shift d next strict s b rest = some (bin (next + 1) is_below b (V.const (small_width s)) ⸴ panic_unless (next + 1) ⸴ rest, next + 4)
+small_shift _ _ _ _ _ _ = none
+
+abbrev pub small_code : (d next : ℕ) → BinaryOp → Small → (a b : V.Operand) → Option Out
+small_code d next (R.add m) s a b = small_arith d next m add s a b
+small_code d next (R.sub m) s a b = small_arith d next m subtract s a b
+small_code d next (R.mul m) s a b = small_arith d next m multiply s a b
+small_code d next (shl m) s a b = small_shift d next m s b (bin next shift_left a b ⸴ trunc_code d next s)
+small_code d next (shr m) s a b = small_shift d next m s b (bin d (right_shift_for (whole_of s)) a b ⸴ snil)
+small_code d next bit_and s a b = some (one (bin d land a b), next)
+small_code d next bit_or s a b = some (one (bin d lor a b), next)
+small_code d next bit_xor s a b = some (one (bin d lxor a b), next)
+small_code d next eq s a b = some (test d is_equal a b false, next)
+small_code d next ne s a b = some (test d is_equal a b true, next)
+small_code d next lt s a b = some (test d (below_for (whole_of s)) a b false, next)
+small_code d next gt s a b = some (test d (below_for (whole_of s)) b a false, next)
+small_code d next le s a b = some (test d (below_for (whole_of s)) b a true, next)
+small_code d next ge s a b = some (test d (below_for (whole_of s)) a b true, next)
+small_code _ _ _ _ _ _ = none
+
+abbrev pub binary_code : (d next : ℕ) → BinaryOp → Word → (a b : V.Operand) → Option Out
+binary_code d next op (smallw s) a b = small_code d next op s a b
+binary_code d next (R.add wrapping) u32w a b = some (one (bin d add a b), next)
+binary_code d next (R.add wrapping) usizew a b = some (one (bin d add a b), next)
+binary_code d next (R.add wrapping) i32w a b = some (one (bin d add a b), next)
+binary_code d next (R.sub wrapping) u32w a b = some (one (bin d subtract a b), next)
+binary_code d next (R.sub wrapping) usizew a b = some (one (bin d subtract a b), next)
+binary_code d next (R.sub wrapping) i32w a b = some (one (bin d subtract a b), next)
+binary_code d next (R.mul wrapping) u32w a b = some (one (bin d multiply a b), next)
+binary_code d next (R.mul wrapping) usizew a b = some (one (bin d multiply a b), next)
+binary_code d next (R.mul wrapping) i32w a b = some (one (bin d multiply a b), next)
+binary_code d next (R.mul strict) u32w a b = some (mul_check d next a b, next + 4)
+binary_code d next (R.mul strict) usizew a b = some (mul_check d next a b, next + 4)
+binary_code d next (R.mul strict) i32w a b = some (signed_check d next a b, next + 4)
+binary_code d next (R.add strict) u32w a b = some (
+    bin next add a b ⸴ bin (next + 1) is_below (V.loc next) a ⸴ panic_if (next + 1)
+      ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil,
+    next + 4)
+binary_code d next (R.add strict) usizew a b = some (
+    bin next add a b ⸴ bin (next + 1) is_below (V.loc next) a ⸴ panic_if (next + 1)
+      ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil,
+    next + 4)
+binary_code d next (R.sub strict) u32w a b = some (
+    bin (next + 1) is_below a b ⸴ panic_if (next + 1) ⸴ bin d subtract a b ⸴ snil, next + 4)
+binary_code d next (R.sub strict) usizew a b = some (
+    bin (next + 1) is_below a b ⸴ panic_if (next + 1) ⸴ bin d subtract a b ⸴ snil, next + 4)
+binary_code d next (R.add strict) i32w a b = some (
+    bin next add a b ⸴ bin (next + 2) lxor (V.loc next) a ⸴ bin (next + 3) lxor (V.loc next) b
+      ⸴ bin (next + 2) land (V.loc (next + 2)) (V.loc (next + 3))
+      ⸴ bin (next + 1) is_less (V.loc (next + 2)) (V.const 0) ⸴ panic_if (next + 1)
+      ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil,
+    next + 4)
+binary_code d next (R.sub strict) i32w a b = some (
+    bin next subtract a b ⸴ bin (next + 2) lxor a b ⸴ bin (next + 3) lxor a (V.loc next)
+      ⸴ bin (next + 2) land (V.loc (next + 2)) (V.loc (next + 3))
+      ⸴ bin (next + 1) is_less (V.loc (next + 2)) (V.const 0) ⸴ panic_if (next + 1)
+      ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil,
+    next + 4)
+binary_code d next (R.div strict) u32w a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d divide a b ⸴ snil, next + 4)
+binary_code d next (R.div strict) usizew a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d divide a b ⸴ snil, next + 4)
+binary_code d next (R.div wrapping) u32w a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d divide a b ⸴ snil, next + 4)
+binary_code d next (R.div wrapping) usizew a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d divide a b ⸴ snil, next + 4)
+binary_code d next (R.rem strict) u32w a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d remainder a b ⸴ snil, next + 4)
+binary_code d next (R.rem strict) usizew a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d remainder a b ⸴ snil, next + 4)
+binary_code d next (R.rem wrapping) u32w a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d remainder a b ⸴ snil, next + 4)
+binary_code d next (R.rem wrapping) usizew a b = some (
+    bin (next + 1) is_equal b (V.const 0) ⸴ panic_if (next + 1) ⸴ bin d remainder a b ⸴ snil, next + 4)
+binary_code d next (shl m) u32w a b = shift_code d next m shift_left a b
+binary_code d next (shl m) usizew a b = shift_code d next m shift_left a b
+binary_code d next (shl m) i32w a b = shift_code d next m shift_left a b
+binary_code d next (shr m) u32w a b = shift_code d next m shift_right a b
+binary_code d next (shr m) usizew a b = shift_code d next m shift_right a b
+binary_code d next (shr m) i32w a b = shift_code d next m shift_right_signed a b
+binary_code d next bit_and u32w a b = some (one (bin d land a b), next)
+binary_code d next bit_and usizew a b = some (one (bin d land a b), next)
+binary_code d next bit_and i32w a b = some (one (bin d land a b), next)
+binary_code d next bit_and boolw a b = some (one (bin d land a b), next)
+binary_code d next bit_or u32w a b = some (one (bin d lor a b), next)
+binary_code d next bit_or usizew a b = some (one (bin d lor a b), next)
+binary_code d next bit_or i32w a b = some (one (bin d lor a b), next)
+binary_code d next bit_or boolw a b = some (one (bin d lor a b), next)
+binary_code d next bit_xor u32w a b = some (one (bin d lxor a b), next)
+binary_code d next bit_xor usizew a b = some (one (bin d lxor a b), next)
+binary_code d next bit_xor i32w a b = some (one (bin d lxor a b), next)
+binary_code d next bit_xor boolw a b = some (one (bin d lxor a b), next)
+binary_code d next eq u32w a b = some (test d is_equal a b false, next)
+binary_code d next eq usizew a b = some (test d is_equal a b false, next)
+binary_code d next eq i32w a b = some (test d is_equal a b false, next)
+binary_code d next eq boolw a b = some (test d is_equal a b false, next)
+binary_code d next ne u32w a b = some (test d is_equal a b true, next)
+binary_code d next ne usizew a b = some (test d is_equal a b true, next)
+binary_code d next ne i32w a b = some (test d is_equal a b true, next)
+binary_code d next ne boolw a b = some (test d is_equal a b true, next)
+binary_code d next lt u32w a b = some (test d (below_for u32w) a b false, next)
+binary_code d next lt usizew a b = some (test d (below_for usizew) a b false, next)
+binary_code d next lt i32w a b = some (test d (below_for i32w) a b false, next)
+binary_code d next lt boolw a b = some (test d (below_for boolw) a b false, next)
+binary_code d next gt u32w a b = some (test d (below_for u32w) b a false, next)
+binary_code d next gt usizew a b = some (test d (below_for usizew) b a false, next)
+binary_code d next gt i32w a b = some (test d (below_for i32w) b a false, next)
+binary_code d next gt boolw a b = some (test d (below_for boolw) b a false, next)
+binary_code d next le u32w a b = some (test d (below_for u32w) b a true, next)
+binary_code d next le usizew a b = some (test d (below_for usizew) b a true, next)
+binary_code d next le i32w a b = some (test d (below_for i32w) b a true, next)
+binary_code d next le boolw a b = some (test d (below_for boolw) b a true, next)
+binary_code d next ge u32w a b = some (test d (below_for u32w) a b true, next)
+binary_code d next ge usizew a b = some (test d (below_for usizew) a b true, next)
+binary_code d next ge i32w a b = some (test d (below_for i32w) a b true, next)
+binary_code d next ge boolw a b = some (test d (below_for boolw) a b true, next)
+binary_code _ _ _ _ _ _ = none
+
+-- The operators whose check is left out where `Cx.bare` says so: of `strict` ones, the twin's operator without it.
+abbrev pub bare_mode : Mode → Option Binary → Option Binary
+bare_mode strict o = o
+bare_mode wrapping _ = none
+bare_mode R.saturating _ = none
+bare_mode R.any_nan _ = none
+
+abbrev pub of_ints : Word → (unsigned signed : Option Binary) → Option Binary
+of_ints u32w u _ = u
+of_ints usizew u _ = u
+of_ints i32w _ i = i
+of_ints (smallw u16s) u _ = u
+of_ints (smallw i16s) _ i = i
+of_ints (smallw u8s) u _ = u
+of_ints (smallw i8s) _ i = i
+of_ints _ _ _ = none
+
+-- The same for the operators that a narrow integer does not have, or whose result has to be cut.
+abbrev pub of_words : Word → (unsigned signed : Option Binary) → Option Binary
+of_words (smallw _) _ _ = none
+of_words k u i = of_ints k u i
+
+abbrev pub bare_op : BinaryOp → Word → Option Binary
+bare_op (R.add m) k = bare_mode m (of_ints k (some add) (some add))
+bare_op (R.sub m) k = bare_mode m (of_ints k (some subtract) (some subtract))
+bare_op (R.mul m) k = bare_mode m (of_ints k (some multiply) (some multiply))
+bare_op (R.div m) k = bare_mode m (of_words k (some divide) none)
+bare_op (R.rem m) k = bare_mode m (of_words k (some remainder) none)
+bare_op (shl m) k = bare_mode m (of_words k (some shift_left) (some shift_left))
+bare_op (shr m) k = bare_mode m (of_ints k (some shift_right) (some shift_right_signed))
+bare_op _ _ = none
+
+abbrev pub when_bare : {A : Type 0} → Bool → Option A → Option A
+when_bare true o = o
+when_bare false _ = none
+
+abbrev pub operator_code : (bare : Bool) → (d next : ℕ) → BinaryOp → Word → (a b : V.Operand) → Option Out
+operator_code bare d next op k a b = elim (when_bare bare (bare_op op k)) [
+  | some o ↦ some (one (bin d o a b), next)
+  | none ↦ binary_code d next op k a b
+]
+
+-- The check of an index, `f := i < len; if f == 0 { panic }`, before other code.
+abbrev pub guard_code : (bare : Bool) → (f : ℕ) → (i : V.Operand) → (len : ℕ) → Stmts → Stmts
+guard_code true _ _ _ rest = rest
+guard_code false f i len rest = bin f is_below i (V.const len) ⸴ panic_unless f ⸴ rest
+
+abbrev pub is_none : {A : Type 0} → Option A → Bool
+is_none none = true
+is_none _ = false
+
+-- What a type is where structs lie in structs: a word, or a struct with a tree of fields. A definition's terms are gone through as Rattle's
+-- `add_terms` does, with a kind for each, or none where it is something else.
+pub data Kind : Type 0 where
+  a_word : Word → Kind
+  a_struct : Tree → Kind
+  a_choice : List (List Word) → Kind
+
+-- Field `f` of a struct of this tree: how many words stand before it, and what it is.
+abbrev pub tree_part : Tree → (f : ℕ) → Option (ℕ × Kind)
+tree_part (word k _) zero = some (0, a_word k)
+tree_part (inner fields _) zero = some (0, a_struct fields)
+tree_part (word _ rest) (suc f) = bind (tree_part rest f) λ r. some (suc r.0, r.1)
+tree_part (inner fields rest) (suc f) = bind (tree_part rest f) λ r. some (length (words_in fields) + r.0, r.1)
+tree_part leaf _ = none
+tree_part (chosen _ _) _ = none
+
+-- A field of a struct, or a field of one of its fields, and so on: which word of the struct it starts at, and what it is.
+abbrev pub part_field : ℕ × Kind → (f : ℕ) → Option (ℕ × Kind)
+part_field (o, a_struct t) f = bind (tree_part t f) λ r. some (o + r.0, r.1)
+part_field (_, a_word _) _ = none
+part_field (_, a_choice _) _ = none
+
+abbrev pub chain_of : (Ty → Option Tree) → Place → Option (Local × ℕ × Kind)
+chain_of deep (deref (R.copy q) ty) = bind (deep ty) λ t. some (q, 0, a_struct t)
+chain_of deep (R.field_of place zero f) = bind (chain_of deep place) λ s. bind (part_field (s.1, s.2) f) λ r. some (s.0, r.0, r.1)
+chain_of _ _ = none
+
+-- A word of the program's memory that a place behind a pointer local `q` names, other than `*q` itself: the code that
+-- computes its address, the local that then holds the address, the place's word type, and the next free local.
+abbrev pub Spot : Type 0
+Spot = Stmts × ℕ × Word × ℕ
+
+-- Field `f` of the struct, or of variant `v` of the enum, at `q`: `q + offset`, with FromRattle's temporary `next` (`addrAt`) unless the offset is 0.
+abbrev pub mixed_field : Cx → Ty → (v f : ℕ) → Option (ℕ × Item)
+mixed_field c ty zero f = bind (c.mixed ty) λ ms. get_elem? ms f
+mixed_field _ _ _ _ = none
+
+abbrev pub mixed_word : ℕ × Item → Option (ℕ × Word)
+mixed_word m = bind (item_word m.1) λ k. some (m.0, k)
+
+-- The variants of a field that is an enum of one byte.
+abbrev pub field_tags : Cx → Ty → (v f : ℕ) → Option (List (List Word))
+field_tags c ty v f = bind (mixed_field c ty v f) λ m. item_rows m.1
+
+abbrev pub field_place : Cx → Ty → (v f : ℕ) → Option (ℕ × Word)
+field_place c ty v f = elim (c.places ty v) [ | some ps ↦ get_elem? ps f | none ↦ bind (mixed_field c ty v f) mixed_word ]
+
+-- Where a field that is an enum of one byte lies: the code for its address, the local that then holds it, and the next free local.
+abbrev pub tag_spot : Cx → (next : ℕ) → (q : Local) → Ty → (v f : ℕ) → Option (Stmts × ℕ)
+tag_spot c next q ty v f = bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (mixed_field c ty v f) λ m.
+    cond (is_pointer kq && is_none (item_word m.1)) (some (cond (native.Bool.eqb m.0 0) (snil, l) (one (bin next add (V.loc l) (V.const m.0)), next))) none
+
+abbrev pub field_spot : Cx → (next : ℕ) → (q : Local) → Ty → (v f : ℕ) → Option Spot
+field_spot c next q ty v f = bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (field_place c ty v f) λ p.
+    cond (is_pointer kq) (some (cond (native.Bool.eqb p.0 0) (snil, l, p.1, next) (one (bin next add (V.loc l) (V.const p.0)), next, p.1, next + 1)))
+      none
+
+-- Element `i` of the array of `len` words at `q`, with the check of the index (`element_code`).
+abbrev pub element_spot : Cx → (next : ℕ) → (q : Local) → R.Operand → Ty → Option Spot
+element_spot c next q i (Ty.array el len) =
+    cond (ltb len 4294967296)
+      (bind (elem_word (resolve c.terms 8 el)) λ k. bind (local_of c q) λ l. bind (operand_of c i) λ x. some (
+        guard_code c.bare next x len
+          (bin (next + 1) shift_left x (V.const (elem_shift k)) ⸴ bin (next + 1) add (V.loc l) (V.loc (next + 1)) ⸴ snil),
+        next + 1, k, next + 2)) none
+element_spot _ _ _ _ _ = none
+
+-- The word `i` words past `q` (`further_code`).
+abbrev pub further_spot : Cx → (next : ℕ) → (q : Local) → R.Operand → Ty → Option Spot
+further_spot c next q i el = bind (elem_word el) λ k. bind (local_of c q) λ l. bind (operand_of c i) λ x. some (
+    bin next shift_left x (V.const (elem_shift k)) ⸴ bin next add (V.loc l) (V.loc next) ⸴ snil, next, k, next + 1)
+
+-- Element `i` of the one array of the struct at `q` (`Cx.lines`), which lies at its start: as an element of an array at `q`.
+abbrev pub line_spot : Cx → (next : ℕ) → (q : Local) → R.Operand → Ty → Option Spot
+line_spot c next q i ty = bind (c.lines ty) λ l. bind (local_of c q) λ lq. bind (operand_of c i) λ x. some (
+    guard_code c.bare next x l.0
+      (bin (next + 1) shift_left x (V.const 2) ⸴ bin (next + 1) add (V.loc lq) (V.loc (next + 1)) ⸴ snil),
+    next + 1, l.1, next + 2)
+
+-- The words of an array's element that is an array of words, or a struct that is one.
+abbrev pub row_of : Cx → Ty → Option ℕ
+row_of c el = elim (array_words c.terms 4 el) [ | some w ↦ some w | none ↦ bind (c.lines el) λ l. some l.0 ]
+
+-- Element `j` of the one array of the struct that is element `i` of an array at `q` (`lines[i].words[j]`): the struct's address first.
+abbrev pub nested_spot : Cx → (next : ℕ) → (q : Local) → (i j : R.Operand) → Ty → Option Spot
+nested_spot c next q i j (Ty.array el len) = cond (ltb len 4294967296)
+    (bind (row_of c el) λ w. bind (c.lines el) λ l. bind (local_of c q) λ lq. bind (operand_of c i) λ x. bind (operand_of c j) λ y. some (
+      guard_code c.bare next x len
+        (bin (next + 1) multiply x (V.const (4 * w)) ⸴ bin (next + 1) add (V.loc lq) (V.loc (next + 1))
+          ⸴ guard_code c.bare (next + 2) y l.0
+              (bin (next + 2 + 1) shift_left y (V.const 2) ⸴ bin (next + 2 + 1) add (V.loc (next + 1)) (V.loc (next + 2 + 1)) ⸴ snil)),
+      next + 2 + 1, l.1, next + 4)) none
+nested_spot _ _ _ _ _ _ = none
+
+-- A field at any depth of a struct at `q` whose words lie in a row (`Cx.deep`): word `o` of them, a word itself or a struct.
+abbrev pub part_word : Kind → Word
+part_word (a_word k) = k
+part_word (a_struct _) = u32w
+part_word (a_choice _) = u32w
+
+abbrev pub is_word_part : Kind → Bool
+is_word_part (a_word _) = true
+is_word_part (a_struct _) = false
+is_word_part (a_choice _) = false
+
+abbrev pub chain_at : Cx → (next : ℕ) → Local × ℕ × Kind → Option Spot
+chain_at c next (q, o, k) = bind (local_of c q) λ l. bind (kind_of c q) λ kq.
+    cond (is_pointer kq) (some (cond (native.Bool.eqb (4 * o) 0) (snil, l, part_word k, next) (one (bin next add (V.loc l) (V.const (4 * o))), next, part_word k, next + 1)))
+      none
+
+abbrev pub chain_word : Cx → (next : ℕ) → Place → Option Spot
+chain_word c next place = bind (chain_of c.deep place) λ s. cond (is_word_part s.2) (bind (chain_at c next s) λ t. some (t.0, t.1, t.2, next + 3)) none
+
+abbrev pub chain_address : Cx → (d next : ℕ) → Place → Option Out
+chain_address c d next place = bind (chain_of c.deep place) λ s. bind (chain_at c next s) λ t.
+    some (sappend t.0 (one (V.assign d (V.copy (V.loc t.1)))), t.3)
+
+-- For a load or a store. FromRattle reserves three temporaries for one of a field, whatever its offset (`memTemps`).
+abbrev pub spot_of : Cx → (next : ℕ) → Place → Option Spot
+spot_of c next (R.field_of (deref (R.copy q) ty) v f) = elim (field_spot c next q ty v f) [
+  | some s ↦ some (s.0, s.1, s.2, next + 3)
+  | none ↦ chain_word c next (R.field_of (deref (R.copy q) ty) v f)
+]
+spot_of c next (R.field_of (R.field_of place zero g) zero f) = chain_word c next (R.field_of (R.field_of place zero g) zero f)
+spot_of c next (R.element_of (deref (R.copy q) arr) i) = element_spot c next q i (resolve c.terms 8 arr)
+spot_of c next (R.further (deref (R.copy q) el) i) = further_spot c next q i el
+spot_of c next (R.element_of (R.field_of (deref (R.copy q) ty) zero zero) i) = line_spot c next q i ty
+spot_of c next (R.element_of (R.field_of (R.element_of (deref (R.copy q) arr) i) zero zero) j) = nested_spot c next q i j (resolve c.terms 8 arr)
+spot_of _ _ _ = none
+
+-- The word types that a load through a pointer takes, as `load_word`.
+abbrev pub is_number : Word → Bool
+is_number u32w = true
+is_number i32w = true
+is_number usizew = true
+is_number _ = false
+
+abbrev pub is_elem : Word → Bool
+is_elem (smallw _) = true
+is_elem boolw = true
+is_elem k = is_number k
+
+-- A load: of a slot, its local; through a pointer local `q`, at a word type, memory at `q`.
+abbrev pub load_code : Cx → (d next : ℕ) → Option ℕ → Place → Option Out
+load_code c d next (some k) _ = some (one (V.assign d (V.copy (V.loc k))), next)
+load_code c d next none (deref (R.copy q) ty) =
+    bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (place_word ty) λ k.
+      cond (is_pointer kq) (some (load_elem k.0 d l, next + k.1)) none
+load_code c d next none place = bind (spot_of c next place) λ s.
+    cond (is_elem s.2) (some (sappend s.0 (load_elem s.2 d s.1), s.3)) none
+
+-- A store of `x`: into a slot, its local; through a pointer local `q`, at a word type, memory at
+-- `q` (FromRattle's `place`, then `.store`).
+abbrev pub store_code : Cx → (next : ℕ) → V.Operand → Option ℕ → Place → Option Out
+store_code c next x (some k) _ = some (one (V.assign k (V.copy x)), next)
+store_code c next x none (deref (R.copy q) ty) =
+    bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (place_word ty) λ k.
+      cond (is_pointer kq) (some (one (V.store (elem_width k.0) (V.loc l) x), next + k.1)) none
+store_code c next x none place = bind (spot_of c next place) λ s.
+    cond (is_elem s.2) (some (sappend s.0 (one (V.store (elem_width s.2) (V.loc s.1) x)), s.3)) none
+
+-- `&(*q)[i]` for a pointer local `q` to an array of `len` elements: after the check `i < len` that
+-- panics (MIR leaves an index out of range undefined), `q + 4 i` for elements of one word, and
+-- `q + 4 w i` for elements that are arrays of `w` words (`array_words`, such as the lines of a
+-- frame), with FromRattle's temporaries `f, a = next, next + 1`.
+abbrev pub element_code : Cx → (d next : ℕ) → (q : Local) → R.Operand → Ty → Option Out
+element_code c d next q i (Ty.array el len) =
+    cond (ltb len 4294967296) (cond (is_some (half_of (resolve c.terms 8 el)))
+      (bind (local_of c q) λ l. bind (operand_of c i) λ x. some (
+        guard_code c.bare next x len
+          (bin (next + 1) shift_left x (V.const (small_shift_of (resolve c.terms 8 el))) ⸴ bin (next + 1) add (V.loc l) (V.loc (next + 1))
+            ⸴ V.assign d (V.copy (V.loc (next + 1))) ⸴ snil),
+        next + 2))
+      (cond (mem_word (resolve c.terms 8 el))
+      (bind (local_of c q) λ l. bind (operand_of c i) λ x. some (
+        guard_code c.bare next x len
+          (bin (next + 1) shift_left x (V.const 2) ⸴ bin (next + 1) add (V.loc l) (V.loc (next + 1))
+            ⸴ V.assign d (V.copy (V.loc (next + 1))) ⸴ snil),
+        next + 2))
+      (bind (row_of c el) λ w. bind (local_of c q) λ l. bind (operand_of c i) λ x. some (
+        guard_code c.bare next x len
+          (bin (next + 1) multiply x (V.const (4 * w)) ⸴ bin (next + 1) add (V.loc l) (V.loc (next + 1))
+            ⸴ V.assign d (V.copy (V.loc (next + 1))) ⸴ snil),
+        next + 2)))) none
+element_code _ _ _ _ _ _ = none
+
+-- `&(*q)` moved on by `i` elements of one word, as in a slice, where Rattle has checked the index
+-- before: `q + 4 i`, with FromRattle's temporary `a = next`.
+-- `a := N`, a constant generic argument such as the length of an array that becomes a slice.
+abbrev pub const_code : (d next : ℕ) → Option Term → Option Out
+const_code d next (some (R.const_term n)) = only_if (ltb n 4294967296) (V.assign d (V.copy (V.const n)) ⸴ snil, next)
+const_code _ _ _ = none
+
+-- The shift of an element that is one word, half word or byte in memory.
+abbrev pub addr_shift : Ty → Option ℕ
+addr_shift ty = elim (half_of ty) [ | some s ↦ some (small_scale s) | none ↦ cond (mem_word ty) (some 2) none ]
+
+abbrev pub moved_on : (d next l : ℕ) → V.Binary → V.Operand → ℕ → Stmts
+moved_on d next l op x k = bin next op x (V.const k) ⸴ bin next add (V.loc l) (V.loc next) ⸴ V.assign d (V.copy (V.loc next)) ⸴ snil
+
+-- Elements of `w` words, arrays or structs that are one, as in `s.first_chunk()`: the address itself for the first one.
+abbrev pub no_steps : V.Operand → Bool
+no_steps (V.const zero) = true
+no_steps _ = false
+
+abbrev pub rows_on : (d next l : ℕ) → V.Operand → (w : ℕ) → Out
+rows_on d next l x w = cond (no_steps x) (one (V.assign d (V.copy (V.loc l))), next)
+    (cond (native.Bool.eqb w 1) (moved_on d next l shift_left x 2, next + 1) (moved_on d next l multiply x (4 * w), next + 1))
+
+abbrev pub further_code : Cx → (d next : ℕ) → (q : Local) → R.Operand → Ty → Option Out
+further_code c d next q i el = elim (addr_shift el) [
+  | some sh ↦ bind (local_of c q) λ l. bind (operand_of c i) λ x. some (moved_on d next l shift_left x sh, next + 1)
+  | none ↦ bind (row_of c el) λ w. bind (local_of c q) λ l. bind (operand_of c i) λ x. some (rows_on d next l x w)
+]
+
+-- The casts that keep the word (FromRattle's `cast` between types of the same `numeric`): between
+-- `u32` and `usize`, and of `i32` to itself.
+abbrev pub cast_same : Word → Word → Bool
+cast_same u32w u32w = true
+cast_same u32w usizew = true
+cast_same usizew u32w = true
+cast_same usizew usizew = true
+cast_same i32w i32w = true
+cast_same boolw u32w = true
+cast_same boolw usizew = true
+cast_same boolw i32w = true
+cast_same boolw (smallw _) = true
+cast_same (smallw u16s) (smallw u16s) = true
+cast_same (smallw i16s) (smallw i16s) = true
+cast_same (smallw u8s) (smallw u16s) = true
+cast_same (smallw u8s) (smallw i16s) = true
+cast_same (smallw u8s) (smallw u8s) = true
+cast_same (smallw i8s) (smallw i16s) = true
+cast_same (smallw i8s) (smallw i8s) = true
+cast_same (smallw u16s) u32w = true
+cast_same (smallw u16s) usizew = true
+cast_same (smallw u16s) i32w = true
+cast_same (smallw i16s) i32w = true
+cast_same (smallw u8s) u32w = true
+cast_same (smallw u8s) usizew = true
+cast_same (smallw u8s) i32w = true
+cast_same (smallw i8s) i32w = true
+cast_same _ _ = false
+
+-- Casts between `u32` (or `usize`) and `i32`, which FromRattle checks: the top bit set is a panic.
+abbrev pub cast_checked : Word → Word → Bool
+cast_checked u32w i32w = true
+cast_checked usizew i32w = true
+cast_checked i32w u32w = true
+cast_checked i32w usizew = true
+cast_checked (smallw i16s) u32w = true
+cast_checked (smallw i16s) usizew = true
+cast_checked (smallw i8s) u32w = true
+cast_checked (smallw i8s) usizew = true
+cast_checked _ _ = false
+
+-- Its code.
+abbrev pub cast_code : (d next : ℕ) → V.Operand → Stmts
+cast_code d next x = bin next V.is_less x (V.const 0) ⸴ panic_if next ⸴ V.assign d (V.copy x) ⸴ snil
+
+-- Casts to a narrow integer, and how the range is checked: the word below a limit (which no negative number's word is), or, for one that may
+-- be negative on both sides, the word moved up by 2^15 below 2^16 (`i8`: by 2^7 below 2^8).
+pub data Range : Type 0 where
+  under : ℕ → Range
+  around : (up limit : ℕ) → Range
+
+abbrev pub cast_range : Word → Word → Option Range
+cast_range u32w (smallw u16s) = some (under 65536)
+cast_range usizew (smallw u16s) = some (under 65536)
+cast_range i32w (smallw u16s) = some (under 65536)
+cast_range (smallw i16s) (smallw u16s) = some (under 65536)
+cast_range (smallw i8s) (smallw u16s) = some (under 65536)
+cast_range u32w (smallw i16s) = some (under 32768)
+cast_range usizew (smallw i16s) = some (under 32768)
+cast_range i32w (smallw i16s) = some (around 32768 65536)
+cast_range (smallw u16s) (smallw i16s) = some (under 32768)
+cast_range u32w (smallw u8s) = some (under 256)
+cast_range usizew (smallw u8s) = some (under 256)
+cast_range i32w (smallw u8s) = some (under 256)
+cast_range (smallw u16s) (smallw u8s) = some (under 256)
+cast_range (smallw i16s) (smallw u8s) = some (under 256)
+cast_range (smallw i8s) (smallw u8s) = some (under 256)
+cast_range u32w (smallw i8s) = some (under 128)
+cast_range usizew (smallw i8s) = some (under 128)
+cast_range i32w (smallw i8s) = some (around 128 256)
+cast_range (smallw u16s) (smallw i8s) = some (under 128)
+cast_range (smallw i16s) (smallw i8s) = some (around 128 256)
+cast_range (smallw u8s) (smallw i8s) = some (under 128)
+cast_range _ _ = none
+
+abbrev pub narrow_code : (d next : ℕ) → V.Operand → Range → Stmts
+narrow_code d next x (under n) = bin (next + 1) is_below x (V.const n) ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy x) ⸴ snil
+narrow_code d next x (around up limit) = bin (next + 1) add x (V.const up) ⸴ bin (next + 1) is_below (V.loc (next + 1)) (V.const limit)
+    ⸴ panic_unless (next + 1) ⸴ V.assign d (V.copy x) ⸴ snil
+
+abbrev pub cast_takes : Word → Word → Bool
+cast_takes kf kt = cast_same kf kt || cast_checked kf kt || is_some (cast_range kf kt)
+
+-- The casts that are a copy: those that never fail, and where `Cx.bare` says so all of them.
+abbrev pub cast_plain : (bare : Bool) → Word → Word → Bool
+cast_plain bare kf kt = cast_same kf kt || (bare && cast_takes kf kt)
+
+-- `FromRattle.rvalue`'s `unary` case, for T1: `neg`, which is exact, with FromRattle's check in
+-- `next`: `−a` fits iff `a = 0` (`u32`) or `a ≠ −2^31` (`i32`).
+abbrev pub unary_code : (d next : ℕ) → R.UnaryOp → Word → V.Operand → Option Out
+unary_code d next R.neg u32w a = some (
+    bin next is_equal a (V.const 0) ⸴ panic_unless next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.neg usizew a = some (
+    bin next is_equal a (V.const 0) ⸴ panic_unless next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.neg i32w a = some (
+    bin next is_equal a (V.const 2147483648) ⸴ panic_if next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.not u32w a = some (one (bin d lxor a (V.const 4294967295)), next)
+unary_code d next R.not usizew a = some (one (bin d lxor a (V.const 4294967295)), next)
+unary_code d next R.neg (smallw u16s) a = some (
+    bin next is_equal a (V.const 0) ⸴ panic_unless next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.neg (smallw i16s) a = some (
+    bin next is_equal a (V.const 4294934528) ⸴ panic_if next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.not (smallw u16s) a = some (one (bin d lxor a (V.const 65535)), next)
+unary_code d next R.not (smallw i16s) a = some (one (bin d lxor a (V.const 4294967295)), next)
+unary_code d next R.neg (smallw u8s) a = some (
+    bin next is_equal a (V.const 0) ⸴ panic_unless next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.neg (smallw i8s) a = some (
+    bin next is_equal a (V.const 4294967168) ⸴ panic_if next ⸴ bin d subtract (V.const 0) a ⸴ snil, next + 1)
+unary_code d next R.not (smallw u8s) a = some (one (bin d lxor a (V.const 255)), next)
+unary_code d next R.not (smallw i8s) a = some (one (bin d lxor a (V.const 4294967295)), next)
+unary_code _ _ _ _ _ = none
+
+-- An enum local's words with the word types of one variant: the variant's number, then its fields.
+abbrev pub retyped : List (ℕ × Word) → List Word → List (ℕ × Word)
+retyped (jk ∷ ws) (k ∷ ks) = (jk.0, k) ∷ retyped ws ks
+retyped _ _ = []
+
+-- A field of a struct or enum local, read as a value: the twin's local of its word. An enum's first word is its variant's
+-- number. (MIR gives a field of another variant than the value's no meaning.)
+abbrev pub value_field : List (ℕ × Word) → (variants : Option (List (List Word))) → (v f : ℕ) → Option (ℕ × Word)
+value_field ws (some vs) v f = bind (get_elem? vs v) λ ks. get_elem? (retyped ws (u32w ∷ ks)) (suc f)
+value_field ws none zero f = get_elem? ws f
+value_field _ _ _ _ = none
+
+-- The words of a struct or enum local whose fields are all words.
+abbrev pub flat_wide : Cx → Local → Option (List (ℕ × Word))
+flat_wide c l = cond (is_some (c.trees l)) none (c.wide l)
+
+-- The words of a local with structs in it, whose fields' words are `ks`: an enum (`variants`) has its variant's number before them, a struct nothing.
+abbrev pub led : (variants : Option (List (List Word))) → List Word → List Word
+led none ks = ks
+led (some _) ks = u32w ∷ ks
+
+abbrev pub led_at : (variants : Option (List (List Word))) → ℕ → ℕ
+led_at none o = o
+led_at (some _) o = suc o
+
+-- Whether struct locals are of these word types.
+abbrev pub same_kinds : List (ℕ × Word) → List Word → Bool
+same_kinds [] [] = true
+same_kinds (jk ∷ ws) (k ∷ ks) = same_word jk.1 k && same_kinds ws ks
+same_kinds _ _ = false
+
+-- Whether the words of such a local are those of the tree: a struct's are, one by one, and an enum has room for them.
+abbrev pub row_fits : (variants : Option (List (List Word))) → List (ℕ × Word) → Tree → Bool
+row_fits none ws t = same_kinds ws (words_in t)
+row_fits (some _) ws t = ltb (length (words_in t)) (length ws)
+
+-- A field of a variant, or of a struct, with structs in it.
+abbrev pub tree_field : (variants : Option (List (List Word))) → List (ℕ × Word) → List Tree → (v f : ℕ) → Option (ℕ × Word)
+tree_field vs ws ts v f = bind (get_elem? ts v) λ t. bind (tree_word t f) λ ok. cond (row_fits vs ws t) (get_elem? (retyped ws (led vs (words_in t))) (led_at vs ok.0)) none
+
+abbrev pub field_local : Cx → R.Operand → (v f : ℕ) → Option (ℕ × Word)
+field_local c (R.copy l) v f = elim (c.trees l) [
+  | some ts ↦ bind (c.wide l) λ ws. tree_field (c.variants l) ws ts v f
+  | none ↦ bind (c.wide l) λ ws. value_field ws (c.variants l) v f
+]
+field_local _ _ _ _ = none
+
+-- The variant of an enum local: its first word.
+abbrev pub first_local : List (ℕ × Word) → Option ℕ
+first_local (jk ∷ _) = some jk.0
+first_local [] = none
+
+abbrev pub tag_word_of : Cx → Local → Option ℕ
+tag_word_of c l = bind (c.variants l) λ _. bind (c.wide l) first_local
+
+-- The variant of the enum at a pointer local `q`, where its number is the enum's first word or first byte.
+abbrev pub tag_code : Cx → (d next : ℕ) → (q : Local) → Ty → Option Out
+tag_code c d next q ty = bind (local_of c q) λ l. bind (kind_of c q) λ kq.
+    cond (is_pointer kq && c.tagged 4 ty) (some (one (V.assign d (V.load V.bits32 (V.loc l))), next + 3))
+      (cond (is_pointer kq && c.tagged 1 ty) (some (one (V.assign d (V.load V.bits8 (V.loc l))), next + 3)) none)
+
+-- The address of the one array of the struct at `q` (`Cx.lines`): the struct's.
+abbrev pub line_start : Cx → (d next : ℕ) → (q : Local) → Ty → (v f : ℕ) → Option Out
+line_start c d next q ty zero zero = bind (c.lines ty) λ _. bind (local_of c q) λ l. some (one (V.assign d (V.copy (V.loc l))), next)
+line_start _ _ _ _ _ _ _ = none
+
+-- `FromRattle.rvalue`, for T1: the code of `d := rvalue`, with temporaries from `next` on.
+-- `neg` likewise without its check.
+abbrev pub bare_neg : R.UnaryOp → Word → Bool
+bare_neg R.neg u32w = true
+bare_neg R.neg usizew = true
+bare_neg R.neg i32w = true
+bare_neg R.neg (smallw _) = true
+bare_neg _ _ = false
+
+abbrev pub sign_code : (bare : Bool) → (d next : ℕ) → R.UnaryOp → Word → V.Operand → Option Out
+sign_code bare d next op k a = cond (bare && bare_neg op k) (some (one (bin d subtract (V.const 0) a), next)) (unary_code d next op k a)
+
+abbrev pub rvalue_code : Cx → (d next : ℕ) → R.Rvalue → Option Out
+rvalue_code c d next (R.operand o) =
+    bind (operand_of c o) λ a. some (one (V.assign d (V.copy a)), next)
+rvalue_code c d next (R.load place) = load_code c d next (read_slot c place) place
+rvalue_code c d next (R.address_of (deref (R.copy q) _)) =
+    bind (local_of c q) λ l. some (one (V.assign d (V.copy (V.loc l))), next)
+rvalue_code c d next (R.address_of (R.field_of (deref (R.copy q) ty) v f)) = elim (field_spot c next q ty v f) [
+  | some s ↦ some (sappend s.0 (one (V.assign d (V.copy (V.loc s.1)))), s.3)
+  | none ↦ elim (chain_address c d next (R.field_of (deref (R.copy q) ty) v f)) [ | some r ↦ some r | none ↦ line_start c d next q ty v f ]
+]
+rvalue_code c d next (R.address_of (R.field_of (R.field_of place zero g) zero f)) = chain_address c d next (R.field_of (R.field_of place zero g) zero f)
+rvalue_code c d next (R.address_of (R.element_of (deref (R.copy q) arr) i)) =
+    element_code c d next q i (resolve c.terms 8 arr)
+rvalue_code c d next (R.address_of (R.further (deref (R.copy q) el) i)) = further_code c d next q i el
+rvalue_code c d next (R.address_of (R.element_of (R.field_of (deref (R.copy q) ty) zero zero) i)) = bind (line_spot c next q i ty) λ s.
+    some (sappend s.0 (one (V.assign d (V.copy (V.loc s.1)))), s.3)
+rvalue_code c d next (R.binary op ty a b) =
+    bind (word_ty ty) λ k. bind (operand_of c a) λ x. bind (operand_of c b) λ y.
+      operator_code c.bare d next op k x y
+rvalue_code c d next (R.unary op ty a) =
+    bind (word_ty ty) λ k. bind (operand_of c a) λ x. sign_code c.bare d next op k x
+rvalue_code c d next (R.cast from to a) =
+    bind (word_ty from) λ kf. bind (word_ty to) λ kt. cond (cast_plain c.bare kf kt)
+      (bind (operand_of c a) λ x. some (one (V.assign d (V.copy x)), next))
+      (cond (cast_checked kf kt)
+        (bind (operand_of c a) λ x.
+          some (cast_code d next x, next + 1))
+        (bind (cast_range kf kt) λ range. bind (operand_of c a) λ x. some (narrow_code d next x range, next + 2)))
+rvalue_code c d next (R.const_value k) = const_code d next (get_elem? c.terms k)
+rvalue_code c d next (R.extract o v f) = bind (field_local c o v f) λ jk. some (one (V.assign d (V.copy (V.loc jk.0))), next)
+rvalue_code c d next (R.variant_at (deref (R.copy q) ty)) = tag_code c d next q ty
+rvalue_code c d next (R.variant_at (R.field_of (deref (R.copy q) ty) v f)) = bind (tag_spot c next q ty v f) λ s.
+    some (sappend s.0 (one (V.assign d (V.load V.bits8 (V.loc s.1)))), next + 3)
+rvalue_code c d next (R.variant_of (R.copy l)) = bind (tag_word_of c l) λ i. some (one (V.assign d (V.copy (V.loc i))), next)
+rvalue_code _ _ _ _ = none
+
+-- A call's callee: the kernel of a foreign function (`Cx.foreigns`, which FromRattle looks up
+-- first), else the function of the program `names` gives.
+abbrev pub callee_of : Cx → FunctionRef → Option V.Callee
+callee_of c (function id []) = elim (c.foreigns id) [
+  | some g ↦ some (V.foreign g)
+  | none ↦ bind (c.names id) λ name. some (V.fn name)
+]
+callee_of _ _ = none
+
+-- A foreign call gives as many arguments as its kernel takes (FromRattle refuses others).
+abbrev pub arity_ok : V.Callee → List V.Operand → Bool
+arity_ok (V.foreign g) os = native.Bool.eqb (length os) (length g.kinds)
+arity_ok (V.fn _) _ = true
+
+-- The local of a single word, as an enum without fields has.
+abbrev pub tag_of : List (ℕ × Word) → Option ℕ
+tag_of (jk ∷ []) = some jk.0
+tag_of _ = none
+
+abbrev pub no_locals : List (ℕ × Word) → Bool
+no_locals [] = true
+no_locals _ = false
+
+-- The words of a call's argument: those of a struct local, in the fields' order, the variant's number of an enum without fields, or the operand's one.
+abbrev pub word_locals : List (ℕ × Word) → List V.Operand
+word_locals [] = []
+word_locals (jk ∷ ws) = V.loc jk.0 ∷ word_locals ws
+
+abbrev pub words_of : Cx → R.Operand → Option (List V.Operand)
+words_of c (R.copy l) = elim (flat_wide c l) [
+  | some ws ↦ elim (c.variants l) [ | none ↦ only_if (not (no_locals ws)) (word_locals ws) | some _ ↦ bind (tag_of ws) λ j. some [ V.loc j ] ]
+  | none ↦ bind (operand_of c (R.copy l)) λ x. some [ x ]
+]
+words_of c (R.constant ty v) = bind (operand_of c (R.constant ty v)) λ x. some [ x ]
+
+abbrev pub operands_of : Cx → List R.Operand → Option (List V.Operand)
+operands_of _ [] = some []
+operands_of c (o ∷ os) = bind (words_of c o) λ a. bind (operands_of c os) λ rest. some (a ++ rest)
+
+-- A kernel takes words only: a struct argument of a foreign call stays outside.
+abbrev pub no_struct : Cx → List R.Operand → Bool
+no_struct c [] = true
+no_struct c (R.copy l ∷ os) = not (is_some (c.wide l)) && no_struct c os
+no_struct c (R.constant _ _ ∷ os) = no_struct c os
+
+abbrev pub words_only : Cx → V.Callee → List R.Operand → Bool
+words_only c (V.foreign _) args = no_struct c args
+words_only c (V.fn _) _ = true
+
+abbrev pub with_slot : Cx → Local → ℕ × Slotted → Cx
+with_slot c p slot = record c { storage = λ l. cond (native.Bool.eqb l p) (some slot) (c.storage l) }
+
+-- What `with_storage` memory of a type holds. (A struct of one word stays outside.)
+abbrev pub slotted_as : Cx → Ty → Option Word → Option Slotted
+slotted_as c ty (some w) = some (word_slot w)
+slotted_as c (Ty.generic j) none = elim (c.structs (Ty.generic j)) [
+  | some ks ↦ only_if (ltb 1 (length ks)) (struct_slot j ks)
+  | none ↦ elim (c.enums (Ty.generic j)) [
+    | some vs ↦ some (enum_slot j vs none)
+    | none ↦ elim (c.nests (Ty.generic j)) [
+      | some t ↦ some (tree_slot j t)
+      | none ↦ bind (c.nested (Ty.generic j)) λ n. some (unread_slot n)
+    ]
+  ]
+]
+slotted_as _ _ none = none
+
+abbrev pub slotted : Cx → Ty → Option Slotted
+slotted c ty = slotted_as c ty (word_ty ty)
+
+-- A `with_storage` pointer must be one of the hidden ones, and no pointer of an enclosing one.
+abbrev pub fresh_pointer : Cx → Local → Bool
+fresh_pointer c p = cond (is_some (c.storage p)) false (c.hidden p)
+
+-- Whether `l` is the pointer of a `with_storage` of no array in a statement or body
+-- (FromRattle's `storages`: a stack array's pointer is an ordinary local, its address may escape).
+abbrev mutual
+  pub stmt_storage : List Term → Local → Statement → Bool
+  stmt_storage terms l (R.with_storage p ty b) =
+      cond (is_some (array_words terms 4 ty)) (body_storage terms l b)
+        (cond (native.Bool.eqb l p) true (body_storage terms l b))
+  stmt_storage terms l (R.cond _ a b) = cond (body_storage terms l a) true (body_storage terms l b)
+  stmt_storage terms l (R.block b) = body_storage terms l b
+  stmt_storage terms l (R.loop b) = body_storage terms l b
+  stmt_storage _ _ _ = false
+
+  pub body_storage : List Term → Local → Body → Bool
+  body_storage _ _ skip = false
+  body_storage terms l (s ⨾ rest) = cond (stmt_storage terms l s) true (body_storage terms l rest)
+
+-- How often a body assigns local `a` (FromRattle's `assignCount`: `assign a _` and a call's result
+-- `a`).
+abbrev mutual
+  pub stmt_assigns : Local → Statement → ℕ
+  stmt_assigns a (R.assign l _) = cond (native.Bool.eqb l a) 1 0
+  stmt_assigns a (R.call l _ _) = cond (native.Bool.eqb l a) 1 0
+  stmt_assigns a (R.with_storage _ _ b) = body_assigns a b
+  stmt_assigns a (R.cond _ x y) = body_assigns a x + body_assigns a y
+  stmt_assigns a (R.block b) = body_assigns a b
+  stmt_assigns a (R.loop b) = body_assigns a b
+  stmt_assigns _ _ = 0
+
+  pub body_assigns : Local → Body → ℕ
+  body_assigns _ skip = 0
+  body_assigns a (s ⨾ rest) = stmt_assigns a s + body_assigns a rest
+
+-- Whether `l` is the pointer of a `with_storage` array of the body (FromRattle's `storageArrays`).
+abbrev mutual
+  pub stmt_array_storage : (is_array : Ty → Bool) → Local → Statement → Bool
+  stmt_array_storage g l (R.with_storage p ty b) =
+      cond (g ty && native.Bool.eqb l p) true (body_array_storage g l b)
+  stmt_array_storage g l (R.cond _ a b) =
+      cond (body_array_storage g l a) true (body_array_storage g l b)
+  stmt_array_storage g l (R.block b) = body_array_storage g l b
+  stmt_array_storage g l (R.loop b) = body_array_storage g l b
+  stmt_array_storage _ _ _ = false
+
+  pub body_array_storage : (is_array : Ty → Bool) → Local → Body → Bool
+  body_array_storage _ _ skip = false
+  body_array_storage g l (s ⨾ rest) =
+      cond (stmt_array_storage g l s) true (body_array_storage g l rest)
+
+-- `Cx.stArrays`: the pointers of the body's `with_storage` arrays that are never assigned. (Also
+-- no parameter, and a local the twin keeps; FromRattle's front end gives no other.)
+abbrev pub pinned_in : (is_array : Ty → Bool) → (params : ℕ) → List Ty → (hidden : Local → Bool) → Body → Local → Bool
+pinned_in g params tys hidden b l =
+    not (ltb l params) && not (hidden l) && is_some (bind (get_elem? tys l) word_ty)
+      && body_array_storage g l b && native.Bool.eqb (body_assigns l b) 0
+
+-- A local a statement assigns: a local of the twin, and no pinned array pointer (which the body
+-- never assigns, so this refuses nothing FromRattle takes).
+abbrev pub dest_of : Cx → Local → Option ℕ
+dest_of c l = cond (c.pinned l) none (local_of c l)
+
+-- A stack array of `n` words is a run of frame words: 31 more from 32 words on, whose first line
+-- (128 bytes) it takes, as the kernels want their buffers.
+abbrev pub array_pad : ℕ → ℕ
+array_pad n = cond (ltb n 32) 0 31
+
+-- `p := &run`, and the array's line, before the body's code.
+abbrev pub storage_code : (n gap pl next : ℕ) → Option Out → Option Out
+storage_code n gap pl next body = bind body λ r. cond (native.Bool.eqb gap 0)
+    (some (V.assign pl (V.block_at (next + n - 1) n) ⸴ r.0, r.1))
+    (some (V.assign pl (V.block_at (next + n + gap - 1) (n + gap))
+      ⸴ bin pl add (V.loc pl) (V.const (4 * gap)) ⸴ bin pl land (V.loc pl) (V.const (4294967296 - 4 * suc gap)) ⸴ r.0, r.1))
+
+-- Whether `a` is a power of two, up to 2^`k`.
+abbrev pub power_to : (k a : ℕ) → Bool
+power_to zero a = false
+power_to (suc k) a = cond (native.Bool.eqb a (2 ^ suc k)) true (power_to k a)
+
+abbrev pub is_power : (a : ℕ) → Bool
+is_power a = power_to 16 a
+
+-- The words and the alignment of a struct that is an array of words (`Cx.lines`), and of an array of such structs.
+abbrev pub runs_in : (lines : Ty → Option (ℕ × Word × ℕ)) → List Term → (f : ℕ) → Ty → Option (ℕ × ℕ)
+runs_in _ _ zero _ = none
+runs_in lines terms (suc f) ty = elim (lines ty) [
+  | some l ↦ only_if (is_power l.2 && native.Bool.leb l.2 65536 && native.Bool.eqb (l.2 % 4) 0) (l.0, l.2)
+  | none ↦ elim (resolve terms 8 ty) [
+      | Ty.array el m ↦ bind (runs_in lines terms f el) λ r. only_if (ltb (m * r.0) 1048576) (m * r.0, r.1)
+      | _ ↦ none
+    ]
+]
+
+abbrev pub line_run : Cx → (f : ℕ) → Ty → Option (ℕ × ℕ)
+line_run c f ty = runs_in c.lines c.terms f ty
+
+-- The words that a stack array's run is longer, for its alignment: that of its type, and a line's from 32 words on.
+abbrev pub gap_of : Option (ℕ × ℕ) → (n : ℕ) → ℕ
+gap_of none n = array_pad n
+gap_of (some r) n = cond (ltb n 32 || ltb 128 r.1) (r.1 / 4 - 1) 31
+
+abbrev pub storage_gap : Cx → Ty → (n : ℕ) → ℕ
+storage_gap c ty n = gap_of (line_run c 4 ty) n
+
+-- ## Arrays as values (FromRattle's `fusedLocals`, `arrayValue`)
+
+-- How often a body mentions local `a` (FromRattle's `mentionCount`: `copy a`, `assign a`, a call's
+-- result `a`). What `translate` never takes counts as many (`lots`), so that no array local near it is
+-- fused; the function is refused there anyway.
+abbrev pub lots : ℕ
+lots = 100
+
+abbrev pub op_count : Local → R.Operand → ℕ
+op_count a (R.copy l) = cond (native.Bool.eqb l a) 1 0
+op_count _ (R.constant _ _) = 0
+
+abbrev pub ops_count : Local → List R.Operand → ℕ
+ops_count _ [] = 0
+ops_count a (o ∷ os) = op_count a o + ops_count a os
+
+abbrev pub place_count : Local → Place → ℕ
+place_count a (deref o _) = op_count a o
+place_count a (R.element_of p o) = place_count a p + op_count a o
+place_count a (R.further p o) = place_count a p + op_count a o
+place_count a (R.field_of p _ _) = place_count a p
+place_count _ _ = lots
+
+abbrev pub rvalue_count : Local → R.Rvalue → ℕ
+rvalue_count a (R.operand o) = op_count a o
+rvalue_count a (R.binary _ _ x y) = op_count a x + op_count a y
+rvalue_count a (R.cast _ _ o) = op_count a o
+rvalue_count a (R.load p) = place_count a p
+rvalue_count a (R.address_of p) = place_count a p
+rvalue_count a (R.intrinsic _ os) = ops_count a os
+rvalue_count a (R.construct _ _ os) = ops_count a os
+rvalue_count _ (R.const_value _) = 0
+rvalue_count _ (R.static_pointer _) = 0
+rvalue_count a (R.extract o _ _) = op_count a o
+rvalue_count a (R.unary _ _ o) = op_count a o
+rvalue_count a (R.variant_of o) = op_count a o
+rvalue_count a (R.variant_at p) = place_count a p
+rvalue_count _ _ = lots
+
+abbrev mutual
+  pub stmt_count : Local → Statement → ℕ
+  stmt_count a (R.assign l rv) = cond (native.Bool.eqb l a) 1 0 + rvalue_count a rv
+  stmt_count a (R.store p o) = place_count a p + op_count a o
+  stmt_count a (R.call l _ args) = cond (native.Bool.eqb l a) 1 0 + ops_count a args
+  stmt_count a (R.with_storage _ _ b) = body_count a b
+  stmt_count a (R.cond o x y) = op_count a o + body_count a x + body_count a y
+  stmt_count a (R.block b) = body_count a b
+  stmt_count a (R.loop b) = body_count a b
+  stmt_count _ (R.exit _) = 0
+  stmt_count a (R.return o) = op_count a o
+  stmt_count _ (R.label _) = 0
+  stmt_count _ (R.abort _) = 0
+  stmt_count _ R.unreachable = 0
+  stmt_count a (R.switch o arms) = op_count a o + arms_count a arms
+  stmt_count _ _ = lots
+
+  pub arms_count : Local → R.Arms → ℕ
+  arms_count a (R.arm _ b rest) = body_count a b + arms_count a rest
+  arms_count a (R.otherwise b) = body_count a b
+
+  pub body_count : Local → Body → ℕ
+  body_count _ skip = 0
+  body_count a (s ⨾ rest) = stmt_count a s + body_count a rest
+
+-- A fused pair's statements: `a := [x; n]` or `a := *p`, then `*q := a`. (FromRattle also takes
+-- `a' := [a; m]` as the use, a chain; `translate` refuses those.)
+abbrev pub def_ok : (is_array : Local → Bool) → R.Rvalue → Bool
+def_ok _ (R.intrinsic _ _) = true
+def_ok _ (R.load _) = true
+def_ok is_array (R.construct _ zero (R.copy l ∷ [])) = is_array l
+def_ok _ _ = false
+
+abbrev pub use_ok : Local → Statement → Bool
+use_ok a (R.store _ (R.copy l)) = native.Bool.eqb l a
+use_ok a (R.assign _ (R.intrinsic (R.repeat _) (R.copy l ∷ []))) = native.Bool.eqb l a
+use_ok a (R.assign _ (R.construct _ zero (R.copy l ∷ []))) = native.Bool.eqb l a
+use_ok _ _ = false
+
+abbrev mutual
+  pub stmt_pairs : (is_array : Local → Bool) → Local → Statement → Bool
+  stmt_pairs g a (R.with_storage _ _ b) = body_pairs g a b
+  stmt_pairs g a (R.cond _ x y) = cond (body_pairs g a x) true (body_pairs g a y)
+  stmt_pairs g a (R.block b) = body_pairs g a b
+  stmt_pairs g a (R.loop b) = body_pairs g a b
+  stmt_pairs _ _ _ = false
+
+  pub body_pairs : (is_array : Local → Bool) → Local → Body → Bool
+  body_pairs _ _ skip = false
+  body_pairs g a (R.assign l rv ⨾ (nxt ⨾ rest)) =
+      cond (native.Bool.eqb l a && def_ok g rv && use_ok a nxt) true
+        (cond (stmt_pairs g a (R.assign l rv)) true (body_pairs g a (nxt ⨾ rest)))
+  body_pairs g a (s ⨾ rest) = cond (stmt_pairs g a s) true (body_pairs g a rest)
+
+-- An array local of the function (not a parameter).
+abbrev pub array_var : List Term → (params : ℕ) → List Ty → Local → Bool
+array_var terms params tys l = cond (ltb l params) false
+    (elim (get_elem? tys l) [ | some ty ↦ is_some (array_words terms 4 ty) | none ↦ false ])
+
+-- `fusedLocals`: defined by `[x; n]` or a load, used once, by the very next statement.
+abbrev pub fused_by : (is_array : Local → Bool) → Body → Local → Bool
+fused_by is_array b a = is_array a && native.Bool.eqb (body_count a b) 2 && body_pairs is_array a b
+
+abbrev pub fused_in : List Term → (params : ℕ) → List Ty → Body → Local → Bool
+fused_in terms params tys = fused_by (array_var terms params tys)
+
+-- `forBelow`: `i := 0; block { loop { f := i < n; if f {} else { exit 1 }; body; i := i + 1 } }`.
+abbrev pub for_below : (i f n : ℕ) → Stmts → Stmts
+for_below i f n body =
+    V.assign i (V.copy (V.const 0))
+    ⸴ V.block (V.loop (bin f is_below (V.loc i) (V.const n) ⸴ V.cond (V.loc f) snil (V.exit 1 ⸴ snil)
+        ⸴ sappend body (bin i add (V.loc i) (V.const 1) ⸴ snil)) ⸴ snil)
+    ⸴ snil
+
+-- `fillLoop`: `n` words at the address in `d`, each the word `x`; temporaries from `next`.
+abbrev pub fill_loop : (next d : ℕ) → V.Operand → ℕ → Stmts
+fill_loop next d x n =
+    V.assign (next + 4) (V.copy x)
+    ⸴ for_below next (next + 1) n
+        (bin (next + 2) shift_left (V.loc next) (V.const 2)
+        ⸴ bin (next + 3) add (V.loc d) (V.loc (next + 2))
+        ⸴ V.store V.bits32 (V.loc (next + 3)) (V.loc (next + 4)) ⸴ snil)
+
+-- The same for `n` narrow integers.
+abbrev pub small_loop : (next d : ℕ) → V.Operand → Small → ℕ → Stmts
+small_loop next d x s n =
+    V.assign (next + 4) (V.copy x)
+    ⸴ for_below next (next + 1) n
+        (bin (next + 2) shift_left (V.loc next) (V.const (small_scale s))
+        ⸴ bin (next + 3) add (V.loc d) (V.loc (next + 2))
+        ⸴ V.store (small_access s) (V.loc (next + 3)) (V.loc (next + 4)) ⸴ snil)
+
+-- `copyLoop`: `n` words from the address in `src` to the one in `dst`.
+abbrev pub copy_loop : (next dst src n : ℕ) → Stmts
+copy_loop next dst src n =
+    for_below next (next + 1) n
+      (bin (next + 2) shift_left (V.loc next) (V.const 2)
+      ⸴ bin (next + 3) add (V.loc src) (V.loc (next + 2))
+      ⸴ V.assign (next + 4) (V.load V.bits32 (V.loc (next + 3)))
+      ⸴ bin (next + 3) add (V.loc dst) (V.loc (next + 2))
+      ⸴ V.store V.bits32 (V.loc (next + 3)) (V.loc (next + 4)) ⸴ snil)
+
+-- `tileLoop`: `n` words at `dst`, word `e` being word `e % m` of the `m` at `src`.
+abbrev pub tile_loop : (next dst src m n : ℕ) → Stmts
+tile_loop next dst src m n =
+    for_below next (next + 1) n
+      (bin (next + 2) remainder (V.loc next) (V.const m)
+      ⸴ bin (next + 2) shift_left (V.loc (next + 2)) (V.const 2)
+      ⸴ bin (next + 3) add (V.loc src) (V.loc (next + 2))
+      ⸴ V.assign (next + 4) (V.load V.bits32 (V.loc (next + 3)))
+      ⸴ bin (next + 2) shift_left (V.loc next) (V.const 2)
+      ⸴ bin (next + 3) add (V.loc dst) (V.loc (next + 2))
+      ⸴ V.store V.bits32 (V.loc (next + 3)) (V.loc (next + 4)) ⸴ snil)
+
+-- `Cx.arrayAt` for `*q` of an array of words, `q` a pointer local: its address into `d`.
+abbrev pub array_at : Cx → (d : ℕ) → Place → Option (Stmts × ℕ)
+array_at c d (deref (R.copy q) ty) =
+    cond (is_some (c.storage q)) none
+      (bind (elem_words c.terms ty) λ n. bind (local_of c q) λ l. some (V.assign d (V.copy (V.loc l)) ⸴ snil, n))
+array_at _ _ _ = none
+
+-- The words of both arrays of a copy: of numbers, or both arrays in the end of structs with one array of numbers (`line_run`).
+abbrev pub copy_words : Cx → (to from : Ty) → Option ℕ
+copy_words c to from = elim (elem_words c.terms to) [
+  | some n ↦ bind (elem_words c.terms from) λ m. only_if (native.Bool.eqb m n) n
+  | none ↦ bind (line_run c 4 to) λ r. bind (line_run c 4 from) λ s.
+      only_if (native.Bool.eqb s.0 r.0 && ltb 0 r.0 && ltb r.0 1048576) r.0
+]
+
+-- The addresses of `*q` and `*p`, two such arrays behind pointer locals, into `d` and `e`, and their words.
+abbrev pub copy_at : Cx → (d e : ℕ) → (dst src : Place) → Option (Stmts × ℕ)
+copy_at c d e (deref (R.copy q) to) (deref (R.copy p) from) =
+    cond (is_some (c.storage q) || is_some (c.storage p)) none
+      (bind (copy_words c to from) λ n. bind (local_of c q) λ l. bind (local_of c p) λ k.
+        some (V.assign d (V.copy (V.loc l)) ⸴ V.assign e (V.copy (V.loc k)) ⸴ snil, n))
+copy_at _ _ _ _ _ = none
+
+-- `Cx.copyOk`, the part `translate` takes: a copy between two distinct pinned arrays, whose blocks
+-- are apart. (FromRattle also takes such an array and a pointer parameter's memory.)
+abbrev pub copy_ok : Cx → (dst src : Place) → Bool
+copy_ok c (deref (R.copy d) _) (deref (R.copy e) _) = c.pinned d && c.pinned e && not (native.Bool.eqb d e)
+copy_ok _ _ _ = false
+
+-- `[S; k]` of a struct `S` whose one field is an array of `m` words of `u32` (`Cx.lines`), after `resolve`: `m` and `k`, each above 0, below
+-- 2^20 words in all.
+abbrev pub tile_words : Cx → Ty → Option (ℕ × ℕ)
+tile_words c ty = elim (resolve c.terms 8 ty) [
+  | Ty.array el k ↦ bind (c.lines el) λ l. only_if (is_u32w l.1 && ltb 0 l.0 && ltb 0 k && ltb (l.0 * k) 1048576) (l.0, k)
+  | _ ↦ none
+]
+
+-- Whether a statement defines a fused array local.
+abbrev pub fuses : Cx → Statement → Bool
+fuses c (R.assign a _) = c.fused a
+fuses _ _ = false
+
+-- What `*q := [x; n]` fills: `n` words, or `n` narrow integers.
+pub data Filling : Type 0 where
+  fill_words : ℕ → Filling
+  fill_small : Small → ℕ → Filling
+
+abbrev pub filling : List Term → Ty → Option Filling
+filling terms ty = elim (elem_words terms ty) [
+  | some n ↦ some (fill_words n)
+  | none ↦ bind (small_run terms ty) λ r. some (fill_small r.0 r.1)
+]
+
+abbrev pub filling_loop : (next d : ℕ) → V.Operand → Filling → Stmts
+filling_loop next d x (fill_words n) = fill_loop next d x n
+filling_loop next d x (fill_small s n) = small_loop next d x s n
+
+-- The address of `*q`, an array behind the pointer local `q`, into `d`, and what is filled there.
+abbrev pub filling_at : Cx → (d : ℕ) → Place → Option (Stmts × Filling)
+filling_at c d (deref (R.copy q) ty) =
+    cond (is_some (c.storage q)) none
+      (bind (filling c.terms ty) λ f. bind (local_of c q) λ l. some (V.assign d (V.copy (V.loc l)) ⸴ snil, f))
+filling_at _ _ _ = none
+
+-- A fused pair `a := rv; use` (`arrayValue`), its code and the temporaries after it.
+abbrev pub pair_code : Cx → (next : ℕ) → Statement → Statement → Option Out
+pair_code c next (R.assign a (R.intrinsic (R.repeat _) (x ∷ []))) (R.store dst (R.copy a')) =
+    cond (native.Bool.eqb a a' && not (is_some (c.storage a)) && not (is_some (kind_of c a)))
+      (bind (filling_at c (next + 5) dst) λ to. bind (operand_of c x) λ v.
+        some (sappend to.0 (filling_loop next (next + 5) v to.1), next + 7))
+      none
+pair_code c next (R.assign a (R.load src)) (R.store dst (R.copy a')) =
+    cond (native.Bool.eqb a a' && not (is_some (c.storage a)) && not (is_some (kind_of c a)) && copy_ok c dst src)
+      (bind (copy_at c (next + 5) (next + 6) dst src) λ r.
+        some (sappend r.0 (copy_loop next (next + 5) (next + 6) r.1), next + 7))
+      none
+pair_code _ _ _ _ = none
+
+-- `[[w; n]; m]` of numbers (after `resolve`): `n` and `m`, `0 < m`, below 2^20 words in all.
+abbrev pub nested_words : List Term → Ty → Option (ℕ × ℕ)
+nested_words terms ty = elim (resolve terms 8 ty) [
+  | Ty.array el m ↦ bind (elem_words terms el) λ n. only_if (ltb 0 m && ltb (n * m) 1048576) (n, m)
+  | _ ↦ none
+]
+
+-- `Cx.arrayAt` for `*q` of such a nested array, `q` a pointer local: its address into `d`, and
+-- its `n · m` words.
+abbrev pub nested_at : Cx → (d : ℕ) → Place → Option (Stmts × ℕ)
+nested_at c d (deref (R.copy q) ty) =
+    cond (is_some (c.storage q)) none
+      (bind (nested_words c.terms ty) λ nm. bind (local_of c q) λ l.
+        some (V.assign d (V.copy (V.loc l)) ⸴ snil, nm.0 * nm.1))
+nested_at _ _ _ = none
+
+-- A chain of two fused locals, `a₁ := [x; n]; a₂ := [a₁; m]; *q := a₂` (FromRattle's `arrayValue`
+-- following the consumer): one fill of the `n · m` words of `*q` with `x`.
+abbrev pub chain_code : Cx → (next : ℕ) → Statement → Statement → Statement → Option Out
+chain_code c next (R.assign a1 (R.intrinsic (R.repeat _) (x ∷ []))) (R.assign a2 (R.intrinsic (R.repeat _) (R.copy a1' ∷ [])))
+    (R.store dst (R.copy a2')) =
+    cond (native.Bool.eqb a1 a1' && native.Bool.eqb a2 a2' && not (is_some (c.storage a1)) && not (is_some (kind_of c a1))
+        && not (is_some (c.storage a2)) && not (is_some (kind_of c a2)))
+      (bind (nested_at c (next + 5) dst) λ to. bind (operand_of c x) λ v.
+        some (sappend to.0 (fill_loop next (next + 5) v to.1), next + 7))
+      none
+chain_code _ _ _ _ _ = none
+
+-- FromRattle's `fuseTemps` (a MIR pass before the rest, behind an option that is off by default;
+-- `translate` does not apply it, `translate_arrays` does when asked): `let mut a = [x; n]` is a fill of a
+-- temporary `T`, then a move of `*T` into `*D` in two blocks,
+--   with_storage T τ (pre; v := [x; n]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable }); R
+-- which becomes `pre; v := [x; n]; *D := v; R` (a fused fill into `*D`) when `pre` is assignments
+-- that do not mention `T`, the types are one generic term, the locals are distinct, and `T`, `v`
+-- and `w` are mentioned twice each in the function's body `o`. Bottom-up.
+abbrev pub same_ty : Ty → Ty → Bool
+same_ty (R.generic i) (R.generic j) = native.Bool.eqb i j
+same_ty _ _ = false
+
+abbrev pub bappend : Body → Body → Body
+bappend skip r = r
+bappend (s ⨾ b) r = s ⨾ bappend b r
+
+abbrev pub is_assign : Statement → Bool
+is_assign (R.assign _ _) = true
+is_assign _ = false
+
+abbrev pub temp_tail : Body → Local → Ty → Statement → Statement → Statement → Option Body
+temp_tail o T t (R.assign v (R.intrinsic (R.repeat r) xs)) (R.store (deref (R.copy T1) t1) (R.copy v1))
+    (R.block ((R.block ((R.assign w (R.load (deref (R.copy T2) t2)))
+      ⨾ ((R.store (deref (R.copy D) t3) (R.copy w1)) ⨾ ((R.exit k) ⨾ skip)))) ⨾ (R.unreachable ⨾ skip))) =
+    only_if (native.Bool.eqb T T1 && native.Bool.eqb T T2 && native.Bool.eqb v v1 && native.Bool.eqb w w1
+        && native.Bool.eqb k 1 && native.Bool.eqb (stmt_count T (R.assign v (R.intrinsic (R.repeat r) xs))) 0
+        && not (native.Bool.eqb D T) && not (native.Bool.eqb w v) && not (native.Bool.eqb v T)
+        && not (native.Bool.eqb v D) && not (native.Bool.eqb w T) && not (native.Bool.eqb w D)
+        && same_ty t t1 && same_ty t t2 && same_ty t t3
+        && native.Bool.eqb (body_count T o) 2 && native.Bool.eqb (body_count w o) 2
+        && native.Bool.eqb (body_count v o) 2)
+      (R.assign v (R.intrinsic (R.repeat r) xs) ⨾ (R.store (deref (R.copy D) t) (R.copy v) ⨾ skip))
+temp_tail _ _ _ _ _ _ = none
+
+abbrev pub temp_site : Body → Local → Ty → Body → Option Body
+temp_site o T t skip = none
+temp_site o T t (a ⨾ skip) = none
+temp_site o T t (a ⨾ (b ⨾ skip)) = none
+temp_site o T t (a ⨾ (st ⨾ (mv ⨾ skip))) = temp_tail o T t a st mv
+temp_site o T t (a ⨾ (b ⨾ (c ⨾ (d ⨾ rest)))) =
+    cond (is_assign a && native.Bool.eqb (stmt_count T a) 0)
+      (bind (temp_site o T t (b ⨾ (c ⨾ (d ⨾ rest)))) λ x. some (a ⨾ x)) none
+
+abbrev pub splice : Body → Statement → Body → Body
+splice o (R.with_storage T t S) r = elim (temp_site o T t S) [
+  | some pre ↦ bappend pre r
+  | none ↦ R.with_storage T t S ⨾ r ]
+splice o s r = s ⨾ r
+
+abbrev mutual
+  pub fuse_stmt : Body → Statement → Statement
+  fuse_stmt o (R.with_storage p t b) = R.with_storage p t (fuse_body o b)
+  fuse_stmt o (R.cond x a b) = R.cond x (fuse_body o a) (fuse_body o b)
+  fuse_stmt o (R.block b) = R.block (fuse_body o b)
+  fuse_stmt o (R.loop b) = R.loop (fuse_body o b)
+  fuse_stmt o s = s
+
+  pub fuse_body : Body → Body → Body
+  fuse_body o skip = skip
+  fuse_body o (s ⨾ r) = splice o (fuse_stmt o s) (fuse_body o r)
+
+abbrev pub fuse_temps : Body → Body
+fuse_temps b = fuse_body b b
+
+-- The `with_storage` statements of a body, to tell whether `fuse_temps` changed it.
+abbrev mutual
+  pub storage_stmts : Statement → ℕ
+  storage_stmts (R.with_storage _ _ b) = suc (storage_body b)
+  storage_stmts (R.cond _ a b) = storage_body a + storage_body b
+  storage_stmts (R.block b) = storage_body b
+  storage_stmts (R.loop b) = storage_body b
+  storage_stmts _ = 0
+
+  pub storage_body : Body → ℕ
+  storage_body skip = 0
+  storage_body (s ⨾ r) = storage_stmts s + storage_body r
+
+abbrev pub has_temps : Body → Bool
+has_temps b = not (native.Bool.eqb (storage_body (fuse_temps b)) (storage_body b))
+
+-- The site of `fuseTemps` in `translate`: `with_storage T τ S` that `temp_site` takes, of the
+-- function's body `c.orig`; `T` is a temporary (`temps`), hidden and not pinned.
+abbrev mutual
+  pub stmt_temp : Body → Local → Statement → Bool
+  stmt_temp o l (R.with_storage p t b) =
+      (native.Bool.eqb l p && is_some (temp_site o p t b)) || body_temp o l b
+  stmt_temp o l (R.cond _ a b) = body_temp o l a || body_temp o l b
+  stmt_temp o l (R.block b) = body_temp o l b
+  stmt_temp o l (R.loop b) = body_temp o l b
+  stmt_temp _ _ _ = false
+
+  pub body_temp : Body → Local → Body → Bool
+  body_temp _ _ skip = false
+  body_temp o l (s ⨾ r) = stmt_temp o l s || body_temp o l r
+
+abbrev pub temps : Body → Local → Bool
+temps o l = body_temp o l o
+
+-- The local `w` that a site's move loads into: of its last statement, the move block.
+abbrev pub move_of : Statement → Option Local
+move_of (R.block (R.block (R.assign w _ ⨾ _) ⨾ _)) = some w
+move_of _ = none
+
+abbrev pub site_move : Body → Option Local
+site_move (_ ⨾ (_ ⨾ (mv ⨾ skip))) = move_of mv
+site_move (_ ⨾ rest) = site_move rest
+site_move _ = none
+
+-- `translate` takes a site when `T` and the moved value `w` are plain locals the twin does not keep
+-- (no slot, no word, no block).
+abbrev pub site_of : Cx → Statement → Option Body
+site_of c (R.with_storage p t b) = bind (temp_site c.orig p t b) λ F. bind (site_move b) λ w.
+    only_if (not (is_some (c.storage p)) && not (is_some (kind_of c p)) && not (c.pinned p)
+        && not (is_some (c.storage w)) && not (is_some (kind_of c w))
+        && not (is_some (c.blocks p)) && not (is_some (c.blocks w))
+        && not (is_some (c.wide p)) && not (is_some (c.wide w))) F
+site_of _ _ = none
+
+-- An assignment of `pre`, as `stmt_code` compiles it; a fused one is refused.
+abbrev pub pre_code : Cx → (next : ℕ) → Statement → Option Out
+pre_code c next (R.assign l (R.operand src)) =
+    cond (c.fused l) none (bind (dest_of c l) λ d. rvalue_code c d next (R.operand src))
+pre_code _ _ _ = none
+
+-- `pre; v := [x; n]; *D := v` (what `temp_site` gives): `pre`, then the fused pair; or, when `pre`
+-- ends with a fused `a₁ := [x; n]` and `v := [a₁; m]` is fused too, `pre` and the chain of the two.
+abbrev pub site_code : Cx → (next : ℕ) → Body → Option Out
+site_code c next (a ⨾ (b ⨾ skip)) = cond (fuses c a) (pair_code c next a b) none
+site_code c next (a ⨾ (b ⨾ (d ⨾ skip))) =
+    cond (fuses c a) (cond (fuses c b) (chain_code c next a b d) none)
+      (bind (pre_code c next a) λ x. bind (site_code c x.1 (b ⨾ (d ⨾ skip))) λ y. some (sappend x.0 y.0, y.1))
+site_code c next (a ⨾ (b ⨾ (d ⨾ (g ⨾ more)))) =
+    bind (pre_code c next a) λ x. bind (site_code c x.1 (b ⨾ (d ⨾ (g ⨾ more)))) λ y. some (sappend x.0 y.0, y.1)
+site_code _ _ _ = none
+
+-- An array of `u32` (after `resolve`): the blocks whose words `Held` reads as a value's.
+abbrev pub is_u32 : Ty → Bool
+is_u32 (Ty.int u32) = true
+is_u32 _ = false
+
+abbrev pub u32_array : List Term → Ty → Bool
+u32_array terms ty = elim (resolve terms 8 ty) [
+  | Ty.array el _ ↦ is_u32 (resolve terms 8 el)
+  | _ ↦ false
+]
+
+-- The word type an operand of the twin's stands for.
+abbrev pub operand_kind : Cx → R.Operand → Option Word
+operand_kind c (R.copy l) = kind_of c l
+operand_kind c (R.constant ty _) = const_word ty
+
+-- ... and of the operands of its fields.
+-- An operand of word type `k` for a field of type `j`: a pointer of either kind fits the other, since the twin's word is the same.
+abbrev pub fits_word : (k j : Word) → Bool
+fits_word k j = same_word k j || is_pointer k && is_pointer j
+
+abbrev pub field_operands : Cx → List (ℕ × Word) → List R.Operand → Option (List V.Operand)
+field_operands c [] [] = some []
+field_operands c (jk ∷ ws) (o ∷ os) = bind (operand_of c o) λ x. bind (operand_kind c o) λ k. bind (field_operands c ws os) λ xs.
+    cond (fits_word k jk.1) (some (x ∷ xs)) none
+field_operands _ _ _ = none
+
+-- The rows of `field_operands` for an array of `w` words of `u32`.
+abbrev pub u32_row : (w : ℕ) → List (ℕ × Word)
+u32_row zero = []
+u32_row (suc w) = (0, u32w) ∷ u32_row w
+
+-- Words stored at the address in `a`, one after the other from the `i`-th on.
+abbrev pub put_words : (t a i : ℕ) → List V.Operand → Stmts
+put_words t a i [] = snil
+put_words t a i (x ∷ xs) = bin t add (V.loc a) (V.const (4 * i)) ⸴ V.store V.bits32 (V.loc t) x ⸴ put_words t a (suc i) xs
+
+-- `FromRattle.arrayStmt` for an assignment of a block `a` (`w` words, the first at local `b`): a copy
+-- loop into the block, for `a := *q`, `q` a pointer local to an array of `w` words of `u32`, and for
+-- `a := s` of another block `s` of `w` words; `a := [x, y, …]` stores the elements one by one.
+abbrev pub block_code : Cx → (next : ℕ) → Local → (b w : ℕ) → R.Rvalue → Option Out
+block_code c next a b w (R.load (deref (R.copy q) ty)) =
+    cond (u32_array c.terms ty && not (is_some (c.storage a)))
+      (bind (array_at c (next + 6) (deref (R.copy q) ty)) λ from. cond (native.Bool.eqb from.1 w)
+        (some (V.assign (next + 5) (V.block_at b w) ⸴ sappend from.0 (copy_loop next (next + 5) (next + 6) w), next + 7)) none)
+      none
+block_code c next a b w (R.operand (R.copy s)) =
+    cond (not (native.Bool.eqb a s) && not (is_some (c.storage a)))
+      (bind (c.blocks s) λ from. cond (native.Bool.eqb from.1 w)
+        (some (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.block_at from.0 w)
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7)) none)
+      none
+block_code c next a b w (R.construct ty zero os) =
+    cond (is_some (c.storage a)) none
+      (bind (field_operands c (u32_row w) os) λ xs. some (V.assign (next + 5) (V.block_at b w) ⸴ put_words (next + 2) (next + 5) 0 xs, next + 7))
+block_code _ _ _ _ _ _ = none
+
+-- `a := *p; s := S { a }` for a block `s`, `a` a fused local to an array of `u32`: a copy loop into the block. FromRattle joins the two
+-- (`joinCopies`) before it compiles.
+abbrev pub wrap_code : Cx → (next : ℕ) → (a s : Local) → Place → Option Out
+wrap_code c next a s src = cond (not (is_some (c.storage a)) && not (is_some (kind_of c a)))
+    (bind (c.blocks s) λ bw. block_code c next s bw.0 bw.1 (R.load src)) none
+
+-- `a := [s; k]; *q := a` for a block `s`, a struct around an array of `u32`: `tile_loop` from the block.
+abbrev pub tile_code : Cx → (next : ℕ) → (a s : Local) → Ty → Place → Option Out
+tile_code c next a s ty (deref (R.copy q) ty') = cond (not (is_some (c.storage a)) && not (is_some (kind_of c a)))
+    (bind (c.blocks s) λ bw. bind (tile_words c ty) λ mk. bind (tile_words c ty') λ mk'. bind (local_of c q) λ l.
+      cond (native.Bool.eqb mk.0 bw.1 && native.Bool.eqb mk'.0 bw.1 && native.Bool.eqb mk'.1 mk.1)
+        (some (V.assign (next + 5) (V.copy (V.loc l)) ⸴ V.assign (next + 6) (V.block_at bw.0 bw.1)
+          ⸴ tile_loop next (next + 5) (next + 6) bw.1 (bw.1 * mk.1), next + 7)) none) none
+tile_code _ _ _ _ _ _ = none
+
+abbrev pub whole_code : Cx → (next : ℕ) → Statement → Statement → Option Out
+whole_code c next (R.assign a (R.load src)) (R.assign s (R.construct _ zero (R.copy a' ∷ []))) =
+    cond (native.Bool.eqb a a') (wrap_code c next a s src) none
+whole_code c next (R.assign a (R.intrinsic (R.repeat ty) (R.copy s ∷ []))) (R.store dst (R.copy a')) =
+    cond (native.Bool.eqb a a') (tile_code c next a s ty dst) none
+whole_code _ _ _ _ = none
+
+-- A fused definition and the statement that uses it: `pair_code`, or one of these.
+abbrev pub fused_code : Cx → (next : ℕ) → Statement → Statement → Option Out
+fused_code c next s nxt = elim (pair_code c next s nxt) [ | some r ↦ some r | none ↦ whole_code c next s nxt ]
+
+-- `a := *q` for a block `a` of `w` words, `q` a pointer local to a struct whose one field is an array of `w` words of `u32` (`Cx.lines`).
+abbrev pub line_load : Cx → (next : ℕ) → Local → (b w : ℕ) → R.Rvalue → Option Out
+line_load c next a b w (R.load (deref (R.copy q) ty)) = bind (c.lines ty) λ l.
+    cond (is_u32w l.1 && native.Bool.eqb l.0 w && ltb 0 w && ltb w 1048576 && not (is_some (c.storage a)))
+      (bind (local_of c q) λ lq. some (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lq))
+        ⸴ copy_loop next (next + 5) (next + 6) w, next + 7)) none
+line_load _ _ _ _ _ _ = none
+
+abbrev pub block_load : Cx → (next : ℕ) → Local → (b w : ℕ) → R.Rvalue → Option Out
+block_load c next a b w rv = elim (block_code c next a b w rv) [ | some r ↦ some r | none ↦ line_load c next a b w rv ]
+
+-- ... and for a store `*q := a` of a block `a`, `q` a pointer local to an array of `w` words of `u32`: a
+-- copy loop from the block.
+abbrev pub block_store : Cx → (next b w : ℕ) → Place → Option Out
+block_store c next b w (deref (R.copy q) ty) =
+    cond (u32_array c.terms ty)
+      (bind (array_at c (next + 5) (deref (R.copy q) ty)) λ to. cond (native.Bool.eqb w to.1)
+        (some (sappend to.0 (V.assign (next + 6) (V.block_at b w) ⸴ copy_loop next (next + 5) (next + 6) to.1), next + 7)) none)
+      none
+block_store _ _ _ _ _ = none
+
+-- The block an operand names.
+abbrev pub block_of : Cx → R.Operand → Option (ℕ × ℕ)
+block_of c (R.copy a) = c.blocks a
+block_of _ _ = none
+
+-- The struct local an operand names.
+abbrev pub wide_of : Cx → R.Operand → Option (List (ℕ × Word))
+wide_of c (R.copy a) = flat_wide c a
+wide_of _ _ = none
+
+-- These words' locals from `next` on, in turn.
+abbrev pub numbered : (next : ℕ) → List Word → List (ℕ × Word)
+numbered next [] = []
+numbered next (k ∷ ks) = (next, k) ∷ numbered (suc next) ks
+
+-- The twin's operands for a struct's fields, each of its field's word type: of another struct's locals.
+abbrev pub other_fields : List (ℕ × Word) → List (ℕ × Word) → Option (List V.Operand)
+other_fields [] [] = some []
+other_fields (jk ∷ ws) (from ∷ rest) = bind (other_fields ws rest) λ xs.
+    cond (same_word from.1 jk.1) (some (V.loc from.0 ∷ xs)) none
+other_fields _ _ = none
+
+abbrev pub assign_all : List (ℕ × Word) → List V.Operand → Stmts
+assign_all (jk ∷ ws) (x ∷ xs) = V.assign jk.0 (V.copy x) ⸴ assign_all ws xs
+assign_all _ _ = snil
+
+-- Words at the address in `a`, from the `i`-th on, loaded into locals.
+abbrev pub load_fields : (t a i : ℕ) → List (ℕ × Word) → Stmts
+load_fields t a i [] = snil
+load_fields t a i (jk ∷ ws) =
+    bin t add (V.loc a) (V.const (4 * i)) ⸴ V.assign jk.0 (V.load V.bits32 (V.loc t)) ⸴ load_fields t a (suc i) ws
+
+-- The same words from locals to memory.
+abbrev pub put_fields : (t a i : ℕ) → List (ℕ × Word) → Stmts
+put_fields t a i [] = snil
+put_fields t a i (jk ∷ ws) =
+    bin t add (V.loc a) (V.const (4 * i)) ⸴ V.store V.bits32 (V.loc t) (V.loc jk.0) ⸴ put_fields t a (suc i) ws
+
+-- A whole struct behind a pointer local `q`, where its memory is its words one after the other (`Cx.wholes`) and they are of the word
+-- types of a struct local's: the twin's local of `q`.
+abbrev pub ref_of : Cx → List (ℕ × Word) → Place → Option ℕ
+ref_of c ws (deref (R.copy q) (Ty.generic j)) = bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (c.wholes (Ty.generic j)) λ ks.
+    only_if (is_pointer kq && same_kinds ws ks) l
+ref_of _ _ _ = none
+
+-- Its load and its store, word by word: the first at `q` itself, the others at `q + 4 i`, an address that the temporary `next` holds.
+-- (FromRattle keeps three temporaries for it, `memTemps`.)
+abbrev pub ref_load : (t l : ℕ) → List (ℕ × Word) → Stmts
+ref_load t l [] = snil
+ref_load t l (jk ∷ ws) = V.assign jk.0 (V.load V.bits32 (V.loc l)) ⸴ load_fields t l 1 ws
+
+abbrev pub ref_store : (t l : ℕ) → List (ℕ × Word) → Stmts
+ref_store t l [] = snil
+ref_store t l (jk ∷ ws) = V.store V.bits32 (V.loc l) (V.loc jk.0) ⸴ put_fields t l 1 ws
+
+-- The same of a whole enum of the variants `vs` (`Cx.grown`). It is loaded as a struct of all its words is; its store writes the variant's number last.
+abbrev pub grown_of : Cx → List (ℕ × Word) → List (List Word) → Place → Option ℕ
+grown_of c ws vs (deref (R.copy q) (Ty.generic j)) = bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (c.grown (Ty.generic j)) λ us.
+    only_if (is_pointer kq && (same_rows us vs && same_kinds ws (row_words us))) l
+grown_of _ _ _ _ = none
+
+abbrev pub put_then : (t a i : ℕ) → List (ℕ × Word) → Stmts → Stmts
+put_then t a i [] last = last
+put_then t a i (jk ∷ ws) last =
+    bin t add (V.loc a) (V.const (4 * i)) ⸴ V.store V.bits32 (V.loc t) (V.loc jk.0) ⸴ put_then t a (suc i) ws last
+
+abbrev pub grown_store : (t l : ℕ) → List (ℕ × Word) → Stmts
+grown_store t l [] = snil
+grown_store t l (jk ∷ ws) = put_then t l 1 ws (one (V.store V.bits32 (V.loc l) (V.loc jk.0)))
+
+-- A store of a struct local into `with_storage` memory: word by word.
+abbrev pub wide_store : Cx → (next : ℕ) → List (ℕ × Word) → Place → Option Out
+wide_store c next ws place = elim (struct_of c place) [
+  | some s ↦ bind (other_fields (numbered s.0 s.2) ws) λ xs. some (assign_all (numbered s.0 s.2) xs, next)
+  | none ↦ bind (ref_of c ws place) λ l. some (ref_store next l ws, next + 3)
+]
+
+-- The variants of an enum local an operand names.
+abbrev pub variants_of : Cx → R.Operand → Option (List (List Word))
+variants_of c (R.copy a) = c.variants a
+variants_of _ _ = none
+
+-- ... of an enum local: all its words. (Not where a match has found the memory's variant.)
+abbrev pub enum_store : Cx → (next : ℕ) → List (ℕ × Word) → List (List Word) → Place → Option Out
+enum_store c next ws vs place = elim (enum_of c place) [
+  | some s ↦ cond (same_rows s.2 vs && not (is_some s.3))
+      (bind (other_fields (numbered s.0 (row_words s.2)) ws) λ xs. some (assign_all (numbered s.0 (row_words s.2)) xs, next)) none
+  | none ↦ bind (grown_of c ws vs place) λ l. some (grown_store next l ws, next + 3)
+]
+
+abbrev pub shaped_store : Cx → (next : ℕ) → List (ℕ × Word) → Option (List (List Word)) → Place → Option Out
+shaped_store c next ws (some vs) place = enum_store c next ws vs place
+shaped_store c next ws none place = wide_store c next ws place
+
+-- A store: of a word, of a struct or enum local, or of a block.
+abbrev pub word_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+word_store c next place v = bind (operand_of c v) λ x. store_code c next x (slot_of c place) place
+
+abbrev pub free_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+free_store c next place v = elim (wide_of c v) [
+  | some ws ↦ shaped_store c next ws (variants_of c v) place
+  | none ↦ word_store c next place v
+]
+
+-- A whole struct at a field of a struct whose words lie in a row (`Cx.deep`), at any depth, or that struct itself, loaded into a local or stored from one:
+-- the twin's local of the pointer, and how many words stand before it. The local has the same words, and the same structs in it.
+abbrev pub part_tree : Kind → Option Tree
+part_tree (a_struct t) = some t
+part_tree (a_word _) = none
+part_tree (a_choice _) = none
+
+abbrev pub tree_local : Cx → Local → List (ℕ × Word) → Tree → Bool
+tree_local c a ws t = same_kinds ws (words_in t) && (is_none (c.variants a) && elim (c.trees a) [ | none ↦ only_words t | some us ↦ same_trees us (t ∷ []) ])
+
+abbrev pub chain_ref : Cx → Local → List (ℕ × Word) → Place → Option (ℕ × ℕ)
+chain_ref c a ws place = bind (chain_of c.deep place) λ s. bind (part_tree s.2) λ t. bind (local_of c s.0) λ l. bind (kind_of c s.0) λ kq.
+    only_if (is_pointer kq && tree_local c a ws t) (l, s.1)
+
+abbrev pub far_load : (t l o : ℕ) → List (ℕ × Word) → Stmts
+far_load t l zero ws = ref_load t l ws
+far_load t l (suc o) ws = load_fields t l (suc o) ws
+
+abbrev pub far_store : (t l o : ℕ) → List (ℕ × Word) → Stmts
+far_store t l zero ws = ref_store t l ws
+far_store t l (suc o) ws = put_fields t l (suc o) ws
+
+abbrev pub chain_load : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+chain_load c next a (R.load place) = bind (c.wide a) λ ws. bind (chain_ref c a ws place) λ r. some (far_load next r.0 r.1 ws, next + 3)
+chain_load _ _ _ _ = none
+
+abbrev pub chain_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+chain_store c next place (R.copy a) = bind (c.wide a) λ ws. bind (chain_ref c a ws place) λ r. some (far_store next r.0 r.1 ws, next + 3)
+chain_store _ _ _ _ = none
+
+-- A whole struct behind a pointer whose fields are words and enums without fields (`Cx.mixed`) wherever Rattle puts them in memory: the twin's local of the
+-- pointer, and each field's byte offset. The local has the same words, and the same tree.
+abbrev pub items_tree : List (ℕ × Item) → Tree
+items_tree [] = leaf
+items_tree ((_, word_item k) ∷ rest) = word k (items_tree rest)
+items_tree ((_, tag_item vs) ∷ rest) = chosen vs (items_tree rest)
+
+abbrev pub all_elems : List Word → Bool
+all_elems [] = true
+all_elems (k ∷ ks) = is_elem k && all_elems ks
+
+abbrev pub spread_ref : Cx → Local → List (ℕ × Word) → Place → Option (ℕ × List ℕ)
+spread_ref c a ws (deref (R.copy q) (Ty.generic j)) = bind (local_of c q) λ l. bind (kind_of c q) λ kq. bind (c.nests (Ty.generic j)) λ t. bind (c.mixed (Ty.generic j)) λ ms.
+    only_if (is_pointer kq && (tree_local c a ws t && (same_tree t (items_tree ms) && all_elems (words_in t)))) (l, map (λ (it : ℕ × Item). it.0) ms)
+spread_ref _ _ _ _ = none
+
+-- What is done at byte `o` behind the address in `l`: at `l` itself, or at the sum, which the temporary `t` holds.
+abbrev pub at_spot : (t l o : ℕ) → (ℕ → Stmts) → Stmts
+at_spot t l zero code = code l
+at_spot t l (suc o) code = bin t add (V.loc l) (V.const (suc o)) ⸴ code t
+
+abbrev pub load_then : Word → (d a : ℕ) → Stmts → Stmts
+load_then (smallw i16s) d a rest = V.assign d (V.load V.bits16 (V.loc a)) ⸴ V.assign d (V.unary (V.sign_extend_from V.bits16) (V.loc d)) ⸴ rest
+load_then (smallw i8s) d a rest = V.assign d (V.load V.bits8 (V.loc a)) ⸴ V.assign d (V.unary (V.sign_extend_from V.bits8) (V.loc d)) ⸴ rest
+load_then k d a rest = V.assign d (V.load (elem_width k) (V.loc a)) ⸴ rest
+
+abbrev pub spread_loads : (t l : ℕ) → List ℕ → List (ℕ × Word) → Stmts
+spread_loads t l (o ∷ os) (jk ∷ ws) = at_spot t l o λ a. load_then jk.1 jk.0 a (spread_loads t l os ws)
+spread_loads _ _ _ _ = snil
+
+abbrev pub spread_puts : (t l : ℕ) → List ℕ → List (ℕ × Word) → Stmts
+spread_puts t l (o ∷ os) (jk ∷ ws) = at_spot t l o λ a. V.store (elem_width jk.1) (V.loc a) (V.loc jk.0) ⸴ spread_puts t l os ws
+spread_puts _ _ _ _ = snil
+
+abbrev pub spread_load : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+spread_load c next a (R.load place) = bind (c.wide a) λ ws. bind (spread_ref c a ws place) λ r. some (spread_loads next r.0 r.1 ws, next + 3)
+spread_load _ _ _ _ = none
+
+abbrev pub spread_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+spread_store c next place (R.copy a) = bind (c.wide a) λ ws. bind (spread_ref c a ws place) λ r. some (spread_puts next r.0 r.1 ws, next + 3)
+spread_store _ _ _ _ = none
+
+abbrev pub tree_load : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+tree_load c next a (R.load place) = bind (tree_of c place) λ s. bind (c.wide a) λ ws. cond (tree_local c a ws s.2)
+    (bind (other_fields ws (numbered s.0 (words_in s.2))) λ xs. some (assign_all ws xs, next)) none
+tree_load _ _ _ _ = none
+
+abbrev pub tree_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+tree_store c next place (R.copy a) = bind (tree_of c place) λ s. bind (c.wide a) λ ws. cond (tree_local c a ws s.2)
+    (bind (other_fields (numbered s.0 (words_in s.2)) ws) λ xs. some (assign_all (numbered s.0 (words_in s.2)) xs, next)) none
+tree_store _ _ _ _ = none
+
+abbrev pub deep_load : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+deep_load c next a rv = elim (tree_load c next a rv) [
+  | some r ↦ some r
+  | none ↦ elim (chain_load c next a rv) [ | some r ↦ some r | none ↦ spread_load c next a rv ]
+]
+
+-- An enum local of a single word, the variant's number (no variant has a field): the twin's local, and the variants.
+abbrev pub tag_local : List (ℕ × Word) → Option (List (List Word)) → Option (ℕ × List (List Word))
+tag_local (jk ∷ []) (some vs) = some (jk.0, vs)
+tag_local _ _ = none
+
+-- The local of a pointer to an enum of one byte.
+abbrev pub tag_pointer : Cx → (q : Local) → Ty → Option ℕ
+tag_pointer c q ty = bind (local_of c q) λ l. bind (kind_of c q) λ kq. only_if (is_pointer kq && c.bytes ty) l
+
+-- An enum local without fields into memory of one byte: a struct's field, or all that a pointer leads to.
+abbrev pub tag_put : Cx → (next : ℕ) → Local → Place → Option Out
+tag_put c next a (R.field_of (deref (R.copy q) ty) v f) = bind (flat_wide c a) λ ws. bind (tag_local ws (c.variants a)) λ jv.
+    bind (tag_spot c next q ty v f) λ s. some (sappend s.0 (one (V.store V.bits8 (V.loc s.1) (V.loc jv.0))), next + 3)
+tag_put c next a (deref (R.copy q) ty) = bind (flat_wide c a) λ ws. bind (tag_local ws (c.variants a)) λ jv.
+    bind (tag_pointer c q ty) λ l. some (one (V.store V.bits8 (V.loc l) (V.loc jv.0)), next + 3)
+tag_put _ _ _ _ = none
+
+abbrev pub tag_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+tag_store c next place (R.copy a) = tag_put c next a place
+tag_store _ _ _ _ = none
+
+abbrev pub deep_store : Cx → (next : ℕ) → Place → R.Operand → Option Out
+deep_store c next place v = elim (tree_store c next place v) [
+  | some r ↦ some r
+  | none ↦ elim (chain_store c next place v) [
+    | some r ↦ some r
+    | none ↦ elim (tag_store c next place v) [ | some r ↦ some r | none ↦ spread_store c next place v ]
+  ]
+]
+
+abbrev pub put_code : Cx → (next : ℕ) → Place → R.Operand → Option Out
+put_code c next place v = elim (block_of c v) [
+  | some bw ↦ block_store c next bw.0 bw.1 place
+  | none ↦ elim (free_store c next place v) [ | some r ↦ some r | none ↦ deep_store c next place v ]
+]
+
+-- `return a`: of a word, or, when the result is an array of `w` words, of a block of as many: a copy
+-- loop to the result's address, and the word 0.
+abbrev pub out_return : Cx → (next ol w : ℕ) → R.Operand → Option Out
+out_return c next ol w o = bind (block_of c o) λ from. cond (native.Bool.eqb from.1 w)
+    (some (V.assign (next + 6) (V.block_at from.0 w)
+      ⸴ sappend (copy_loop next ol (next + 6) w) (one (V.ret (V.const 0))), next + 7)) none
+
+-- The words of a struct local, each stored at its place in the result: word `i` at the address in `ol` and
+-- `4 i`. Then the word 0.
+abbrev pub store_fields : (t ol i : ℕ) → List (ℕ × Word) → Stmts
+store_fields t ol i [] = one (V.ret (V.const 0))
+store_fields t ol i (jk ∷ ws) =
+    bin t add (V.loc ol) (V.const (4 * i)) ⸴ V.store V.bits32 (V.loc t) (V.loc jk.0) ⸴ store_fields t ol (suc i) ws
+
+-- Whether a struct local, or an enum local of these variants, is of the result's type.
+abbrev pub result_fits : List (ℕ × Word) → Option (List (List Word)) → Made → Bool
+result_fits ws none (made_struct ks) = same_kinds ws ks
+result_fits ws (some vs) (made_enum vs') = same_rows vs vs' && native.Bool.eqb (length ws) (suc (widest vs'))
+result_fits _ _ _ = false
+
+-- `return a` of a word, or of an enum without fields: its number.
+abbrev pub word_return : Cx → (next : ℕ) → R.Operand → Option Out
+word_return c next o = elim c.tag [
+  | none ↦ bind (operand_of c o) λ x. some (one (V.ret x), next)
+  | some vs ↦ bind (wide_of c o) λ ws. bind (tag_local ws (variants_of c o)) λ jv.
+      cond (same_rows jv.1 vs) (some (one (V.ret (V.loc jv.0)), next)) none
+]
+
+abbrev pub struct_return : Cx → (next ol w : ℕ) → Made → R.Operand → Option Out
+struct_return c next ol w made o = bind (wide_of c o) λ ws.
+    cond (result_fits ws (variants_of c o) made && native.Bool.eqb (length ws) w) (some (store_fields next ol 0 ws, next + 1)) none
+
+abbrev pub made_return : Cx → (next ol w : ℕ) → Made → R.Operand → Option Out
+made_return c next ol w (made_row _) o = out_return c next ol w o
+made_return c next ol w (made_struct ks) o = struct_return c next ol w (made_struct ks) o
+made_return c next ol w (made_enum vs) o = struct_return c next ol w (made_enum vs) o
+
+abbrev pub return_code : Cx → (next : ℕ) → R.Operand → Option Out
+return_code c next o = elim c.out [
+  | some ow ↦ made_return c next ow.0 ow.1 ow.2 o
+  | none ↦ word_return c next o
+]
+
+-- An assignment: of a local the twin keeps, of a struct local, or of a block.
+abbrev pub plain_code : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+plain_code c next l rv = bind (dest_of c l) λ d. rvalue_code c d next rv
+
+-- The words of a struct that a variant of an enum local holds.
+abbrev pub skipped : ℕ → List (ℕ × Word) → List (ℕ × Word)
+skipped (suc n) (_ ∷ ws) = skipped n ws
+skipped _ ws = ws
+
+abbrev pub inner_part : Cx → Local → (v f : ℕ) → Option (List (ℕ × Word))
+inner_part c b v f = bind (c.trees b) λ ts. bind (c.wide b) λ ws. bind (get_elem? ts v) λ t. bind (tree_inner t f) λ ot.
+    only_if (only_words ot.1 && row_fits (c.variants b) ws t) (retyped (skipped (led_at (c.variants b) ot.0) ws) (words_in ot.1))
+
+-- An assignment of a struct local: built from its fields, another one's copy, a struct in an enum's variant, or a load of
+-- `with_storage` memory.
+abbrev pub wide_code : Cx → (next : ℕ) → Local → List (ℕ × Word) → R.Rvalue → Option Out
+wide_code c next a ws (R.construct _ zero os) = bind (field_operands c ws os) λ xs. some (assign_all ws xs, next)
+wide_code c next a ws (R.operand (R.copy b)) = cond (native.Bool.eqb a b || is_some (c.variants b)) none
+    (bind (flat_wide c b) λ from. bind (other_fields ws from) λ xs. some (assign_all ws xs, next))
+wide_code c next a ws (R.load place) = elim (struct_of c place) [
+  | some s ↦ bind (other_fields ws (numbered s.0 s.2)) λ xs. some (assign_all ws xs, next)
+  | none ↦ bind (ref_of c ws place) λ l. some (ref_load next l ws, next + 3)
+]
+wide_code c next a ws (R.extract (R.copy b) v f) = bind (inner_part c b v f) λ from. bind (other_fields ws from) λ xs. some (assign_all ws xs, next)
+wide_code _ _ _ _ _ = none
+
+-- An assignment of an enum local: a variant with its fields, whose words after them stay; another one's copy, a load of
+-- `with_storage` memory or, in a `loose` program, one through a reference, all its words.
+-- A whole enum without fields out of memory of one byte: all that a pointer leads to, or a struct's field.
+abbrev pub byte_load : Cx → (next : ℕ) → List (ℕ × Word) → List (List Word) → Place → Option Out
+byte_load c next ws vs (deref (R.copy q) (Ty.generic i)) = bind (tag_of ws) λ j. bind (tag_pointer c q (Ty.generic i)) λ l. bind (c.enums (Ty.generic i)) λ us.
+    cond (same_rows us vs && native.Bool.eqb (widest vs) 0) (some (one (V.assign j (V.load V.bits8 (V.loc l))), next + 3)) none
+byte_load c next ws vs (R.field_of (deref (R.copy q) ty) v f) = bind (tag_of ws) λ j. bind (tag_spot c next q ty v f) λ s. bind (field_tags c ty v f) λ us.
+    cond (same_rows us vs && native.Bool.eqb (widest vs) 0) (some (sappend s.0 (one (V.assign j (V.load V.bits8 (V.loc s.1)))), next + 3)) none
+byte_load _ _ _ _ _ = none
+
+abbrev pub enum_code : Cx → (next : ℕ) → Local → List (ℕ × Word) → List (List Word) → R.Rvalue → Option Out
+enum_code c next a ws vs (R.construct _ k os) = bind (get_elem? vs k) λ ks. cond (ltb (length ks) (length ws))
+    (bind (field_operands c (retyped ws (u32w ∷ ks)) (R.constant (Ty.int u32) k ∷ os)) λ xs.
+      some (assign_all (retyped ws (u32w ∷ ks)) xs, next)) none
+enum_code c next a ws vs (R.operand (R.copy b)) = cond (native.Bool.eqb a b) none
+    (bind (c.variants b) λ vb. cond (same_rows vb vs)
+      (bind (flat_wide c b) λ from. bind (other_fields ws from) λ xs. some (assign_all ws xs, next)) none)
+enum_code c next a ws vs (R.load place) = elim (enum_of c place) [
+  | some s ↦ cond (same_rows s.2 vs) (bind (other_fields ws (numbered s.0 (row_words s.2))) λ xs. some (assign_all ws xs, next)) none
+  | none ↦ elim (byte_load c next ws vs place) [
+    | some r ↦ some r
+    | none ↦ cond c.loose (bind (grown_of c ws vs place) λ l. some (ref_load next l ws, next + 3)) none
+  ]
+]
+enum_code _ _ _ _ _ _ = none
+
+-- An assignment of an enum local of which a variant holds a struct: a variant with its fields, each a word or a struct local of words; or another one's copy.
+abbrev pub word_operand : Cx → Word → R.Operand → Option V.Operand
+word_operand c k o = bind (operand_of c o) λ x. bind (operand_kind c o) λ j. only_if (fits_word j k) x
+
+abbrev pub struct_operand : Cx → List Word → R.Operand → Option (List V.Operand)
+struct_operand c ks (R.copy b) = cond (is_some (c.variants b)) none (bind (flat_wide c b) λ from. only_if (same_kinds from ks) (word_locals from))
+struct_operand _ _ _ = none
+
+-- An enum local without fields, of these variants: its one word.
+abbrev pub choice_operand : Cx → List (List Word) → R.Operand → Option V.Operand
+choice_operand c vs (R.copy b) = bind (flat_wide c b) λ ws. bind (tag_local ws (c.variants b)) λ jv. only_if (same_rows jv.1 vs && ltb (length vs) 257) (V.loc jv.0)
+choice_operand _ _ _ = none
+
+abbrev pub tree_operands : Cx → Tree → List R.Operand → Option (List V.Operand)
+tree_operands c leaf [] = some []
+tree_operands c (word k rest) (o ∷ os) = bind (word_operand c k o) λ x. bind (tree_operands c rest os) λ xs. some (x ∷ xs)
+tree_operands c (inner fields rest) (o ∷ os) = cond (only_words fields)
+    (bind (struct_operand c (words_in fields) o) λ ys. bind (tree_operands c rest os) λ xs. some (ys ++ xs)) none
+tree_operands c (chosen vs rest) (o ∷ os) = bind (choice_operand c vs o) λ x. bind (tree_operands c rest os) λ xs. some (x ∷ xs)
+tree_operands _ _ _ = none
+
+abbrev pub led_consts : (variants : Option (List (List Word))) → (k : ℕ) → List V.Operand → List V.Operand
+led_consts none _ xs = xs
+led_consts (some _) k xs = V.const k ∷ xs
+
+abbrev pub same_led : (one other : Option (List (List Word))) → Bool
+same_led none none = true
+same_led (some _) (some _) = true
+same_led _ _ = false
+
+abbrev pub tree_code : Cx → (next : ℕ) → Local → List (ℕ × Word) → List Tree → R.Rvalue → Option Out
+tree_code c next a ws ts (R.construct _ k os) = bind (get_elem? ts k) λ t.
+    cond (ltb k 4294967296 && row_fits (c.variants a) ws t)
+      (bind (tree_operands c t os) λ xs. some (assign_all (retyped ws (led (c.variants a) (words_in t))) (led_consts (c.variants a) k xs), next)) none
+tree_code c next a ws ts (R.operand (R.copy b)) = cond (native.Bool.eqb a b) none
+    (bind (c.trees b) λ us. cond (same_trees us ts && same_led (c.variants a) (c.variants b))
+      (bind (c.wide b) λ from. bind (other_fields ws from) λ xs. some (assign_all ws xs, next)) none)
+tree_code _ _ _ _ _ _ = none
+
+abbrev pub shaped_code : Cx → (next : ℕ) → Local → List (ℕ × Word) → Option (List (List Word)) → R.Rvalue → Option Out
+shaped_code c next l ws (some vs) rv = enum_code c next l ws vs rv
+shaped_code c next l ws none rv = wide_code c next l ws rv
+
+-- An assignment of no block: of a struct or enum local, or of a word.
+abbrev pub free_code : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+free_code c next l rv = elim (c.wide l) [
+  | some ws ↦ elim (c.trees l) [ | some ts ↦ tree_code c next l ws ts rv | none ↦ shaped_code c next l ws (c.variants l) rv ]
+  | none ↦ plain_code c next l rv
+]
+
+abbrev pub assign_code : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+assign_code c next l rv = elim (c.blocks l) [
+  | some bw ↦ block_load c next l bw.0 bw.1 rv
+  | none ↦ elim (free_code c next l rv) [ | some r ↦ some r | none ↦ deep_load c next l rv ]
+]
+
+-- A call with a struct result: the callee writes its words to a run of the caller's frame words, those of the
+-- locals `next … next + w - 1`, whose address it gets as its last argument; then each is loaded into
+-- its field's local (`load_fields`).
+abbrev pub out_callee : Cx → FunctionRef → Option (String × Made)
+out_callee c (function id []) = elim (c.foreigns id) [ | some _ ↦ none | none ↦ c.outs id ]
+out_callee _ _ = none
+
+abbrev pub struct_call : Cx → (next : ℕ) → List (ℕ × Word) → Option (List (List Word)) → FunctionRef → List R.Operand → Option Out
+struct_call c next ws vs f args = bind (out_callee c f) λ callee. bind (operands_of c args) λ os.
+    cond (result_fits ws vs callee.1 && ltb 1 (length ws))
+      (some (V.assign (next + length ws) (V.block_at (next + length ws - 1) (length ws))
+        ⸴ V.call (next + length ws + 1) (V.fn callee.0) (os ++ [ V.loc (next + length ws) ])
+        ⸴ load_fields (next + length ws + 2) (next + length ws) 0 ws, next + length ws + 3))
+      none
+
+-- `l := f(args)` for an enum without fields: the callee returns the variant's number.
+abbrev pub tag_call : Cx → (next j : ℕ) → List (List Word) → FunctionRef → List R.Operand → Option Out
+tag_call c next j vs f args = bind (out_callee c f) λ callee. bind (operands_of c args) λ os.
+    cond (result_fits [ (j, u32w) ] (some vs) callee.1) (some (one (V.call j (V.fn callee.0) os), next)) none
+
+-- A call whose result is a struct or an enum.
+abbrev pub wide_call : Cx → (next : ℕ) → List (ℕ × Word) → Option (List (List Word)) → FunctionRef → List R.Operand → Option Out
+wide_call c next ws vs f args = elim (tag_local ws vs) [
+  | some jv ↦ tag_call c next jv.0 jv.1 f args
+  | none ↦ struct_call c next ws vs f args
+]
+
+abbrev pub word_call : Cx → (next : ℕ) → Local → FunctionRef → List R.Operand → Option Out
+word_call c next l f args =
+    bind (callee_of c f) λ callee. bind (operands_of c args) λ os. bind (dest_of c l) λ d.
+      cond (arity_ok callee os && words_only c callee args) (some (one (V.call d callee os), next)) none
+
+abbrev pub call_code : Cx → (next : ℕ) → Local → FunctionRef → List R.Operand → Option Out
+call_code c next l f args = elim (c.wide l) [
+  | some ws ↦ cond (is_some (c.trees l)) none (wide_call c next ws (c.variants l) f args)
+  | none ↦ word_call c next l f args
+]
+
+-- ## The drop of a slot
+
+-- How the body of a `with_storage p` ends when the memory holds a value that is dropped, such as a slice of a
+-- `&mut`: `if f { a := &*p; r := drop(a) }; f' := k`. The method never reads `a` (`Decls.drops`), and nothing after it in the
+-- body does, so FromRattle passes 0: the memory is locals of the twin, without an address.
+abbrev pub Drop : Type 0
+Drop = (f a : Local) × (ty : Ty) × (r : Local) × (fr : FunctionRef) × (f' : Local) × (tk : Ty) × ℕ
+
+abbrev pub drop_parts : (p : Local) → Statement → Statement → Option Drop
+drop_parts p (R.cond (R.copy f) (R.assign a (R.address_of (deref (R.copy q) ty)) ⨾ (R.call r fr (R.copy a' ∷ []) ⨾ skip)) skip)
+    (R.assign f' (R.operand (R.constant tk k))) =
+    only_if (native.Bool.eqb q p && native.Bool.eqb a a' && not (native.Bool.eqb a r) && not (native.Bool.eqb a f'))
+      (f, a, ty, r, fr, f', tk, k)
+drop_parts _ _ _ = none
+
+abbrev pub ends_in_drop : (p : Local) → Body → Bool
+ends_in_drop p (s ⨾ (t ⨾ skip)) = is_some (drop_parts p s t)
+ends_in_drop p (_ ⨾ (t ⨾ (u ⨾ rest))) = ends_in_drop p (t ⨾ (u ⨾ rest))
+ends_in_drop _ _ = false
+
+abbrev pub drop_code : Cx → (next : ℕ) → Drop → Option Out
+drop_code c next (f, a, ty, r, fr, f', tk, k) =
+    bind (operand_of c (R.copy f)) λ x. bind (dest_of c a) λ da. bind (c.drops fr) λ name. bind (dest_of c r) λ dr.
+      bind (dest_of c f') λ df. bind (operand_of c (R.constant tk k)) λ y.
+        some (V.cond x (V.assign da (V.copy (V.const 0)) ⸴ V.call dr (V.fn name) (V.loc da ∷ []) ⸴ snil) snil
+          ⸴ V.assign df (V.copy y) ⸴ snil, next)
+
+-- ## A match on an enum
+
+-- `t := variant of *p; switch t { k => {}, _ => exit d }`, as a match's arm begins: what follows in the body runs where `*p`
+-- is variant `k`, and may read its fields.
+abbrev pub Match : Type 0
+Match = (t : Local) × (p : Local) × (ty : Ty) × ℕ × ℕ
+
+abbrev pub match_of : Statement → Statement → Option Match
+match_of (R.assign t (R.variant_at (deref (R.copy p) ty))) (R.switch (R.copy t') (R.arm (k ∷ []) skip (R.otherwise (R.exit d ⨾ skip)))) =
+    only_if (native.Bool.eqb t t') (t, p, ty, k, d)
+match_of _ _ = none
+
+-- The code, and the slot with its variant known.
+-- Such a pair, where `p` is `with_storage` memory that the twin keeps in locals.
+abbrev pub match_at : Cx → Statement → Statement → Option Match
+match_at c s nxt = bind (match_of s nxt) λ mt. only_if (is_some (c.storage mt.1)) mt
+
+-- `switch t { k => {}, _ => exit d }` by itself, for a `u32` local `t`.
+abbrev pub switch_code : Cx → (next : ℕ) → (t k d : ℕ) → Option Out
+switch_code c next t k d = bind (local_of c t) λ l. bind (kind_of c t) λ kt.
+    cond (is_u32w kt && ltb k 4294967296)
+      (some (bin next is_equal (V.loc l) (V.const k) ⸴ V.cond (V.loc next) snil (V.exit d ⸴ snil) ⸴ snil, next + 2)) none
+
+-- The keys of an arm fit a word, and the tests of all but the first, whose result is in `t`.
+abbrev pub small_keys : List ℕ → Bool
+small_keys [] = true
+small_keys (k ∷ ks) = ltb k 4294967296 && small_keys ks
+
+abbrev pub key_tests : (t l : ℕ) → List ℕ → Stmts
+key_tests t l [] = snil
+key_tests t l (k ∷ ks) = bin (t + 1) is_equal (V.loc l) (V.const k) ⸴ bin t lor (V.loc t) (V.loc (t + 1)) ⸴ key_tests t l ks
+
+-- `switch t { k => {}, _ => {} }`: the front end tests every variant that way before the match on an enum that is not `Copy`.
+abbrev pub idle_code : Cx → (next : ℕ) → (t k : ℕ) → Option Out
+idle_code c next t k = bind (local_of c t) λ l. bind (kind_of c t) λ kt.
+    cond (is_u32w kt && ltb k 4294967296)
+      (some (bin next is_equal (V.loc l) (V.const k) ⸴ V.cond (V.loc next) snil snil ⸴ snil, next + 2)) none
+
+-- The local with the number of the variant that a slot holds, where a statement reads it by itself and nothing is known of it yet.
+abbrev pub slot_tag : Cx → R.Rvalue → Option (Local × ℕ × ℕ × List (List Word))
+slot_tag c (R.variant_at (deref (R.copy p) ty)) = bind (enum_of c (deref (R.copy p) ty)) λ s. only_if (not (is_some s.3)) (p, s.0, s.1, s.2)
+slot_tag _ _ = none
+
+-- The same of an enum without fields that is a field of a struct in a slot (`tree_slot`).
+abbrev pub field_tag : Cx → R.Rvalue → Option ℕ
+field_tag c (R.variant_at (R.field_of (deref (R.copy p) ty) zero f)) = bind (tree_of c (deref (R.copy p) ty)) λ s. bind (tree_tag s.2 f) λ o. some (s.0 + o)
+field_tag _ _ = none
+
+-- `l := &TABLE`: the twin's local and the table's address.
+abbrev pub static_at : Cx → Local → R.Rvalue → Option (ℕ × ℕ)
+static_at c l (R.static_pointer id) = bind (c.tables id) λ w. bind (kind_of c l) λ k. bind (dest_of c l) λ d. only_if (is_pointer k && ltb w 4294967296) (d, w)
+static_at _ _ _ = none
+
+abbrev pub set_code : Cx → (next : ℕ) → Local → R.Rvalue → Option Out
+set_code c next l rv = elim (slot_tag c rv) [
+  | some s ↦ bind (dest_of c l) λ d. some (one (V.assign d (V.copy (V.loc s.1))), next)
+  | none ↦ elim (field_tag c rv) [
+    | some k ↦ bind (dest_of c l) λ d. some (one (V.assign d (V.copy (V.loc k))), next)
+    | none ↦ elim (static_at c l rv) [
+      | some s ↦ some (one (V.assign s.0 (V.copy (V.const s.1))), next)
+      | none ↦ assign_code c next l rv
+    ]
+  ]
+]
+
+abbrev pub match_code : Cx → (next : ℕ) → Match → Option (Out × ℕ × Slotted)
+match_code c next (t, p, ty, k, d) = bind (enum_of c (deref (R.copy p) ty)) λ s. bind (dest_of c t) λ dt.
+    cond (not (is_some s.3) && ltb k (length s.2) && ltb k 4294967296)
+      (some ((V.assign dt (V.copy (V.loc s.0)) ⸴ bin next is_equal (V.loc dt) (V.const k)
+        ⸴ V.cond (V.loc next) snil (V.exit d ⸴ snil) ⸴ snil, next + 2), s.0, enum_slot s.1 s.2 (some k)))
+      none
+
+-- The frame words of `with_storage` memory that the twin keeps in its frame, behind an ordinary pointer: of an array, and of a number or
+-- a struct of numbers or an enum of them whose address the body uses (`struct_whole`, `whole_tree`, `enum_whole`, `mixed_room`; below 32 words, as FromRattle
+-- aligns no struct to a line). A `bool` and an enum of one byte take a word too. As their alignment is 1, that needs a run of Rattle that places
+-- its memory as the twin does (`Decls.small_arrays`).
+abbrev pub is_byte : Cx → Ty → Bool
+is_byte c ty = c.small_arrays && (is_bool (resolve c.terms 8 ty) || c.bytes ty)
+
+abbrev pub frame_words : Cx → Ty → Option ℕ
+frame_words c ty = cond (num_word (resolve c.terms 8 ty)) (some 1) (elim (c.wholes ty) [
+  | some ks ↦ only_if (ltb (length ks) 32) (length ks)
+  | none ↦ elim (c.deep ty) [
+      | some t ↦ only_if (ltb (length (words_in t)) 32) (length (words_in t))
+      | none ↦ elim (c.grown ty) [ 
+          | some vs ↦ only_if (ltb (suc (widest vs)) 32) (suc (widest vs))
+          | none ↦ elim (c.rooms ty) [ | some n ↦ only_if (ltb 0 n && ltb n 32) n | none ↦ only_if (is_byte c ty) 1 ]
+        ]
+    ]
+])
+
+-- The words of the frame that a stack array of narrow integers takes: its bytes, and up to a whole word.
+abbrev pub small_room : Small × ℕ → ℕ
+small_room r = (r.1 * small_bytes r.0 + 3) / 4
+
+abbrev pub small_words : Cx → Ty → Option ℕ
+small_words c ty = cond c.small_arrays (bind (small_run c.terms ty) λ r. some (small_room r)) none
+
+abbrev pub block_words : Cx → Local → Ty → Option ℕ
+block_words c p ty = elim (array_words c.terms 4 ty) [
+  | some n ↦ some n
+  | none ↦ elim (line_run c 4 ty) [
+      | some r ↦ some r.0
+      | none ↦ elim (small_words c ty) [ | some n ↦ some n | none ↦ cond (c.in_frame p) (frame_words c ty) none ]
+    ]
+]
+
+-- `a := S { b }`.
+abbrev pub builds : Statement → Bool
+builds (R.assign _ (R.construct _ _ _)) = true
+builds _ = false
+
+-- A local that the twin does not keep.
+abbrev pub plain_local : Cx → Local → Bool
+plain_local c a = not (is_some (c.storage a)) && not (is_some (kind_of c a))
+
+-- `a := [x; n]` of a number: `a` and `x`.
+abbrev pub first_fill : Cx → Statement → Option (Local × V.Operand)
+first_fill c (R.assign a (R.intrinsic (R.repeat _) (x ∷ []))) = bind (operand_of c x) λ v. some (a, v)
+first_fill _ _ = none
+
+-- `*q := …` of a value that is `x` again and again, `q` a pointer local to an array of words in the end (`line_run`): a fill of its words.
+abbrev pub run_at : Cx → (next : ℕ) → (q : Local) → V.Operand → Ty → Option Out
+run_at c next q x ty = cond (is_some (c.storage q)) none
+    (bind (line_run c 4 ty) λ r. bind (local_of c q) λ l.
+      only_if (ltb 0 r.0 && ltb r.0 1048576) (V.assign (next + 5) (V.copy (V.loc l)) ⸴ fill_loop next (next + 5) x r.0, next + 7))
+
+abbrev mutual
+  -- `FromRattle.stmt`, for T1.
+  pub stmt_code : Cx → (next : ℕ) → Statement → Option Out
+  stmt_code c next (R.assign l rv) = set_code c next l rv
+  stmt_code c next (R.store place v) = put_code c next place v
+  stmt_code c next (R.with_storage p ty b) = elim (block_words c p ty) [
+    | some n ↦ bind (local_of c p) λ pl. storage_code n (storage_gap c ty n) pl next (body_code c (next + n + storage_gap c ty n) b)
+    | none ↦ bind (slotted c ty) λ s.
+        cond (fresh_pointer c p)
+          (cond (ends_in_drop p b) (slot_body (with_slot c p (next, s)) (next + slot_words s) p b)
+            (body_code (with_slot c p (next, s)) (next + slot_words s) b)) none
+  ]
+  stmt_code c next (R.call l f args) = call_code c next l f args
+  stmt_code c next (R.cond o a b) =
+      bind (operand_of c o) λ x. bind (body_code c next a) λ ra. bind (body_code c ra.1 b) λ rb.
+        some (one (V.cond x ra.0 rb.0), rb.1)
+  stmt_code c next (R.block b) = bind (body_code c next b) λ r. some (one (V.block r.0), r.1)
+  stmt_code c next (R.loop b) = bind (body_code c next b) λ r. some (one (V.loop r.0), r.1)
+  stmt_code c next (R.exit d) = some (one (V.exit d), next)
+  stmt_code c next (R.return o) = return_code c next o
+  stmt_code c next (R.label _) = some (snil, next)
+  stmt_code c next (R.abort _) = some (one V.abort, next)
+  stmt_code c next R.unreachable = some (snil, next)
+  stmt_code c next (R.switch (R.copy t) arms) = bind (local_of c t) λ l. bind (kind_of c t) λ kt.
+      cond (is_u32w kt) (arms_code c next l arms) none
+  stmt_code _ _ _ = none
+
+  -- `FromRattle.switch`: for each arm a test of its keys, then its body or the arms after it. `l` holds what the switch asks for.
+  pub arms_code : Cx → (next l : ℕ) → R.Arms → Option Out
+  arms_code c next l (R.otherwise b) = body_code c next b
+  arms_code c next l (R.arm (k ∷ ks) b rest) = cond (small_keys (k ∷ ks))
+      (bind (body_code c (next + 2) b) λ ra. bind (arms_code c ra.1 l rest) λ rb.
+        some (bin next is_equal (V.loc l) (V.const k) ⸴ sappend (key_tests next l ks) (one (V.cond (V.loc next) ra.0 rb.0)), rb.1)) none
+  arms_code _ _ _ _ = none
+
+  -- `FromRattle.body`.
+  pub body_code : Cx → (next : ℕ) → Body → Option Out
+  body_code c next skip = some (snil, next)
+  body_code c next (s ⨾ skip) = elim (site_of c s) [
+    | some F ↦ bind (site_code c next F) λ p. bind (body_code c p.1 skip) λ b. some (sappend p.0 b.0, b.1)
+    | none ↦ bind (stmt_code c next s) λ a. bind (body_code c a.1 skip) λ b. some (sappend a.0 b.0, b.1) ]
+  body_code c next (s ⨾ (nxt ⨾ rest)) = elim (site_of c s) [
+    | some F ↦ bind (site_code c next F) λ p. bind (body_code c p.1 (nxt ⨾ rest)) λ b. some (sappend p.0 b.0, b.1)
+    | none ↦ cond (fuses c s)
+      (cond (fuses c nxt) (cond (builds nxt) (bind (first_fill c s) λ ax. run_code c next ax.0 ax.1 (nxt ⨾ rest)) (chain_body c next s nxt rest))
+        (bind (fused_code c next s nxt) λ p. bind (body_code c p.1 rest) λ b. some (sappend p.0 b.0, b.1)))
+      (elim (match_at c s nxt) [
+        | some mt ↦ bind (match_code c next mt) λ p. bind (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest) λ b.
+            some (sappend p.0.0 b.0, b.1)
+        | none ↦ bind (stmt_code c next s) λ a. bind (body_code c a.1 (nxt ⨾ rest)) λ b. some (sappend a.0 b.0, b.1) ]) ]
+
+  -- From the local `a` that holds `x` again and again, through structs and arrays that repeat it, to the store of the last: a fill.
+  pub run_code : Cx → (next : ℕ) → (a : Local) → (x : V.Operand) → Body → Option Out
+  run_code c next a x (R.assign b (R.construct _ zero (R.copy a' ∷ [])) ⨾ rest) =
+      cond (native.Bool.eqb a a' && plain_local c a && c.fused b) (run_code c next b x rest) none
+  run_code c next a x (R.assign b (R.intrinsic (R.repeat _) (R.copy a' ∷ [])) ⨾ rest) =
+      cond (native.Bool.eqb a a' && plain_local c a && c.fused b) (run_code c next b x rest) none
+  run_code c next a x (R.store (deref (R.copy q) ty) (R.copy a') ⨾ rest) =
+      cond (native.Bool.eqb a a' && plain_local c a)
+        (bind (run_at c next q x ty) λ p. bind (body_code c p.1 rest) λ b. some (sappend p.0 b.0, b.1)) none
+  run_code _ _ _ _ _ = none
+
+  -- A chain `s; nxt; use`, then the rest.
+  pub chain_body : Cx → (next : ℕ) → Statement → Statement → Body → Option Out
+  chain_body c next s nxt skip = none
+  chain_body c next s nxt (u ⨾ rest) =
+      bind (chain_code c next s nxt u) λ p. bind (body_code c p.1 rest) λ b. some (sappend p.0 b.0, b.1)
+
+  -- The body of a `with_storage p` that ends in a drop of the memory.
+  pub slot_body : Cx → (next : ℕ) → (p : Local) → Body → Option Out
+  slot_body c next p (s ⨾ (t ⨾ skip)) = bind (drop_parts p s t) λ d. drop_code c next d
+  slot_body c next p (s ⨾ (t ⨾ (u ⨾ rest))) = cond (fuses c s || is_some (site_of c s)) none
+      (bind (stmt_code c next s) λ a. bind (slot_body c a.1 p (t ⨾ (u ⨾ rest))) λ b. some (sappend a.0 b.0, b.1))
+  slot_body _ _ _ _ = none
+
+-- ## Blocks (`Cx.blocks`)
+
+-- FromRattle's allocation of blocks, over the types of the variables: local `l` of type `ty` gets
+-- `size l ty` frame words, the locals from `next` on in turn; the block's first word is its last local.
+abbrev pub words_or_none : Option ℕ → ℕ
+words_or_none (some w) = w
+words_or_none none = 0
+
+abbrev pub alloc : (size : Local → Ty → Option ℕ) → List Ty → (l next : ℕ) → Local → Option (ℕ × ℕ)
+alloc size [] l next k = none
+alloc size (ty ∷ tys) l next k = cond (native.Bool.eqb k l) (bind (size l ty) λ w. some (next + w - 1, w))
+    (alloc size tys (suc l) (next + words_or_none (size l ty)) k)
+
+-- The next free local after the blocks.
+abbrev pub alloc_top : (size : Local → Ty → Option ℕ) → List Ty → (l next : ℕ) → ℕ
+alloc_top size [] l next = next
+alloc_top size (ty ∷ tys) l next = alloc_top size tys (suc l) (next + words_or_none (size l ty))
+
+-- An array local gets a block when it is not fused and is mentioned in `b`, the body FromRattle
+-- compiles. `other`: the locals that are hidden or of a word type, which no array local is.
+abbrev pub size_by : (words : Ty → Option ℕ) → (other fused : Local → Bool) → (b : Body) → Local → Ty → Option ℕ
+size_by words other fused b l ty = bind (words ty) λ w.
+    only_if (not (other l) && not (fused l) && ltb 0 (body_count l b)) w
+
+abbrev pub block_size : List Term → (other fused : Local → Bool) → (b : Body) → Local → Ty → Option ℕ
+block_size terms = size_by (array_words terms 4)
+
+abbrev pub all_words : List Ty → Bool
+all_words [] = true
+all_words (ty ∷ rest) = cond (is_some (word_ty ty)) (all_words rest) false
+
+-- The blocks of a function: FromRattle compiles the body after `fuse_temps`, so a local that only a
+-- site's move mentions has none.
+abbrev pub fn_hidden : R.Function → Local → Bool
+fn_hidden f l = body_storage f.generics.terms l f.body || temps f.body l
+
+abbrev pub fn_other : R.Function → Local → Bool
+fn_other f l = fn_hidden f l || is_some (bind (get_elem? (f.parameters ++ f.variables) l) word_ty)
+
+-- ## Struct types
+
+-- The program's type definitions, as far as they are given.
+abbrev pub TypeDefs : Type 0
+TypeDefs = ℕ → Option TypeDefinition
+
+-- What the translation is given of the program besides the function: its type definitions, and the functions
+-- whose result is a struct, with its words.
+pub record Decls : Type 0 where
+  pub defs : TypeDefs
+  pub outs : FunctionId → Option (String × Made)
+  -- For an impl, trait and number of a method: the twin's function of that method, if it is one that never reads its
+  -- argument (`translate_drop`), as the drop of a slice.
+  pub drops : (impl trait index : ℕ) → Option String
+  -- Whether the twin leaves out the checks of what Rattle's run faults on: an index out of range, and the result of a `strict`
+  -- operator out of its type's range. For MIR that Rattle has specialized, of a program with a verdict: none of its runs faults.
+  pub bare : Bool
+  -- Whether the twin may load a whole enum through a reference. It loads the words that the value's variant doesn't use, too, which nobody need
+  -- have written: a hunt for unwritten words (`Mir.hunting`, `fresh`; `NotStuckU.not_stuck_u`) is for programs without.
+  pub loose : Bool
+  -- Whether the twin takes stack arrays of narrow integers. Rattle's machine may lay one at any address that suits its elements, and the twin's
+  -- words want a multiple of 4: so the proof speaks of the runs of Rattle's that lay every block so (`Ending.run_by_fours`), not of every run.
+  pub small_arrays : Bool
+  -- The address at which the twin has each constant table (`Tables.table_of`), for a static that is one. Whoever loads the image chooses it.
+  pub tables : R.StaticId → Option ℕ
+
+abbrev pub no_types : Decls
+no_types = record { defs = λ _. none; outs = λ _. none; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+-- The definition of a named type (after `resolve`), and its arguments' terms.
+abbrev pub named_def : TypeDefs → List Term → Ty → Option (TypeDefinition × List ℕ)
+named_def types terms ty = elim (resolve terms 8 ty) [
+  | Ty.generic k ↦ elim (get_elem? terms k) [
+    | some t ↦ elim t [
+      | named_term id args ↦ bind (types id) λ d. some (d, args)
+      | _ ↦ none
+    ]
+    | none ↦ none
+  ]
+  | _ ↦ none
+]
+
+-- The word type of a field of such a definition: written out, or one of its parameters.
+abbrev pub field_word : List Term → (args : List ℕ) → Ty → Option Word
+field_word terms args (Ty.generic i) = bind (get_elem? args i) λ j. word_ty (resolve terms 8 (Ty.generic j))
+field_word _ _ ty = word_ty ty
+
+abbrev pub field_words : List Term → (args : List ℕ) → List Ty → Option (List Word)
+field_words terms args [] = some []
+field_words terms args (ty ∷ tys) =
+    bind (field_word terms args ty) λ k. bind (field_words terms args tys) λ ks. some (k ∷ ks)
+
+-- The fields of a type of one variant.
+abbrev pub only_variant : List (List Ty) → Option (List Ty)
+only_variant (fields ∷ []) = some fields
+only_variant _ = none
+
+-- The word types of a struct whose fields are words, one or more.
+abbrev pub struct_words : TypeDefs → List Term → Ty → Option (List Word)
+struct_words types terms ty = bind (named_def types terms ty) λ da.
+    cond (native.Bool.eqb da.0.generics.parameter_count (length da.1))
+      (bind (only_variant da.0.variants) λ fields. bind (field_words terms da.1 fields) λ ks. only_if (ltb 0 (length ks)) ks)
+      none
+
+abbrev pub no_items : {A : Type 0} → List A → Bool
+no_items [] = true
+no_items _ = false
+
+abbrev pub is_no_order : List ℕ → Bool
+is_no_order [] = true
+is_no_order _ = false
+
+abbrev pub all_numbers : List Word → Bool
+all_numbers [] = true
+all_numbers (k ∷ ks) = is_number k && all_numbers ks
+
+-- ... and where Rattle puts them in memory: the byte offset of each, by Rattle's own rule (`place_in_order`, `Offsets.antt`), which
+-- asks of a field's type only its size and alignment.
+abbrev pub word_room : Word → ℕ × ℕ
+word_room boolw = (1, 1)
+word_room unitw = (0, 1)
+word_room (smallw u16s) = (2, 2)
+word_room (smallw i16s) = (2, 2)
+word_room (smallw u8s) = (1, 1)
+word_room (smallw i8s) = (1, 1)
+word_room _ = (4, 4)
+
+abbrev pub room_extent : Word → Extent
+room_extent k = record { size = (word_room k).0; align = (word_room k).1; inhabited = true; niche = no_niche }
+
+abbrev pub no_pointers : List Word → Bool
+no_pointers [] = true
+no_pointers (k ∷ ks) = not (is_pointer k) && no_pointers ks
+
+-- Rattle's target leaves a pointer's alignment open, so a pointer may only be the first field, whose offset is 0 for any.
+abbrev pub room_known : (order : List ℕ) → List Word → Bool
+room_known [] (k ∷ ks) = no_pointers ks
+room_known _ ks = no_pointers ks
+
+abbrev pub offsets_in : (order : List ℕ) → List Word → List ℕ
+offsets_in order ks = map (λ (slot : Slot). slot.offset) (place_in_order order 0 (map room_extent ks))
+
+abbrev pub struct_places : TypeDefs → List Term → Ty → Option (List (ℕ × Word))
+struct_places types terms ty = bind (named_def types terms ty) λ da. bind (struct_words types terms ty) λ ks.
+    only_if (is_none da.0.repr.tag && room_known (get_or da.0.repr.orders 0 []) ks)
+      (pair_up {C = ℕ × Word} (λ o k. (o, k)) (offsets_in (get_or da.0.repr.orders 0 []) ks) ks)
+
+-- `FromRattle.arrayStruct`: a struct whose one field is an array of numbers that fills it, such as
+-- `#[repr(C, align(128))] struct Line { words: [u32; 32] }`. How many, of what word type, and the struct's alignment.
+abbrev pub only_field : List Ty → Option Ty
+only_field (ty ∷ []) = some ty
+only_field _ = none
+
+abbrev pub no_range : Option (ℕ × ℕ) → Bool
+no_range none = true
+no_range (some _) = false
+
+abbrev pub line_from : List Term → R.Repr → Ty → Option (ℕ × Word × ℕ)
+line_from terms repr (Ty.array el n) = bind (load_word (resolve terms 8 el)) λ k.
+    let al : ℕ = max 4 repr.align in
+    only_if (ltb 0 n && ltb n 1048576 && is_power al && native.Bool.leb al 65536 && native.Bool.eqb (al % 4) 0 && native.Bool.eqb (4 * n % al) 0) (n, k, al)
+line_from _ _ _ = none
+
+abbrev pub line_of : TypeDefs → List Term → Ty → Option (ℕ × Word × ℕ)
+line_of types terms ty = bind (named_def types terms ty) λ da. bind (bind (only_variant da.0.variants) only_field) λ field.
+    cond (native.Bool.eqb da.0.generics.parameter_count 0 && native.Bool.eqb (length da.1) 0 && is_none da.0.repr.tag
+        && no_range da.0.repr.valid && is_no_order (get_or da.0.repr.orders 0 []))
+      (line_from da.0.generics.terms da.0.repr (resolve da.0.generics.terms 8 field)) none
+
+-- The words of a type that is an array of words in the end: also a struct that is one, and an array of such structs.
+abbrev pub fn_row : Decls → R.Function → Ty → Option ℕ
+fn_row types f ty = elim (array_words f.generics.terms 4 ty) [
+  | some w ↦ some w
+  | none ↦ bind (runs_in (line_of types.defs f.generics.terms) f.generics.terms 4 ty) λ r. some r.0
+]
+
+-- An array of narrow integers, where the program takes them.
+abbrev pub is_small : Decls → R.Function → Ty → Bool
+is_small types f ty = types.small_arrays && is_some (small_run f.generics.terms ty)
+
+-- A local of one of these types (not a parameter).
+abbrev pub fn_array : Decls → R.Function → Local → Bool
+fn_array types f l = cond (ltb l (length f.parameters)) false
+    (elim (get_elem? (f.parameters ++ f.variables) l) [ | some ty ↦ is_some (fn_row types f ty) || is_small types f ty | none ↦ false ])
+
+abbrev pub fn_fused : Decls → R.Function → Local → Bool
+fn_fused types f = fused_by (fn_array types f) f.body
+
+abbrev pub fn_size : Decls → R.Function → Local → Ty → Option ℕ
+fn_size types f = size_by (fn_row types f) (fn_other f) (fn_fused types f) (fuse_temps f.body)
+
+-- A struct whose memory is its words one after the other, without a gap: of numbers (`u32`, `i32`, `usize`), one or more, in the order
+-- of the fields, and aligned as they are.
+abbrev pub struct_whole : TypeDefs → List Term → Ty → Option (List Word)
+struct_whole types terms ty = bind (named_def types terms ty) λ da. bind (struct_words types terms ty) λ ks.
+    only_if ((is_none da.0.repr.tag && is_no_order (get_or da.0.repr.orders 0 [])) && (native.Bool.leb da.0.repr.align 4 && all_numbers ks && ltb 0 (length ks))) ks
+
+-- An enum's word types, by variant: of two variants or more, without discriminants of its own, whose fields are words, one
+-- or more in some variant.
+abbrev pub variant_words : List Term → (args : List ℕ) → List (List Ty) → Option (List (List Word))
+variant_words terms args [] = some []
+variant_words terms args (tys ∷ rest) =
+    bind (field_words terms args tys) λ ks. bind (variant_words terms args rest) λ kss. some (ks ∷ kss)
+
+abbrev pub enum_words : TypeDefs → List Term → Ty → Option (List (List Word))
+enum_words types terms ty = bind (named_def types terms ty) λ da.
+    cond (native.Bool.eqb da.0.generics.parameter_count (length da.1))
+      (bind (variant_words terms da.1 da.0.variants) λ vs.
+        only_if (ltb 1 (length vs) && no_items da.0.repr.discriminants) vs)
+      none
+
+-- ## Enums in memory
+-- Rattle's own rule (`arrangement_of`) says where the tag and each variant's fields lie. It asks the target only for the alignment of
+-- integers, which is their size up to four bytes; so the translation runs it for a target of its own (`EnumPlaces.antt`).
+
+abbrev pub flat_target : Target
+flat_target = record {
+  pointer_size = bits32;
+  pointer_align = 4;
+  int_max_align = 4;
+  are_powers = (2, 2, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 4;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = false;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}
+
+-- What the rule knows of a field.
+abbrev pub full_extent : Word → Extent
+full_extent boolw = record { size = 1; align = 1; inhabited = true; niche = niche (range 0 1) (range 2 254) }
+full_extent unitw = record { size = 0; align = 1; inhabited = true; niche = no_niche }
+full_extent (smallw u16s) = record { size = 2; align = 2; inhabited = true; niche = no_niche }
+full_extent (smallw i16s) = record { size = 2; align = 2; inhabited = true; niche = no_niche }
+full_extent (smallw u8s) = record { size = 1; align = 1; inhabited = true; niche = no_niche }
+full_extent (smallw i8s) = record { size = 1; align = 1; inhabited = true; niche = no_niche }
+full_extent _ = record { size = 4; align = 4; inhabited = true; niche = no_niche }
+
+abbrev pub full_extents : List (List Word) → List (List Extent)
+full_extents = map (map full_extent)
+
+abbrev pub all_plain : List (List Word) → Bool
+all_plain [] = true
+all_plain (ks ∷ vs) = no_pointers ks && all_plain vs
+
+-- The alignment of the first field, as `tag_size` asks for it: the least of all variants, or 32 where none has a field that takes room.
+abbrev pub tag_room : List Case → ℕ
+tag_room cases = smallest (λ (case : Case). elim (find (λ (extent : Extent). not (takes_no_room extent)) (in_memory case)) [
+    | some extent ↦ extent.align
+    | none ↦ 32
+  ]) 32 cases
+
+abbrev pub small_tag : List Case → Bool
+small_tag cases = (native.Bool.leb (tag_room cases) 4 || ltb 16 (tag_room cases)) && native.Bool.leb (tag_size flat_target cases) 4
+
+abbrev pub enum_arranged : TypeDefs → List Term → Ty → Option (List (List Word) × Arrangement)
+enum_arranged types terms ty = bind (named_def types terms ty) λ da. bind (enum_words types terms ty) λ vs.
+    only_if (is_none da.0.repr.tag && (all_plain vs && small_tag (cases_from da.0.repr 0 (full_extents vs))))
+      (vs, arrangement_of flat_target da.0.repr (full_extents vs))
+
+abbrev pub enum_places : TypeDefs → List Term → Ty → (v : ℕ) → Option (List (ℕ × Word))
+enum_places types terms ty v = bind (enum_arranged types terms ty) λ a. bind (get_elem? a.0 v) λ ks. bind (get_elem? a.1.offsets v) λ os.
+    only_if (native.Bool.eqb (length os) (length ks)) (pair_up {C = ℕ × Word} (λ o k. (o, k)) os ks)
+
+abbrev pub type_places : TypeDefs → List Term → Ty → (v : ℕ) → Option (List (ℕ × Word))
+type_places types terms ty v = elim (struct_places types terms ty) [
+  | some ps ↦ only_if (native.Bool.eqb v 0) ps
+  | none ↦ enum_places types terms ty v
+]
+
+-- Whether variant `v` has the tag `v`, for all of them from `i` on.
+abbrev pub number_tags : (i : ℕ) → List (Option ℕ) → Bool
+number_tags i [] = true
+number_tags i (some n ∷ rest) = native.Bool.eqb n i && number_tags (i + 1) rest
+number_tags i (none ∷ rest) = false
+
+-- The enums whose first `size` bytes in memory are the variant's number.
+abbrev pub enum_tagged : TypeDefs → List Term → (size : ℕ) → Ty → Bool
+enum_tagged types terms size ty = elim (enum_arranged types terms ty) [
+  | some a ↦ (native.Bool.eqb a.1.tag.start 0 && native.Bool.eqb a.1.tag.size size) && (is_none a.1.untagged && number_tags 0 a.1.tags)
+  | none ↦ false
+]
+
+-- A struct with fields that are enums without fields, of one byte. Its type and its fields' types have no parameters, and no field is a pointer.
+abbrev pub no_words : List (List Word) → Bool
+no_words [] = true
+no_words ([] ∷ rest) = no_words rest
+no_words _ = false
+
+abbrev pub byte_enum : TypeDefs → List Term → Ty → Bool
+byte_enum types terms ty = elim (enum_arranged types terms ty) [
+  | some a ↦ no_words a.0 && (native.Bool.eqb a.1.extent.size 1 && native.Bool.eqb a.1.extent.align 1)
+  | none ↦ false
+] && enum_tagged types terms 1 ty
+
+-- ## The trees of types
+
+abbrev pub Kinds : Type 0
+Kinds = List (Option Kind)
+
+abbrev pub kind_at : Kinds → ℕ → Option Kind
+kind_at kinds i = bind (get_elem? kinds i) λ k. k
+
+abbrev pub type_kind : Kinds → Ty → Option Kind
+type_kind kinds (Ty.generic i) = kind_at kinds i
+type_kind _ ty = bind (word_ty ty) λ k. some (a_word k)
+
+abbrev pub before : Kind → Tree → Tree
+before (a_word k) rest = word k rest
+before (a_struct fields) rest = inner fields rest
+before (a_choice vs) rest = chosen vs rest
+
+abbrev pub fields_tree : Kinds → List Ty → Option Tree
+fields_tree kinds [] = some leaf
+fields_tree kinds (ty ∷ tys) = bind (type_kind kinds ty) λ k. bind (fields_tree kinds tys) λ rest. some (before k rest)
+
+abbrev pub term_kind : (named : ℕ → Kinds → Option Kind) → Kinds → Term → Option Kind
+term_kind named kinds (type_term ty) = type_kind kinds ty
+term_kind named kinds (named_term id args) = named id (map (kind_at kinds) args)
+term_kind _ _ _ = none
+
+abbrev pub add_kinds : (named : ℕ → Kinds → Option Kind) → List Term → Kinds → Kinds
+add_kinds named [] earlier = earlier
+add_kinds named (t ∷ ts) earlier = add_kinds named ts (earlier ++ [ term_kind named earlier t ])
+
+-- A struct whose words can lie one after the other, if its fields' do: no tag, the fields in their order, and no alignment above a word's.
+abbrev pub tight_repr : R.Repr → Bool
+tight_repr repr = (is_none repr.tag && is_no_order (get_or repr.orders 0 [])) && native.Bool.leb repr.align 4
+
+-- With `tight`, only such structs, each with a word at least.
+abbrev pub if_tight : (tight : Bool) → R.Repr → Tree → Option Tree
+if_tight false _ t = some t
+if_tight true repr t = only_if (tight_repr repr && ltb 0 (length (words_in t))) t
+
+-- Its variants' numbers fit a byte.
+abbrev pub few_tags : TypeDefs → List Term → Ty → Bool
+few_tags types terms ty = elim (enum_arranged types terms ty) [ | some a ↦ ltb (length a.1.tags) 257 | none ↦ false ]
+
+-- An enum without fields, of one byte, and without parameters.
+abbrev pub enum_kind : TypeDefs → ℕ → Kinds → Option Kind
+enum_kind types id [] = bind (enum_words types [ named_term id [] ] (Ty.generic 0)) λ vs.
+    only_if (byte_enum types [ named_term id [] ] (Ty.generic 0) && (no_words vs && (ltb (length vs) 257 && few_tags types [ named_term id [] ] (Ty.generic 0)))) (a_choice vs)
+enum_kind _ _ _ = none
+
+-- What a named type is: a struct of a tree (`struct`), or such an enum.
+abbrev pub named_kind : TypeDefs → (struct : ℕ → Kinds → Option Tree) → ℕ → Kinds → Option Kind
+named_kind types struct id args = elim (struct id args) [ | some t ↦ some (a_struct t) | none ↦ enum_kind types id args ]
+
+-- The tree of a definition with these arguments, for a type that nests no deeper than `depth`.
+abbrev pub struct_tree : (tight : Bool) → TypeDefs → (depth : ℕ) → ℕ → Kinds → Option Tree
+struct_tree _ types zero _ _ = none
+struct_tree tight types (suc depth) id args = bind (types id) λ d. cond (native.Bool.eqb d.generics.parameter_count (length args))
+    (bind (bind (only_variant d.variants) (fields_tree (add_kinds (named_kind types (struct_tree tight types depth)) d.generics.terms args))) (if_tight tight d.repr)) none
+
+abbrev pub deep_of : Option Kind → Option Tree
+deep_of (some (a_struct t)) = only_if (ltb 0 (length (words_in t))) t
+deep_of _ = none
+
+-- FromRattle's depth is larger; no type in the test nests deeper than this.
+abbrev pub deep_tree : TypeDefs → List Term → Ty → Option Tree
+deep_tree types terms (Ty.generic j) = deep_of (kind_at (add_kinds (named_kind types (struct_tree false types 4)) terms []) j)
+deep_tree _ _ _ = none
+
+-- The same for a struct whose memory is its words one after the other, in the inner structs too: numbers only.
+abbrev pub whole_tree : TypeDefs → List Term → Ty → Option Tree
+whole_tree types terms (Ty.generic j) = bind (deep_of (kind_at (add_kinds (named_kind types (struct_tree true types 4)) terms []) j)) λ t. only_if (all_numbers (words_in t)) t
+whole_tree _ _ _ = none
+
+-- The variants of an enum of which some hold structs (an enum of words is one of `enum_words`).
+abbrev pub enum_trees : TypeDefs → List Term → Ty → Option (List Tree)
+enum_trees types terms ty = bind (named_def types terms ty) λ da.
+    cond (native.Bool.eqb da.0.generics.parameter_count (length da.1))
+      (bind (traverse (fields_tree (add_kinds (named_kind types (struct_tree false types 4)) da.0.generics.terms (map (kind_at (add_kinds (named_kind types (struct_tree false types 4)) terms [])) da.1))) da.0.variants) λ ts.
+        only_if (ltb 1 (length ts) && no_items da.0.repr.discriminants) ts)
+      none
+
+-- The trees of a local with structs in it: those of an enum's variants, or the one of a struct.
+abbrev pub local_trees : TypeDefs → List Term → Ty → Option (List Tree)
+local_trees types terms ty = elim (enum_trees types terms ty) [
+  | some ts ↦ some ts
+  | none ↦ bind (deep_tree types terms ty) λ t. some (t ∷ [])
+]
+
+-- How many words a struct has whose fields are words or such structs again, to a depth of 4 (FromRattle's `Shape.words`). Memory of
+-- such a type is `unread_slot`: optimized code has it where a slice of a slice was, and no longer uses it.
+abbrev pub sum_words : (count : ℕ → Option ℕ) → (args : List ℕ) → List Ty → Option ℕ
+sum_words count args [] = some 0
+sum_words count args (Ty.generic i ∷ tys) =
+    bind (bind (get_elem? args i) count) λ n. bind (sum_words count args tys) λ rest. some (n + rest)
+sum_words count args (ty ∷ tys) = bind (word_ty ty) λ _. bind (sum_words count args tys) λ rest. some (1 + rest)
+
+abbrev pub count_words : (depth : ℕ) → TypeDefs → List Term → (k : ℕ) → Option ℕ
+count_words zero _ _ _ = none
+count_words (suc depth) types terms k = elim (word_ty (resolve terms 8 (Ty.generic k))) [
+  | some _ ↦ some 1
+  | none ↦ bind (named_def types terms (Ty.generic k)) λ da. cond (native.Bool.eqb da.0.generics.parameter_count (length da.1))
+      (bind (only_variant da.0.variants) (sum_words (count_words depth types terms) da.1)) none
+]
+
+abbrev pub deep_words : TypeDefs → List Term → Ty → Option ℕ
+deep_words types terms (Ty.generic k) = bind (count_words 4 types terms k) λ n. only_if (ltb 1 n) n
+deep_words _ _ _ = none
+
+-- The same, and for an enum of which a variant holds a struct.
+abbrev pub unread_words : TypeDefs → List Term → Ty → Option ℕ
+unread_words types terms ty = elim (deep_words types terms ty) [
+  | some n ↦ some n
+  | none ↦ bind (enum_trees types terms ty) λ ts. some (suc (widest (map words_in ts)))
+]
+
+abbrev pub mixed_item : TypeDefs → List Term → Ty → Option Item
+mixed_item types terms ty = elim (word_ty (resolve terms 8 ty)) [
+  | some k ↦ only_if (not (is_pointer k)) (word_item k)
+  | none ↦ bind (enum_words types terms ty) λ vs. only_if (byte_enum types terms ty) (tag_item vs)
+]
+
+abbrev pub item_extent : Item → Extent
+item_extent (word_item k) = room_extent k
+item_extent (tag_item _) = record { size = 1; align = 1; inhabited = true; niche = no_niche }
+
+abbrev pub mixed_places : TypeDefs → List Term → Ty → Option (List (ℕ × Item))
+mixed_places types terms ty = bind (named_def types terms ty) λ da.
+    cond (native.Bool.eqb da.0.generics.parameter_count 0 && native.Bool.eqb (length da.1) 0 && is_none da.0.repr.tag)
+      (bind (only_variant da.0.variants) λ fields. bind (traverse (mixed_item types da.0.generics.terms) fields) λ items.
+        some (pair_up {C = ℕ × Item} (λ o k. (o, k)) (map (λ (slot : Slot). slot.offset) (place_in_order (get_or da.0.repr.orders 0 []) 0 (map item_extent items))) items))
+      none
+
+-- The alignment of a struct without a tag, by Rattle's own rule.
+abbrev pub plan_align : R.Repr → List Extent → ℕ
+plan_align repr es = max (max 1 repr.align) (largest (λ (x : Extent). x.align) es)
+
+-- How many words such a struct fills, where its alignment is 4: Rattle's size is up to a whole word. One of bytes and half words only has a smaller
+-- alignment, and may lie at an address that is no multiple of 4.
+abbrev pub mixed_room : TypeDefs → List Term → Ty → Option ℕ
+mixed_room types terms ty = bind (mixed_places types terms ty) λ _. bind (named_def types terms ty) λ da. bind (only_variant da.0.variants) λ fields.
+    bind (traverse (mixed_item types da.0.generics.terms) fields) λ items.
+      only_if (native.Bool.eqb (plan_align da.0.repr (map item_extent items)) 4)
+        (round_up (fields_end (place_in_order (get_or da.0.repr.orders 0 []) 0 (map item_extent items))) 4 / 4)
+
+-- An enum whose memory is words one after the other: the variant's number, then the fields of the variant at hand, all numbers of four bytes,
+-- without a gap between them. The words after a shorter variant's are padding.
+abbrev pub runs_from : (i : ℕ) → List ℕ → List Word → Bool
+runs_from i [] [] = true
+runs_from i (o ∷ os) (k ∷ ks) = (native.Bool.eqb o (4 * i) && is_number k) && runs_from (suc i) os ks
+runs_from _ _ _ = false
+
+abbrev pub rows_run : List (List ℕ) → List (List Word) → Bool
+rows_run [] [] = true
+rows_run (os ∷ rest) (ks ∷ vs) = runs_from 1 os ks && rows_run rest vs
+rows_run _ _ = false
+
+abbrev pub enum_whole : TypeDefs → List Term → Ty → Option (List (List Word))
+enum_whole types terms ty = bind (enum_arranged types terms ty) λ a.
+    only_if (enum_tagged types terms 4 ty && ((native.Bool.eqb a.1.extent.size (4 * suc (widest a.0)) && native.Bool.eqb a.1.extent.align 4) && rows_run a.1.offsets a.0)) a.0
+
+-- Whether a value of a type has no words: a type without variants (Rattle's empty type), or a struct without fields.
+abbrev pub no_fields : List (List Ty) → Bool
+no_fields [] = true
+no_fields ([] ∷ []) = true
+no_fields _ = false
+
+-- Whether a type is a named one, with a definition, whose values have words.
+abbrev pub has_words : TypeDefs → List Term → Ty → Bool
+has_words types terms ty = elim (named_def types terms ty) [
+  | none ↦ false
+  | some (d, _) ↦ not (no_fields d.variants)
+]
+
+-- The words of a struct or an enum.
+abbrev pub named_words : TypeDefs → List Term → Ty → Option (List Word)
+named_words types terms ty = elim (struct_words types terms ty) [
+  | some ks ↦ some ks
+  | none ↦ elim (enum_words types terms ty) [
+    | some vs ↦ some (row_words vs)
+    | none ↦ elim (enum_trees types terms ty) [
+      | some ts ↦ some (row_words (map words_in ts))
+      | none ↦ bind (deep_tree types terms ty) λ t. some (words_in t)
+    ]
+  ]
+]
+
+-- Whether every local of such a type is a struct or enum that `named_words` knows: FromRattle numbers the words of
+-- all struct and enum locals, so one it does not know refuses the function. A struct that is an array of words is an array to it (`Cx.lines`).
+abbrev pub structs_known : TypeDefs → List Term → List Ty → Bool
+structs_known types terms [] = true
+structs_known types terms (ty ∷ tys) =
+    (not (has_words types terms ty) || is_some (named_words types terms ty) || is_some (line_of types terms ty)) && structs_known types terms tys
+
+-- Whether a function has such a local (for tests/agree/run.sh).
+abbrev pub any_named : TypeDefs → List Term → List Ty → Bool
+any_named types terms [] = false
+any_named types terms (ty ∷ tys) = has_words types terms ty || any_named types terms tys
+
+abbrev pub has_structs : Decls → R.Function → Bool
+has_structs types f = any_named types.defs f.generics.terms (f.parameters ++ f.variables)
+
+-- FromRattle's numbering of struct locals: the first word of local `l` is local `l`, its others are the
+-- locals from `next` on, in turn over the variables.
+abbrev pub words_at : (l next : ℕ) → List Word → List (ℕ × Word)
+words_at l next [] = []
+words_at l next (k ∷ ks) = (l, k) ∷ numbered next ks
+
+abbrev pub more_words : Option (List Word) → ℕ
+more_words (some (_ ∷ ks)) = length ks
+more_words _ = 0
+
+abbrev pub wide_alloc : (size : Local → Ty → Option (List Word)) → List Ty → (l next : ℕ) → Local → Option (List (ℕ × Word))
+wide_alloc size [] l next k = none
+wide_alloc size (ty ∷ tys) l next k = cond (native.Bool.eqb k l) (bind (size l ty) λ ks. some (words_at l next ks))
+    (wide_alloc size tys (suc l) (next + more_words (size l ty)) k)
+
+abbrev pub wide_top : (size : Local → Ty → Option (List Word)) → List Ty → (l next : ℕ) → ℕ
+wide_top size [] l next = next
+wide_top size (ty ∷ tys) l next = wide_top size tys (suc l) (next + more_words (size l ty))
+
+-- A struct or enum local is no word, hidden or fused local, and no array.
+abbrev pub fn_words : Decls → R.Function → Local → Ty → Option (List Word)
+fn_words types f l ty = bind (named_words types.defs f.generics.terms ty) λ ks.
+    only_if (not (fn_other f l) && not (fn_fused types f l) && not (is_some (fn_row types f ty))) ks
+
+abbrev pub fn_wide : Decls → R.Function → Local → Option (List (ℕ × Word))
+fn_wide types f =
+    wide_alloc (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables))
+
+-- The locals of the parameters' words, in the order in which the caller passes them: a struct parameter
+-- has the words of its fields.
+abbrev pub firsts : Local → Option (List (ℕ × Word)) → List ℕ
+firsts l (some (jk ∷ ws)) = map (λ (it : ℕ × Word). it.0) (jk ∷ ws)
+firsts l (some []) = [ l ]
+firsts l none = [ l ]
+
+abbrev pub param_locals : (Local → Option (List (ℕ × Word))) → (l : ℕ) → List Ty → List ℕ
+param_locals wide l [] = []
+param_locals wide l (_ ∷ tys) = firsts l (wide l) ++ param_locals wide (suc l) tys
+
+abbrev pub fn_params : Decls → R.Function → List ℕ
+fn_params types f = param_locals (fn_wide types f) 0 f.parameters
+
+-- The words a caller passes, without the address of a result in memory.
+abbrev pub fn_arity : Decls → R.Function → ℕ
+fn_arity types f = length (fn_params types f)
+
+-- Whether word `j` of the parameters has local `j`, so that the entry moves nothing.
+abbrev pub in_place : (j : ℕ) → List ℕ → Bool
+in_place j [] = true
+in_place j (d ∷ ds) = native.Bool.eqb d j && in_place (suc j) ds
+
+-- Else the entry copies the words to temporaries from `t` on, and from there to their locals (a word's local may
+-- be another one's place).
+abbrev pub moves_in : (t j : ℕ) → List ℕ → Stmts → Stmts
+moves_in t j [] rest = rest
+moves_in t j (_ ∷ ds) rest = V.assign (t + j) (V.copy (V.loc j)) ⸴ moves_in t (suc j) ds rest
+
+abbrev pub moves_out : (t j : ℕ) → List ℕ → Stmts → Stmts
+moves_out t j [] rest = rest
+moves_out t j (d ∷ ds) rest = V.assign d (V.copy (V.loc (t + j))) ⸴ moves_out t (suc j) ds rest
+
+-- That the words and their locals lie below the temporaries, no two locals the same, holds of all `fn_params` gives; it is checked
+-- here instead of proved.
+abbrev pub is_in : ℕ → List ℕ → Bool
+is_in d [] = false
+is_in d (x ∷ xs) = native.Bool.eqb d x || is_in d xs
+
+abbrev pub moves_ok : (t : ℕ) → List ℕ → Bool
+moves_ok t [] = true
+moves_ok t (d ∷ ds) = ltb d t && not (is_in d ds) && moves_ok t ds
+
+abbrev pub entry_code : (t : ℕ) → List ℕ → Stmts → Option Stmts
+entry_code t ds code = cond (ltb t (length ds)) none (cond (in_place 0 ds) (some code)
+    (cond (moves_ok t ds) (some (moves_in t 0 ds (moves_out t 0 ds code))) none))
+
+-- The first local after the variables' and the struct locals' words; the entry's temporaries begin here.
+abbrev pub fn_temps : Decls → R.Function → ℕ
+fn_temps types f = wide_top (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables))
+
+abbrev pub fn_top : Decls → R.Function → ℕ
+fn_top types f = fn_temps types f + cond (in_place 0 (fn_params types f)) 0 (fn_arity types f)
+
+-- An enum local's variants.
+abbrev pub fn_variants : Decls → R.Function → Local → Option (List (List Word))
+fn_variants types f l = bind (get_elem? (f.parameters ++ f.variables) l) λ ty. elim (struct_words types.defs f.generics.terms ty) [
+  | some _ ↦ none
+  | none ↦ elim (enum_words types.defs f.generics.terms ty) [
+    | some vs ↦ some vs
+    | none ↦ bind (enum_trees types.defs f.generics.terms ty) λ ts. some (map words_in ts)
+  ]
+]
+
+-- The same with the structs in them, where some variant holds one.
+abbrev pub fn_trees : Decls → R.Function → Local → Option (List Tree)
+fn_trees types f l = cond (ltb l (length f.parameters)) none
+    (bind (get_elem? (f.parameters ++ f.variables) l) λ ty.
+      cond (is_some (struct_words types.defs f.generics.terms ty) || is_some (enum_words types.defs f.generics.terms ty)) none (local_trees types.defs f.generics.terms ty))
+
+-- Whether these are the variants of an enum without fields.
+abbrev pub only_tags : Option (List (List Word)) → Bool
+only_tags (some vs) = native.Bool.eqb (widest vs) 0
+only_tags none = false
+
+-- Every parameter is a word, a struct of words or an enum without fields.
+abbrev pub params_ok : Decls → R.Function → (l : ℕ) → List Ty → Bool
+params_ok types f l [] = true
+params_ok types f l (ty ∷ tys) = (is_some (word_ty ty) || ((is_some (struct_words types.defs f.generics.terms ty) || only_tags (enum_words types.defs f.generics.terms ty)) && is_some (fn_words types f l ty))) && params_ok types f (suc l) tys
+
+abbrev pub fn_ok : Decls → R.Function → Bool
+fn_ok types f = params_ok types f 0 f.parameters && structs_known types.defs f.generics.terms (f.parameters ++ f.variables)
+
+-- A result that goes to memory: its words, and what it is.
+abbrev pub Res : Type 0
+Res = ℕ × Made
+
+-- The first local of the blocks: the address of a result that goes to memory has a local of its own before
+-- them (FromRattle's `outPtr`).
+abbrev pub fn_start : Decls → (out : Option Res) → R.Function → ℕ
+fn_start types none f = fn_top types f
+fn_start types (some _) f = suc (fn_top types f)
+
+abbrev pub blocks_from : Decls → (start : ℕ) → R.Function → Local → Option (ℕ × ℕ)
+blocks_from types start f = alloc (fn_size types f) f.variables (length f.parameters) start
+
+abbrev pub fn_blocks : Decls → R.Function → Local → Option (ℕ × ℕ)
+fn_blocks types f = blocks_from types (fn_start types none f) f
+
+-- The body's first temporary.
+abbrev pub next_from : Decls → (start : ℕ) → R.Function → ℕ
+next_from types start f = alloc_top (fn_size types f) f.variables (length f.parameters) start
+
+-- The twin's function for a call of a drop method: of the impl that the function's terms give.
+abbrev pub drop_term : (drops : (impl trait index : ℕ) → Option String) → (trait index : ℕ) → Option Term → Option String
+drop_term drops trait index (some (impl_term id _)) = drops id trait index
+drop_term _ _ _ _ = none
+
+abbrev pub drop_of : (drops : (impl trait index : ℕ) → Option String) → List Term → FunctionRef → Option String
+drop_of drops terms (method (known i) trait index []) = drop_term drops trait index (get_elem? terms i)
+drop_of _ _ _ = none
+
+-- What a struct or enum type is as a result.
+abbrev pub made_of : TypeDefs → List Term → Ty → Option Made
+made_of defs terms ty = elim (struct_words defs terms ty) [
+  | some ks ↦ some (made_struct ks)
+  | none ↦ bind (enum_words defs terms ty) λ vs. some (made_enum vs)
+]
+
+-- The variants of a type that is an enum without fields.
+abbrev pub tag_made : Made → Option (List (List Word))
+tag_made (made_enum vs) = only_if (native.Bool.eqb (widest vs) 0) vs
+tag_made _ = none
+
+-- A result that is such an enum: its variants.
+abbrev pub fn_tag : Decls → R.Function → Option (List (List Word))
+fn_tag types f = cond (is_some (word_ty f.result)) none (bind (made_of types.defs f.generics.terms f.result) tag_made)
+
+-- ## `with_storage` memory whose address is used (FromRattle's `Cx.framed`)
+
+-- A place that is `*p`, or a field of it, for such a pointer.
+abbrev pub base_is : (Local → Bool) → Place → Bool
+base_is on (deref (R.copy p) _) = on p
+base_is on (R.field_of place _ _) = base_is on place
+base_is _ _ = false
+
+abbrev pub takes : (Local → Bool) → R.Rvalue → Bool
+takes on (R.address_of place) = base_is on place
+takes _ _ = false
+
+-- Whether a body takes the address of one.
+abbrev mutual
+  pub stmt_takes : (Local → Bool) → Statement → Bool
+  stmt_takes on (R.assign _ rv) = takes on rv
+  stmt_takes on (R.with_storage _ _ b) = body_takes on b
+  stmt_takes on (R.cond _ a b) = body_takes on a || body_takes on b
+  stmt_takes on (R.block b) = body_takes on b
+  stmt_takes on (R.loop b) = body_takes on b
+  stmt_takes _ _ = false
+
+  pub body_takes : (Local → Bool) → Body → Bool
+  body_takes _ skip = false
+  body_takes on (s ⨾ rest) = stmt_takes on s || body_takes on rest
+
+-- `a := &*p; r := f(a)` for a method `f` that never reads `a` (`Decls.drops`): this address goes nowhere.
+abbrev pub is_drop : (FunctionRef → Option String) → Statement → Body → Bool
+is_drop drops (R.assign a _) (R.call r fr (R.copy a' ∷ []) ⨾ _) = native.Bool.eqb a a' && not (native.Bool.eqb r a) && is_some (drops fr)
+is_drop _ _ _ = false
+
+-- Whether it takes the address of one and does anything else with it.
+abbrev mutual
+  pub stmt_uses : (FunctionRef → Option String) → (Local → Bool) → Statement → Bool
+  stmt_uses _ on (R.assign _ rv) = takes on rv
+  stmt_uses drops on (R.with_storage _ _ b) = body_uses drops on b
+  stmt_uses drops on (R.cond _ a b) = body_uses drops on a || body_uses drops on b
+  stmt_uses drops on (R.block b) = body_uses drops on b
+  stmt_uses drops on (R.loop b) = body_uses drops on b
+  stmt_uses _ _ _ = false
+
+  pub body_uses : (FunctionRef → Option String) → (Local → Bool) → Body → Bool
+  body_uses _ _ skip = false
+  body_uses drops on (s ⨾ rest) = (not (is_drop drops s rest) && stmt_uses drops on s) || body_uses drops on rest
+
+-- Once one such address is used, all memory whose address the body takes lies in the frame.
+abbrev mutual
+  pub stmt_rows : (Ty → Bool) → Local → Statement → Bool
+  stmt_rows rows l (R.with_storage p ty b) = (native.Bool.eqb l p && rows ty) || body_rows rows l b
+  stmt_rows rows l (R.cond _ a b) = body_rows rows l a || body_rows rows l b
+  stmt_rows rows l (R.block b) = body_rows rows l b
+  stmt_rows rows l (R.loop b) = body_rows rows l b
+  stmt_rows _ _ _ = false
+
+  -- Whether `l` is the pointer of `with_storage` memory of a type in `rows`.
+  pub body_rows : (Ty → Bool) → Local → Body → Bool
+  body_rows _ _ skip = false
+  body_rows rows l (s ⨾ rest) = stmt_rows rows l s || body_rows rows l rest
+
+abbrev pub fn_in_frame : Decls → R.Function → Local → Bool
+fn_in_frame types f l = body_rows (λ ty. is_some (runs_in (line_of types.defs f.generics.terms) f.generics.terms 4 ty)) l f.body
+    || body_rows (is_small types f) l f.body && not (temps f.body l)
+    || body_storage f.generics.terms l f.body && body_takes (native.Bool.eqb l) f.body
+      && body_uses (drop_of types.drops f.generics.terms) (λ p. body_storage f.generics.terms p f.body) f.body
+
+-- The context of a function's body, before any `with_storage`. `out`: a result
+-- that goes to memory, whose address the twin keeps in local `fn_top`.
+abbrev pub fn_cx : Decls → (FunctionId → Option V.Foreign) → (FunctionId → Option String) → (out : Option Res)
+    → R.Function → Cx
+fn_cx types foreigns names out f = record {
+  names = names;
+  foreigns = foreigns;
+  tys = f.parameters ++ f.variables;
+  storage = λ _. none;
+  structs = struct_words types.defs f.generics.terms;
+  places = type_places types.defs f.generics.terms;
+  tagged = enum_tagged types.defs f.generics.terms;
+  mixed = mixed_places types.defs f.generics.terms;
+  rooms = mixed_room types.defs f.generics.terms;
+  bytes = byte_enum types.defs f.generics.terms;
+  wholes = struct_whole types.defs f.generics.terms;
+  deep = whole_tree types.defs f.generics.terms;
+  loose = types.loose;
+  tables = types.tables;
+  small_arrays = types.small_arrays;
+  grown = enum_whole types.defs f.generics.terms;
+  enums = enum_words types.defs f.generics.terms;
+  nests = deep_tree types.defs f.generics.terms;
+  nested = unread_words types.defs f.generics.terms;
+  outs = types.outs;
+  drops = drop_of types.drops f.generics.terms;
+  hidden = λ l. fn_hidden f l && not (fn_in_frame types f l);
+  in_frame = fn_in_frame types f;
+  terms = f.generics.terms;
+  fused = fn_fused types f;
+  pinned = λ l. pinned_in (λ ty. is_some (array_words f.generics.terms 4 ty) || is_some (runs_in (line_of types.defs f.generics.terms) f.generics.terms 4 ty) || is_small types f ty) (length f.parameters) (f.parameters ++ f.variables)
+    (λ l. fn_hidden f l && not (fn_in_frame types f l)) f.body l && not (temps f.body l);
+  orig = f.body;
+  lines = line_of types.defs f.generics.terms;
+  bare = types.bare;
+  blocks = blocks_from types (fn_start types out f) f;
+  wide = fn_wide types f;
+  variants = fn_variants types f;
+  trees = fn_trees types f;
+  out = bind out λ res. some (fn_top types f, res.0, res.1);
+  tag = fn_tag types f;
+}
+
+-- The function whose twin returns its result as a word.
+abbrev pub translate_direct : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → R.Function → Option Fn
+translate_direct types foreigns names name f =
+    bind (body_code (fn_cx types foreigns names none f) (next_from types (fn_start types none f) f) f.body) λ out.
+      bind (entry_code (fn_temps types f) (fn_params types f) out.0) λ body. finish (record {
+        name = name;
+        params = fn_arity types f;
+        locals = out.1;
+        body = body;
+      })
+
+-- The function that is compiled: the array locals with several assignments are split first (FromRattle's `splitArray`,
+-- `Split.antt`; `split_denotes`: its tree is the function's).
+abbrev pub split_fn : Decls → R.Function → R.Function
+split_fn types f = split_arrays (fn_array types f) f
+
+-- `FromRattle.function`, for T1: the function compiled under `name`, with the kernels of the
+-- program's foreign functions (`foreigns`) and its type definitions (`types`).
+abbrev pub translate_with : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → R.Function → Option Fn
+translate_with types foreigns names name f =
+    cond (is_some (word_ty f.result) && fn_ok types (split_fn types f)) (translate_direct types foreigns names name (split_fn types f)) none
+
+-- Whether a function's result (`fn_tag`) is an enum without fields, of these variants.
+abbrev pub tag_is : Option (List (List Word)) → Made → Bool
+tag_is (some vs) (made_enum vs') = same_rows vs vs'
+tag_is _ _ = false
+
+-- The same for a result that is such an enum, `made`.
+abbrev pub translate_tag : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → Made → R.Function → Option Fn
+translate_tag types foreigns names name made f =
+    cond (tag_is (fn_tag types f) made && fn_ok types (split_fn types f)) (translate_direct types foreigns names name (split_fn types f)) none
+
+-- A method that never reads its one argument: compiled in a context that hides it (`hidden`), so that a read of it is
+-- refused. Its types are words written out, so that it is compiled once for all generic arguments.
+abbrev pub quiet_cx : (foreigns : FunctionId → Option V.Foreign) → R.Function → Cx
+quiet_cx foreigns f = record {
+  names = λ _. none;
+  foreigns = foreigns;
+  tys = f.parameters ++ f.variables;
+  storage = λ _. none;
+  structs = λ _. none;
+  places = λ _ _. none;
+  tagged = λ _ _. false;
+  mixed = λ _. none;
+  rooms = λ _. none;
+  bytes = λ _. false;
+  wholes = λ _. none;
+  deep = λ _. none;
+  loose = false;
+  tables = λ _. none;
+  small_arrays = false;
+  grown = λ _. none;
+  enums = λ _. none;
+  nests = λ _. none;
+  nested = λ _. none;
+  outs = λ _. none;
+  drops = λ _. none;
+  hidden = λ l. native.Bool.eqb l 0;
+  in_frame = λ _. false;
+  terms = [];
+  fused = λ _. false;
+  pinned = λ _. false;
+  orig = skip;
+  lines = λ _. none;
+  bare = false;
+  blocks = λ _. none;
+  wide = λ _. none;
+  variants = λ _. none;
+  trees = λ _. none;
+  out = none;
+  tag = none;
+}
+
+abbrev pub translate_drop : (foreigns : FunctionId → Option V.Foreign) → (name : String) → R.Function → Option Fn
+translate_drop foreigns name f =
+    cond (native.Bool.eqb (length f.parameters) 1 && is_some (word_ty f.result) && all_words (f.parameters ++ f.variables))
+      (bind (body_code (quiet_cx foreigns f) (length (f.parameters ++ f.variables)) f.body) λ out. finish (record {
+        name = name;
+        params = 1;
+        locals = out.1;
+        body = out.0;
+      }))
+      none
+
+-- What `Decls.drops` says of a method: its name, if it is one that never reads its argument.
+abbrev pub drop_named : (foreigns : FunctionId → Option V.Foreign) → (name : String) → R.Function → Option String
+drop_named foreigns name f = bind (translate_drop foreigns name f) λ _. some name
+
+-- ## Array and struct results
+
+-- Whether code leaves local `l` as it is: no assignment, call or loop counter of it.
+abbrev mutual
+  pub leaves : (l : ℕ) → V.Stmts → Bool
+  leaves l snil = true
+  leaves l (s ⸴ rest) = leaves_one l s && leaves l rest
+
+  pub leaves_one : (l : ℕ) → V.Stmt → Bool
+  leaves_one l (V.assign d _) = not (native.Bool.eqb d l)
+  leaves_one l (V.store _ _ _) = true
+  leaves_one l (V.call d _ _) = not (native.Bool.eqb d l)
+  leaves_one l (V.cond _ a b) = leaves l a && leaves l b
+  leaves_one l (V.block b) = leaves l b
+  leaves_one l (V.loop b) = leaves l b
+  leaves_one l (V.exit _) = true
+  leaves_one l (V.ret _) = true
+  leaves_one l V.abort = true
+
+-- A result that is an array of `u32`: its words.
+abbrev pub result_words : R.Function → Option ℕ
+result_words f = cond (u32_array f.generics.terms f.result) (elem_words f.generics.terms f.result) none
+
+-- A result that is a struct whose one field is such an array (`line_of`).
+abbrev pub result_line : Decls → R.Function → Option ℕ
+result_line types f = bind (line_of types.defs f.generics.terms f.result) λ l. only_if (is_u32w l.1) l.0
+
+abbrev pub made_words : Made → ℕ
+made_words (made_row _) = 0
+made_words (made_struct ks) = length ks
+made_words (made_enum vs) = suc (widest vs)
+
+-- A result that goes to memory: an array of `u32`, or a struct or enum of two words or more. An enum without fields is
+-- one word, which the twin returns (`fn_tag`); a struct of one word is refused.
+abbrev pub made_result : Option Made → Option Res
+made_result (some made) = only_if (ltb 1 (made_words made)) (made_words made, made)
+made_result none = none
+
+abbrev pub fn_result : Decls → R.Function → Option Res
+fn_result types f = elim (result_words f) [
+  | some w ↦ some (w, made_array)
+  | none ↦ elim (result_line types f) [
+      | some w ↦ some (w, made_row true)
+      | none ↦ made_result (made_of types.defs f.generics.terms f.result)
+    ]
+]
+
+-- What `Decls.outs` has for a function compiled under `name`: its struct or enum result, if it has one.
+abbrev pub out_of : TypeDefs → String → R.Function → Option (String × Made)
+out_of defs name f = bind (made_of defs f.generics.terms f.result) λ made. some (name, made)
+
+-- A function whose result goes to memory: the caller passes the address for its words as a last
+-- parameter, which the entry copies to local `fn_top`. That the body leaves that local
+-- alone holds of all `body_code` gives; it is checked here instead of proved.
+abbrev pub whole_out : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → (res : Res) → R.Function → Option Fn
+whole_out types foreigns names name res f =
+    let ol : ℕ = fn_top types f in
+    cond (fn_ok types f)
+      (bind (body_code (fn_cx types foreigns names (some res) f) (next_from types (fn_start types (some res) f) f) f.body) λ out.
+        cond (leaves ol out.0)
+          (bind (entry_code (fn_temps types f) (fn_params types f) out.0) λ body. finish (record {
+            name = name;
+            params = suc (fn_arity types f);
+            locals = out.1;
+            body = V.assign ol (V.copy (V.loc (fn_arity types f))) ⸴ body;
+          }))
+          none)
+      none
+
+abbrev pub translate_out : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → (res : Res) → R.Function → Option Fn
+translate_out types foreigns names name res f = whole_out types foreigns names name res (split_fn types f)
+
+-- A function with a struct or enum result, as `Decls.outs` has it: of two words or more it goes to memory, of one
+-- word (an enum without fields) it is returned.
+abbrev pub translate_made : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → Made → R.Function → Option Fn
+translate_made types foreigns names name made f =
+    cond (ltb 1 (made_words made)) (translate_out types foreigns names name (made_words made, made) f) (translate_tag types foreigns names name made f)
+
+-- `FromRattle.function` for a function of any of these results.
+abbrev pub translate_fn : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    → (name : String) → R.Function → Option Fn
+translate_fn types foreigns names name f = elim (fn_result types f) [
+  | some res ↦ translate_out types foreigns names name res f
+  | none ↦ elim (fn_tag types f) [
+      | some vs ↦ translate_tag types foreigns names name (made_enum vs) f
+      | none ↦ translate_with types foreigns names name f
+    ]
+]
+
+-- A program without foreign functions and type definitions (the instances of `Instances.antt`).
+abbrev pub no_foreigns : FunctionId → Option V.Foreign
+no_foreigns _ = none
+
+abbrev pub translate : (names : FunctionId → Option String) → (name : String) → R.Function → Option Fn
+translate names name f = translate_with no_types no_foreigns names name f

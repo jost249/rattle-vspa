@@ -234,7 +234,7 @@ mod _ (caller : Caller) {id : TypeId} {recipe : ℕ} (at : TypeAt caller.is_link
             arrange caller.executable.program.declarations it.repr own_types own_layouts
             ≡ only_if (can_restrict own_types own.size it.repr.valid) (own_shape own))
           (sym (plan_by_size it.repr.tag enum.cases) ∙ is_chosen)
-          (arrange_succeeds it.repr own_types own_layouts same_counts
+          (arrange_succeeds x86_64 it.repr own_types own_layouts same_counts
             (are_proper caller at arguments _ depth laid_out)
             (repr_suits caller at arguments _ depth laid_out) (grind_qf only at.is_recipe.repr)
             caller.executable.program.declarations caller.is_linked.is_placed.is_x86_64)
@@ -295,7 +295,7 @@ mod _ (caller : Caller) {id : TypeId} {recipe : ℕ} (at : TypeAt caller.is_link
       subst (λ (own : Plan). own.niche.bytes.size ≤ 8)
         (sym (plan_by_size it.repr.tag enum.cases) ∙ is_chosen)
         (omega only
-          (arrangement_is_proper it.repr (extents caller at arguments)
+          (arrangement_is_proper x86_64 it.repr (extents caller at arguments)
             (are_proper caller at arguments _ depth laid_out)
             (repr_suits caller at arguments _ depth laid_out)).niche.narrow)
 

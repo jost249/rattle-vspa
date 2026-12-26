@@ -1,0 +1,301 @@
+-- The words of a value with structs in it (`Relation.unpacked`): where a field of it stands among them, a word (`word_is`) or a struct of words
+-- (`inner_is`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, from_values, next_value, no_values
+from RattleLists.Cases use both_true, none_or_some
+from RattleMemory.Memory use Memory
+from VspaTranslation.Matches use same_rows_eq
+from VspaTranslation.Translate use bare_at, byte_word, chosen, chosen_value
+from VspaTranslation.Operands use nth_field, same_word_eq
+from VspaTranslation.Relation use Among, FieldIs, Fields, Map, Rows, WideIs, unpacked, variant_value
+from VspaTranslation.Translate use Tree, Word, flat, inner, joined, leaf, led, led_at, row_fits, same_kinds, only_words, retyped, same_tree, same_trees, same_word, skipped, tree_field, tree_inner, tree_word, u32w, word, words_in
+use VspaTranslation.Mir as V
+from native.List use get_elem?, length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The values that stand in the words of such a local (`led`).
+abbrev pub led_values : (variants : Option (List (List Word))) → (v : ℕ) → Values → Values
+led_values none _ xs = xs
+led_values (some _) v xs = next_value (variant_value v) xs
+
+pub retyped_same : (ws : List (ℕ × Word)) (ks : List Word) → same_kinds ws ks ≡ true → retyped ws ks ≡ ws
+retyped_same [] [] _ = refl
+retyped_same (jk ∷ ws) (k ∷ ks) same =
+    let (here, more) = both_true _ _ same in
+    ap₂ (λ (a : ℕ × Word) (b : List (ℕ × Word)). a ∷ b) (ap (λ k. (jk.0, k)) (sym (same_word_eq jk.1 k here))) (retyped_same ws ks more)
+retyped_same [] (_ ∷ _) never = absurd (cc only never)
+retyped_same (_ ∷ _) [] never = absurd (cc only never)
+
+abbrev pub count : Values → ℕ
+count vals = length (from_values vals)
+
+pub when_true : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+when_true true x is = (refl, is)
+when_true false x never = absurd (none-ne-some _ never)
+
+-- The words of a tree and of its flattened value are ps many.
+joined_count : (xs ys : Values) → count (joined xs ys) ≡ count xs + count ys
+joined_count no_values ys = omega
+joined_count (next_value _ xs) ys = omega (joined_count xs ys)
+
+pub flat_count : (t : Tree) (vals xs : Values) → flat t vals ≡ some xs → count xs ≡ length (words_in t)
+flat_count leaf no_values xs is = subst (λ ys. count ys ≡ 0) (some-injective _ _ is) refl
+flat_count (word _ rest) (next_value x vals) xs is =
+    let (ys, ys_is, made) = bind_found (flat rest vals) _ is in
+    subst (λ zs. count zs ≡ suc (length (words_in rest))) (some-injective _ _ made) (ap suc (flat_count rest vals ys ys_is))
+flat_count (inner fields rest) (next_value (aggregate own zero its) vals) xs is =
+    let (ps, ps_is, r) = bind_found (flat fields its) _ is in
+    let (bs, bs_is, made) = bind_found (flat rest vals) _ r in
+    subst (λ zs. count zs ≡ length (words_in fields ++ words_in rest)) (some-injective _ _ made)
+      (joined_count ps bs ∙ ap₂ (λ (a b : ℕ). a + b) (flat_count fields its ps ps_is) (flat_count rest vals bs bs_is) ∙ sym (length-append (words_in fields) (words_in rest)))
+flat_count (chosen vs rest) (next_value (aggregate own v no_values) vals) xs is =
+    let (_, r) = when_true (bare_at vs v) _ is in
+    let (ys, ys_is, made) = bind_found (flat rest vals) _ r in
+    subst (λ zs. count zs ≡ suc (length (words_in rest))) (some-injective _ _ made) (ap suc (flat_count rest vals ys ys_is))
+flat_count (chosen _ _) no_values _ never = absurd (none-ne-some _ never)
+flat_count (chosen _ _) (next_value _ _) _ never = absurd (none-ne-some _ never)
+flat_count leaf (next_value _ _) _ never = absurd (none-ne-some _ never)
+flat_count (word _ _) no_values _ never = absurd (none-ne-some _ never)
+flat_count (inner _ _) no_values _ never = absurd (none-ne-some _ never)
+flat_count (inner _ _) (next_value _ _) _ never = absurd (none-ne-some _ never)
+
+-- Without inner structs the fields are the words.
+pub flat_same : (t : Tree) (vals xs : Values) → only_words t ≡ true → flat t vals ≡ some xs → vals ≡ xs
+flat_same leaf no_values xs _ is = some-injective _ _ is
+flat_same (word _ rest) (next_value x vals) xs plain is =
+    let (ys, ys_is, made) = bind_found (flat rest vals) _ is in
+    ap (next_value x) (flat_same rest vals ys plain ys_is) ∙ some-injective _ _ made
+flat_same leaf (next_value _ _) _ _ never = absurd (none-ne-some _ never)
+flat_same (word _ _) no_values _ _ never = absurd (none-ne-some _ never)
+flat_same (inner _ _) _ _ never _ = absurd (cc only never)
+flat_same (chosen _ _) _ _ never _ = absurd (cc only never)
+
+nth_joined : (xs ys : Values) (n i : ℕ) (x : Value) → count xs ≡ n → get_elem? (from_values ys) i ≡ some x → get_elem? (from_values (joined xs ys)) (n + i) ≡ some x
+nth_joined no_values ys zero i x _ is = subst (λ j. get_elem? (from_values ys) j ≡ some x) (first i) is
+  where
+    first : (i : ℕ) → i ≡ 0 + i
+    first i = omega
+nth_joined (next_value v xs) ys (suc n) i x len is =
+    subst (λ j. get_elem? (from_values (next_value v (joined xs ys))) j ≡ some x) (further n i) (nth_joined xs ys n i x (omega len) is)
+  where
+    further : (n i : ℕ) → suc (n + i) ≡ suc n + i
+    further n i = omega
+nth_joined no_values ys (suc _) i x len _ = absurd (omega len)
+nth_joined (next_value _ _) ys zero i x len _ = absurd (omega len)
+
+-- A field that is a word, among the words of all.
+pub word_is : (t : Tree) (vals xs : Values) (f : ℕ) (ok : ℕ × Word) (x : Value) → flat t vals ≡ some xs → tree_word t f ≡ some ok
+    → get_elem? (from_values vals) f ≡ some x → get_elem? (from_values xs) ok.0 ≡ some x
+word_is (word k rest) (next_value v vals) xs zero ok x is at found =
+    let (ys, _, made) = bind_found (flat rest vals) _ is in
+    subst (λ zs. get_elem? (from_values zs) ok.0 ≡ some x) (some-injective _ _ made)
+      (subst (λ (o : ℕ × Word). get_elem? (from_values (next_value v ys)) o.0 ≡ some x) (some-injective _ _ at) found)
+word_is (word k rest) (next_value v vals) xs (suc f) ok x is at found =
+    let (ys, ys_is, made) = bind_found (flat rest vals) _ is in
+    let (o, o_is, at') = bind_found (tree_word rest f) _ at in
+    subst (λ zs. get_elem? (from_values zs) ok.0 ≡ some x) (some-injective _ _ made)
+      (subst (λ (p : ℕ × Word). get_elem? (from_values (next_value v ys)) p.0 ≡ some x) (some-injective _ _ at') (word_is rest vals ys f o x ys_is o_is found))
+word_is (inner fields rest) (next_value (aggregate own zero its) vals) xs (suc f) ok x is at found =
+    let (ps, ps_is, r) = bind_found (flat fields its) _ is in
+    let (bs, bs_is, made) = bind_found (flat rest vals) _ r in
+    let (o, o_is, at') = bind_found (tree_word rest f) _ at in
+    subst (λ zs. get_elem? (from_values zs) ok.0 ≡ some x) (some-injective _ _ made)
+      (subst (λ (p : ℕ × Word). get_elem? (from_values (joined ps bs)) p.0 ≡ some x) (some-injective _ _ at')
+        (nth_joined ps bs (length (words_in fields)) o.0 x (flat_count fields its ps ps_is) (word_is rest vals bs f o x bs_is o_is found)))
+word_is (chosen vs rest) (next_value (aggregate own v no_values) vals) xs (suc f) ok x is at found =
+    let (_, r) = when_true (bare_at vs v) _ is in
+    let (ys, ys_is, made) = bind_found (flat rest vals) _ r in
+    let (o, o_is, at') = bind_found (tree_word rest f) _ at in
+    subst (λ zs. get_elem? (from_values zs) ok.0 ≡ some x) (some-injective _ _ made)
+      (subst (λ (p : ℕ × Word). get_elem? (from_values (next_value (chosen_value v) ys)) p.0 ≡ some x) (some-injective _ _ at') (word_is rest vals ys f o x ys_is o_is found))
+word_is (chosen _ _) _ _ zero _ _ _ never _ = absurd (none-ne-some _ never)
+word_is (chosen _ _) no_values _ (suc _) _ _ never _ _ = absurd (none-ne-some _ never)
+word_is (chosen _ _) (next_value _ _) _ (suc _) _ _ never _ _ = absurd (none-ne-some _ never)
+word_is leaf _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+word_is (inner _ _) _ _ zero _ _ _ never _ = absurd (none-ne-some _ never)
+word_is (word _ _) no_values _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+word_is (inner _ _) no_values _ (suc _) _ _ never _ _ = absurd (none-ne-some _ never)
+word_is (inner _ _) (next_value _ _) _ (suc _) _ _ never _ _ = absurd (none-ne-some _ never)
+
+-- ## A part of the locals
+
+pub skipped_more : (n o : ℕ) (us : List (ℕ × Word)) → skipped (n + o) us ≡ skipped o (skipped n us)
+skipped_more zero o us = ap (λ i. skipped i us) (first o)
+  where
+    first : (o : ℕ) → 0 + o ≡ o
+    first o = omega
+skipped_more (suc n) o (jk ∷ us) = ap (λ i. skipped i (jk ∷ us)) (further n o) ∙ skipped_more n o us
+  where
+    further : (n o : ℕ) → suc n + o ≡ suc (n + o)
+    further n o = omega
+skipped_more (suc n) o [] = none_left (suc n + o) ∙ sym (none_left o)
+  where
+    none_left : (n : ℕ) → skipped n [] ≡ []
+    none_left zero = refl
+    none_left (suc _) = refl
+
+pub in_skipped : (n : ℕ) (us : List (ℕ × Word)) (i : ℕ) → Among i (skipped n us) → Among i us
+in_skipped (suc n) (_ ∷ us) i it = inr (in_skipped n us i it)
+in_skipped zero us i it = it
+in_skipped (suc _) [] i it = it
+
+mod _ {bm : Map} {memory : Memory} {e : V.Locals} where
+  -- The words of two lists one after the other.
+  pub fields_split : (ks js : List Word) (us : List (ℕ × Word)) (xs ys : Values) → count xs ≡ length ks → Fields bm memory e (retyped us (ks ++ js)) (joined xs ys)
+      → Fields bm memory e (retyped us ks) xs × Fields bm memory e (retyped (skipped (length ks) us) js) ys
+  fields_split [] js [] no_values ys _ it = (tt, it)
+  fields_split [] js (_ ∷ _) no_values ys _ it = (tt, it)
+  fields_split (k ∷ ks) js (jk ∷ us) (next_value x xs) ys len (here, there) =
+      let (a, b) = fields_split ks js us xs ys (omega len) there in ((here, a), b)
+  fields_split (_ ∷ _) _ [] (next_value _ _) _ _ never = absurd never
+  fields_split [] _ _ (next_value _ _) _ len _ = absurd (omega len)
+  fields_split (_ ∷ _) _ _ no_values _ len _ = absurd (omega len)
+
+  -- A field that is a struct: its own words.
+  pub inner_is : (t : Tree) (us : List (ℕ × Word)) (vals xs : Values) (f o : ℕ) (fields : Tree) (x : Value) → flat t vals ≡ some xs → tree_inner t f ≡ some (o, fields)
+      → Fields bm memory e (retyped us (words_in t)) xs → get_elem? (from_values vals) f ≡ some x
+      → (own : Concrete) × (its ys : Values) × (x ≡ aggregate own 0 its) × (flat fields its ≡ some ys) × Fields bm memory e (retyped (skipped o us) (words_in fields)) ys
+  inner_is (word k rest) (jk ∷ us) (next_value v vals) xs (suc f) o fields x is at it found =
+      let (ys, ys_is, made) = bind_found (flat rest vals) _ is in
+      let ((o', fs), o_is, at') = bind_found (tree_inner rest f) _ at in
+      let (_, there) = subst⁻¹ (Fields bm memory e ((jk.0, k) ∷ retyped us (words_in rest))) (some-injective _ _ made) it in
+      let same = some-injective _ _ at' in
+      let (own, its, zs, x_is, flat_is, holds) = inner_is rest us vals ys f o' fs x ys_is o_is there found in
+      (own, its, zs, x_is, subst (λ (p : ℕ × Tree). flat p.1 its ≡ some zs) same flat_is,
+       subst (λ (p : ℕ × Tree). Fields bm memory e (retyped (skipped p.0 (jk ∷ us)) (words_in p.1)) zs) same holds)
+  inner_is (inner fs rest) us (next_value (aggregate own zero its) vals) xs zero o fields x is at it found =
+      let (ps, ps_is, r) = bind_found (flat fs its) _ is in
+      let (bs, bs_is, made) = bind_found (flat rest vals) _ r in
+      let same = some-injective _ _ at in
+      let (first, _) = fields_split (words_in fs) (words_in rest) us ps bs (flat_count fs its ps ps_is)
+        (subst⁻¹ (Fields bm memory e (retyped us (words_in fs ++ words_in rest))) (some-injective _ _ made) it) in
+      (own, its, ps, sym (some-injective _ _ found), subst (λ (p : ℕ × Tree). flat p.1 its ≡ some ps) same ps_is,
+       subst (λ (p : ℕ × Tree). Fields bm memory e (retyped (skipped p.0 us) (words_in p.1)) ps) same first)
+  inner_is (inner fs rest) us (next_value (aggregate own zero its) vals) xs (suc f) o fields x is at it found =
+      let (ps, ps_is, r) = bind_found (flat fs its) _ is in
+      let (bs, bs_is, made) = bind_found (flat rest vals) _ r in
+      let ((o', gs), o_is, at') = bind_found (tree_inner rest f) _ at in
+      let same = some-injective _ _ at' in
+      let (_, second) = fields_split (words_in fs) (words_in rest) us ps bs (flat_count fs its ps ps_is)
+        (subst⁻¹ (Fields bm memory e (retyped us (words_in fs ++ words_in rest))) (some-injective _ _ made) it) in
+      let (own', its', zs, x_is, flat_is, holds) = inner_is rest (skipped (length (words_in fs)) us) vals bs f o' gs x bs_is o_is second found in
+      (own', its', zs, x_is, subst (λ (p : ℕ × Tree). flat p.1 its' ≡ some zs) same flat_is,
+       subst (λ (p : ℕ × Tree). Fields bm memory e (retyped (skipped p.0 us) (words_in p.1)) zs) same
+         (subst⁻¹ (λ vs. Fields bm memory e (retyped vs (words_in gs)) zs) (skipped_more (length (words_in fs)) o' us) holds))
+  inner_is (chosen vs rest) (jk ∷ us) (next_value (aggregate _ v no_values) vals) xs (suc f) o fields x is at it found =
+      let (_, r) = when_true (bare_at vs v) _ is in
+      let (ys, ys_is, made) = bind_found (flat rest vals) _ r in
+      let ((o', fs), o_is, at') = bind_found (tree_inner rest f) _ at in
+      let (_, there) = subst⁻¹ (Fields bm memory e ((jk.0, byte_word) ∷ retyped us (words_in rest))) (some-injective _ _ made) it in
+      let same = some-injective _ _ at' in
+      let (own, its, zs, x_is, flat_is, holds) = inner_is rest us vals ys f o' fs x ys_is o_is there found in
+      (own, its, zs, x_is, subst (λ (p : ℕ × Tree). flat p.1 its ≡ some zs) same flat_is,
+       subst (λ (p : ℕ × Tree). Fields bm memory e (retyped (skipped p.0 (jk ∷ us)) (words_in p.1)) zs) same holds)
+  inner_is (chosen vs rest) [] (next_value (aggregate _ v no_values) vals) xs (suc f) o fields x is at it found =
+      let (_, r) = when_true (bare_at vs v) _ is in
+      let (ys, _, made) = bind_found (flat rest vals) _ r in
+      absurd (subst⁻¹ (Fields bm memory e []) (some-injective _ _ made) it)
+  inner_is (chosen _ _) _ _ _ zero _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+  inner_is (chosen _ _) _ no_values _ (suc _) _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+  inner_is (chosen _ _) _ (next_value _ _) _ (suc _) _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+  inner_is leaf _ _ _ _ _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+  inner_is (word _ _) _ _ _ zero _ _ _ _ never _ _ = absurd (none-ne-some _ never)
+  inner_is (word _ _) _ no_values _ (suc _) _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+  inner_is (word k rest) [] (next_value v vals) xs (suc f) o fields x is at it found =
+      let (ys, _, made) = bind_found (flat rest vals) _ is in
+      absurd (subst⁻¹ (Fields bm memory e []) (some-injective _ _ made) it)
+  inner_is (inner _ _) _ no_values _ _ _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+  inner_is (inner _ _) _ (next_value _ _) _ _ _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+
+  -- What a local with structs in it says of a value of variant `v`: its words are the variant's, after the variant's number in an enum.
+  pub unpacked_at : (ts : List Tree) (variants : Option (List (List Word))) (ws : List (ℕ × Word)) (own : Concrete) (v : ℕ) (vals : Values) (t : Tree)
+      → Rows variants ts → get_elem? ts v ≡ some t → row_fits variants ws t ≡ true → WideIs bm memory e variants ws (unpacked (some ts) (some (aggregate own v vals)))
+      → (xs : Values) × (flat t vals ≡ some xs) × Fields bm memory e (retyped ws (led variants (words_in t))) (led_values variants v xs)
+  unpacked_at ts (some vs) ws own v vals t rows at _ it = elim (none_or_some (flat t vals)) [
+    | inr (xs, is) ↦
+        let is1 : WideIs bm memory e (some (map words_in ts)) ws (some (aggregate own v xs)) =
+          subst (λ s. WideIs bm memory e (some s) ws (some (aggregate own v xs))) rows (rw (at, is) at it) in
+        let (ks, ks_at, _, fields) = is1 in
+        let ks_is : ks ≡ words_in t = some-injective _ _ (sym ks_at ∙ nth_map ts v t at) in
+        (xs, is, subst (λ js. Fields bm memory e (retyped ws (u32w ∷ js)) (next_value (variant_value v) xs)) ks_is fields)
+    | inl bad ↦ absurd (rw (at, bad) at it)
+  ]
+    where
+      nth_map : (ts : List Tree) (v : ℕ) (t : Tree) → get_elem? ts v ≡ some t → get_elem? (map words_in ts) v ≡ some (words_in t)
+      nth_map (u ∷ _) zero t is = ap (λ (x : Tree). some (words_in x)) (some-injective _ _ is)
+      nth_map (_ ∷ us) (suc v) t is = nth_map us v t is
+      nth_map [] _ _ never = absurd (none-ne-some _ never)
+  unpacked_at ts none ws own zero vals t _ at same it = elim (none_or_some (flat t vals)) [
+    | inr (xs, is) ↦ (xs, is, subst⁻¹ (λ us. Fields bm memory e us xs) (retyped_same ws (words_in t) same) (rw (at, is) at it))
+    | inl bad ↦ absurd (rw (at, bad) at it)
+  ]
+  unpacked_at ts none ws own (suc v) vals t (u, one) at _ _ = absurd (none-ne-some _ (subst (λ us. get_elem? us (suc v) ≡ some t) one at))
+
+  -- The first word of an enum local is its value's variant.
+  pub first_word : (trees : Option (List Tree)) (vs : List (List Word)) (jk : ℕ × Word) (ws : List (ℕ × Word)) (own : Concrete) (v : ℕ) (vals : Values)
+      → WideIs bm memory e (some vs) (jk ∷ ws) (unpacked trees (some (aggregate own v vals))) → FieldIs bm memory u32w (variant_value v) (e jk.0)
+  first_word none vs jk ws own v vals (_, _, _, (first, _)) = first
+  first_word (some ts) vs jk ws own v vals it = by_flat (bind (get_elem? ts v) λ t. flat t vals) it
+    where
+      by_flat : (r : Option Values) → WideIs bm memory e (some vs) (jk ∷ ws) (elim r [ | some xs ↦ some (aggregate own v xs) | none ↦ some RattleLanguage.Value.unit ])
+          → FieldIs bm memory u32w (variant_value v) (e jk.0)
+      by_flat (some _) (_, _, _, (first, _)) = first
+      by_flat none never = absurd never
+
+  -- Field `f`, a word, in the local that `tree_field` gives.
+  pub tree_field_is : (ts : List Tree) (variants : Option (List (List Word))) (ws : List (ℕ × Word)) (v f : ℕ) (jk : ℕ × Word) (own : Concrete) (vals : Values) (x : Value)
+      → Rows variants ts → WideIs bm memory e variants ws (unpacked (some ts) (some (aggregate own v vals))) → tree_field variants ws ts v f ≡ some jk
+      → get_elem? (from_values vals) f ≡ some x → FieldIs bm memory jk.1 x (e jk.0)
+  tree_field_is ts variants ws v f jk own vals x rows it at found =
+      let (t, t_at, r1) = bind_found (get_elem? ts v) _ at in
+      let (ok, ok_is, r2) = bind_found (tree_word t f) _ r1 in
+      let (fits, r3) = when_some (row_fits variants ws t) _ r2 in
+      let (xs, is, fields) = unpacked_at ts variants ws own v vals t rows t_at fits it in
+      nth_field (retyped ws (led variants (words_in t))) (led_values variants v xs) (led_at variants ok.0) jk x fields r3
+        (led_nth variants v xs ok.0 x (word_is t vals xs f ok x is ok_is found))
+    where
+      when_some : (b : Bool) (r : Option (ℕ × Word)) → cond b r none ≡ some jk → (b ≡ true) × (r ≡ some jk)
+      when_some true _ is = (refl, is)
+      when_some false _ never = absurd (none-ne-some _ never)
+      led_nth : (variants : Option (List (List Word))) (v : ℕ) (xs : Values) (o : ℕ) (x : Value) → get_elem? (from_values xs) o ≡ some x
+          → get_elem? (from_values (led_values variants v xs)) (led_at variants o) ≡ some x
+      led_nth none _ _ _ _ is = is
+      led_nth (some _) _ _ _ _ is = is
+
+-- ## Equal trees
+
+pub same_tree_eq : (t u : Tree) → same_tree t u ≡ true → t ≡ u
+same_tree_eq leaf leaf _ = refl
+same_tree_eq (word k rest) (word j more) same =
+    let (a, b) = both_true _ _ same in ap₂ (λ (i : Word) (r : Tree). word i r) (same_word_eq k j a) (same_tree_eq rest more b)
+same_tree_eq (inner a rest) (inner b more) same =
+    let (x, y) = both_true _ _ same in ap₂ (λ (i r : Tree). inner i r) (same_tree_eq a b x) (same_tree_eq rest more y)
+same_tree_eq (chosen vs rest) (chosen us more) same =
+    let (x, y) = both_true _ _ same in ap₂ (λ (v : List (List Word)) (r : Tree). chosen v r) (same_rows_eq vs us x) (same_tree_eq rest more y)
+same_tree_eq leaf (chosen _ _) never = absurd (cc only never)
+same_tree_eq (word _ _) (chosen _ _) never = absurd (cc only never)
+same_tree_eq (inner _ _) (chosen _ _) never = absurd (cc only never)
+same_tree_eq (chosen _ _) leaf never = absurd (cc only never)
+same_tree_eq (chosen _ _) (word _ _) never = absurd (cc only never)
+same_tree_eq (chosen _ _) (inner _ _) never = absurd (cc only never)
+same_tree_eq leaf (word _ _) never = absurd (cc only never)
+same_tree_eq leaf (inner _ _) never = absurd (cc only never)
+same_tree_eq (word _ _) leaf never = absurd (cc only never)
+same_tree_eq (word _ _) (inner _ _) never = absurd (cc only never)
+same_tree_eq (inner _ _) leaf never = absurd (cc only never)
+same_tree_eq (inner _ _) (word _ _) never = absurd (cc only never)
+
+pub same_trees_eq : (ts us : List Tree) → same_trees ts us ≡ true → ts ≡ us
+same_trees_eq [] [] _ = refl
+same_trees_eq (t ∷ ts) (u ∷ us) same =
+    let (a, b) = both_true _ _ same in ap₂ (λ (x : Tree) (xs : List Tree). x ∷ xs) (same_tree_eq t u a) (same_trees_eq ts us b)
+same_trees_eq [] (_ ∷ _) never = absurd (cc only never)
+same_trees_eq (_ ∷ _) [] never = absurd (cc only never)

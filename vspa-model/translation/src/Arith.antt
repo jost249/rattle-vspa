@@ -1,0 +1,987 @@
+-- The operators of T1 beyond `Values.antt`: that Rattle's value of `op x y`, when it has one, is the
+-- value of the word that the twin's code computes, for `u32`, `i32` and `bool`.
+--
+-- A `strict` operator's value needs no look at the twin's check: when Rattle gives a value, the
+-- result fits, and then the twin's wrapped word is that result. (When it does not fit, Rattle
+-- faults, which the theorem allows.)
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, ltb_ℤ, neg_ℤ, pos, ℤ, ◌%ℤ◌, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌/ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleLanguage.Proofs.Value use to_bits-from_bits
+from RattleLanguage.Operators use binary_value, exact, unary_value, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use Mode, i32, strict, u32, wrapping
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, bool, fits, from_bits, int, to_bits
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use Word, boolw, i32w, u32w, nnw, raww, unitw, usizew
+from VspaTranslation.Values use IsWord, bit_or_lt, i32_round, u32_round
+from VspaTranslation.Bounds use xor_lt
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLists.Cases use by_test
+from native.Bool use eqb, ltb
+from std.Bool use Bool, beq, cond, false, not, true, xor, ◌&&◌, ◌||◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub mod_bound : (n : ℕ) → n % 4294967296 < 4294967296
+mod_bound n = native.Nat.mod-lt n {m = 4294967296} (native.Bits.two-pow-pos 32)
+
+-- ## `add` and `sub`, `wrapping`
+
+pub addw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.add wrapping) x y ≡ some z → IsWord u32w z (V.apply V.add a b)
+addw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a +ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a +ℤ pos b) ≡ pos ((a + b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a + b))
+addw_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a +ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a +ℤ pos b) ≡ pos ((a + b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a + b))
+addw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub addw_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.add wrapping) x y ≡ some z → IsWord i32w z (V.apply V.add a b)
+addw_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a +ℤ from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let bits : to_bits i32 (from_bits i32 a +ℤ from_bits i32 b) ≡ (a + b) % 4294967296 = grind in
+    (sym (some-injective _ _ h1) ∙ ap (λ n. int i32 (from_bits i32 n)) bits, mod_bound (a + b))
+addw_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+addw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub subw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.sub wrapping) x y ≡ some z → IsWord u32w z (V.apply V.subtract a b)
+subw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a -ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a -ℤ pos b) ≡ pos ((a + 4294967296 - b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a + 4294967296 - b))
+subw_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a -ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a -ℤ pos b) ≡ pos ((a + 4294967296 - b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a + 4294967296 - b))
+subw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub subw_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.sub wrapping) x y ≡ some z → IsWord i32w z (V.apply V.subtract a b)
+subw_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a -ℤ from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let bits : to_bits i32 (from_bits i32 a -ℤ from_bits i32 b) ≡ (a + 4294967296 - b) % 4294967296 = grind in
+    (sym (some-injective _ _ h1) ∙ ap (λ n. int i32 (from_bits i32 n)) bits, mod_bound (a + 4294967296 - b))
+subw_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## `mul`, `wrapping`
+
+pub mulw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.mul wrapping) x y ≡ some z → IsWord u32w z (V.apply V.multiply a b)
+mulw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a *ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a *ℤ pos b) ≡ pos ((a * b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a * b))
+mulw_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a *ℤ pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : wrap u32 (pos a *ℤ pos b) ≡ pos ((a * b) % 4294967296) = grind in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) same, mod_bound (a * b))
+mulw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub mulw_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.mul wrapping) x y ≡ some z → IsWord i32w z (V.apply V.multiply a b)
+mulw_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let bits : to_bits i32 (from_bits i32 a *ℤ from_bits i32 b) ≡ (a * b) % 4294967296 =
+      modulo-mul 4294967296 (native.Bits.two-pow-pos 32) (from_bits i32 a) (from_bits i32 b)
+        ∙ rw (to_bits-from_bits i32 a la, to_bits-from_bits i32 b lb) refl in
+    (sym (some-injective _ _ h1) ∙ ap (λ n. int i32 (from_bits i32 n)) bits, mod_bound (a * b))
+mulw_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+mulw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## `mul`, `strict`, of `u32`
+
+pub muls_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.mul strict) x y ≡ some z → IsWord u32w z (V.apply V.multiply a b)
+muls_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a *ℤ pos b)) (int u32 (pos a *ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let small : a * b < 4294967296 = grind only fit in
+    let same : pos a *ℤ pos b ≡ pos ((a * b) % 4294967296) = ap pos (sym (native.Nat.mod-eq_of_lt small)) in
+    (sym made ∙ ap (int u32) same, mod_bound (a * b))
+muls_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a *ℤ pos b)) (int u32 (pos a *ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let small : a * b < 4294967296 = grind only fit in
+    let same : pos a *ℤ pos b ≡ pos ((a * b) % 4294967296) = ap pos (sym (native.Nat.mod-eq_of_lt small)) in
+    (sym made ∙ ap (int u32) same, mod_bound (a * b))
+muls_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## `add` and `sub`, `strict`
+
+pub adds_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.add strict) x y ≡ some z → IsWord u32w z (V.apply V.add a b)
+adds_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a +ℤ pos b)) (int u32 (pos a +ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : pos a +ℤ pos b ≡ pos ((a + b) % 4294967296) = grind in
+    (sym made ∙ ap (int u32) same, mod_bound (a + b))
+adds_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a +ℤ pos b)) (int u32 (pos a +ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : pos a +ℤ pos b ≡ pos ((a + b) % 4294967296) = grind in
+    (sym made ∙ ap (int u32) same, mod_bound (a + b))
+adds_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub adds_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.add strict) x y ≡ some z → IsWord i32w z (V.apply V.add a b)
+adds_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits i32 (from_bits i32 a +ℤ from_bits i32 b)) (int i32 (from_bits i32 a +ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : from_bits i32 a +ℤ from_bits i32 b ≡ from_bits i32 ((a + b) % 4294967296) = grind in
+    (sym made ∙ ap (int i32) same, mod_bound (a + b))
+adds_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+adds_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub subs_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.sub strict) x y ≡ some z → IsWord u32w z (V.apply V.subtract a b)
+subs_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a -ℤ pos b)) (int u32 (pos a -ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : pos a -ℤ pos b ≡ pos ((a + 4294967296 - b) % 4294967296) = grind in
+    (sym made ∙ ap (int u32) same, mod_bound (a + 4294967296 - b))
+subs_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits u32 (pos a -ℤ pos b)) (int u32 (pos a -ℤ pos b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : pos a -ℤ pos b ≡ pos ((a + 4294967296 - b) % 4294967296) = grind in
+    (sym made ∙ ap (int u32) same, mod_bound (a + 4294967296 - b))
+subs_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub subs_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.sub strict) x y ≡ some z → IsWord i32w z (V.apply V.subtract a b)
+subs_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits i32 (from_bits i32 a -ℤ from_bits i32 b)) (int i32 (from_bits i32 a -ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : from_bits i32 a -ℤ from_bits i32 b ≡ from_bits i32 ((a + 4294967296 - b) % 4294967296) = grind in
+    (sym made ∙ ap (int i32) same, mod_bound (a + 4294967296 - b))
+subs_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+subs_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+
+-- ## `div` and `rem` of `u32`
+
+pub divs_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.div strict) x y ≡ some z → IsWord u32w z (V.apply V.divide a b)
+divs_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    by_test (eqb_ℤ (pos b) (pos 0))
+      (λ zero_b. absurd (none-ne-some z (rw zero_b at h1)))
+      (λ nonzero.
+        let (fit, made) = only_if_found _ _ (rw nonzero at h1) in
+        let same : pos a /ℤ pos b ≡ pos (a / b) = grind in
+        (sym made ∙ ap (int u32) same, omega (native.Nat.div-le_self a b, la)))
+divs_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    by_test (eqb_ℤ (pos b) (pos 0))
+      (λ zero_b. absurd (none-ne-some z (rw zero_b at h1)))
+      (λ nonzero.
+        let (fit, made) = only_if_found _ _ (rw nonzero at h1) in
+        let same : pos a /ℤ pos b ≡ pos (a / b) = grind in
+        (sym made ∙ ap (int u32) same, omega (native.Nat.div-le_self a b, la)))
+divs_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divs_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub divw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.div wrapping) x y ≡ some z → IsWord u32w z (V.apply V.divide a b)
+divw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b)))) ≡ some z =
+      rw (is_x, is_y) at h in
+    by_test (eqb_ℤ (pos b) (pos 0))
+      (λ zero_b. absurd (none-ne-some z (rw zero_b at h1)))
+      (λ nonzero.
+        let made : some (int u32 (wrap u32 (pos a /ℤ pos b))) ≡ some z = rw nonzero at h1 in
+        let same : wrap u32 (pos a /ℤ pos b) ≡ pos (a / b) = grind in
+        (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.div-le_self a b, la)))
+divw_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b)))) ≡ some z =
+      rw (is_x, is_y) at h in
+    by_test (eqb_ℤ (pos b) (pos 0))
+      (λ zero_b. absurd (none-ne-some z (rw zero_b at h1)))
+      (λ nonzero.
+        let made : some (int u32 (wrap u32 (pos a /ℤ pos b))) ≡ some z = rw nonzero at h1 in
+        let same : wrap u32 (pos a /ℤ pos b) ≡ pos (a / b) = grind in
+        (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.div-le_self a b, la)))
+divw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+divw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub rems_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.rem strict) x y ≡ some z → IsWord u32w z (V.apply V.remainder a b)
+rems_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : bind (cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))) (λ _. some (int u32 (pos a %ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let (_, _, made) = bind_found (cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))) (λ _. some (int u32 (pos a %ℤ pos b))) h1 in
+    let same : pos a %ℤ pos b ≡ pos (a % b) = grind in
+    (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.mod-le a b, la))
+rems_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : bind (cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))) (λ _. some (int u32 (pos a %ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let (_, _, made) = bind_found (cond (eqb_ℤ (pos b) (pos 0)) none (only_if (fits u32 (pos a /ℤ pos b)) (int u32 (pos a /ℤ pos b)))) (λ _. some (int u32 (pos a %ℤ pos b))) h1 in
+    let same : pos a %ℤ pos b ≡ pos (a % b) = grind in
+    (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.mod-le a b, la))
+rems_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+rems_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub remw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.rem wrapping) x y ≡ some z → IsWord u32w z (V.apply V.remainder a b)
+remw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : bind (cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b))))) (λ _. some (int u32 (pos a %ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let (_, _, made) = bind_found (cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b))))) (λ _. some (int u32 (pos a %ℤ pos b))) h1 in
+    let same : pos a %ℤ pos b ≡ pos (a % b) = grind in
+    (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.mod-le a b, la))
+remw_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : bind (cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b))))) (λ _. some (int u32 (pos a %ℤ pos b)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let (_, _, made) = bind_found (cond (eqb_ℤ (pos b) (pos 0)) none (some (int u32 (wrap u32 (pos a /ℤ pos b))))) (λ _. some (int u32 (pos a %ℤ pos b))) h1 in
+    let same : pos a %ℤ pos b ≡ pos (a % b) = grind in
+    (sym (some-injective _ _ made) ∙ ap (int u32) same, omega (native.Nat.mod-le a b, la))
+remw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+remw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## `wrapping` shifts of `u32`, by a `u32` or an `i32`
+
+pub amount_i32 : (b : ℕ) → b < 4294967296 → RattleIntegers.Integer.modulo (from_bits i32 b) 32 ≡ b % 32
+amount_i32 b lb = grind
+
+pub shlw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.shl wrapping) x y ≡ some z → IsWord u32w z (V.apply V.shift_left a b)
+shlw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ (b % 32))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb) at h1 in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h2) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ (b % 32))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ (b % 32))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ (b % 32))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h1) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb.below) at h1 in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h2) ∙ ap (int u32) (u32_round _ bound), bound)
+shlw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (wrap u32 (pos a RattleIntegers.Integer.*ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb.below) at h1 in
+    let bound = mod_bound (a * 2 ^ (b % 32)) in
+    (sym (some-injective _ _ h2) ∙ ap (int u32) (u32_round _ bound), bound)
+
+pub shrw_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value (R.shr wrapping) x y ≡ some z → IsWord u32w z (V.apply V.shift_right a b)
+shrw_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    (rw (sym (some-injective _ _ h1)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb) at h1 in
+    (rw (sym (some-injective _ _ h2)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    (rw (sym (some-injective _ _ h1)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    (rw (sym (some-injective _ _ h1)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    (rw (sym (some-injective _ _ h1)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb.below) at h1 in
+    (rw (sym (some-injective _ _ h2)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+shrw_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int u32 (RattleIntegers.Integer.floor_div (pos a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))
+        ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (amount_i32 b lb.below) at h1 in
+    (rw (sym (some-injective _ _ h2)) refl, omega (native.Nat.div-le_self a (2 ^ (b % 32)), la))
+
+-- ## Bitwise operators
+
+-- `not` is the xor with ones.
+pub not_u32 : (a : ℕ) (x z : Value) → IsWord u32w x a → unary_value R.not x ≡ some z → IsWord u32w z (V.apply V.lxor a 4294967295)
+not_u32 a x z (is_x, la) h =
+    let h1 : some (int u32 (from_bits u32 (4294967295 - a % 4294967296))) ≡ some z = rw is_x at h in
+    let h2 = rw (native.Nat.mod-eq_of_lt la) at h1 in
+    let same : 4294967295 - a ≡ bit_xor a 4294967295 =
+      omega (native.Bits.bit_xor-add-bit_and a 4294967295, native.Bits.bit_and-two-pow-sub-one 32 a, native.Nat.mod-eq_of_lt la, la) in
+    let bound : bit_xor a 4294967295 < 4294967296 = omega (same, la) in
+    (sym (some-injective _ _ h2) ∙ ap (λ n. int u32 (from_bits u32 n)) same ∙ ap (int u32) (u32_round _ bound), bound)
+
+pub xor_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.bit_xor x y ≡ some z → IsWord u32w z (V.apply V.lxor a b)
+xor_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let bound = xor_lt a b la lb in
+    let h1 : some (int u32 (from_bits u32 (bit_xor (a % 4294967296) (b % 4294967296)))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (native.Nat.mod-eq_of_lt la, native.Nat.mod-eq_of_lt lb) at h1 in
+    (sym (some-injective _ _ h2) ∙ ap (int u32) (u32_round _ bound), bound)
+xor_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let bound = xor_lt a b la lb in
+    let h1 : some (int u32 (from_bits u32 (bit_xor (a % 4294967296) (b % 4294967296)))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 = rw (native.Nat.mod-eq_of_lt la, native.Nat.mod-eq_of_lt lb) at h1 in
+    (sym (some-injective _ _ h2) ∙ ap (int u32) (u32_round _ bound), bound)
+xor_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+xor_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub land_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.bit_and x y ≡ some z → IsWord i32w z (V.apply V.land a b)
+land_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (from_bits i32 (bit_and (to_bits i32 (from_bits i32 a)) (to_bits i32 (from_bits i32 b))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let h2 = rw (i32_round a la, i32_round b lb) at h1 in
+    (sym (some-injective _ _ h2), omega (native.Bits.bit_and-le_left a b, la))
+land_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+land_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub lor_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.bit_or x y ≡ some z → IsWord i32w z (V.apply V.lor a b)
+lor_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (from_bits i32 (bit_or (to_bits i32 (from_bits i32 a)) (to_bits i32 (from_bits i32 b))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let h2 = rw (i32_round a la, i32_round b lb) at h1 in
+    (sym (some-injective _ _ h2), bit_or_lt a b la lb)
+lor_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub lxor_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.bit_xor x y ≡ some z → IsWord i32w z (V.apply V.lxor a b)
+lxor_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (from_bits i32 (bit_xor (to_bits i32 (from_bits i32 a)) (to_bits i32 (from_bits i32 b))))) ≡ some z =
+      rw (is_x, is_y) at h in
+    let h2 = rw (i32_round a la, i32_round b lb) at h1 in
+    (sym (some-injective _ _ h2), xor_lt a b la lb)
+lxor_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lxor_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## Results of type `bool`
+
+pub bool_of : (c : Bool) (w : ℕ) (z : Value) → some (bool c) ≡ some z → w ≡ V.bit c → IsWord boolw z w
+bool_of c w z h same = (c, sym (some-injective _ _ h), same)
+
+pub xor_one : (p : Bool) → V.apply V.lxor (V.bit p) 1 ≡ V.bit (not p)
+xor_one true = refl
+xor_one false = refl
+
+-- An operator of `bool`: what it gives, and what the twin computes of the bits, case by case.
+pub bool_result : (p q : Bool) (a b : ℕ) (z : Value) (f : Bool → Bool → Bool) (g : ℕ → ℕ → ℕ)
+    → a ≡ V.bit p → b ≡ V.bit q → some (bool (f p q)) ≡ some z
+    → ((p q : Bool) → g (V.bit p) (V.bit q) ≡ V.bit (f p q))
+    → IsWord boolw z (g a b)
+bool_result p q a b z f g a_is b_is h table =
+    (f p q, sym (some-injective _ _ h), rw (a_is, b_is) (table p q))
+
+bit_and_table : (p q : Bool) → V.apply V.land (V.bit p) (V.bit q) ≡ V.bit (p && q)
+bit_and_table true true = refl
+bit_and_table true false = refl
+bit_and_table false true = refl
+bit_and_table false false = refl
+
+pub bit_and_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.bit_and x y ≡ some z → IsWord boolw z (V.apply V.land a b)
+bit_and_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). p && q) (λ (a b : ℕ). V.apply V.land a b) a_is b_is (rw (is_x, is_y) at h) bit_and_table
+bit_and_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_and_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+bit_or_table : (p q : Bool) → V.apply V.lor (V.bit p) (V.bit q) ≡ V.bit (p || q)
+bit_or_table true true = refl
+bit_or_table true false = refl
+bit_or_table false true = refl
+bit_or_table false false = refl
+
+pub bit_or_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.bit_or x y ≡ some z → IsWord boolw z (V.apply V.lor a b)
+bit_or_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). p || q) (λ (a b : ℕ). V.apply V.lor a b) a_is b_is (rw (is_x, is_y) at h) bit_or_table
+bit_or_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_or_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+bit_xor_table : (p q : Bool) → V.apply V.lxor (V.bit p) (V.bit q) ≡ V.bit (xor p q)
+unfolding xor
+bit_xor_table true true = refl
+bit_xor_table true false = refl
+bit_xor_table false true = refl
+bit_xor_table false false = refl
+
+pub bit_xor_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.bit_xor x y ≡ some z → IsWord boolw z (V.apply V.lxor a b)
+bit_xor_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). xor p q) (λ (a b : ℕ). V.apply V.lxor a b) a_is b_is (rw (is_x, is_y) at h) bit_xor_table
+bit_xor_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+bit_xor_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+eq_table : (p q : Bool) → V.apply V.is_equal (V.bit p) (V.bit q) ≡ V.bit (beq p q)
+eq_table true true = refl
+eq_table true false = refl
+eq_table false true = refl
+eq_table false false = refl
+
+pub eq_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.eq x y ≡ some z → IsWord boolw z (V.apply V.is_equal a b)
+eq_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). beq p q) (λ (a b : ℕ). V.apply V.is_equal a b) a_is b_is (rw (is_x, is_y) at h) eq_table
+eq_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+ne_table : (p q : Bool) → V.apply V.lxor (V.apply V.is_equal (V.bit p) (V.bit q)) 1 ≡ V.bit (xor p q)
+unfolding xor
+ne_table true true = refl
+ne_table true false = refl
+ne_table false true = refl
+ne_table false false = refl
+
+pub ne_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.ne x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_equal a b) 1)
+ne_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). xor p q) (λ (a b : ℕ). V.apply V.lxor (V.apply V.is_equal a b) 1) a_is b_is (rw (is_x, is_y) at h) ne_table
+ne_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+lt_table : (p q : Bool) → V.apply V.is_below (V.bit p) (V.bit q) ≡ V.bit (not p && q)
+lt_table true true = refl
+lt_table true false = refl
+lt_table false true = refl
+lt_table false false = refl
+
+pub lt_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.lt x y ≡ some z → IsWord boolw z (V.apply V.is_below a b)
+lt_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). not p && q) (λ (a b : ℕ). V.apply V.is_below a b) a_is b_is (rw (is_x, is_y) at h) lt_table
+lt_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+gt_table : (p q : Bool) → V.apply V.is_below (V.bit q) (V.bit p) ≡ V.bit (p && not q)
+gt_table true true = refl
+gt_table true false = refl
+gt_table false true = refl
+gt_table false false = refl
+
+pub gt_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.gt x y ≡ some z → IsWord boolw z (V.apply V.is_below b a)
+gt_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). p && not q) (λ (a b : ℕ). V.apply V.is_below b a) a_is b_is (rw (is_x, is_y) at h) gt_table
+gt_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+le_table : (p q : Bool) → V.apply V.lxor (V.apply V.is_below (V.bit q) (V.bit p)) 1 ≡ V.bit (not p || q)
+le_table true true = refl
+le_table true false = refl
+le_table false true = refl
+le_table false false = refl
+
+pub le_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.le x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_below b a) 1)
+le_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). not p || q) (λ (a b : ℕ). V.apply V.lxor (V.apply V.is_below b a) 1) a_is b_is (rw (is_x, is_y) at h) le_table
+le_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+ge_table : (p q : Bool) → V.apply V.lxor (V.apply V.is_below (V.bit p) (V.bit q)) 1 ≡ V.bit (p || not q)
+ge_table true true = refl
+ge_table true false = refl
+ge_table false true = refl
+ge_table false false = refl
+
+pub ge_bool : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord boolw x a → IsWord ky y b
+    → binary_value R.ge x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_below a b) 1)
+ge_bool boolw a b x y z (p, is_x, a_is) (q, is_y, b_is) h =
+    bool_result p q a b z (λ (p q : Bool). p || not q) (λ (a b : ℕ). V.apply V.lxor (V.apply V.is_below a b) 1) a_is b_is (rw (is_x, is_y) at h) ge_table
+ge_bool u32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool i32w a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool usizew a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool unitw a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool nnw a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool raww a b x y z (_, is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_bool (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (_, is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub eq_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.eq x y ≡ some z → IsWord boolw z (V.apply V.is_equal a b)
+eq_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (eqb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : eqb_ℤ (pos a) (pos b) ≡ eqb a b = grind in
+    bool_of (eqb a b) _ z (rw same at h1) (refl)
+eq_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (eqb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : eqb_ℤ (pos a) (pos b) ≡ eqb a b = grind in
+    bool_of (eqb a b) _ z (rw same at h1) (refl)
+eq_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub eq_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.eq x y ≡ some z → IsWord boolw z (V.apply V.is_equal a b)
+eq_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (eqb_ℤ (from_bits i32 a) (from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : eqb_ℤ (from_bits i32 a) (from_bits i32 b) ≡ eqb a b = grind in
+    bool_of (eqb a b) _ z (rw same at h1) (refl)
+eq_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+eq_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub ne_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.ne x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_equal a b) 1)
+ne_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (not (eqb_ℤ (pos a) (pos b)))) ≡ some z = rw (is_x, is_y) at h in
+    let same : not (eqb_ℤ (pos a) (pos b)) ≡ not (eqb a b) = grind in
+    bool_of (not (eqb a b)) _ z (rw same at h1) (xor_one ((eqb a b)))
+ne_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (not (eqb_ℤ (pos a) (pos b)))) ≡ some z = rw (is_x, is_y) at h in
+    let same : not (eqb_ℤ (pos a) (pos b)) ≡ not (eqb a b) = grind in
+    bool_of (not (eqb a b)) _ z (rw same at h1) (xor_one ((eqb a b)))
+ne_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub ne_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.ne x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_equal a b) 1)
+ne_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (not (eqb_ℤ (from_bits i32 a) (from_bits i32 b)))) ≡ some z = rw (is_x, is_y) at h in
+    let same : not (eqb_ℤ (from_bits i32 a) (from_bits i32 b)) ≡ not (eqb a b) = grind in
+    bool_of (not (eqb a b)) _ z (rw same at h1) (xor_one ((eqb a b)))
+ne_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ne_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub lt_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.lt x y ≡ some z → IsWord boolw z (V.apply V.is_below a b)
+lt_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (pos a) (pos b) ≡ ltb a b = grind in
+    bool_of (ltb a b) _ z (rw same at h1) (refl)
+lt_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (pos a) (pos b) ≡ ltb a b = grind in
+    bool_of (ltb a b) _ z (rw same at h1) (refl)
+lt_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub lt_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.lt x y ≡ some z → IsWord boolw z (V.apply V.is_less a b)
+lt_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (from_bits i32 a) (from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (from_bits i32 a) (from_bits i32 b) ≡ ltb (V.flip_top a) (V.flip_top b) = grind in
+    bool_of (ltb (V.flip_top a) (V.flip_top b)) _ z (rw same at h1) (refl)
+lt_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+lt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub gt_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.gt x y ≡ some z → IsWord boolw z (V.apply V.is_below b a)
+gt_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (pos b) (pos a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (pos b) (pos a) ≡ ltb b a = grind in
+    bool_of (ltb b a) _ z (rw same at h1) (refl)
+gt_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (pos b) (pos a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (pos b) (pos a) ≡ ltb b a = grind in
+    bool_of (ltb b a) _ z (rw same at h1) (refl)
+gt_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub gt_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.gt x y ≡ some z → IsWord boolw z (V.apply V.is_less b a)
+gt_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (ltb_ℤ (from_bits i32 b) (from_bits i32 a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : ltb_ℤ (from_bits i32 b) (from_bits i32 a) ≡ ltb (V.flip_top b) (V.flip_top a) = grind in
+    bool_of (ltb (V.flip_top b) (V.flip_top a)) _ z (rw same at h1) (refl)
+gt_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+gt_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub le_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.le x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_below b a) 1)
+le_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (pos a) (pos b) ≡ not (ltb b a) = grind in
+    bool_of (not (ltb b a)) _ z (rw same at h1) (xor_one ((ltb b a)))
+le_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (pos a) (pos b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (pos a) (pos b) ≡ not (ltb b a) = grind in
+    bool_of (not (ltb b a)) _ z (rw same at h1) (xor_one ((ltb b a)))
+le_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub le_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.le x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_less b a) 1)
+le_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (from_bits i32 a) (from_bits i32 b))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (from_bits i32 a) (from_bits i32 b) ≡ not (ltb (V.flip_top b) (V.flip_top a)) = grind in
+    bool_of (not (ltb (V.flip_top b) (V.flip_top a))) _ z (rw same at h1) (xor_one ((ltb (V.flip_top b) (V.flip_top a))))
+le_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+le_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub ge_cmp_u32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord u32w x a → IsWord ky y b
+    → binary_value R.ge x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_below a b) 1)
+ge_cmp_u32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (pos b) (pos a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (pos b) (pos a) ≡ not (ltb a b) = grind in
+    bool_of (not (ltb a b)) _ z (rw same at h1) (xor_one ((ltb a b)))
+ge_cmp_u32 i32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (pos b) (pos a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (pos b) (pos a) ≡ not (ltb a b) = grind in
+    bool_of (not (ltb a b)) _ z (rw same at h1) (xor_one ((ltb a b)))
+ge_cmp_u32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+pub ge_cmp_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value R.ge x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_less a b) 1)
+ge_cmp_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (bool (leb_ℤ (from_bits i32 b) (from_bits i32 a))) ≡ some z = rw (is_x, is_y) at h in
+    let same : leb_ℤ (from_bits i32 b) (from_bits i32 a) ≡ not (ltb (V.flip_top a) (V.flip_top b)) = grind in
+    bool_of (not (ltb (V.flip_top a) (V.flip_top b))) _ z (rw same at h1) (xor_one ((ltb (V.flip_top a) (V.flip_top b))))
+ge_cmp_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+ge_cmp_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## `neg`, which has no mode and is exact
+
+pub neg_u32 : (a : ℕ) (x z : Value) → IsWord u32w x a → unary_value R.neg x ≡ some z
+    → IsWord u32w z (V.apply V.subtract 0 a)
+neg_u32 a x z (is_x, la) h =
+    let h1 : only_if (fits u32 (neg_ℤ (pos a))) (int u32 (neg_ℤ (pos a))) ≡ some z = rw is_x at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : neg_ℤ (pos a) ≡ pos ((0 + 4294967296 - a) % 4294967296) = grind only (fit, la) in
+    (sym made ∙ ap (int u32) same, mod_bound (0 + 4294967296 - a))
+
+pub neg_i32 : (a : ℕ) (x z : Value) → IsWord i32w x a → unary_value R.neg x ≡ some z
+    → IsWord i32w z (V.apply V.subtract 0 a)
+neg_i32 a x z (is_x, la) h =
+    let h1 : only_if (fits i32 (neg_ℤ (from_bits i32 a))) (int i32 (neg_ℤ (from_bits i32 a))) ≡ some z = rw is_x at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    let same : neg_ℤ (from_bits i32 a) ≡ from_bits i32 ((0 + 4294967296 - a) % 4294967296) = grind only (fit, la) in
+    (sym made ∙ ap (int i32) same, mod_bound (0 + 4294967296 - a))

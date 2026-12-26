@@ -1,0 +1,39 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_shuf192t` (kernels/shuf192t), a line kernel that its author proved in Lean, for `line_kernels::apply1`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel1;
+
+unsafe extern "C" {
+    /// `shuf192`, where in the odd places 8 half-words change places with the next 8: behind four times `shuf192` it undoes the interleaver of 802.11 for 16-QAM. A minus zero (0x8000) becomes 0x0000; every other half-word stays as it is.
+    #[total]
+    #[link_name = "own_shuf192t"]
+    pub fn shuf192t_kernel(y: *mut u32, a: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.LinesReq1 y.address a.address n (3 * n) (3 * n + 5) }
+        requires { length into ≡ 32 * (3 * n) }
+        requires { length from ≡ 32 * (3 * n + 5) }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share from held }
+        ensures* { specs.words_at y (specs.shuf192t n from) }
+        ensures* { specs.lent_at a share from held };
+}
+
+/// `shuf192`, with groups of 8 exchanged in the odd places.
+pub struct Shuf192t;
+
+impl Kernel1 for Shuf192t {
+    ghost lines = { λ n. 3 * n };
+    ghost first = { λ n. 3 * n + 5 };
+    ghost made = { specs.shuf192t };
+    ghost long = { λ n a _. specs.shuf192t_long n a };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, n: u32) {
+        unsafe { shuf192t_kernel(y, a, n) }
+    }
+}

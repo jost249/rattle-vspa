@@ -183,6 +183,17 @@ logic_test(
     ],
 )
 
+logic_test(
+    name = "vspa_host_test",
+    size = "small",
+    compiler = "//bazel:rattle",
+    data = [
+        "//library/core:core_files",
+        "//library/vspa_host:vspa_host_files",
+    ],
+    program = "vspa_host.sh",
+)
+
 # It compiles only with a --//bazel:max_type_depth of 256 or more, but any build proves it.
 rattle_library(
     name = "deep_constant",

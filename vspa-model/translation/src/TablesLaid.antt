@@ -1,0 +1,149 @@
+-- A memory with constant tables laid over another one, for the images that show that what the theorems ask of an image can be had (`LinesTwin.quiet_there`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLists.Cases use by_test
+from VspaTranslation.MainTwin use nth
+use VspaTranslation.Mir as V
+from VspaTranslation.Relation use ByteIs, byte_at
+from VspaTranslation.TableList use Table, all_apart, apart_from, table_end
+from VspaTranslation.TablesStay use HasTable
+from VspaTranslation.TwinTables use Beside, HasAll, HasOne
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Half word `h` is one of the table's.
+abbrev pub in_table : Table → ℕ → Bool
+in_table t h = leb t.at (2 * h) && leb (2 * h + 2) (table_end t)
+
+abbrev pub laid : List Table → V.Mem → V.Mem
+laid [] m h = m h
+laid (t ∷ ts) m h = cond (in_table t h) (nth t.words (h - t.at / 2)) (laid ts m h)
+
+abbrev pub in_tables : List Table → (ℕ → Bool) → ℕ → Bool
+in_tables [] G h = G h
+in_tables (t ∷ ts) G h = in_table t h || in_tables ts G h
+
+abbrev pub all_words : List ℕ → Bool
+all_words [] = true
+all_words (v ∷ vs) = ltb v 65536 && all_words vs
+
+-- What a given program shows by `refl`: that the tables fit beside a message of `size` bytes at `at`, and beside the stack.
+abbrev pub fit_beside : (at size lo hi : ℕ) → List Table → Bool
+fit_beside at size lo hi [] = true
+fit_beside at size lo hi (t ∷ ts) =
+    (eqb (t.at % 4) 0 && (leb (table_end t) 4294967296 && (all_words t.words && (leb t.size (2 * length t.words)
+      && ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at))))))
+    && fit_beside at size lo hi ts
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true _ is = (refl, is)
+both false _ never = absurd (cc only never)
+
+one_of : (a b c d : ℕ) → leb a b || leb c d ≡ true → (a ≤ b) ⊎ (c ≤ d)
+one_of a b c d is = by_test (leb a b) (λ yes. inl ((leb-eq-true_iff _ _).0 yes)) (λ no. inr ((leb-eq-true_iff _ _).0 (rw no at is)))
+
+nth_word : (words : List ℕ) (h : ℕ) → all_words words ≡ true → nth words h < 65536
+nth_word [] _ _ = omega
+nth_word (v ∷ vs) zero is = (ltb-eq-true_iff _ _).0 (both (ltb v 65536) (all_words vs) is).0
+nth_word (v ∷ vs) (suc h) is = nth_word vs h (both (ltb v 65536) (all_words vs) is).1
+
+nth_is : (words : List ℕ) (h : ℕ) → h < length words → get_elem? words h ≡ some (nth words h)
+nth_is [] h lt = absurd (omega lt)
+nth_is (v ∷ vs) zero _ = refl
+nth_is (v ∷ vs) (suc h) lt = nth_is vs h (omega lt)
+
+pub is_in : (t : Table) (h : ℕ) → t.at ≤ 2 * h → 2 * h + 2 ≤ table_end t → in_table t h ≡ true
+is_in t h from to = rw ((leb-eq-true_iff _ _).1 from, (leb-eq-true_iff _ _).1 to) refl
+
+not_in : (t : Table) (h : ℕ) → (2 * h + 2 ≤ t.at) ⊎ (table_end t ≤ 2 * h) → in_table t h ≡ false
+not_in t h side = by_test (in_table t h)
+    (λ yes. let (from, to) = both (leb t.at (2 * h)) (leb (2 * h + 2) (table_end t)) yes in
+      let from' : t.at ≤ 2 * h = (leb-eq-true_iff _ _).0 from in
+      let to' : 2 * h + 2 ≤ table_end t = (leb-eq-true_iff _ _).0 to in
+      elim side [ inl below ↦ absurd (omega (below, from')) | inr above ↦ absurd (omega (above, to')) ])
+    (λ no. no)
+
+mod _ (at size lo hi : ℕ) where
+  record Fit (t : Table) : Type 0 where
+    pub whole : t.at % 4 ≡ 0
+    pub ends : table_end t ≤ 4294967296
+    pub words : all_words t.words ≡ true
+    pub long : t.size ≤ 2 * length t.words
+    pub off_stack : (table_end t ≤ lo) ⊎ (hi ≤ t.at)
+    pub beside : (at + size ≤ t.at) ⊎ (table_end t ≤ at)
+
+  fits : (t : Table) (ts : List Table) → fit_beside at size lo hi (t ∷ ts) ≡ true → Fit t × (fit_beside at size lo hi ts ≡ true)
+  fits t ts is =
+      let (first, more) = both (eqb (t.at % 4) 0 && (leb (table_end t) 4294967296 && (all_words t.words && (leb t.size (2 * length t.words) && ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at))))))
+        (fit_beside at size lo hi ts) is in
+      let (one, r1) = both (eqb (t.at % 4) 0) (leb (table_end t) 4294967296 && (all_words t.words && (leb t.size (2 * length t.words) && ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at))))) first in
+      let (two, r2) = both (leb (table_end t) 4294967296) (all_words t.words && (leb t.size (2 * length t.words) && ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at)))) r1 in
+      let (three, r3) = both (all_words t.words) (leb t.size (2 * length t.words) && ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at))) r2 in
+      let (four, r4) = both (leb t.size (2 * length t.words)) ((leb (table_end t) lo || leb hi t.at) && (leb (at + size) t.at || leb (table_end t) at)) r3 in
+      let (five, six) = both (leb (table_end t) lo || leb hi t.at) (leb (at + size) t.at || leb (table_end t) at) r4 in
+      (record {
+        whole = (eqb-eq-true_iff _ _).0 one; ends = (leb-eq-true_iff _ _).0 two; words = three; long = (leb-eq-true_iff _ _).0 four;
+        off_stack = one_of (table_end t) lo hi t.at five; beside = one_of (at + size) t.at (table_end t) at six
+      }, more)
+
+  pub laid_beside : (ts : List Table) → fit_beside at size lo hi ts ≡ true → Beside at size ts
+  laid_beside [] _ = tt
+  laid_beside (t ∷ ts) is = let (its, more) = fits t ts is in (its.beside, laid_beside ts more)
+
+  pub laid_small : (ts : List Table) → fit_beside at size lo hi ts ≡ true → {m : V.Mem} → ((h : ℕ) → m h < 65536) → (h : ℕ) → laid ts m h < 65536
+  laid_small [] _ small h = small h
+  laid_small (t ∷ ts) is {m} small h =
+      let (its, more) = fits t ts is in
+      by_test (in_table t h) (λ yes. rw yes (nth_word t.words (h - t.at / 2) its.words)) (λ no. rw no (laid_small ts more {m = m} small h))
+
+  -- The message is as it was.
+  pub laid_message : (ts : List Table) → fit_beside at size lo hi ts ≡ true → (m : V.Mem) (h : ℕ) → at ≤ 2 * h → 2 * h + 2 ≤ at + size → laid ts m h ≡ m h
+  laid_message [] _ _ _ _ _ = refl
+  laid_message (t ∷ ts) is m h from to =
+      let (its, more) = fits t ts is in
+      let away : in_table t h ≡ false = not_in t h (elim its.beside [ inl below ↦ inl (omega (below, to)) | inr above ↦ inr (omega (above, from)) ]) in
+      rw away (laid_message ts more m h from to)
+
+  pub laid_allowed : (ts : List Table) (G : ℕ → Bool) (h : ℕ) → G h ≡ true → in_tables ts G h ≡ true
+  laid_allowed [] _ _ is = is
+  laid_allowed (t ∷ ts) G h is = by_test (in_table t h) (λ yes. rw yes refl) (λ no. rw no (laid_allowed ts G h is))
+
+  -- One table more, over tables that it is apart from.
+  under : (t : Table) (m : V.Mem) (G : ℕ → Bool) (us : List Table) → apart_from t us ≡ true → HasAll m G lo hi us
+      → HasAll (λ h. cond (in_table t h) (nth t.words (h - t.at / 2)) (m h)) (λ h. in_table t h || G h) lo hi us
+  under t m G [] _ _ = tt
+  under t m G (u ∷ us) apart ((has, whole, ends, may, clear), others) =
+      let (_, places) = both (not (eqb t.item.id u.item.id)) ((leb (table_end t) u.at || leb (table_end u) t.at) && apart_from t us) apart in
+      let (place, more) = both (leb (table_end t) u.at || leb (table_end u) t.at) (apart_from t us) places in
+      let side = one_of (table_end t) u.at (table_end u) t.at place in
+      (((λ h k two lt.
+          let away : in_table t (u.at / 2 + h) ≡ false =
+            not_in t (u.at / 2 + h) (elim side [ inl below ↦ inr (omega (below, whole)) | inr above ↦ inl (omega (above, whole, lt)) ]) in
+          rw away (has h k two lt)),
+        whole, ends, (λ h from to. by_test (in_table t h) (λ yes. rw yes refl) (λ no. rw no (may h from to))), clear),
+       under t m G us more others)
+
+  -- **The tables are there.**
+  pub laid_has : (ts : List Table) → all_apart ts ≡ true → fit_beside at size lo hi ts ≡ true → (m : V.Mem) (G : ℕ → Bool) → HasAll (laid ts m) (in_tables ts G) lo hi ts
+  laid_has [] _ _ _ _ = tt
+  laid_has (t ∷ ts) apart is m G =
+      let (its, more) = fits t ts is in
+      let (first, rest) = both (apart_from t ts) (all_apart ts) apart in
+      (((λ h k two lt.
+          let here : in_table t (t.at / 2 + h) ≡ true = is_in t (t.at / 2 + h) (omega (its.whole)) (omega (its.whole, lt)) in
+          let place : t.at / 2 + h - t.at / 2 ≡ h = omega in
+          let small : nth t.words h < 65536 = nth_word t.words h its.words in
+          let is_byte : ByteIs k (nth t.words h) (byte_at k (nth t.words h)) = (small_byte k (nth t.words h) small, small, refl) in
+          (nth t.words h, byte_at k (nth t.words h), nth_is t.words h (omega (its.long, lt)), is_byte,
+           rw here (subst⁻¹ (λ j. ByteIs k (nth t.words j) (byte_at k (nth t.words h))) place is_byte))),
+        its.whole, its.ends, (λ h from to. rw (is_in t h from to) refl), its.off_stack),
+       under t (laid ts m) (in_tables ts G) ts first (laid_has ts rest more m G))
+    where
+      small_byte : (k v : ℕ) → v < 65536 → byte_at k v < 256
+      small_byte zero v small = omega
+      small_byte (suc _) v small = omega small

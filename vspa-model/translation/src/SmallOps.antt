@@ -1,0 +1,628 @@
+-- The operators of the narrow integers (`Translate.small_code`): a narrow number's word is that of the same number in 32 bits, so an
+-- operator computes there, and what is left is the range.
+--
+-- `number` is the number Rattle computes, `r` the word that the twin's 32-bit operator gives, with `to_32 s number ≡ r`. All that is said here
+-- of a check or a cut follows from that.
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use floor_div, neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleLanguage.Operators use binary_value, exact, int_binary, is_shift, shift, unary_value, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Proofs.Value use to_bits-from_bits
+from RattleLanguage.Syntax use i32, strict, u32, wrapping
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits
+from RattleLists.Cases use by_test
+use VspaTranslation.Mir as V
+from VspaTranslation.Arith use eq_cmp_i32, eq_cmp_u32, ge_cmp_i32, ge_cmp_u32, gt_cmp_i32, gt_cmp_u32, le_cmp_i32, le_cmp_u32, lt_cmp_i32, lt_cmp_u32, ne_cmp_i32, ne_cmp_u32
+from VspaTranslation.SignedOps use left_bits
+from VspaTranslation.Translate use Small, Word, below_for, boolw, i16s, i8s, i32w, nnw, raww, right_shift_for, small_int, small_width, smallw, u16s, u8s, u32w, unitw, usizew, whole_of
+from VspaTranslation.Values use InRange, IsWord, i32_round, sar_bits, small_number
+from native.Bits use bit_and-div-two-pow, bit_and-mod-two-pow, bit_or-div-two-pow, bit_or-mod-two-pow, bit_xor-div-two-pow, bit_xor-mod-two-pow
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The right operand has the left one's type
+
+-- But for a shift, whose right operand may be any integer.
+pub right_is : (op : R.BinaryOp) → is_shift op ≡ false → (s : Small) (ky : Word) (a b : ℕ) (x y z : Value)
+    → IsWord (smallw s) x a → IsWord ky y b → binary_value op x y ≡ some z
+    → IsWord (smallw s) y b × (int_binary op (small_int s) (small_number s a) (small_number s b) ≡ some z)
+right_is op no_shift s ky a b x y z x_is y_is h = by_kinds s ky x_is y_is
+  where
+    by_kinds : (s : Small) (ky : Word) → IsWord (smallw s) x a → IsWord ky y b
+        → IsWord (smallw s) y b × (int_binary op (small_int s) (small_number s a) (small_number s b) ≡ some z)
+    by_kinds u16s u32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s u32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u16s i32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s i32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u16s boolw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u8s boolw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u16s usizew (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s usizew (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u16s unitw (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u8s unitw (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u16s nnw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u8s nnw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u16s raww (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u8s raww (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds u16s (smallw u16s) (is_x, _) (is_y, held) = ((is_y, held), rw (is_x, is_y, no_shift) at h)
+    by_kinds u8s (smallw u8s) (is_x, _) (is_y, held) = ((is_y, held), rw (is_x, is_y, no_shift) at h)
+    by_kinds u16s (smallw i16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u16s (smallw i8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s (smallw i16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s (smallw i8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u16s (smallw u8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s (smallw i8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds u8s (smallw u16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s (smallw i16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s u32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s u32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s i32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s i32w (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s boolw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i8s boolw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i16s usizew (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s usizew (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s unitw (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i8s unitw (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i16s nnw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i8s nnw (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i16s raww (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i8s raww (is_x, _) (_, is_y, _) = absurd (none-ne-some z (rw (is_x, is_y) at h))
+    by_kinds i16s (smallw u16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s (smallw u8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s (smallw u16s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i8s (smallw u8s) (is_x, _) (is_y, _) = absurd (none-ne-some z (rw (is_x, is_y, no_shift) at h))
+    by_kinds i16s (smallw i16s) (is_x, _) (is_y, held) = ((is_y, held), rw (is_x, is_y, no_shift) at h)
+    by_kinds i8s (smallw i8s) (is_x, _) (is_y, held) = ((is_y, held), rw (is_x, is_y, no_shift) at h)
+
+-- ## The range and the cut
+
+-- What the check of the range computes from the word: not 0 if the number is one of the type.
+abbrev pub in_type : Small → ℕ → ℕ
+in_type u16s r = V.apply V.is_below r 65536
+in_type u8s r = V.apply V.is_below r 256
+in_type i16s r = V.apply V.is_below (V.apply V.add r 32768) 65536
+in_type i8s r = V.apply V.is_below (V.apply V.add r 128) 256
+
+abbrev pub cut : Small → ℕ → ℕ
+cut u16s r = V.apply V.land r 65535
+cut u8s r = V.apply V.land r 255
+cut i16s r = V.apply V.shift_right_signed (V.apply V.shift_left r 16) 16
+cut i8s r = V.apply V.shift_right_signed (V.apply V.shift_left r 24) 24
+
+-- A number of the type is its word's ...
+pub same_number : (s : Small) (n : ℤ) → fits (small_int s) n ≡ true → small_number s (to_bits i32 n) ≡ n
+same_number u16s n fit = grind
+same_number u8s n fit = grind
+same_number i16s n fit = grind
+same_number i8s n fit = grind
+
+-- ... and passes the check.
+pub passes_range : (s : Small) (n : ℤ) → fits (small_int s) n ≡ true → in_type s (to_bits i32 n) ≡ 1
+passes_range u16s n fit = let lt : ltb (to_bits i32 n) 65536 ≡ true = grind in rw lt refl
+passes_range u8s n fit = let lt : ltb (to_bits i32 n) 256 ≡ true = grind in rw lt refl
+passes_range i16s n fit = let lt : ltb ((to_bits i32 n + 32768) % 4294967296) 65536 ≡ true = grind in rw lt refl
+passes_range i8s n fit = let lt : ltb ((to_bits i32 n + 128) % 4294967296) 256 ≡ true = grind in rw lt refl
+
+below_32 : (n : ℤ) → to_bits i32 n < 4294967296
+below_32 n = grind
+
+pub strict_word : (s : Small) (n : ℤ) (r : ℕ) (z : Value) → to_bits i32 n ≡ r → exact (small_int s) n ≡ some z → IsWord (smallw s) z r
+strict_word s n r z r_is h =
+    let (fit, made) = only_if_found _ _ h in
+    let same = same_number s n fit in
+    subst (IsWord (smallw s) z) r_is
+      (sym made ∙ ap (int (small_int s)) (sym same), record { below = below_32 n; fit = subst⁻¹ (λ m. fits (small_int s) m ≡ true) same fit })
+
+pub cut_word : (s : Small) (n : ℤ) (r : ℕ) (z : Value) → to_bits i32 n ≡ r → some (int (small_int s) (wrap (small_int s) n)) ≡ some z → IsWord (smallw s) z (cut s r)
+cut_word s n r z r_is h =
+    subst (λ r. IsWord (smallw s) z (cut s r)) r_is (subst (λ z. IsWord (smallw s) z (cut s (to_bits i32 n))) (some-injective _ _ h) (by_type s))
+  where
+    by_type : (s : Small) → IsWord (smallw s) (int (small_int s) (wrap (small_int s) n)) (cut s (to_bits i32 n))
+    by_type u16s =
+        let low : cut u16s (to_bits i32 n) ≡ to_bits i32 n % 65536 = native.Bits.bit_and-two-pow-sub-one 16 (to_bits i32 n) in
+        rw low (ap (int R.u16) grind, record { below = omega; fit = grind })
+    by_type u8s =
+        let low : cut u8s (to_bits i32 n) ≡ to_bits i32 n % 256 = native.Bits.bit_and-two-pow-sub-one 8 (to_bits i32 n) in
+        rw low (ap (int R.u8) grind, record { below = omega; fit = grind })
+    by_type i16s =
+        let up : V.apply V.shift_left (to_bits i32 n) 16 ≡ (to_bits i32 n % 65536) * 65536 = omega in
+        rw up (ap (int R.i16) grind, record { below = grind; fit = grind })
+    by_type i8s =
+        let up : V.apply V.shift_left (to_bits i32 n) 24 ≡ (to_bits i32 n % 256) * 16777216 = omega in
+        rw up (ap (int R.i8) grind, record { below = grind; fit = grind })
+
+-- ## The operators
+
+mod _ (a b : ℕ) where
+  pub sum_32 : (s : Small) → a < 4294967296 → b < 4294967296 → to_bits i32 (small_number s a +ℤ small_number s b) ≡ V.apply V.add a b
+  sum_32 u16s la lb = grind
+  sum_32 u8s la lb = grind
+  sum_32 i16s la lb = grind
+  sum_32 i8s la lb = grind
+
+  pub difference_32 : (s : Small) → a < 4294967296 → b < 4294967296 → to_bits i32 (small_number s a -ℤ small_number s b) ≡ V.apply V.subtract a b
+  difference_32 u16s la lb = grind
+  difference_32 u8s la lb = grind
+  difference_32 i16s la lb = grind
+  difference_32 i8s la lb = grind
+
+  pub product_32 : (s : Small) → a < 4294967296 → b < 4294967296 → to_bits i32 (small_number s a *ℤ small_number s b) ≡ V.apply V.multiply a b
+  product_32 u16s la lb = grind
+  product_32 u8s la lb = grind
+  product_32 i16s la lb =
+      modulo-mul 4294967296 (native.Bits.two-pow-pos 32) (from_bits i32 a) (from_bits i32 b)
+        ∙ rw (to_bits-from_bits i32 a la, to_bits-from_bits i32 b lb) refl
+  product_32 i8s la lb =
+      modulo-mul 4294967296 (native.Bits.two-pow-pos 32) (from_bits i32 a) (from_bits i32 b)
+        ∙ rw (to_bits-from_bits i32 a la, to_bits-from_bits i32 b lb) refl
+
+pub add_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.add strict) x y ≡ some z → IsWord (smallw s) z (V.apply V.add a b) × (in_type s (V.apply V.add a b) ≡ 1)
+add_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.add strict) refl s ky a b x y z x_is y_is h in
+    let n = small_number s a +ℤ small_number s b in
+    let r_is : to_bits i32 n ≡ V.apply V.add a b = sum_32 a b s x_is.1.below y_is'.1.below in
+    let (fit, _) = only_if_found (fits (small_int s) n) (int (small_int s) n) h' in
+    (strict_word s n _ z r_is h', subst (λ r. in_type s r ≡ 1) r_is (passes_range s n fit))
+
+pub add_cut : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.add wrapping) x y ≡ some z → IsWord (smallw s) z (cut s (V.apply V.add a b))
+add_cut s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.add wrapping) refl s ky a b x y z x_is y_is h in
+    cut_word s (small_number s a +ℤ small_number s b) _ z (sum_32 a b s x_is.1.below y_is'.1.below) h'
+
+pub sub_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.sub strict) x y ≡ some z → IsWord (smallw s) z (V.apply V.subtract a b) × (in_type s (V.apply V.subtract a b) ≡ 1)
+sub_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.sub strict) refl s ky a b x y z x_is y_is h in
+    let n = small_number s a -ℤ small_number s b in
+    let r_is : to_bits i32 n ≡ V.apply V.subtract a b = difference_32 a b s x_is.1.below y_is'.1.below in
+    let (fit, _) = only_if_found (fits (small_int s) n) (int (small_int s) n) h' in
+    (strict_word s n _ z r_is h', subst (λ r. in_type s r ≡ 1) r_is (passes_range s n fit))
+
+pub sub_cut : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.sub wrapping) x y ≡ some z → IsWord (smallw s) z (cut s (V.apply V.subtract a b))
+sub_cut s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.sub wrapping) refl s ky a b x y z x_is y_is h in
+    cut_word s (small_number s a -ℤ small_number s b) _ z (difference_32 a b s x_is.1.below y_is'.1.below) h'
+
+pub mul_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.mul strict) x y ≡ some z → IsWord (smallw s) z (V.apply V.multiply a b) × (in_type s (V.apply V.multiply a b) ≡ 1)
+mul_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.mul strict) refl s ky a b x y z x_is y_is h in
+    let n = small_number s a *ℤ small_number s b in
+    let r_is : to_bits i32 n ≡ V.apply V.multiply a b = product_32 a b s x_is.1.below y_is'.1.below in
+    let (fit, _) = only_if_found (fits (small_int s) n) (int (small_int s) n) h' in
+    (strict_word s n _ z r_is h', subst (λ r. in_type s r ≡ 1) r_is (passes_range s n fit))
+
+pub mul_cut : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.mul wrapping) x y ≡ some z → IsWord (smallw s) z (cut s (V.apply V.multiply a b))
+mul_cut s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is (R.mul wrapping) refl s ky a b x y z x_is y_is h in
+    cut_word s (small_number s a *ℤ small_number s b) _ z (product_32 a b s x_is.1.below y_is'.1.below) h'
+
+-- ## Bits
+
+-- Of a narrow integer with a sign, the high 17 bits of the word are alike.
+high_bits : (a : ℕ) → InRange i16s a → (h : ℕ) × (a / 32768 ≡ h) × (from_bits i32 a ≡ from_bits R.i16 (a % 65536)) × ((h ≡ 0) ⊎ (h ≡ 131071))
+high_bits a held = by_test (ltb a 32768)
+    (λ low. let lt = (ltb-eq-true_iff a 32768).0 low in (0, omega lt, grind only lt, inl refl))
+    (λ high.
+      let ge = (ltb-eq-false_iff a 32768).0 high in
+      let fit = held.fit in
+      let la = held.below in
+      let up : 4294934528 ≤ a = grind only (fit, ge, la) in
+      (131071, omega (up, la), grind only (up, la), inr refl))
+
+-- A word whose high 17 bits are alike is a narrow integer's.
+from_high : (w h : ℕ) → w / 32768 ≡ h → (h ≡ 0) ⊎ (h ≡ 131071) → InRange i16s w × (from_bits i32 w ≡ from_bits R.i16 (w % 65536))
+from_high w h is (inl zero_h) = let lt : w < 32768 = omega (is, zero_h) in (record { below = omega lt; fit = grind only lt }, grind only lt)
+from_high w h is (inr ones) =
+    let ge : 4294934528 ≤ w = omega (is, ones) in
+    let lt : w < 4294967296 = omega (is, ones) in
+    (record { below = lt; fit = grind only (ge, lt) }, grind only (ge, lt))
+
+-- Of a narrow integer with a sign, the high 25 bits of the word are alike.
+high_bits_8 : (a : ℕ) → InRange i8s a → (h : ℕ) × (a / 128 ≡ h) × (from_bits i32 a ≡ from_bits R.i8 (a % 256)) × ((h ≡ 0) ⊎ (h ≡ 33554431))
+high_bits_8 a held = by_test (ltb a 128)
+    (λ low. let lt = (ltb-eq-true_iff a 128).0 low in (0, omega lt, grind only lt, inl refl))
+    (λ high.
+      let ge = (ltb-eq-false_iff a 128).0 high in
+      let fit = held.fit in
+      let la = held.below in
+      let up : 4294967168 ≤ a = grind only (fit, ge, la) in
+      (33554431, omega (up, la), grind only (up, la), inr refl))
+
+-- A word whose high 25 bits are alike is a narrow integer's.
+from_high_8 : (w h : ℕ) → w / 128 ≡ h → (h ≡ 0) ⊎ (h ≡ 33554431) → InRange i8s w × (from_bits i32 w ≡ from_bits R.i8 (w % 256))
+from_high_8 w h is (inl zero_h) = let lt : w < 128 = omega (is, zero_h) in (record { below = omega lt; fit = grind only lt }, grind only lt)
+from_high_8 w h is (inr ones) =
+    let ge : 4294967168 ≤ w = omega (is, ones) in
+    let lt : w < 4294967296 = omega (is, ones) in
+    (record { below = lt; fit = grind only (ge, lt) }, grind only (ge, lt))
+
+low_bits : (s : Small) (a : ℕ) → InRange s a → to_bits (small_int s) (small_number s a) ≡ a % 2 ^ small_width s
+low_bits u16s a held = grind
+low_bits u8s a held = grind
+low_bits i16s a held = let la = held.below in grind only la
+low_bits i8s a held = let la = held.below in grind only la
+
+-- An operator on the bits, by its laws for the low bits and the high ones.
+mod _ (f : ℕ → ℕ → ℕ) (low : (k a b : ℕ) → f a b % 2 ^ k ≡ f (a % 2 ^ k) (b % 2 ^ k)) (high : (k a b : ℕ) → f a b / 2 ^ k ≡ f (a / 2 ^ k) (b / 2 ^ k))
+    (table : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 131071) → (h ≡ 0) ⊎ (h ≡ 131071) → (f g h ≡ 0) ⊎ (f g h ≡ 131071))
+    (table_8 : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 33554431) → (h ≡ 0) ⊎ (h ≡ 33554431) → (f g h ≡ 0) ⊎ (f g h ≡ 33554431)) where
+  bits_small : (s : Small) (a b : ℕ) (z : Value) → InRange s a → InRange s b
+      → some (int (small_int s) (from_bits (small_int s) (f (to_bits (small_int s) (small_number s a)) (to_bits (small_int s) (small_number s b))))) ≡ some z
+      → IsWord (smallw s) z (f a b)
+  bits_small s a b z ha hb h =
+      by_type s ha hb (some-injective _ _ (rw (low_bits s a ha, low_bits s b hb, sym (low (small_width s) a b)) at h))
+    where
+      by_type : (s : Small) → InRange s a → InRange s b → int (small_int s) (from_bits (small_int s) (f a b % 2 ^ small_width s)) ≡ z → IsWord (smallw s) z (f a b)
+      by_type u16s ha hb made =
+          let fa = ha.fit in
+          let fb = hb.fit in
+          let sa : a % 65536 ≡ a = let lt : a < 65536 = grind only fa in omega lt in
+          let sb : b % 65536 ≡ b = let lt : b < 65536 = grind only fb in omega lt in
+          let same : f a b % 65536 ≡ f a b = low 16 a b ∙ rw (sa, sb) refl in
+          let lt : f a b < 65536 = omega same in
+          (sym made ∙ ap (int R.u16) (rw same (grind only lt)), record { below = omega lt; fit = grind only lt })
+      by_type u8s ha hb made =
+          let fa = ha.fit in
+          let fb = hb.fit in
+          let sa : a % 256 ≡ a = let lt : a < 256 = grind only fa in omega lt in
+          let sb : b % 256 ≡ b = let lt : b < 256 = grind only fb in omega lt in
+          let same : f a b % 256 ≡ f a b = low 8 a b ∙ rw (sa, sb) refl in
+          let lt : f a b < 256 = omega same in
+          (sym made ∙ ap (int R.u8) (rw same (grind only lt)), record { below = omega lt; fit = grind only lt })
+      by_type i16s ha hb made =
+          let (g, g_is, _, gs) = high_bits a ha in
+          let (h, h_is, _, hs) = high_bits b hb in
+          let (held, same) = from_high (f a b) (f g h) (high 15 a b ∙ rw (g_is, h_is) refl) (table g h gs hs) in
+          (sym made ∙ ap (int R.i16) (sym same), held)
+      by_type i8s ha hb made =
+          let (g, g_is, _, gs) = high_bits_8 a ha in
+          let (h, h_is, _, hs) = high_bits_8 b hb in
+          let (held, same) = from_high_8 (f a b) (f g h) (high 7 a b ∙ rw (g_is, h_is) refl) (table_8 g h gs hs) in
+          (sym made ∙ ap (int R.i8) (sym same), held)
+
+and_table : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 131071) → (h ≡ 0) ⊎ (h ≡ 131071) → (bit_and g h ≡ 0) ⊎ (bit_and g h ≡ 131071)
+and_table g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+and_table g h (inl g_is) (inr h_is) = inl (rw (g_is, h_is) refl)
+and_table g h (inr g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+and_table g h (inr g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+
+and_table_8 : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 33554431) → (h ≡ 0) ⊎ (h ≡ 33554431) → (bit_and g h ≡ 0) ⊎ (bit_and g h ≡ 33554431)
+and_table_8 g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+and_table_8 g h (inl g_is) (inr h_is) = inl (rw (g_is, h_is) refl)
+and_table_8 g h (inr g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+and_table_8 g h (inr g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+
+pub and_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.bit_and x y ≡ some z → IsWord (smallw s) z (V.apply V.land a b)
+and_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.bit_and refl s ky a b x y z x_is y_is h in
+    bits_small bit_and bit_and-mod-two-pow bit_and-div-two-pow and_table and_table_8 s a b z x_is.1 y_is'.1 h'
+
+or_table : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 131071) → (h ≡ 0) ⊎ (h ≡ 131071) → (bit_or g h ≡ 0) ⊎ (bit_or g h ≡ 131071)
+or_table g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+or_table g h (inl g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+or_table g h (inr g_is) (inl h_is) = inr (rw (g_is, h_is) refl)
+or_table g h (inr g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+
+or_table_8 : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 33554431) → (h ≡ 0) ⊎ (h ≡ 33554431) → (bit_or g h ≡ 0) ⊎ (bit_or g h ≡ 33554431)
+or_table_8 g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+or_table_8 g h (inl g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+or_table_8 g h (inr g_is) (inl h_is) = inr (rw (g_is, h_is) refl)
+or_table_8 g h (inr g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+
+pub or_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.bit_or x y ≡ some z → IsWord (smallw s) z (V.apply V.lor a b)
+or_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.bit_or refl s ky a b x y z x_is y_is h in
+    bits_small bit_or bit_or-mod-two-pow bit_or-div-two-pow or_table or_table_8 s a b z x_is.1 y_is'.1 h'
+
+xor_table : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 131071) → (h ≡ 0) ⊎ (h ≡ 131071) → (bit_xor g h ≡ 0) ⊎ (bit_xor g h ≡ 131071)
+xor_table g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+xor_table g h (inl g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+xor_table g h (inr g_is) (inl h_is) = inr (rw (g_is, h_is) refl)
+xor_table g h (inr g_is) (inr h_is) = inl (rw (g_is, h_is) refl)
+
+xor_table_8 : (g h : ℕ) → (g ≡ 0) ⊎ (g ≡ 33554431) → (h ≡ 0) ⊎ (h ≡ 33554431) → (bit_xor g h ≡ 0) ⊎ (bit_xor g h ≡ 33554431)
+xor_table_8 g h (inl g_is) (inl h_is) = inl (rw (g_is, h_is) refl)
+xor_table_8 g h (inl g_is) (inr h_is) = inr (rw (g_is, h_is) refl)
+xor_table_8 g h (inr g_is) (inl h_is) = inr (rw (g_is, h_is) refl)
+xor_table_8 g h (inr g_is) (inr h_is) = inl (rw (g_is, h_is) refl)
+
+pub xor_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.bit_xor x y ≡ some z → IsWord (smallw s) z (V.apply V.lxor a b)
+xor_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.bit_xor refl s ky a b x y z x_is y_is h in
+    bits_small bit_xor bit_xor-mod-two-pow bit_xor-div-two-pow xor_table xor_table_8 s a b z x_is.1 y_is'.1 h'
+
+-- ## Comparisons, which are those of 32 bits
+
+pub eq_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.eq x y ≡ some z → IsWord boolw z (V.apply V.is_equal a b)
+eq_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.eq refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.eq (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply V.is_equal a b)
+    by_type u16s ha hb h = eq_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = eq_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = eq_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = eq_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+pub ne_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.ne x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply V.is_equal a b) 1)
+ne_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.ne refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.ne (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply V.lxor (V.apply V.is_equal a b) 1)
+    by_type u16s ha hb h = ne_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = ne_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = ne_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = ne_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+pub lt_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.lt x y ≡ some z → IsWord boolw z (V.apply (below_for (whole_of s)) a b)
+lt_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.lt refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.lt (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply (below_for (whole_of s)) a b)
+    by_type u16s ha hb h = lt_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = lt_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = lt_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = lt_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+pub gt_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.gt x y ≡ some z → IsWord boolw z (V.apply (below_for (whole_of s)) b a)
+gt_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.gt refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.gt (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply (below_for (whole_of s)) b a)
+    by_type u16s ha hb h = gt_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = gt_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = gt_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = gt_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+pub le_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.le x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply (below_for (whole_of s)) b a) 1)
+le_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.le refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.le (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply V.lxor (V.apply (below_for (whole_of s)) b a) 1)
+    by_type u16s ha hb h = le_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = le_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = le_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = le_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+pub ge_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value R.ge x y ≡ some z → IsWord boolw z (V.apply V.lxor (V.apply (below_for (whole_of s)) a b) 1)
+ge_small s ky a b x y z x_is y_is h =
+    let (y_is', h') = right_is R.ge refl s ky a b x y z x_is y_is h in
+    by_type s x_is.1 y_is'.1 h'
+  where
+    by_type : (s : Small) → InRange s a → InRange s b → int_binary R.ge (small_int s) (small_number s a) (small_number s b) ≡ some z
+        → IsWord boolw z (V.apply V.lxor (V.apply (below_for (whole_of s)) a b) 1)
+    by_type u16s ha hb h = ge_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type u8s ha hb h = ge_cmp_u32 u32w a b (int u32 (pos a)) (int u32 (pos b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i16s ha hb h = ge_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+    by_type i8s ha hb h = ge_cmp_i32 i32w a b (int i32 (from_bits i32 a)) (int i32 (from_bits i32 b)) z (refl, ha.below) (refl, hb.below) h
+
+-- ## Shifts
+
+-- The amount of a `strict` shift is a number below the width.
+shift_width : (s : Small) (n : ℤ) (f : ℕ → ℤ) (v : Value) → shift strict (small_int s) n f ≡ some v
+    → (amt : ℕ) × (n ≡ pos amt) × (ltb amt (small_width s) ≡ true) × (v ≡ int (small_int s) (f amt))
+shift_width u16s (pos amt) f v h = let (small, made) = only_if_found (ltb amt 16) (int R.u16 (f amt)) h in (amt, refl, small, sym made)
+shift_width u8s (pos amt) f v h = let (small, made) = only_if_found (ltb amt 8) (int R.u8 (f amt)) h in (amt, refl, small, sym made)
+shift_width i16s (pos amt) f v h = let (small, made) = only_if_found (ltb amt 16) (int R.i16 (f amt)) h in (amt, refl, small, sym made)
+shift_width i8s (pos amt) f v h = let (small, made) = only_if_found (ltb amt 8) (int R.i8 (f amt)) h in (amt, refl, small, sym made)
+shift_width u16s (negsuc _) _ v h = absurd (none-ne-some v h)
+shift_width u8s (negsuc _) _ v h = absurd (none-ne-some v h)
+shift_width i16s (negsuc _) _ v h = absurd (none-ne-some v h)
+shift_width i8s (negsuc _) _ v h = absurd (none-ne-some v h)
+
+abbrev pub Amount : (s : Small) (b : ℕ) (f : ℕ → ℤ) (v : Value) → Type 0
+Amount s b f v = (ltb b (small_width s) ≡ true) × (v ≡ int (small_int s) (f b))
+
+unsigned_amount : (s : Small) (b : ℕ) (f : ℕ → ℤ) (v : Value) → shift strict (small_int s) (pos b) f ≡ some v → Amount s b f v
+unsigned_amount s b f v h =
+    let (amt, is, small, made) = shift_width s (pos b) f v h in
+    let same : amt ≡ b = cc only is in
+    (subst (λ n. ltb n (small_width s) ≡ true) same small, subst (λ n. v ≡ int (small_int s) (f n)) same made)
+
+signed_amount : (s : Small) (b : ℕ) (f : ℕ → ℤ) (v : Value) → b < 4294967296 → shift strict (small_int s) (from_bits i32 b) f ≡ some v → Amount s b f v
+signed_amount s b f v lb h =
+    let (amt, is, small, made) = shift_width s (from_bits i32 b) f v h in
+    let lt : amt < 32 = by_width s ((ltb-eq-true_iff _ _).0 small) in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is) ∙ i32_round b lb in
+    let same : amt ≡ b = omega (bits, lt) in
+    (subst (λ n. ltb n (small_width s) ≡ true) same small, subst (λ n. v ≡ int (small_int s) (f n)) same made)
+  where
+    by_width : {amt : ℕ} (s : Small) → amt < small_width s → amt < 32
+    by_width u16s lt = omega lt
+    by_width u8s lt = omega lt
+    by_width i16s lt = omega lt
+    by_width i8s lt = omega lt
+
+shl_amount : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.shl strict) x y ≡ some z → Amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z
+shl_amount s u32w a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z (rw (is_x, is_y) at h)
+shl_amount s i32w a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z lb (rw (is_x, is_y) at h)
+shl_amount s boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_amount s usizew a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z (rw (is_x, is_y) at h)
+shl_amount s unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_amount s nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_amount s raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_amount s (smallw u16s) a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z (rw (is_x, is_y) at h)
+shl_amount s (smallw u8s) a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z (rw (is_x, is_y) at h)
+shl_amount s (smallw i16s) a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z lb.below (rw (is_x, is_y) at h)
+shl_amount s (smallw i8s) a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. wrap (small_int s) (small_number s a *ℤ pos (2 ^ amount))) z lb.below (rw (is_x, is_y) at h)
+shr_amount : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.shr strict) x y ≡ some z → Amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z
+shr_amount s u32w a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z (rw (is_x, is_y) at h)
+shr_amount s i32w a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z lb (rw (is_x, is_y) at h)
+shr_amount s boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_amount s usizew a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z (rw (is_x, is_y) at h)
+shr_amount s unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_amount s nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_amount s raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shr_amount s (smallw u16s) a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z (rw (is_x, is_y) at h)
+shr_amount s (smallw u8s) a b x y z (is_x, _) (is_y, _) h = unsigned_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z (rw (is_x, is_y) at h)
+shr_amount s (smallw i16s) a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z lb.below (rw (is_x, is_y) at h)
+shr_amount s (smallw i8s) a b x y z (is_x, _) (is_y, lb) h = signed_amount s b (λ amount. floor_div (small_number s a) (2 ^ amount)) z lb.below (rw (is_x, is_y) at h)
+
+width_32 : (s : Small) (b : ℕ) → ltb b (small_width s) ≡ true → b % 32 ≡ b
+width_32 u16s b small = let lt : b < 16 = (ltb-eq-true_iff b 16).0 small in omega lt
+width_32 u8s b small = let lt : b < 8 = (ltb-eq-true_iff b 8).0 small in omega lt
+width_32 i16s b small = let lt : b < 16 = (ltb-eq-true_iff b 16).0 small in omega lt
+width_32 i8s b small = let lt : b < 8 = (ltb-eq-true_iff b 8).0 small in omega lt
+
+pub shl_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.shl strict) x y ≡ some z → IsWord (smallw s) z (cut s (V.apply V.shift_left a b)) × (ltb b (small_width s) ≡ true)
+shl_small s ky a b x y z x_is y_is h =
+    let (small, made) = shl_amount s ky a b x y z x_is y_is h in
+    (cut_word s (small_number s a *ℤ pos (2 ^ b)) _ z (up s x_is.1.below ∙ rw (width_32 s b small) refl) (ap some (sym made)), small)
+  where
+    up : (s : Small) → a < 4294967296 → to_bits i32 (small_number s a *ℤ pos (2 ^ b)) ≡ (a * 2 ^ b) % 4294967296
+    up u16s la = grind
+    up u8s la = grind
+    up i16s la = left_bits a b la
+    up i8s la = left_bits a b la
+
+pub shr_small : (s : Small) (ky : Word) (a b : ℕ) (x y z : Value) → IsWord (smallw s) x a → IsWord ky y b
+    → binary_value (R.shr strict) x y ≡ some z → IsWord (smallw s) z (V.apply (right_shift_for (whole_of s)) a b) × (ltb b (small_width s) ≡ true)
+shr_small s ky a b x y z x_is y_is h =
+    let (small, made) = shr_amount s ky a b x y z x_is y_is h in
+    (by_type s x_is.1 (width_32 s b small) made, small)
+  where
+    by_type : (s : Small) → InRange s a → b % 32 ≡ b → z ≡ int (small_int s) (floor_div (small_number s a) (2 ^ b)) → IsWord (smallw s) z (V.apply (right_shift_for (whole_of s)) a b)
+    by_type u16s ha same made =
+        let fa = ha.fit in
+        let lt : a < 65536 = grind only fa in
+        let le : a / 2 ^ b ≤ a = native.Nat.div-le_self a (2 ^ b) in
+        rw same (made, record { below = omega (le, lt); fit = grind only (le, lt) })
+    by_type u8s ha same made =
+        let fa = ha.fit in
+        let lt : a < 256 = grind only fa in
+        let le : a / 2 ^ b ≤ a = native.Nat.div-le_self a (2 ^ b) in
+        rw same (made, record { below = omega (le, lt); fit = grind only (le, lt) })
+    by_type i16s ha same made =
+        let held : InRange i16s (V.shift_signed a b) = by_test (ltb a 32768)
+          (λ low.
+            let lt : a < 32768 = (ltb-eq-true_iff a 32768).0 low in
+            let le : a / 2 ^ b ≤ a = native.Nat.div-le_self a (2 ^ b) in
+            let is : V.shift_signed a b ≡ a / 2 ^ b = rw ((ltb-eq-true_iff a 2147483648).1 (omega lt)) refl in
+            rw is (record { below = omega (le, lt); fit = grind only (le, lt) }))
+          (λ high.
+            let ge = (ltb-eq-false_iff a 32768).0 high in
+            let fa = ha.fit in
+            let la = ha.below in
+            let up : 4294934528 ≤ a = grind only (fa, ge, la) in
+            let le : (4294967295 - a) / 2 ^ b ≤ 4294967295 - a = native.Nat.div-le_self (4294967295 - a) (2 ^ b) in
+            let is : V.shift_signed a b ≡ 4294967295 - (4294967295 - a) / 2 ^ b = rw ((ltb-eq-false_iff a 2147483648).1 (omega up)) refl in
+            rw is (record { below = omega; fit = grind only (le, up, la) })) in
+        rw same (made ∙ ap (int R.i16) (sar_bits a b ha.below), held)
+    by_type i8s ha same made =
+        let held : InRange i8s (V.shift_signed a b) = by_test (ltb a 128)
+          (λ low.
+            let lt : a < 128 = (ltb-eq-true_iff a 128).0 low in
+            let le : a / 2 ^ b ≤ a = native.Nat.div-le_self a (2 ^ b) in
+            let is : V.shift_signed a b ≡ a / 2 ^ b = rw ((ltb-eq-true_iff a 2147483648).1 (omega lt)) refl in
+            rw is (record { below = omega (le, lt); fit = grind only (le, lt) }))
+          (λ high.
+            let ge = (ltb-eq-false_iff a 128).0 high in
+            let fa = ha.fit in
+            let la = ha.below in
+            let up : 4294967168 ≤ a = grind only (fa, ge, la) in
+            let le : (4294967295 - a) / 2 ^ b ≤ 4294967295 - a = native.Nat.div-le_self (4294967295 - a) (2 ^ b) in
+            let is : V.shift_signed a b ≡ 4294967295 - (4294967295 - a) / 2 ^ b = rw ((ltb-eq-false_iff a 2147483648).1 (omega up)) refl in
+            rw is (record { below = omega; fit = grind only (le, up, la) })) in
+        rw same (made ∙ ap (int R.i8) (sar_bits a b ha.below), held)
+
+-- ## One operand
+
+pub neg_small : (s : Small) (a : ℕ) (x z : Value) → IsWord (smallw s) x a → unary_value R.neg x ≡ some z → IsWord (smallw s) z (V.apply V.subtract 0 a)
+neg_small s a x z (is_x, held) h = strict_word s (neg_ℤ (small_number s a)) _ z (bits s held.below) (rw is_x at h)
+  where
+    bits : (s : Small) → a < 4294967296 → to_bits i32 (neg_ℤ (small_number s a)) ≡ V.apply V.subtract 0 a
+    bits u16s la = grind
+    bits u8s la = grind
+    bits i16s la = grind
+    bits i8s la = grind
+
+-- The words of which `neg` has no value: every one but 0, or the lowest number's.
+pub neg_u16_never : (a : ℕ) (x z : Value) → IsWord (smallw u16s) x a → (a ≡ 0 → ⊥) → unary_value R.neg x ≡ some z → ⊥
+neg_u16_never a x z (is_x, _) other h =
+    let (fit, _) = only_if_found _ _ (rw is_x at h) in
+    other (grind only fit)
+
+-- The words of which `neg` has no value: every one but 0, or the lowest number's.
+pub neg_u8_never : (a : ℕ) (x z : Value) → IsWord (smallw u8s) x a → (a ≡ 0 → ⊥) → unary_value R.neg x ≡ some z → ⊥
+neg_u8_never a x z (is_x, _) other h =
+    let (fit, _) = only_if_found _ _ (rw is_x at h) in
+    other (grind only fit)
+
+pub neg_i16_never : (a : ℕ) (x z : Value) → IsWord (smallw i16s) x a → a ≡ 4294934528 → unary_value R.neg x ≡ some z → ⊥
+neg_i16_never a x z (is_x, _) lowest h = absurd (none-ne-some z (rw (is_x, lowest) at h))
+
+pub neg_i8_never : (a : ℕ) (x z : Value) → IsWord (smallw i8s) x a → a ≡ 4294967168 → unary_value R.neg x ≡ some z → ⊥
+neg_i8_never a x z (is_x, _) lowest h = absurd (none-ne-some z (rw (is_x, lowest) at h))
+
+-- The word of all ones that `not` takes.
+abbrev pub ones : Small → ℕ
+ones u16s = 65535
+ones u8s = 255
+ones i16s = 4294967295
+ones i8s = 4294967295
+
+pub not_small : (s : Small) (a : ℕ) (x z : Value) → IsWord (smallw s) x a → unary_value R.not x ≡ some z → IsWord (smallw s) z (V.apply V.lxor a (ones s))
+not_small s a x z (is_x, held) h = by_type s held (some-injective _ _ (rw (is_x, low_bits s a held) at h))
+  where
+    by_type : (s : Small) → InRange s a → int (small_int s) (from_bits (small_int s) (2 ^ RattleLanguage.Value.width (small_int s) - 1 - a % 2 ^ small_width s)) ≡ z
+        → IsWord (smallw s) z (V.apply V.lxor a (ones s))
+    by_type u16s held made =
+        let fa = held.fit in
+        let lt : a < 65536 = grind only fa in
+        let low : a % 65536 ≡ a = omega lt in
+        let same : bit_xor a 65535 ≡ 65535 - a =
+          omega (native.Bits.bit_xor-add-bit_and a 65535, native.Bits.bit_and-two-pow-sub-one 16 a, low, lt) in
+        rw same (sym made ∙ ap (int R.u16) (rw low (grind only lt)), record { below = omega; fit = grind only lt })
+    by_type u8s held made =
+        let fa = held.fit in
+        let lt : a < 256 = grind only fa in
+        let low : a % 256 ≡ a = omega lt in
+        let same : bit_xor a 255 ≡ 255 - a =
+          omega (native.Bits.bit_xor-add-bit_and a 255, native.Bits.bit_and-two-pow-sub-one 8 a, low, lt) in
+        rw same (sym made ∙ ap (int R.u8) (rw low (grind only lt)), record { below = omega; fit = grind only lt })
+    by_type i16s held made =
+        let fa = held.fit in
+        let la = held.below in
+        let same : bit_xor a 4294967295 ≡ 4294967295 - a =
+          omega (native.Bits.bit_xor-add-bit_and a 4294967295, native.Bits.bit_and-two-pow-sub-one 32 a, native.Nat.mod-eq_of_lt la, la) in
+        rw same (sym made ∙ ap (int R.i16) (grind only (fa, la)), record { below = omega; fit = grind only (fa, la) })
+    by_type i8s held made =
+        let fa = held.fit in
+        let la = held.below in
+        let same : bit_xor a 4294967295 ≡ 4294967295 - a =
+          omega (native.Bits.bit_xor-add-bit_and a 4294967295, native.Bits.bit_and-two-pow-sub-one 32 a, native.Nat.mod-eq_of_lt la, la) in
+        rw same (sym made ∙ ap (int R.i8) (grind only (fa, la)), record { below = omega; fit = grind only (fa, la) })

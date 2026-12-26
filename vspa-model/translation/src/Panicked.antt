@@ -1,0 +1,709 @@
+-- **Where Rattle's assignment `panics` (`Panics.antt`), or an index of a store's place is past its array, the twin's run of the code ends in a panic**: `OverflowPanics.antt` and
+-- `SmallPanics.antt` on the operands that a statement has.
+
+from VspaTranslation.Operands use tree_found
+from Prim.Native.Nat use zero, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, as_usize, concrete, gives, has_type
+from RattleDenotation.Expressions use Locals, offset_by, read, read_as, with_field
+from RattleLanguage.Layout use shape_of
+from RattleLanguage.Operators use binary_value, cast_value, is_shift, unary_value
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+use RattleLanguage.Syntax as R
+from RattleLanguage.Syntax use IntTy, Local, Ty, strict, u32, wrapping
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, array_of, scalar, variants_of
+from RattleLanguage.Value use Pointer, Value, eqb_IntTy, from_bits, int, ptr
+from RattleIntegers.Integer use pos, ℤ
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+use RattleTrees.Node as Node
+from RattleTrees.Node use ret
+from VspaTranslation.Ending use Watch
+from VspaTranslation.Grows use good_mono
+from VspaTranslation.LineStructs use LinesOK
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use sappend, ◌⸴◌
+from VspaTranslation.Operands use enum_found, field_cases, field_found, operand_low, operand_reads, operand_stable, struct_found
+from VspaTranslation.OverflowPanics use Checked, PanicsIn, Number, adds, amount_low, bit_not_zero, cast_panics, divides, divides_wrapping, index_panics, is_i32, is_u32, is_usize, multiplies, nat_u32, nat_usize, neg_panics, overflow_panics, remains, remains_wrapping, row_unless, shifts_left, shifts_right, subtracts, there_is, to_signed, to_unsigned, usize_to_signed
+from VspaTranslation.Panics use beyond, binary_panics, checks, holds, panics, past, place_panics, returns
+use VspaTranslation.Panics as P
+from VspaTranslation.Places use index_is
+from VspaTranslation.Relation use Base, Good, Map, Rel
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Rows use Below, num, right, slot
+from VspaTranslation.SmallPanics use Amount, SmallChecked, copies_have_values, number_of, range_panics, small, small_adds, small_multiplies, small_neg_panics, small_panics, small_shifts_left, small_shifts_right, small_subtracts, whole
+from VspaTranslation.Spots use guard_append, row_acts
+from VspaTranslation.StructLayout use word_concrete
+from VspaTranslation.Translate use Cx, Kind, Spot, Tree, chain_of, elem_width, elem_word, element_spot, is_elem, line_spot, load_code, load_elem, nested_spot, read_slot, slot_of, spot_of, store_code, word_store, Range, Small, Word, binary_code, boolw, cast_checked, cast_code, cast_plain, cast_range, cast_same, dest_of, element_code, guard_code, half_of, i16s, i32w, i8s, local_of, mem_word, narrow_code, panic_unless, nnw, one, operand_of, plain_code, raww, resolve, row_of, rvalue_code, smallw, u16s, u32w, u8s, unary_code, unitw, usizew, word_ty
+from VspaTranslation.Trees use Acts, acting, acts_on, acts_with_layout
+from VspaTranslation.Values use IsWord, small_number
+from VspaTranslation.Words use retype, word_ty_found, word_type
+from native.Bool use ltb, ltb-eq-false_iff
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What `panics` says of the operands
+
+holds_bound : {A : Type 0} (x : Option A) (f : A → Option Bool) → holds (bind x f) ≡ true → (a : A) × (x ≡ some a) × (holds (f a) ≡ true)
+holds_bound none _ never = absurd (cc only never)
+holds_bound (some a) _ it = (a, refl, it)
+
+abbrev type_of : Value → IntTy
+type_of (int ty _) = ty
+type_of _ = u32
+
+abbrev is_int : Value → Bool
+is_int (int _ _) = true
+is_int _ = false
+
+none_of : {A : Type 0} (x : Option A) → not (is_some x) ≡ true → x ≡ none
+none_of none _ = refl
+none_of (some _) never = absurd (cc only never)
+
+not_true : (b : Bool) → not b ≡ true → b ≡ false
+not_true false _ = refl
+not_true true never = absurd (cc only never)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true _ it = (refl, it)
+both false _ never = absurd (cc only never)
+
+-- Two integers, an operator with a check, of one type but for a shift, and no value.
+binary_told : (op : R.BinaryOp) (a b : Value) → binary_panics op a b ≡ true
+    → (is_int a ≡ true) × (is_int b ≡ true) × (checks op ≡ true) × (binary_value op a b ≡ none)
+binary_told op (int ty a) (int right_ty b) it =
+    let (known, rest) = both (checks op) _ it in
+    let (_, no_value) = both (is_shift op || eqb_IntTy ty right_ty) _ rest in
+    (refl, refl, known, none_of _ no_value)
+binary_told _ _ _ never = absurd (cc only never)
+
+amount_of : (k : Word) (v : Value) (w : ℕ) → IsWord k v w → is_int v ≡ true → Amount k
+amount_of u32w _ _ _ _ = whole is_u32
+amount_of usizew _ _ _ _ = whole is_usize
+amount_of i32w _ _ _ _ = whole is_i32
+amount_of (smallw s) _ _ _ _ = small s
+amount_of boolw _ _ (_, is, _) never = absurd (cc only (rw is at never))
+amount_of unitw _ _ (is, _) never = absurd (cc only (rw is at never))
+amount_of nnw _ _ (_, is, _) never = absurd (cc only (rw is at never))
+amount_of raww _ _ (_, is, _) never = absurd (cc only (rw is at never))
+
+-- The type of integers that a type stands for.
+abbrev named : Concrete → Option IntTy
+named (scalar (Ty.int to)) = some to
+named _ = none
+
+-- No cast of the value to the type.
+abbrev Uncast : Value → Option IntTy → Type 0
+Uncast value (some ty) = cast_value (Ty.int ty) value ≡ none
+Uncast _ none = Unit
+
+abbrev agree : Option IntTy → Option IntTy → Bool
+agree (some a) (some b) = eqb_IntTy a b
+agree _ _ = false
+
+number_is : (k : Word) (ty : IntTy) (n : ℤ) (w : ℕ) → IsWord k (int ty n) w → number_of k ≡ some ty
+number_is u32w _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is usizew _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is i32w _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is (smallw u16s) _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is (smallw i16s) _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is (smallw u8s) _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is (smallw i8s) _ _ _ (is, _) = ap (λ v. some (type_of v)) (sym is)
+number_is boolw _ _ _ (_, is, _) = absurd (cc only is)
+number_is unitw _ _ _ (is, _) = absurd (cc only is)
+number_is nnw _ _ _ (_, is, _) = absurd (cc only is)
+number_is raww _ _ _ (_, is, _) = absurd (cc only is)
+
+-- The second operand of an operator that is no shift is a word of the first one's kind.
+same_kind : (k ky : Word) (b : Value) (w : ℕ) → agree (number_of k) (number_of ky) ≡ true → IsWord ky b w → IsWord k b w
+same_kind u32w u32w _ _ _ it = it
+same_kind u32w usizew _ _ _ it = it
+same_kind usizew u32w _ _ _ it = it
+same_kind usizew usizew _ _ _ it = it
+same_kind i32w i32w _ _ _ it = it
+same_kind (smallw u16s) (smallw u16s) _ _ _ it = it
+same_kind (smallw i16s) (smallw i16s) _ _ _ it = it
+same_kind (smallw u8s) (smallw u8s) _ _ _ it = it
+same_kind (smallw i8s) (smallw i8s) _ _ _ it = it
+same_kind u32w (smallw u16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u16s) u32w _ _ never _ = absurd (cc only never)
+same_kind u32w (smallw i16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i16s) u32w _ _ never _ = absurd (cc only never)
+same_kind u32w (smallw u8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u8s) u32w _ _ never _ = absurd (cc only never)
+same_kind u32w (smallw i8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i8s) u32w _ _ never _ = absurd (cc only never)
+same_kind usizew (smallw u16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u16s) usizew _ _ never _ = absurd (cc only never)
+same_kind usizew (smallw i16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i16s) usizew _ _ never _ = absurd (cc only never)
+same_kind usizew (smallw u8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u8s) usizew _ _ never _ = absurd (cc only never)
+same_kind usizew (smallw i8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i8s) usizew _ _ never _ = absurd (cc only never)
+same_kind i32w (smallw u16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u16s) i32w _ _ never _ = absurd (cc only never)
+same_kind i32w (smallw i16s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i16s) i32w _ _ never _ = absurd (cc only never)
+same_kind i32w (smallw u8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw u8s) i32w _ _ never _ = absurd (cc only never)
+same_kind i32w (smallw i8s) _ _ never _ = absurd (cc only never)
+same_kind (smallw i8s) i32w _ _ never _ = absurd (cc only never)
+same_kind _ _ _ _ never _ = absurd (cc only never)
+
+second_kind : (op : R.BinaryOp) (k ky : Word) (a b : Value) (v w : ℕ) → binary_panics op a b ≡ true → is_shift op ≡ false → IsWord k a v → IsWord ky b w → IsWord k b w
+second_kind op k ky (int ty n) (int right_ty n') v w it no_shift ia ib =
+    let (_, rest) = both (checks op) _ it in
+    let (same, _) = both (is_shift op || eqb_IntTy ty right_ty) _ rest in
+    same_kind k ky (int right_ty n') w (rw (number_is k ty n v ia, number_is ky right_ty n' w ib) (rw no_shift at same)) ib
+second_kind _ _ _ _ _ _ _ never _ _ _ = absurd (cc only never)
+
+-- ## An operator
+
+-- The number of a word below 32 in every type.
+low_number : (s : Small) (b : ℕ) → ltb b 32 ≡ true → small_number s b ≡ pos b
+low_number u16s _ _ = refl
+low_number u8s _ _ = refl
+low_number i16s b low = amount_low b low
+low_number i8s b low = amount_low b low
+
+mod _ (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (x y : V.Operand) (code : V.Stmts) (x_low : Below next x) (y_low : Below next y)
+    (e : V.Locals) (m : V.Mem) (o : V.Out) (run : V.exec_with chk prog n top code e m ≡ some o) (a b : Value) where
+  abbrev Made : R.BinaryOp → Word → Type 0
+  Made op k = binary_code d next op k x y ≡ some (code, next')
+
+  -- A shift of a whole word by a narrow amount.
+  wide_shift : (rest : V.Stmts) → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (V.assign (next + 1) (V.binary V.is_below y (V.const 32)) ⸴ panic_unless (next + 1) ⸴ rest, next + 4)) (some (code, next'))
+      → (ltb (V.val e y) 32 ≡ true → ⊥) → PanicsIn chk o
+  wide_shift rest made far =
+      row_unless chk prog top next x y x_low y_low (V.val e x) (V.val e y) m [ (1, V.is_below, right, num 32) ] _ n e
+        (λ i. e (slot chk prog top next x y x_low y_low (V.val e x) (V.val e y) m i)) o (record { x_is = refl; y_is = refl; temps = λ _. refl })
+        (bit_not_zero _ far) (subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ made)) run)
+
+  by_amount : (op : R.BinaryOp) {k : Word} (s : Small) → Number k → is_shift op ≡ true → checks op ≡ true → Made op k → IsWord k a (V.val e x) → IsWord (smallw s) b (V.val e y)
+      → binary_value op a b ≡ none → PanicsIn chk o
+  by_amount (R.shl strict) s is_u32 _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shl strict) s is_usize _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shl strict) s is_i32 _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shr strict) s is_u32 _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shr strict) s is_usize _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shr strict) s is_i32 _ _ made (ia, _) (ib, _) never = wide_shift _ made (λ low. there_is low (rw (ia, ib, low_number s _ low) at never))
+  by_amount (R.shl wrapping) s is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shl wrapping) s is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shl wrapping) s is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shr wrapping) s is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shr wrapping) s is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shr wrapping) s is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  by_amount (R.shl _) _ is_u32 _ _ made _ _ _ = absurd (cc only made)
+  by_amount (R.shl _) _ is_usize _ _ made _ _ _ = absurd (cc only made)
+  by_amount (R.shl _) _ is_i32 _ _ made _ _ _ = absurd (cc only made)
+  by_amount (R.shr _) _ is_u32 _ _ made _ _ _ = absurd (cc only made)
+  by_amount (R.shr _) _ is_usize _ _ made _ _ _ = absurd (cc only made)
+  by_amount (R.shr _) _ is_i32 _ _ made _ _ _ = absurd (cc only made)
+  by_amount _ _ _ shifts known _ _ _ _ = absurd (cc only (shifts, known))
+
+  checked_of : (op : R.BinaryOp) {k : Word} → Number k → is_shift op ≡ false → checks op ≡ true → Made op k → IsWord k a (V.val e x) → IsWord k b (V.val e y)
+      → binary_value op a b ≡ none → Checked op k k
+  checked_of (R.add strict) its _ _ _ _ _ _ = adds its
+  checked_of (R.sub strict) its _ _ _ _ _ _ = subtracts its
+  checked_of (R.mul strict) its _ _ _ _ _ _ = multiplies its
+  checked_of (R.div strict) is_u32 _ _ _ _ _ _ = divides nat_u32
+  checked_of (R.div strict) is_usize _ _ _ _ _ _ = divides nat_usize
+  checked_of (R.div wrapping) is_u32 _ _ _ _ _ _ = divides_wrapping nat_u32
+  checked_of (R.div wrapping) is_usize _ _ _ _ _ _ = divides_wrapping nat_usize
+  checked_of (R.rem strict) is_u32 _ _ _ _ _ _ = remains nat_u32
+  checked_of (R.rem strict) is_usize _ _ _ _ _ _ = remains nat_usize
+  checked_of (R.rem wrapping) is_u32 _ _ _ _ _ _ = remains_wrapping nat_u32
+  checked_of (R.rem wrapping) is_usize _ _ _ _ _ _ = remains_wrapping nat_usize
+  checked_of (R.add wrapping) is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.add wrapping) is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.add wrapping) is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.sub wrapping) is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.sub wrapping) is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.sub wrapping) is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.mul wrapping) is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.mul wrapping) is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.mul wrapping) is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  checked_of (R.add _) is_u32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.add _) is_usize _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.add _) is_i32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.sub _) is_u32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.sub _) is_usize _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.sub _) is_i32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.mul _) is_u32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.mul _) is_usize _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.mul _) is_i32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.div _) is_u32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.div _) is_usize _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.div _) is_i32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.rem _) is_u32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.rem _) is_usize _ _ made _ _ _ = absurd (cc only made)
+  checked_of (R.rem _) is_i32 _ _ made _ _ _ = absurd (cc only made)
+  checked_of _ _ no_shift known _ _ _ _ = absurd (cc only (no_shift, known))
+
+  small_checked_of : (op : R.BinaryOp) (s : Small) → is_shift op ≡ false → checks op ≡ true → Made op (smallw s) → IsWord (smallw s) a (V.val e x) → IsWord (smallw s) b (V.val e y)
+      → binary_value op a b ≡ none → SmallChecked op s (smallw s)
+  small_checked_of (R.add strict) _ _ _ _ _ _ _ = small_adds
+  small_checked_of (R.sub strict) _ _ _ _ _ _ _ = small_subtracts
+  small_checked_of (R.mul strict) _ _ _ _ _ _ _ = small_multiplies
+  small_checked_of (R.add wrapping) u16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.add wrapping) i16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.add wrapping) u8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.add wrapping) i8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.sub wrapping) u16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.sub wrapping) i16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.sub wrapping) u8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.sub wrapping) i8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.mul wrapping) u16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.mul wrapping) i16s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.mul wrapping) u8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.mul wrapping) i8s _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  small_checked_of (R.add _) _ _ _ made _ _ _ = absurd (cc only made)
+  small_checked_of (R.sub _) _ _ _ made _ _ _ = absurd (cc only made)
+  small_checked_of (R.mul _) _ _ _ made _ _ _ = absurd (cc only made)
+  small_checked_of (R.div _) _ _ _ made _ _ _ = absurd (cc only made)
+  small_checked_of (R.rem _) _ _ _ made _ _ _ = absurd (cc only made)
+  small_checked_of _ _ no_shift known _ _ _ _ = absurd (cc only (no_shift, known))
+
+  small_shift_of : (op : R.BinaryOp) (s : Small) {ky : Word} → Amount ky → is_shift op ≡ true → checks op ≡ true → Made op (smallw s) → SmallChecked op s ky
+  small_shift_of (R.shl strict) _ amount _ _ _ = small_shifts_left amount
+  small_shift_of (R.shr strict) _ amount _ _ _ = small_shifts_right amount
+  small_shift_of (R.shl _) _ _ _ _ made = absurd (cc only made)
+  small_shift_of (R.shr _) _ _ _ _ made = absurd (cc only made)
+  small_shift_of _ _ _ shifts known _ = absurd (cc only (shifts, known))
+
+  shift_of : (op : R.BinaryOp) {k ky : Word} → Number k → Number ky → is_shift op ≡ true → checks op ≡ true → Made op k → IsWord k a (V.val e x) → IsWord ky b (V.val e y)
+      → binary_value op a b ≡ none → Checked op k ky
+  shift_of (R.shl strict) its amount _ _ _ _ _ _ = shifts_left its amount
+  shift_of (R.shr strict) its amount _ _ _ _ _ _ = shifts_right its amount
+  shift_of (R.shl wrapping) is_u32 is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_u32 is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_u32 is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_usize is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_usize is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_usize is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_i32 is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_i32 is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl wrapping) is_i32 is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_u32 is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_u32 is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_u32 is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_usize is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_usize is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_usize is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_i32 is_u32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_i32 is_usize _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shr wrapping) is_i32 is_i32 _ _ _ (ia, _) (ib, _) never = absurd (cc only (rw (ia, ib) at never))
+  shift_of (R.shl _) is_u32 _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of (R.shl _) is_usize _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of (R.shl _) is_i32 _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of (R.shr _) is_u32 _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of (R.shr _) is_usize _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of (R.shr _) is_i32 _ _ _ made _ _ _ = absurd (cc only made)
+  shift_of _ _ _ shifts known _ _ _ _ = absurd (cc only (shifts, known))
+
+  binary_panicked : (op : R.BinaryOp) (k ky : Word) → Made op k → IsWord k a (V.val e x) → IsWord ky b (V.val e y) → binary_panics op a b ≡ true → PanicsIn chk o
+  binary_panicked op k ky made ia ib it =
+      let (int_a, int_b, known, no_value) = binary_told op a b it in
+      by_test (is_shift op)
+        (λ shifts. shifted (amount_of k a _ ia int_a) (amount_of ky b _ ib int_b) made ia ib shifts known no_value)
+        (λ no_shift. straight (amount_of k a _ ia int_a) made ia (second_kind op k ky a b _ _ it no_shift ia ib) no_shift known no_value)
+    where
+      shifted : {k ky : Word} → Amount k → Amount ky → Made op k → IsWord k a (V.val e x) → IsWord ky b (V.val e y) → is_shift op ≡ true → checks op ≡ true
+          → binary_value op a b ≡ none → PanicsIn chk o
+      shifted (small s) amount made ia ib shifts known no_value =
+          small_panics chk prog n top d next next' op s _ x y code (small_shift_of op s amount shifts known made) x_low y_low made e m o a b ia ib no_value run
+      shifted (whole its) (small s) made ia ib shifts known no_value = by_amount op s its shifts known made ia ib no_value
+      shifted (whole its) (whole amount) made ia ib shifts known no_value =
+          overflow_panics chk prog n top d next next' op _ _ x y code (shift_of op its amount shifts known made ia ib no_value) x_low y_low made e m o a b ia ib no_value run
+
+      straight : {k : Word} → Amount k → Made op k → IsWord k a (V.val e x) → IsWord k b (V.val e y) → is_shift op ≡ false → checks op ≡ true
+          → binary_value op a b ≡ none → PanicsIn chk o
+      straight (small s) made ia ib no_shift known no_value =
+          small_panics chk prog n top d next next' op s _ x y code (small_checked_of op s no_shift known made ia ib no_value) x_low y_low made e m o a b ia ib no_value run
+      straight (whole its) made ia ib no_shift known no_value =
+          overflow_panics chk prog n top d next next' op _ _ x y code (checked_of op its no_shift known made ia ib no_value) x_low y_low made e m o a b ia ib no_value run
+
+-- ## `-` and the casts
+
+neg_told : (v : Value) → P.neg_panics v ≡ true → (is_int v ≡ true) × (unary_value R.neg v ≡ none)
+neg_told (int ty v) it = (refl, none_of _ it)
+neg_told _ never = absurd (cc only never)
+
+cast_told : (own : Concrete) (v : Value) → P.cast_panics own v ≡ true → (is_int v ≡ true) × (to : IntTy) × (own ≡ scalar (Ty.int to)) × (cast_value (Ty.int to) v ≡ none)
+cast_told (scalar (Ty.int to)) (int ty v) it = (refl, to, refl, none_of _ it)
+cast_told _ _ never = absurd (cc only never)
+
+to_small : (kf kt : Word) (range : Range) → cast_range kf kt ≡ some range → (s : Small) × (kt ≡ smallw s)
+to_small _ (smallw s) _ _ = (s, refl)
+to_small u32w _ _ never = absurd (cc only never)
+to_small usizew _ _ never = absurd (cc only never)
+to_small i32w _ _ never = absurd (cc only never)
+to_small boolw _ _ never = absurd (cc only never)
+to_small unitw _ _ never = absurd (cc only never)
+to_small nnw _ _ never = absurd (cc only never)
+to_small raww _ _ never = absurd (cc only never)
+to_small (smallw u16s) _ _ never = absurd (cc only never)
+to_small (smallw i16s) _ _ never = absurd (cc only never)
+to_small (smallw u8s) _ _ never = absurd (cc only never)
+to_small (smallw i8s) _ _ never = absurd (cc only never)
+
+mod _ (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (x : V.Operand) (code : V.Stmts) (x_low : Below next x)
+    (e : V.Locals) (m : V.Mem) (o : V.Out) (run : V.exec_with chk prog n top code e m ≡ some o) (a : Value) where
+  neg_panicked : (k : Word) → unary_code d next R.neg k x ≡ some (code, next') → IsWord k a (V.val e x) → P.neg_panics a ≡ true → PanicsIn chk o
+  neg_panicked k made ia it =
+      let (int_a, no_value) = neg_told a it in by_kind (amount_of k a _ ia int_a) made ia no_value
+    where
+      by_kind : {k : Word} → Amount k → unary_code d next R.neg k x ≡ some (code, next') → IsWord k a (V.val e x) → unary_value R.neg a ≡ none → PanicsIn chk o
+      by_kind (small s) made ia no_value = small_neg_panics chk prog n top d next next' s x code x_low made e m o a ia no_value run
+      by_kind (whole its) made ia no_value = neg_panics chk prog n top d next next' _ x code its x_low made e m o a ia no_value run
+
+  by_checked : (kf kt : Word) → cast_checked kf kt ≡ true → IsWord kf a (V.val e x) → Uncast a (number_of kt) → V.exec_with chk prog n top (cast_code d next x) e m ≡ some o → PanicsIn chk o
+  by_checked u32w i32w _ ia never go = cast_panics chk prog n top d next _ _ x to_signed x_low e m o a ia never go
+  by_checked usizew i32w _ ia never go = cast_panics chk prog n top d next _ _ x usize_to_signed x_low e m o a ia never go
+  by_checked i32w u32w _ ia never go = cast_panics chk prog n top d next _ _ x to_unsigned x_low e m o a ia never go
+  by_checked i32w usizew _ ia never go = cast_panics chk prog n top d next _ _ x to_unsigned x_low e m o a ia never go
+  by_checked (smallw i16s) u32w _ (ia, held) never go = cast_panics chk prog n top d next i32w _ x to_unsigned x_low e m o (int R.i32 (from_bits R.i32 (V.val e x))) (refl, held.below) (rw ia at never) go
+  by_checked (smallw i16s) usizew _ (ia, held) never go = cast_panics chk prog n top d next i32w _ x to_unsigned x_low e m o (int R.i32 (from_bits R.i32 (V.val e x))) (refl, held.below) (rw ia at never) go
+  by_checked (smallw i8s) u32w _ (ia, held) never go = cast_panics chk prog n top d next i32w _ x to_unsigned x_low e m o (int R.i32 (from_bits R.i32 (V.val e x))) (refl, held.below) (rw ia at never) go
+  by_checked (smallw i8s) usizew _ (ia, held) never go = cast_panics chk prog n top d next i32w _ x to_unsigned x_low e m o (int R.i32 (from_bits R.i32 (V.val e x))) (refl, held.below) (rw ia at never) go
+  by_checked _ _ never _ _ _ = absurd (cc only never)
+
+  by_range : (kf kt : Word) (range : Range) → cast_range kf kt ≡ some range → IsWord kf a (V.val e x) → Uncast a (number_of kt)
+      → V.exec_with chk prog n top (narrow_code d next x range) e m ≡ some o → PanicsIn chk o
+  by_range kf kt range is ia never go =
+      let (s, is_small) = to_small kf kt range is in
+      by_small s kf range (subst (λ t. cast_range kf t ≡ some range) is_small is) ia (subst (λ t. Uncast a (number_of t)) is_small never) go
+    where
+      by_small : (s : Small) (kf : Word) (range : Range) → cast_range kf (smallw s) ≡ some range → IsWord kf a (V.val e x) → Uncast a (number_of (smallw s))
+          → V.exec_with chk prog n top (narrow_code d next x range) e m ≡ some o → PanicsIn chk o
+      by_small s kf range is ia never go = range_panics chk prog n top d next kf s range x is x_low e m o a ia never go
+
+  cast_panicked : (kf kt : Word) (to : IntTy) → number_of kt ≡ some to → cast_same kf kt ≡ false
+      → cond {A = Option (V.Stmts × ℕ)} (cast_checked kf kt) (some (cast_code d next x, next + 1)) (bind {B = V.Stmts × ℕ} (cast_range kf kt) λ range. some (narrow_code d next x range, next + 2)) ≡ some (code, next')
+      → IsWord kf a (V.val e x) → cast_value (Ty.int to) a ≡ none → PanicsIn chk o
+  cast_panicked kf kt to number other made ia no_value =
+      let its : Uncast a (number_of kt) = subst⁻¹ (Uncast a) number no_value in
+      let runs : (c : V.Stmts) (n' : ℕ) → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (c, n')) (some (code, next')) → V.exec_with chk prog n top c e m ≡ some o = λ c n' is.
+        subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ is)) run in
+      by_test (cast_checked kf kt)
+        (λ yes. by_checked kf kt yes ia its (runs _ _ (rw yes at made)))
+        (λ no. let (range, is, made') = bind_found (cast_range kf kt) _ (rw no at made) in by_range kf kt range is ia its (runs _ _ made'))
+
+-- ## The indices of a place
+
+-- What holds wherever an action that has a value already gives one.
+returned : (watch : Watch) (action : Option Action) {memory : Memory} {A : Type 0} → returns action ≡ true → Acts watch action memory (λ _ _. A) → A
+returned watch (some (ret _)) _ it = it.does
+returned watch none never _ = absurd (cc only never)
+returned watch (some Node.fault) never _ = absurd (cc only never)
+returned watch (some (Node.choose _ _)) never _ = absurd (cc only never)
+returned watch (some (Node.op _ _)) never _ = absurd (cc only never)
+
+-- Nor has a field at any depth of a struct behind a pointer.
+pub chain_calm : (context : Context) (locals : Locals) (deep : Ty → Option Tree) (place : R.Place) (s : Local × ℕ × Kind) → chain_of deep place ≡ some s
+    → place_panics context locals place ≡ false
+chain_calm _ _ _ (R.deref (R.copy _) _) _ _ = refl
+chain_calm context locals deep (R.field_of place zero f) _ is =
+    let (s, before, _) = bind_found (chain_of deep place) _ is in chain_calm context locals deep place s before
+chain_calm _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+mod _ (watch : Watch) (context : Context) (bm : Map) {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : V.Mode} (prog : V.Program)
+    (good : Good c next) (rel : Rel context bm base c locals memory e) (res : Resolves context c.terms) (lines : LinesOK context c.lines) (checked : c.bare ≡ false) where
+  -- `past` of an array.
+  past_array : (idx : ℕ) (P : Pointer) (E : Concrete) (len : ℕ) {A : Type 0} → (ltb idx len ≡ false → A) → Acts watch (past context idx P (array_of E len)) memory (λ _ _. A)
+  past_array idx P E len {A} far = acts_with_layout watch context (array_of E len) _ λ _ _. by_test (ltb idx len)
+      (λ near. subst⁻¹ (λ b. Acts watch (cond (not b) (gives (ptr P)) none) memory (λ _ _. A)) near (acting watch none tt))
+      (λ no. subst⁻¹ (λ b. Acts watch (cond (not b) (gives (ptr P)) none) memory (λ _ _. A)) no (acting watch (gives (ptr P)) (far no)))
+
+  -- `past` of the one array of a struct (`Cx.lines`).
+  past_line : (ty : Ty) (len : ℕ) (k : Word) (al : ℕ) → c.lines ty ≡ some (len, k, al) → (own : Concrete) → concrete context ty ≡ some own
+      → (idx : ℕ) (P : Pointer) {A : Type 0} → (ltb idx len ≡ false → A) → Acts watch (with_field context locals 0 0 (past context idx) P own) memory (λ _ _. A)
+  past_line ty len k al line own own_is idx P {A} far =
+      let (_, types, _, _) = lines ty len k al own line own_is in
+      acts_with_layout watch context own _ λ _ _.
+      acts_on watch (shape_of context.declarations own) _ λ S _.
+      acts_on watch (bind (get_elem? S.variants 0) λ fields. get_elem? fields 0) _ λ fld _.
+      acts_on watch (variants_of context.declarations own) _ λ vs vs_is.
+      acts_on watch (bind (get_elem? vs 0) λ types. get_elem? types 0) _ λ T T_is.
+      let T_same : array_of (word_concrete context.declarations.target k) len ≡ T = some-injective _ _ (rw (types vs vs_is) at T_is) in
+      subst (λ T. Acts watch (past context idx (offset_by P fld.offset) T) memory (λ _ _. A)) T_same
+        (past_array idx (offset_by P fld.offset) (word_concrete context.declarations.target k) len far)
+
+  -- The number of an index, which the twin's operand has.
+  numbered : (i : R.Operand) (x : V.Operand) → operand_of c i ≡ some x → (F : ℕ → Option Action) {A : Type 0}
+      → ((idx : ℕ) → idx ≡ V.val e x → Acts watch (F idx) memory (λ _ _. A))
+      → Acts watch (bind (bind (read context locals i) (as_usize context)) F) memory (λ _ _. A)
+  numbered i x ox F each =
+      acts_on watch (bind (read context locals i) (as_usize context)) _ λ idx idx_is.
+      let (vi, read_i, as_idx) = bind_found (read context locals i) _ idx_is in
+      let (ki, is_i, _, _) = operand_reads context context.declarations.target i x ox rel vi read_i in
+      each idx (index_is context.declarations.target rel.narrow ki vi (V.val e x) idx is_i as_idx)
+
+  -- The twin's operand of an index past the array at `q`.
+  far_there : (q : Local) (arr el : Ty) (len : ℕ) → resolve c.terms 8 arr ≡ Ty.array el len → (i : R.Operand) (x : V.Operand) → operand_of c i ≡ some x
+      → beyond context locals (R.deref (R.copy q) arr) i ≡ true → len ≤ V.val e x
+  far_there q arr el len shape i x ox it = returned watch _ it (numbered i x ox _ λ idx idx_is.
+      acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P _.
+      acts_on watch (concrete context arr) _ λ own own_is.
+      let array_is : concrete context (Ty.array el len) ≡ some own = rw shape at (res.0 8 arr own own_is) in
+      let (E, _, own_made) = bind_found (concrete context el) _ array_is in
+      subst (λ C. Acts watch (past context idx P C) memory (λ _ _. len ≤ V.val e x)) (some-injective _ _ own_made)
+        (past_array idx P E len λ far. let le = (ltb-eq-false_iff idx len).0 far in omega (le, idx_is)))
+
+  -- The check of an index that is not below the length.
+  stopped : (f : ℕ) (env : V.Locals) (n top : ℕ) (x : V.Operand) (len : ℕ) (rest : V.Stmts) (m : V.Mem) (o : V.Out) → Below f x → len ≤ V.val env x
+      → V.exec_with chk prog n top (guard_code c.bare f x len rest) env m ≡ some o → PanicsIn chk o
+  stopped f env n top x len rest m o low far run =
+      index_panics chk prog n top f x len rest low env m o far (subst (λ (b : Bool). V.exec_with chk prog n top (guard_code b f x len rest) env m ≡ some o) checked run)
+
+  pub place_panicked : (n top : ℕ) (place : R.Place) (s : Spot) → spot_of c next place ≡ some s → (t : V.Stmts) (m : V.Mem) (o : V.Out)
+      → V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o → place_panics context locals place ≡ true → PanicsIn chk o
+  place_panicked n top (R.element_of (R.deref (R.copy q) arr) i) s is t m o run it = by_shape (resolve c.terms 8 arr) refl is
+    where
+      by_shape : (r : Ty) → resolve c.terms 8 arr ≡ r → element_spot c next q i r ≡ some s → PanicsIn chk o
+      by_shape (Ty.array el len) shape is = by_test (ltb len 4294967296)
+          (λ fits.
+            let (_, _, r1) = bind_found (elem_word (resolve c.terms 8 el)) _ (rw fits at is) in
+            let (_, _, r2) = bind_found (local_of c q) _ r1 in
+            let (x, ox, made) = bind_found (operand_of c i) _ r2 in
+            stopped next e n top x len _ m o (operand_low i x good ox) (far_there q arr el len shape i x ox it)
+              (subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+                (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) (some-injective _ _ made) run)))
+          (λ no. absurd (none-ne-some _ (rw no at is)))
+      by_shape _ _ never = absurd (none-ne-some _ never)
+  place_panicked n top (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) s is t m o run it =
+      let ((len, k, al), line, r1) = bind_found (c.lines ty) _ is in
+      let (_, _, r2) = bind_found (local_of c q) _ r1 in
+      let (x, ox, made) = bind_found (operand_of c i) _ r2 in
+      let far : len ≤ V.val e x = returned watch _ it (numbered i x ox _ λ idx idx_is.
+        acts_on watch (bind (read context locals (R.copy q)) as_pointer) _ λ P _.
+        acts_on watch (concrete context ty) _ λ own own_is.
+        past_line ty len k al line own own_is idx P λ far. let le = (ltb-eq-false_iff idx len).0 far in omega (le, idx_is)) in
+      stopped next e n top x len _ m o (operand_low i x good ox) far
+        (subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+          (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) (some-injective _ _ made) run))
+  place_panicked n top (R.element_of (R.field_of (R.element_of (R.deref (R.copy q) arr) i) zero zero) j) s is t m o run it = by_shape (resolve c.terms 8 arr) refl is
+    where
+      by_shape : (r : Ty) → resolve c.terms 8 arr ≡ r → nested_spot c next q i j r ≡ some s → PanicsIn chk o
+      by_shape (Ty.array el len) shape is = by_test (ltb len 4294967296)
+          (λ fits.
+            let (w, row, r0) = bind_found (row_of c el) _ (rw fits at is) in
+            let ((len', k, al), line, r1) = bind_found (c.lines el) _ r0 in
+            let (lq, local_q, r2) = bind_found (local_of c q) _ r1 in
+            let (x, ox, r3) = bind_found (operand_of c i) _ r2 in
+            let (y, oy, made) = bind_found (operand_of c j) _ r3 in
+            let inner : V.Stmts = V.assign (next + 2 + 1) (V.binary V.shift_left y (V.const 2))
+              ⸴ V.assign (next + 2 + 1) (V.binary V.add (V.loc (next + 1)) (V.loc (next + 2 + 1))) ⸴ V.snil in
+            let outer : V.Stmts = guard_code c.bare (next + 2) y len' inner in
+            let run1 = subst (λ (code : V.Stmts). V.exec_with chk prog n top code e m ≡ some o) (guard_append c.bare next x len _ _)
+              (subst⁻¹ (λ (s : Spot). V.exec_with chk prog n top (sappend s.0 t) e m ≡ some o) (some-injective _ _ made) run) in
+            by_test (beyond context locals (R.deref (R.copy q) arr) i)
+              -- The row's index: the first check.
+              (λ first. stopped next e n top x len _ m o (operand_low i x good ox) (far_there q arr el len shape i x ox first) run1)
+              -- The index in the row: the second one, behind the first.
+              (λ no. returned watch _ (rw no at it) (numbered j y oy _ λ idx idx_is.
+                row_acts watch context bm prog good rel res lines q lq arr el i x len w shape row local_q ox n top (sappend outer t) m o run1
+                  (with_field context locals 0 0 (past context idx)) (λ _ _. PanicsIn chk o)
+                  λ e1 f agree run2 Q _ _ _ E E_is. past_line el len' k al line E E_is idx Q λ far.
+                    let le = (ltb-eq-false_iff idx len').0 far in
+                    let same = operand_stable j y good oy e e1 agree in
+                    stopped (next + 2) e1 f top y len' _ m o (operand_low j y (good_mono good omega) oy) (omega (le, idx_is, same))
+                      (subst (λ (code : V.Stmts). V.exec_with chk prog f top code e1 m ≡ some o) (guard_append c.bare (next + 2) y len' inner t) run2))))
+          (λ no. absurd (none-ne-some _ (rw no at is)))
+      by_shape _ _ never = absurd (none-ne-some _ never)
+  place_panicked _ _ (R.field_of (R.deref (R.copy _) _) _ _) _ _ _ _ _ _ never = absurd (cc only never)
+  place_panicked _ _ (R.field_of (R.field_of place zero g) zero f) _ is _ _ _ _ it =
+      let (s, chained, _) = bind_found (chain_of c.deep (R.field_of (R.field_of place zero g) zero f)) _ is in
+      absurd (cc only (it, chain_calm context locals c.deep (R.field_of (R.field_of place zero g) zero f) s chained))
+  place_panicked _ _ (R.further (R.deref (R.copy _) _) _) _ _ _ _ _ _ never = absurd (cc only never)
+  place_panicked _ _ _ _ never _ _ _ _ _ = absurd (none-ne-some _ never)
+
+-- A place in the twin's locals has no index.
+slot_calm : (context : Context) (locals : Locals) (c : Cx) (place : R.Place) (k : ℕ) → slot_of c place ≡ some k → place_panics context locals place ≡ false
+slot_calm _ _ _ (R.deref _ _) _ _ = refl
+slot_calm _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+field_calm : (context : Context) (locals : Locals) (c : Cx) (place : R.Place) (k : ℕ) → read_slot c place ≡ some k → place_panics context locals place ≡ false
+field_calm _ _ _ (R.deref _ _) _ _ = refl
+field_calm context locals c (R.field_of place v f) k is = elim (field_cases c place v f k is) [
+  | inl (inr ((s0, j, t), _, _, _, s_is, _, _)) ↦
+      let (_, place_is, _) = tree_found c place (s0, j, t) s_is in subst⁻¹ (λ p. place_panics context locals p ≡ false) place_is refl
+  | inl (inl of_struct) ↦ let ((s0, j, ks), _, _, s_is, _, _) = field_found c place v f k of_struct in
+      let (_, place_is, _) = struct_found c place (s0, j, ks) s_is in subst⁻¹ (λ p. place_panics context locals p ≡ false) place_is refl
+  | inr ((k0, j, vs, kn), _, _, s_is, _, _, _, _) ↦
+      let (_, place_is, _) = enum_found c place (k0, j, vs, kn) s_is in subst⁻¹ (λ p. place_panics context locals p ≡ false) place_is refl
+]
+field_calm _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- ## An assignment
+
+number_type : (context : Context) → context.declarations.target.pointer_size ≡ bits32 → (kt : Word) (to : IntTy)
+    → concrete context (word_type kt) ≡ some (scalar (Ty.int to)) → number_of kt ≡ some to
+number_type context narrow u32w to is = ap named (some-injective _ _ is)
+number_type context narrow i32w to is = ap named (some-injective _ _ is)
+number_type context narrow (smallw s) to is = ap named (some-injective _ _ is)
+number_type context narrow usizew to is = ap named (some-injective _ _ (rw narrow at is))
+number_type context narrow boolw to is = absurd (cc only is)
+number_type context narrow unitw to is = absurd (cc only is)
+number_type context narrow nnw to is = absurd (cc only is)
+number_type context narrow raww to is = absurd (cc only is)
+
+mod _ (watch : Watch) (context : Context) (target : Target) where
+  pub panicked : {bm : Map} {base : Base} {chk : V.Mode} (prog : V.Program) {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (n top : ℕ) (l : Local) (rv : R.Rvalue) (code : V.Stmts) (next' : ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm base c locals memory e → Resolves context c.terms → LinesOK context c.lines
+      → plain_code c next l rv ≡ some (code, next') → V.exec_with chk prog n top code e m ≡ some o
+      → c.bare ≡ false → panics context locals rv ≡ true → PanicsIn chk o
+  panicked {bm} {base} {chk} prog {c} {next} {locals} {memory} {e} n top l rv code next' m o good rel res lines is run checked it =
+      let (d, _, made) = bind_found (dest_of c l) _ is in by_rvalue d rv made it
+    where
+      -- The value that an operand of the type of `k` has, of `k`.
+      typed : (k : Word) (ty : Ty) (source : R.Operand) (x : V.Operand) (a : Value) → word_ty ty ≡ some k → operand_of c source ≡ some x
+          → read_as context locals ty source ≡ some a → IsWord k a (V.val e x)
+      typed k ty source x a kind ox found =
+          let (v, read_v, only) = bind_found (read context locals source) _ found in
+          let (has, v_is) = only_if_found (has_type context v ty) v only in
+          let (kv, is_v, _, _) = operand_reads context target source x ox rel v read_v in
+          subst (λ t. IsWord k t (V.val e x)) v_is
+            (retype context rel.narrow kv k v _ is_v (subst (λ t. has_type context v t ≡ true) (word_ty_found ty k kind) has))
+
+      by_rvalue : (d : ℕ) (rv : R.Rvalue) → rvalue_code c d next rv ≡ some (code, next') → panics context locals rv ≡ true → PanicsIn chk o
+      by_rvalue d (R.binary op ty left right_o) made it =
+          let (a, read_a, it) = holds_bound (read_as context locals ty left) _ it in
+          let (b, read_b, it) = holds_bound (read context locals right_o) _ it in
+          let (k, kind, made) = bind_found (word_ty ty) _ made in
+          let (x, ox, made) = bind_found (operand_of c left) _ made in
+          let (y, oy, made) = bind_found (operand_of c right_o) _ made in
+          let (ky, is_b, _, _) = operand_reads context target right_o y oy rel b read_b in
+          binary_panicked chk prog n top d next next' x y code (operand_low left x good ox) (operand_low right_o y good oy) e m o run a b op k ky
+            (rw checked at made) (typed k ty left x a kind ox read_a) is_b it
+      by_rvalue d (R.unary R.neg ty source) made it =
+          let (a, read_a, it) = holds_bound (read_as context locals ty source) _ it in
+          let (k, kind, made) = bind_found (word_ty ty) _ made in
+          let (x, ox, made) = bind_found (operand_of c source) _ made in
+          neg_panicked chk prog n top d next next' x code (operand_low source x good ox) e m o run a k (rw checked at made) (typed k ty source x a kind ox read_a) it
+      by_rvalue d (R.cast from to source) made it =
+          let (a, read_a, it) = holds_bound (read_as context locals from source) _ it in
+          let (own, own_is, it) = holds_bound (concrete context to) _ it in
+          let (kf, kind_f, made) = bind_found (word_ty from) _ made in
+          let (kt, kind_t, made) = bind_found (word_ty to) _ made in
+          let (_, to_int, own_int, no_value) = cast_told own a it in
+          let number : number_of kt ≡ some to_int =
+            number_type context rel.narrow kt to_int (subst (λ t. concrete context t ≡ some (scalar (Ty.int to_int))) (word_ty_found to kt kind_t) (own_is ∙ ap some own_int)) in
+          by_cast d from kf kt to_int source a kind_f number read_a no_value (rw checked at made)
+        where
+          by_cast : (d : ℕ) (from : Ty) (kf kt : Word) (to : IntTy) (source : R.Operand) (a : Value) → word_ty from ≡ some kf → number_of kt ≡ some to
+              → read_as context locals from source ≡ some a → cast_value (Ty.int to) a ≡ none
+              → cond (cast_plain false kf kt) (bind {B = V.Stmts × ℕ} (operand_of c source) λ x. some (one (V.assign d (V.copy x)), next))
+                  (cond (cast_checked kf kt) (bind {B = V.Stmts × ℕ} (operand_of c source) λ x. some (cast_code d next x, next + 1))
+                    (bind {B = V.Stmts × ℕ} (cast_range kf kt) λ range. bind {B = V.Stmts × ℕ} (operand_of c source) λ x. some (narrow_code d next x range, next + 2))) ≡ some (code, next')
+              → PanicsIn chk o
+          by_cast d from kf kt to source a kind number read_a no_value made = by_operand (operand_of c source) refl made
+            where
+              by_operand : (ox : Option V.Operand) → operand_of c source ≡ ox
+                  → cond (cast_plain false kf kt) (bind {B = V.Stmts × ℕ} ox λ x. some (one (V.assign d (V.copy x)), next))
+                      (cond (cast_checked kf kt) (bind {B = V.Stmts × ℕ} ox λ x. some (cast_code d next x, next + 1))
+                        (bind {B = V.Stmts × ℕ} (cast_range kf kt) λ range. bind {B = V.Stmts × ℕ} ox λ x. some (narrow_code d next x range, next + 2))) ≡ some (code, next')
+                  → PanicsIn chk o
+              by_operand none _ made = by_test (cast_plain false kf kt)
+                  (λ yes. absurd (none-ne-some _ (rw yes at made)))
+                  (λ no. by_test (cast_checked kf kt)
+                    (λ yes. absurd (none-ne-some _ (rw (no, yes) at made)))
+                    (λ no2. let (_, _, never) = bind_found (cast_range kf kt) _ (rw (no, no2) at made) in absurd (none-ne-some _ never)))
+              by_operand (some x) ox made =
+                  let ia = typed kf from source x a kind ox read_a in
+                  by_test (cast_same kf kt)
+                    (λ same. absurd (copies_have_values kf kt to a (V.val e x) same number ia no_value))
+                    (λ other. cast_panicked chk prog n top d next next' x code (operand_low source x good ox) e m o run a kf kt to number other (rw other at made) ia no_value)
+      by_rvalue d (R.address_of (R.element_of (R.deref (R.copy q) arr) i)) made it = by_shape d q i arr it (resolve c.terms 8 arr) refl made
+        where
+          by_shape : (d : ℕ) (q : Local) (i : R.Operand) (arr : Ty) → beyond context locals (R.deref (R.copy q) arr) i ≡ true
+              → (t : Ty) → resolve c.terms 8 arr ≡ t → element_code c d next q i t ≡ some (code, next') → PanicsIn chk o
+          by_shape d q i arr it (Ty.array el len) shape made =
+              let guarded : (x : V.Operand) (rest : V.Stmts) (n' : ℕ) → operand_of c i ≡ some x
+                  → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (guard_code c.bare next x len rest, n')) (some (code, next')) → PanicsIn chk o = λ x rest n' ox same.
+                stopped watch context bm {memory = memory} {e = e} prog good rel res lines checked next e n top x len rest m o (operand_low i x good ox)
+                  (far_there watch context bm {memory = memory} {e = e} {chk = chk} prog good rel res lines checked q arr el len shape i x ox it)
+                  (subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ same)) run) in
+              by_test (ltb len 4294967296)
+                (λ fits. by_test (is_some (half_of (resolve c.terms 8 el)))
+                  (λ half.
+                    let (_, _, made) = bind_found (local_of c q) _ (rw (fits, half) at made) in
+                    let (x, ox, made) = bind_found (operand_of c i) _ made in guarded x _ _ ox made)
+                  (λ no_half. by_test (mem_word (resolve c.terms 8 el))
+                    (λ word.
+                      let (_, _, made) = bind_found (local_of c q) _ (rw (fits, no_half, word) at made) in
+                      let (x, ox, made) = bind_found (operand_of c i) _ made in guarded x _ _ ox made)
+                    (λ no_word.
+                      let (_, _, made) = bind_found (row_of c el) _ (rw (fits, no_half, no_word) at made) in
+                      let (_, _, made) = bind_found (local_of c q) _ made in
+                      let (x, ox, made) = bind_found (operand_of c i) _ made in guarded x _ _ ox made)))
+                (λ large. absurd (none-ne-some _ (rw large at made)))
+          by_shape _ _ _ _ _ _ _ made = absurd (cc only made)
+      by_rvalue d (R.address_of (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i)) made it =
+          let (s, spot, made) = bind_found (line_spot c next q i ty) _ made in
+          place_panicked watch context bm {e = e} prog good rel res lines checked n top (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) s spot _ m o
+            (subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ made)) run) it
+      by_rvalue _ (R.address_of (R.deref _ _)) _ never = absurd (cc only never)
+      by_rvalue _ (R.address_of (R.field_of (R.deref _ _) _ _)) _ never = absurd (cc only never)
+      by_rvalue _ (R.address_of (R.field_of (R.field_of place zero g) zero f)) made it =
+          let (s, chained, _) = bind_found (chain_of c.deep (R.field_of (R.field_of place zero g) zero f)) _ made in
+          absurd (cc only (it, chain_calm context locals c.deep (R.field_of (R.field_of place zero g) zero f) s chained))
+      by_rvalue _ (R.address_of (R.further (R.deref _ _) _)) _ never = absurd (cc only never)
+      by_rvalue _ (R.address_of _) made _ = absurd (none-ne-some _ made)
+      by_rvalue _ (R.variant_at (R.deref _ _)) _ never = absurd (cc only never)
+      by_rvalue _ (R.variant_at (R.field_of (R.deref _ _) _ _)) _ never = absurd (cc only never)
+      by_rvalue _ (R.variant_at _) made _ = absurd (none-ne-some _ made)
+      by_rvalue d (R.load place) made it = by_load d place (read_slot c place) refl made it
+        where
+          by_spot : (d : ℕ) (place : R.Place)
+              → bind {B = V.Stmts × ℕ} (spot_of c next place) (λ s. cond (is_elem s.2) (some (sappend s.0 (load_elem s.2 d s.1), s.3)) none) ≡ some (code, next')
+              → place_panics context locals place ≡ true → PanicsIn chk o
+          by_spot d place made it =
+              let (s, spot, made) = bind_found (spot_of c next place) _ made in
+              by_test (is_elem s.2)
+                (λ yes. place_panicked watch context bm {e = e} prog good rel res lines checked n top place s spot _ m o
+                  (subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ (rw yes at made))) run) it)
+                (λ no. absurd (none-ne-some _ (rw no at made)))
+          by_load : (d : ℕ) (place : R.Place) (found : Option ℕ) → read_slot c place ≡ found → load_code c d next found place ≡ some (code, next')
+              → place_panics context locals place ≡ true → PanicsIn chk o
+          by_load _ place (some k) slot _ it = absurd (cc only (it, field_calm context locals c place k slot))
+          by_load _ (R.deref _ _) none _ _ never = absurd (cc only never)
+          by_load d (R.field_of place v f) none _ made it = by_spot d (R.field_of place v f) made it
+          by_load d (R.element_of place i) none _ made it = by_spot d (R.element_of place i) made it
+          by_load d (R.further place i) none _ made it = by_spot d (R.further place i) made it
+          by_load d (R.unaligned place) none _ made it = by_spot d (R.unaligned place) made it
+      by_rvalue _ _ _ never = absurd (cc only never)
+
+  -- The same of a store.
+  pub store_panicked : {bm : Map} {base : Base} {chk : V.Mode} (prog : V.Program) {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (n top : ℕ) (place : R.Place) (source : R.Operand) (code : V.Stmts) (next' : ℕ) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm base c locals memory e → Resolves context c.terms → LinesOK context c.lines
+      → word_store c next place source ≡ some (code, next') → V.exec_with chk prog n top code e m ≡ some o
+      → c.bare ≡ false → place_panics context locals place ≡ true → PanicsIn chk o
+  store_panicked {bm} {base} {chk} prog {c} {next} {locals} {memory} {e} n top place source code next' m o good rel res lines is run checked it =
+      let (x, _, made) = bind_found (operand_of c source) _ is in by_place x place (slot_of c place) refl made it
+    where
+      by_spot : (x : V.Operand) (place : R.Place)
+          → bind {B = V.Stmts × ℕ} (spot_of c next place) (λ s. cond (is_elem s.2) (some (sappend s.0 (one (V.store (elem_width s.2) (V.loc s.1) x)), s.3)) none) ≡ some (code, next')
+          → place_panics context locals place ≡ true → PanicsIn chk o
+      by_spot x place made it =
+          let (s, spot, made) = bind_found (spot_of c next place) _ made in
+          by_test (is_elem s.2)
+            (λ yes. place_panicked watch context bm {e = e} prog good rel res lines checked n top place s spot _ m o
+              (subst⁻¹ (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ (rw yes at made))) run) it)
+            (λ no. absurd (none-ne-some _ (rw no at made)))
+      by_place : (x : V.Operand) (place : R.Place) (found : Option ℕ) → slot_of c place ≡ found → store_code c next x found place ≡ some (code, next')
+          → place_panics context locals place ≡ true → PanicsIn chk o
+      by_place _ place (some k) slot _ it = absurd (cc only (it, slot_calm context locals c place k slot))
+      by_place _ (R.deref _ _) none _ _ never = absurd (cc only never)
+      by_place x (R.field_of place v f) none _ made it = by_spot x (R.field_of place v f) made it
+      by_place x (R.element_of place i) none _ made it = by_spot x (R.element_of place i) made it
+      by_place x (R.further place i) none _ made it = by_spot x (R.further place i) made it
+      by_place x (R.unaligned place) none _ made it = by_spot x (R.unaligned place) made it

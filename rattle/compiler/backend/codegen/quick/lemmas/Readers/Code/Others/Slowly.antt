@@ -24,7 +24,7 @@ from Rattle.flat.specs.Lemmas.Readers.Code.Others.Steps use found, listing, runs
 from Rattle.flat.specs.Lemmas.Readers.Code.Others.Tasks use has_same_task
 from Rattle.flat.specs.Lemmas.Readers.Code.Others.Vectors use are_listed, of_listed
 from Rattle.flat.specs.Lemmas.Readers.Code.Straight use reads_lowering, runs_both, with_lowerer
-from Rattle.flat.specs.Lemmas.Readers.Code.Types use is_for_x86, scalar_is
+from Rattle.flat.specs.Lemmas.Readers.Code.Types use scalar_is
 from Rattle.flat.specs.Lemmas.Readers.Lowering.Evaluating.Slowly use evaluates_slowly
 from Rattle.flat.specs.Lemmas.Readers.Lowering.Going use is_further
 from Rattle.flat.specs.Lemmas.Readers.Mir.Listing use writes_alike
@@ -68,7 +68,7 @@ finds_scalar_side old l term ty _ _ listed if_plain checks =
       λ source about (_, (has, none_counted)) own is_own.
         let meant =
           scalar_is old.s source.program term _ _ about.is_ready listed
-            (is_sized ty has.is_number) in
+            (rw source.is_for_x86 (is_sized ty has.is_number)) in
         (sized ty,
           record {
             lane = has.lane;
@@ -88,7 +88,7 @@ finds_side l _ _ finds (_, checks) =
       λ source about (shaped, (id, is_id, each)) own has.
         let (other, is_other, stands) = shaped own has in
         let same : other ≡ id = cc only (is_id, is_other) in
-        each source.program.declarations own (is_for_x86 about.is_ready) (rw same at stands)
+        each source.program.declarations own (source.is_for_x86) (rw same at stands)
 
 no_number : (ty : Ty) → is_number ty ≡ true → ¬ (ty_of ty ≡ Mir.non_null)
 no_number Ty.NonNull never _ = cc only never

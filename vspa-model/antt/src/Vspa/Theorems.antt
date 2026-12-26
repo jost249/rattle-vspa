@@ -1,0 +1,185 @@
+-- Mirror of VspaModel/Arith/Theorems.lean (and the truncation facts of F32.lean), `Cfg.manual`.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Bool use eq_of_all_below, eqb
+from native.Nat use
+    add_comm, div-lt_iff_lt-mul, div-mul-le_self, div-one, lt-div-mul-add, min_comm, mul-one,
+    mul_comm, pow-le-pow_right
+from std.Bool use Bool, and_comm, cond, false, true, xor
+from std.Path use ap, refl, ◌≡◌
+from vspa.Vspa.F32 use
+    Exact, F32, Half, bias, decode, exp_field, f32_mk, f32_neg, frac_field, round_enc, round_enc_nz,
+    scale_trunc
+from vspa.Vspa.Ops use
+    SM16, add_aligned, add_exact, fneg, half_neg, ld_hfx, ld_hfx_bits, mul_exact, q15_to_sm16_bits,
+    sadd, sm16_to_q15_bits, smul, st_hfx, st_hfx_bits, st_hfx_mag, sum_or_zero
+
+-- ## Commutativity
+
+xor_comm : (a b : Bool) → xor a b ≡ xor b a
+unfolding xor
+xor_comm a b = grind_qf
+
+mul_exact_comm : (x y : Exact) → mul_exact x y ≡ mul_exact y x
+unfolding mul_exact
+mul_exact_comm x y = rw (xor_comm x.neg y.neg, mul_comm x.mag y.mag, add_comm x.eb y.eb) refl
+
+-- `smul` is commutative, bit for bit.
+pub smul_comm : (a b : F32) → smul a b ≡ smul b a
+unfolding smul
+smul_comm a b = ap round_enc (mul_exact_comm (decode a) (decode b))
+
+add_aligned_comm : (sx sy : Bool) (a b e : ℕ) → add_aligned sx sy a b e ≡ add_aligned sy sx b a e
+unfolding add_aligned sum_or_zero
+add_aligned_comm sx sy a b e = grind_qf (add_comm a b, and_comm sx sy)
+
+pub add_exact_comm : (x y : Exact) → add_exact x y ≡ add_exact y x
+unfolding add_exact
+add_exact_comm x y = rw (min_comm x.eb y.eb) (add_aligned_comm _ _ _ _ _)
+
+-- `sadd` is commutative, bit for bit (so the operand order of the final add of `smad`/`cmad`
+-- does not matter).
+pub sadd_comm : (a b : F32) → sadd a b ≡ sadd b a
+unfolding sadd
+sadd_comm a b = ap round_enc (add_exact_comm (decode a) (decode b))
+
+-- ## `half_fixed` store: saturation, sign
+
+-- Every input with |x| ≥ 1.0 (biased exponent ≥ 127) and the sign bit clear stores as 0x7FFF.
+pub st_hfx_sat_pos : (x : F32) → f32_neg x ≡ false → 127 ≤ exp_field x → st_hfx_bits x ≡ 0x7FFF
+unfolding st_hfx_bits st_hfx_mag
+st_hfx_sat_pos x hs he = grind
+
+-- …and with the sign bit set as 0xFFFF.
+pub st_hfx_sat_neg : (x : F32) → f32_neg x ≡ true → 127 ≤ exp_field x → st_hfx_bits x ≡ 0xFFFF
+unfolding st_hfx_bits st_hfx_mag
+st_hfx_sat_neg x hs he = grind
+
+-- A significand below 2^24 shifted right by at least 9 fits in 15 bits.
+shr_lt : (n k : ℕ) → n < 2 ^ 24 → 9 ≤ k → n / 2 ^ k < 2 ^ 15
+shr_lt n k hn hk =
+    (div-lt_iff_lt-mul (two-pow-pos k)).1
+      (omega (pow-le-pow_right {n = 2} omega {i = 9} {j = k} hk))
+
+-- The magnitude of a store fits in 15 bits.
+pub st_hfx_mag_lt : (x : F32) → st_hfx_mag x < 2 ^ 15
+unfolding st_hfx_mag exp_field frac_field
+st_hfx_mag_lt x = grind (shr_lt (frac_field x + 2 ^ 23) (135 - exp_field x))
+
+-- The stored sign is the input sign, for every input (incl. ±0).
+pub st_hfx_sign : (x : F32) → half_neg (st_hfx_bits x) ≡ f32_neg x
+unfolding st_hfx_bits half_neg
+st_hfx_sign x = grind (st_hfx_mag_lt x)
+
+-- ## Load, store, and the 16-bit encodings, by computing all 2^16 inputs
+
+-- Every SM16 pattern survives load (to fp32) and store (back to SM16), including −0.
+-- Proved by evaluating both sides at each of the 65536 patterns.
+pub st_hfx_ld_hfx_bits : (b : Half) → b < 2 ^ 16 → st_hfx_bits (ld_hfx_bits b) ≡ b
+unfolding st_hfx_bits st_hfx_mag ld_hfx_bits exp_field frac_field f32_neg
+st_hfx_ld_hfx_bits b h = eq_of_all_below 65536 (λ k. st_hfx_bits (ld_hfx_bits k)) (λ k. k) refl b h
+
+-- Lean `stHfx_ldHfx`, on the record (whose bits Lean bounds by their type).
+pub st_hfx_ld_hfx : (h : SM16) → h.bits < 2 ^ 16 → st_hfx (ld_hfx h) ≡ h
+unfolding st_hfx ld_hfx
+st_hfx_ld_hfx h p = ap (λ b. record { bits = b }) (st_hfx_ld_hfx_bits h.bits p)
+
+-- Q15 → SM16 → Q15 is the identity except for −32768 (0x8000), which saturates to −32767.
+pub q15_sm16_q15 :
+    (b : Half) → b < 2 ^ 16 → sm16_to_q15_bits (q15_to_sm16_bits b) ≡ cond (eqb b 0x8000) 0x8001 b
+unfolding sm16_to_q15_bits q15_to_sm16_bits
+q15_sm16_q15 b h =
+    eq_of_all_below 65536 (λ k. sm16_to_q15_bits (q15_to_sm16_bits k))
+      (λ k. cond (eqb k 0x8000) 0x8001 k) refl b h
+
+-- SM16 → Q15 → SM16 is the identity except for −0 (0x8000), which becomes +0.
+pub sm16_q15_sm16 :
+    (b : Half) → b < 2 ^ 16 → q15_to_sm16_bits (sm16_to_q15_bits b) ≡ cond (eqb b 0x8000) 0 b
+unfolding sm16_to_q15_bits q15_to_sm16_bits
+sm16_q15_sm16 b h =
+    eq_of_all_below 65536 (λ k. q15_to_sm16_bits (sm16_to_q15_bits k))
+      (λ k. cond (eqb k 0x8000) 0 k) refl b h
+
+-- The two encodings agree on the non-negative half (0x0000‥0x7FFF).
+pub q15_sm16_nonneg : (b : Half) → b < 2 ^ 15 → q15_to_sm16_bits b ≡ b
+unfolding q15_to_sm16_bits
+q15_sm16_nonneg b h = grind
+
+-- Why the encodings must not be mixed: the Q15 pattern 0xFFFF (−2⁻¹⁵) read as SM16 is
+-- −(1 − 2⁻¹⁵), full scale instead of one LSB.
+pub q15_misread_as_sm16 : ld_hfx_bits 0xFFFF ≡ 0xbf7ffe00
+unfolding ld_hfx_bits
+q15_misread_as_sm16 = refl
+
+-- Lean leaves this one to a test (`vspa-eval --selftest`): the load is the exact value
+-- ±m · 2^−15 rounded by `round_enc` (which is exact here). Proved for all 2^16 patterns.
+pub ld_hfx_spec : (b : Half)
+    → b < 2 ^ 16
+    → ld_hfx_bits b ≡ round_enc (record { neg = half_neg b; mag = b % 2 ^ 15; eb = bias - 15 })
+unfolding ld_hfx_bits half_neg round_enc round_enc_nz f32_mk scale_trunc
+ld_hfx_spec b h =
+    eq_of_all_below 65536 (λ k. ld_hfx_bits k)
+      (λ k. round_enc (record { neg = half_neg k; mag = k % 2 ^ 15; eb = bias - 15 })) refl b h
+
+-- ## Fields and canonical results
+
+pub exp_field-f32_mk : (n : Bool) (e f : ℕ) → exp_field (f32_mk n e f) ≡ e % 256
+unfolding exp_field f32_mk
+exp_field-f32_mk n e f = grind
+
+pub frac_field-f32_mk : (n : Bool) (e f : ℕ) → frac_field (f32_mk n e f) ≡ f % 2 ^ 23
+unfolding frac_field f32_mk
+frac_field-f32_mk n e f = grind
+
+-- `round_enc` produces only canonical patterns: exponent field 0 means ±0 (no subnormals) and
+-- exponent field 255 means exactly ±2^128, the saturation value (Lean `roundEnc_manual_canonical`).
+pub round_enc_canonical : (x : Exact)
+    → (exp_field (round_enc x) ≡ 0 → frac_field (round_enc x) ≡ 0)
+      × (exp_field (round_enc x) ≡ 255 → frac_field (round_enc x) ≡ 0)
+unfolding round_enc round_enc_nz
+round_enc_canonical x = grind (exp_field-f32_mk, frac_field-f32_mk)
+
+pub smul_canonical : (a b : F32)
+    → (exp_field (smul a b) ≡ 0 → frac_field (smul a b) ≡ 0)
+      × (exp_field (smul a b) ≡ 255 → frac_field (smul a b) ≡ 0)
+unfolding smul
+smul_canonical a b = round_enc_canonical (mul_exact (decode a) (decode b))
+
+pub sadd_canonical : (a b : F32)
+    → (exp_field (sadd a b) ≡ 0 → frac_field (sadd a b) ≡ 0)
+      × (exp_field (sadd a b) ≡ 255 → frac_field (sadd a b) ≡ 0)
+unfolding sadd
+sadd_canonical a b = round_enc_canonical (add_exact (decode a) (decode b))
+
+-- Flipping the sign twice is the identity on 32-bit patterns.
+pub fneg_fneg : (x : F32) → x < 2 ^ 32 → fneg (fneg x) ≡ x
+unfolding fneg
+fneg_fneg x h = grind
+
+-- ## Truncation (F32.lean)
+
+-- A non-positive shift truncates: `scale_trunc m up dn · 2^(dn − up) ≤ m` (Lean `scaleTrunc_le`).
+pub scale_trunc_le : (m up dn : ℕ) → up ≤ dn → scale_trunc m up dn * 2 ^ (dn - up) ≤ m
+unfolding scale_trunc
+scale_trunc_le m up dn h =
+    let z : up - dn ≡ 0 = omega in rw (z, mul-one) (div-mul-le_self m (2 ^ (dn - up)))
+
+-- …within one unit of the last kept place (Lean `lt_scaleTrunc_succ`).
+pub lt_scale_trunc_succ : (m up dn : ℕ) → up ≤ dn → m < (scale_trunc m up dn + 1) * 2 ^ (dn - up)
+unfolding scale_trunc
+lt_scale_trunc_succ m up dn h =
+    let z : up - dn ≡ 0 = omega in
+    rw (z, mul-one) (grind (lt-div-mul-add {a = m} (two-pow-pos (dn - up))))
+
+-- A non-negative shift is exact (Lean `scaleTrunc_exact`).
+pub scale_trunc_exact : (m up dn : ℕ) → dn ≤ up → scale_trunc m up dn ≡ m * 2 ^ (up - dn)
+unfolding scale_trunc
+scale_trunc_exact m up dn h = let z : dn - up ≡ 0 = omega in rw (z, div-one) refl
+
+-- ## Not yet mirrored (Lean has them; statements for the record, no AnTT proof yet)
+--
+-- * stHfx_mono: x < 2^31 → y < 2^31 → x ≤ y → st_hfx_bits x ≤ st_hfx_bits y
+--   (Lean: bv_decide; over 2^62 pairs no enumeration, a proof by cases on the exponents is needed).
+-- * ldHfx_stHfx_le, lt_ldHfx_stHfx_succ: the store truncates by less than 2^−15 (bit-level order).
+-- * roundEnc_mul_pow, roundEnc_decode_normal, sadd_posZero, smad_posZero (Theorems.lean, round 2).
+-- * Bounds.lean (|round x| ≤ |x|, 1-ulp bound), Lane.lean / LaneLemmas.lean (rmac, cmac, mads, maf).

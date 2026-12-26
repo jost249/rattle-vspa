@@ -1,0 +1,26 @@
+# A program that another processor uses by messages, over two line kernels that are proved in Lean: a transform and a product. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "own_c",
+    srcs = ["c/own.c"],
+    visibility = ["//rattle:__subpackages__"],
+)
+
+rattle_binary(
+    name = "ofdm_message",
+    axioms = [
+        "kernel_cmul_conj_sf::cmul_conj_sf_kernel",
+        "kernel_fft64::fft64_kernel",
+    ],
+    cc_deps = [":own_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/kernel_cmul_conj_sf",
+        "//rattle/kernel_fft64",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

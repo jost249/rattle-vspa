@@ -1,0 +1,120 @@
+-- A whole enum stored through a reference (`Translate.grown_store`): Rattle writes the variant's number, the fields of the variant at hand, and nothing
+-- that a number says into the words after them; the twin writes there what its locals hold.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, in_range, is_inside, overwrite, range
+from RattleLanguage.Layout.Shapes use Field, encode_fields, field_range
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Provenance, Values, byte, next_value, no_values, uninit
+from RattleLists.Cases use by_test
+from RattleLists.Elements use at_other, at_set, is_below
+from RattleMemory.Memory use Block, Memory
+from VspaTranslation.Copies use write_mem
+use VspaTranslation.Mir as V
+from VspaTranslation.Relation use ByteIs, Map, Mirror
+from RattleLanguage.Proofs.Layout use Covered
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+uninit_no_number : (x : ℕ) (p : Provenance) → uninit ≡ byte x p → ⊥
+uninit_no_number x p never = cc only never
+
+-- What the fields' bytes don't cover is padding.
+pub padding : (target : Target) (z : ℕ) (fs : List Field) (vals : Values) (B : Bytes) → encode_fields z fs vals ≡ some B
+    → (i : ℕ) → (Covered target fs i → ⊥) → B i ≡ uninit
+padding target z [] no_values B is i _ = ap (λ (b : Bytes). b i) (sym (some-injective _ _ is))
+padding target z (f ∷ fs) (next_value v vs) B is i out =
+    let (first, _, r) = bind_found (f.layout.encode (z / 256 ^ f.offset) v) _ is in
+    let (rest, rest_is, made) = bind_found (encode_fields z fs vs) _ r in
+    ap (λ (b : Bytes). b i) (sym (some-injective _ _ made))
+      ∙ by_test (in_range (field_range f) i)
+          (λ yes. absurd (out (inl yes)))
+          (λ no. rw no (padding target z fs vs rest rest_is i (λ it. out (inr it))))
+padding _ _ [] (next_value _ _) _ never _ _ = absurd (none-ne-some _ never)
+padding _ _ (_ ∷ _) no_values _ never _ _ = absurd (none-ne-some _ never)
+
+-- A memory that says less of one block, a number's byte only where the other has the same one, is mirrored by the same words.
+mod _ (bm : Map) (m : V.Mem) (memory : Memory) (id : ℕ) (old : Block) (C C' : Bytes) (has : get_elem? memory id ≡ some old)
+    (less : (x : ℕ) → (C x ≡ C' x) ⊎ (C x ≡ uninit)) where
+  abbrev new : Block
+  new = record old { contents = C }
+
+  abbrev new' : Block
+  new' = record old { contents = C' }
+
+  -- The block at `i` of the one memory, and the one of the other with its addresses.
+  other : (i : ℕ) (b : Block) → get_elem? (set memory id new) i ≡ some b
+      → (b' : Block) × (get_elem? (set memory id new') i ≡ some b') × (b'.addresses ≡ b.addresses) × (b'.live ≡ b.live)
+        × ((x : ℕ) → (b.contents x ≡ b'.contents x) ⊎ (b.contents x ≡ uninit))
+  other i b at = by_test (eqb i id)
+    (λ yes.
+      let same : i ≡ id = (eqb-eq-true_iff i id).0 yes in
+      let b_is : new ≡ b = some-injective _ _
+        (sym (at_set memory id new (is_below memory id has)) ∙ subst (λ t. get_elem? (set memory id new) t ≡ some b) same at) in
+      (new', subst⁻¹ (λ t. get_elem? (set memory id new') t ≡ some new') same (at_set memory id new' (is_below memory id has)),
+       ap (λ (b : Block). b.addresses) b_is, ap (λ (b : Block). b.live) b_is,
+       λ x. subst (λ (b : Block). (b.contents x ≡ C' x) ⊎ (b.contents x ≡ uninit)) b_is (less x)))
+    (λ no.
+      let differ = (eqb-eq-false_iff i id).0 no in
+      (b, at_other memory id i new' differ ∙ sym (at_other memory id i new differ) ∙ at, refl, refl, λ x. inl refl))
+
+  back : (i : ℕ) (b' : Block) → get_elem? (set memory id new') i ≡ some b'
+      → (b : Block) × (get_elem? (set memory id new) i ≡ some b) × (b.addresses ≡ b'.addresses) × (b.live ≡ b'.live)
+  back i b' at = by_test (eqb i id)
+    (λ yes.
+      let same : i ≡ id = (eqb-eq-true_iff i id).0 yes in
+      let b_is : new' ≡ b' = some-injective _ _
+        (sym (at_set memory id new' (is_below memory id has)) ∙ subst (λ t. get_elem? (set memory id new') t ≡ some b') same at) in
+      (new, subst⁻¹ (λ t. get_elem? (set memory id new) t ≡ some new) same (at_set memory id new (is_below memory id has)),
+       ap (λ (b : Block). b.addresses) b_is, ap (λ (b : Block). b.live) b_is))
+    (λ no.
+      let differ = (eqb-eq-false_iff i id).0 no in
+      (b', at_other memory id i new differ ∙ sym (at_other memory id i new' differ) ∙ at, refl, refl))
+
+  fits' : Mirror bm m (set memory id new') → VspaTranslation.Relation.Fits bm (set memory id new)
+  fits' (fits, _, _) i rs tb te at =
+      let (b', found', start', mod4, end', te_le, live') = fits i rs tb te at in
+      let (b, found, where_is, live) = back i b' found' in
+      (b, found, ap (λ (r : RattleLanguage.Bytes.Range). r.start) where_is ∙ start', mod4,
+       subst⁻¹ (λ (r : RattleLanguage.Bytes.Range). RattleLanguage.Bytes.end_of r + tb ≤ te + rs) where_is end', te_le, live ∙ live')
+
+  apart' : Mirror bm m (set memory id new') → VspaTranslation.Relation.Apart bm (set memory id new)
+  apart' (_, apart, _) i i' rs tb te rs' tb' te' at at' a b a_is b_is a_live b_live h x x' eq eq' in_a in_b =
+      let (a1, a1_is, a_where, a_same, _) = other i a a_is in
+      let (b1, b1_is, b_where, b_same, _) = other i' b b_is in
+      apart i i' rs tb te rs' tb' te' at at' a1 b1 a1_is b1_is (a_same ∙ a_live) (b_same ∙ b_live) h x x' eq eq'
+        (subst⁻¹ (λ r. is_inside (range x 1) r ≡ true) a_where in_a) (subst⁻¹ (λ r. is_inside (range x' 1) r ≡ true) b_where in_b)
+
+  known : (c c' : RattleLanguage.Value.Byte) (x : ℕ) (p : Provenance) → (c ≡ c') ⊎ (c ≡ uninit) → c ≡ byte x p → c' ≡ byte x p
+  known c c' x p (inl same) is = sym same ∙ is
+  known c c' x p (inr not) is = absurd (uninit_no_number x p (sym not ∙ is))
+
+  mirror' : Mirror bm m (set memory id new') → (i rs tb te : ℕ) → bm i ≡ some (rs, tb, te) → (b : Block) → get_elem? (set memory id new) i ≡ some b → b.live ≡ true
+      → (h k x x0 : ℕ) (p0 : Provenance) → k < 2 → x + tb ≡ 2 * h + k + rs → is_inside (range x 1) b.addresses ≡ true
+      → b.contents x ≡ byte x0 p0 → ByteIs k (m h) x0
+  mirror' (_, _, mirror) i rs tb te at b found live h k x x0 p0 lt eq ins c0 =
+      let (b1, b1_is, where_is, same, says) = other i b found in
+      mirror i rs tb te at b1 b1_is (same ∙ live) h k x x0 p0 lt eq (subst⁻¹ (λ r. is_inside (range x 1) r ≡ true) where_is ins)
+        (known _ _ x0 p0 (says x) c0)
+
+  pub mirror_less : Mirror bm m (set memory id (record old { contents = C' })) → Mirror bm m (set memory id (record old { contents = C }))
+  mirror_less it = (fits' it, apart' it, mirror' it)
+
+-- The words of a value that has no bound: the twin's memory takes them modulo 2^32.
+pub write_modulo : (m : V.Mem) (a : ℕ) (xs : ℕ → ℕ) (n : ℕ) → write_mem m a xs n ≡ write_mem m a (λ i. xs i % 4294967296) n
+write_modulo m a xs zero = refl
+write_modulo m a xs (suc n) =
+    ap₂ (λ (m : V.Mem) (v : ℕ × ℕ). V.upd_mem (V.upd_mem m ((a + 4 * n) / 2 - (a + 4 * n) / 2 % 2) v.0) ((a + 4 * n) / 2 - (a + 4 * n) / 2 % 2 + 1) v.1)
+      (write_modulo m a xs n) (ap₂ (λ a b. (a, b)) low high)
+  where
+    low : xs n % 65536 ≡ xs n % 4294967296 % 65536
+    low = omega
+    high : xs n / 65536 % 65536 ≡ xs n % 4294967296 / 65536 % 65536
+    high = omega

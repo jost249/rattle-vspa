@@ -1,0 +1,183 @@
+-- A thread that settles up to every bound (`Ending.SettlesIn`), without a value or an abort, and whose runs never fault, runs
+-- forever, in a run that is fair (`never_ends`). So where every fair run halts, there is no such thread.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌≤◌
+from RattleDenotation.Operations use abort, on_world, plain, reserve
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, allocate_stack, find_static, free_stack, load, store
+from RattleMachine.Fairness use HasTurn, IsFair, MayHang, NeverHalts, Run, missed_writes, mover
+from RattleMachine.Machine use State, Step, faulted, aborted, halts, moves, no_steps, performs, running
+from RattleMachine.Thread use Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, reserves, returns
+from RattleMachine.World use World, perform_plain
+from RattleMemory.Memory use Memory, MemoryChoice, perform_memory
+from RattleMemory.Result use done
+from RattleTrees.Node use choose, fault, fin, op, ret, ω
+from RattleTrees.Tree use root
+from VspaTranslation.Ending use Asks, Meets, NextIn, SettlesIn, after_one, any_run, by_fours
+from VspaTranslation.Walk use
+    Answers, NeverFaults, awake, dead_at, ends_there, first, gives_one, never_later, next_state, no_abort, only_choice, remembering, target, turn
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+-- The usual fairness: no thread may hang.
+abbrev pub none_hangs : MayHang
+none_hangs _ = false
+
+-- From some time on, no step passes over a write.
+abbrev pub PassesNone : {program : Program} → Run program → Type 0
+PassesNone run = (since : ℕ) × ((time : ℕ) → since ≤ time → missed_writes (run.step time) ≡ [])
+
+-- Every fair run from `from` halts, at least where it passes over no write in the end. (So the premise asks less.)
+abbrev pub Halts : Program → State → Type 0
+Halts program from = (run : Run program) → run.state 0 ≡ from → IsFair none_hangs run → PassesNone run → ¬ (NeverHalts run)
+
+-- Any choice but that of a stack block's address is one that the watch takes.
+met_any : (four : Bool) (o : MemoryOp) → only_choice o → (asks : Asks (by_fours four any_run) o) (choice : MemoryChoice o) → Meets (by_fours four any_run) o asks choice
+met_any false _ _ _ _ = tt
+met_any true (allocate_stack _ _) never _ _ = absurd never
+met_any true _ _ _ _ = tt
+
+met_block : (four : Bool) (size align address : ℕ) (asks : Asks (by_fours four any_run) (allocate_stack size align)) → address % 4096 ≡ 0
+    → Meets (by_fours four any_run) (allocate_stack size align) asks address
+met_block false _ _ _ _ _ = tt
+met_block true _ _ _ _ is = omega is
+
+mod _ (program : Program) (four : Bool) where
+  -- One thread that never comes to an end.
+  record Alive : Type 0 where
+    thread : Thread
+    world : World
+    no_sleeper : awake program world
+    fine : NeverFaults program (running [ thread ] world)
+    bounded : (bound : ℕ) → SettlesIn (dead_at program four) (some bound) thread world.memory
+
+  abbrev state_of : Alive → State
+  state_of it = running [ it.thread ] it.world
+
+  -- The step of a thread, to a state where it goes on.
+  record Onwards (thread : Thread) (world : World) : Type 0 where
+    after : Alive
+    step : Step program (running [ thread ] world) (state_of after)
+    moved : mover step ≡ some (0, thread)
+    missed : missed_writes step ≡ []
+
+  abbrev Coming : Thread → Memory → Type 0
+  Coming thread memory = (bound : ℕ) → NextIn (dead_at program four) (SettlesIn (dead_at program four) (some bound)) thread memory
+
+  -- A step that leaves the memory alone.
+  moving : (before after : Thread) (world : World) → awake program world → NeverFaults program (running [ before ] world)
+      → ThreadStep program before after → ((bound : ℕ) → SettlesIn (dead_at program four) (some bound) after world.memory) → Onwards before world
+  moving before after world no_sleeper fine it rest = record {
+    after = record {
+      thread = after;
+      world = world;
+      no_sleeper = no_sleeper;
+      fine = never_later program (turn program before world no_sleeper (moves it)) fine;
+      bounded = rest;
+    };
+    step = turn program before world no_sleeper (moves it);
+    moved = refl;
+    missed = refl;
+  }
+
+  abbrev At : (o : MemoryOp) → (MemoryAnswer o → Computation) → List Caller → Thread
+  At o next callers = at_node (op (inl (on_world (plain o))) next) callers
+
+  -- An operation on the memory, once the machine has an answer.
+  performed_so : (o : MemoryOp) (next : MemoryAnswer o → Computation) (callers : List Caller) (world : World) → awake program world
+      → Coming (At o next callers) world.memory
+      → (choice : MemoryChoice o) → ((asks : Asks (by_fours four any_run) o) → Meets (by_fours four any_run) o asks choice)
+      → (answer : MemoryAnswer o) × (after : World)
+        × (perform_memory (target program) o choice world.memory ≡ done (answer, after.memory)) × awake program after
+        × NeverFaults program (running [ at_node (root (next answer)) callers ] after)
+        × (perform_plain (target program) 0 o choice world ≡ done (answer, after))
+      → Onwards (At o next callers) world
+  performed_so o next callers world no_sleeper coming choice met (answer, after, in_memory, awake', fine', is) = record {
+    after = record {
+      thread = at_node (root (next answer)) callers;
+      world = after;
+      no_sleeper = awake';
+      fine = fine';
+      bounded = λ bound. ((coming bound).2 choice answer after.memory (met (coming bound).1) in_memory).1;
+    };
+    step = turn program (At o next callers) world no_sleeper (performs (plain o) next callers choice answer after is);
+    moved = refl;
+    missed = refl;
+  }
+
+  performing : (o : MemoryOp) (next : MemoryAnswer o → Computation) (callers : List Caller) (world : World) → awake program world
+      → NeverFaults program (running [ At o next callers ] world) → Coming (At o next callers) world.memory
+      → only_choice o → Onwards (At o next callers) world
+  performing o next callers world no_sleeper fine coming one =
+      let (choice, answer, after, in_memory, awake', fine', is) = next_state program o next callers one (coming 0).0 world no_sleeper refl fine in
+      performed_so o next callers world no_sleeper coming choice (λ asks. met_any four o one asks choice) (answer, after, in_memory, awake', fine', is)
+
+  onwards : (thread : Thread) (world : World) → awake program world → NeverFaults program (running [ thread ] world)
+      → Coming thread world.memory → Onwards thread world
+  onwards (at_node (ret _) []) _ _ _ coming = absurd (coming 0)
+  onwards (at_node (ret value) (caller ∷ callers)) world no_sleeper fine coming =
+      moving _ (at_node (root (caller value)) callers) world no_sleeper fine (returns _ _ _) coming
+  onwards (at_node fault callers) world no_sleeper fine _ = absurd (ends_there program fine (turn program _ world no_sleeper (halts _ faulted refl)))
+  onwards (at_node (choose (fin n) next) callers) world no_sleeper fine coming =
+      moving _ (at_node (root (next (first program))) callers) world no_sleeper fine (chooses _ _ _ (first program)) (λ bound. coming bound (first program))
+  onwards (at_node (choose ω next) callers) world no_sleeper fine coming =
+      moving _ (at_node (root (next 0)) callers) world no_sleeper fine (chooses _ _ _ 0) (λ bound. coming bound 0)
+  onwards (at_node (op (inr invocation) next) callers) world no_sleeper fine coming =
+      moving _ (at_node (root (enter program invocation)) (next ∷ callers)) world no_sleeper fine (calls _ _ _) coming
+  onwards (at_node (op (inl (abort kind)) next) callers) world no_sleeper fine coming =
+      absurd (no_abort program kind (coming 0) (ends_there program fine (turn program _ world no_sleeper (halts _ (aborted kind) refl))))
+  onwards (at_node (op (inl (reserve room)) next) callers) world no_sleeper fine coming =
+      moving _ (at_node (root (next tt)) callers) world no_sleeper fine (reserves _ _ _) coming
+  onwards (at_node (op (inl (on_world (plain (allocate_stack size align)))) next) callers) world no_sleeper fine coming =
+      let (address, at, answer, later, is) = fine.1 _ (no_steps _) 0 grind in
+      performed_so (allocate_stack size align) next callers world no_sleeper coming address (λ asks. met_block four size align address asks at)
+        (remembering program (allocate_stack size align) next callers world address tt no_sleeper (subst⁻¹ Answers is gives_one) fine)
+  onwards (at_node (op (inl (on_world (plain (load p size align)))) next) callers) world no_sleeper fine coming =
+      performing (load p size align) next callers world no_sleeper fine coming tt
+  onwards (at_node (op (inl (on_world (plain (store p size align bytes)))) next) callers) world no_sleeper fine coming =
+      performing (store p size align bytes) next callers world no_sleeper fine coming tt
+  onwards (at_node (op (inl (on_world (plain (free_stack p size)))) next) callers) world no_sleeper fine coming =
+      performing (free_stack p size) next callers world no_sleeper fine coming tt
+  onwards (at_node (op (inl (on_world (plain (find_static id)))) next) callers) world no_sleeper fine coming =
+      performing (find_static id) next callers world no_sleeper fine coming tt
+  onwards (at_node (op (inl (on_world (plain _))) _) _) _ _ _ coming = absurd (coming 0).0
+  onwards _ _ _ _ coming = absurd (coming 0)
+
+  goes_on : (it : Alive) → Onwards it.thread it.world
+  goes_on it = onwards it.thread it.world it.no_sleeper it.fine (λ bound. after_one (dead_at program four) (it.bounded (suc bound)))
+
+  mod _ (start : Alive) where
+    at_time : ℕ → Alive
+    at_time zero = start
+    at_time (suc time) = (goes_on (at_time time)).after
+
+    endless : Run program
+    unfolding at_time goes_on
+    endless = record {
+      state = λ time. state_of (at_time time);
+      step = λ time. (goes_on (at_time time)).step;
+    }
+
+    has_turn : (id time : ℕ) → HasTurn none_hangs endless id time
+    unfolding endless goes_on
+    has_turn zero time _ = ((at_time time).thread, (goes_on (at_time time)).moved)
+    has_turn (suc _) time never = absurd (cc only never)
+
+    fair : IsFair none_hangs endless
+    unfolding endless
+    fair = record {
+      to_threads = λ id now. (now, omega, has_turn id now);
+      to_writes = λ now. (0, λ time _. rw ((goes_on (at_time time)).missed) refl);
+    }
+
+  -- Some fair run of such a thread goes on forever.
+  pub never_ends : (thread : Thread) (world : World) → awake program world → NeverFaults program (running [ thread ] world)
+      → ((bound : ℕ) → SettlesIn (dead_at program four) (some bound) thread world.memory)
+      → Halts program (running [ thread ] world) → ⊥
+  unfolding endless goes_on
+  never_ends thread world no_sleeper fine bounded halts_all =
+      let start : Alive = record { thread = thread; world = world; no_sleeper = no_sleeper; fine = fine; bounded = bounded } in
+      halts_all (endless start) refl (fair start) (0, λ time _. (goes_on (at_time start time)).missed) (λ time. ([ (at_time start time).thread ], (at_time start time).world, refl))

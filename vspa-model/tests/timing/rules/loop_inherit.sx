@@ -1,0 +1,114 @@
+// T9-loop-no-size, T9-loop-size, T9-loop-no-setloop: a set.loop without a size keeps the size of the last one that ran with a size.
+// The markers have no part in it. The machine and vspa-check take none without a size, also where it is certain.
+
+    .section    .text.vcpu
+    .global     _loop_bare
+_loop_bare:                                     // what the startup code left
+    set.loop    2                            ; // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop
+    .global     _loop_outer
+_loop_outer:                                    // the outer one has none, the inner one does not help it
+    set.loop    3                            ; // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin
+    set.loop    2, 2
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    fnop
+    fnop
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop
+    .global     _loop_inner
+_loop_inner:                                    // the inner one takes that of the outer one
+    set.loop    3, 10
+    nop
+    fnop;                                       loop_begin
+    set.loop    2                            ; // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    fnop
+    fnop
+    fnop
+    fnop
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop
+    .global     _loop_round
+_loop_round:                                    // 2 in the first round, 3 from the second on
+    set.loop    1, 2
+    nop
+    set.loop    3, 11
+    nop
+    fnop;                                       loop_begin
+    set.loop    2                            ; // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    fnop
+    set.loop    2, 3
+    fnop
+    fnop
+    fnop
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop
+    .global     _loop_ways
+_loop_ways:                                     // two ways, two sizes; the second loop has one on both
+    cmp         g0, 1
+    nop
+    nop
+    set.loop    2, 3
+    jmp.eq      _ways
+    nop
+    nop
+    set.loop    2, 2
+    nop
+_ways:
+    nop
+    fnop;                                       loop_begin; // expect T9-loop-size:error
+    fnop;                                       loop_end
+    set.loop    2, 2
+    jmp.eq      _same
+    nop
+    nop
+    set.loop    4                            ; // expect T9-loop-no-size:error
+    nop
+_same:
+    nop
+    fnop;                                       loop_begin
+    fnop;                                       loop_end
+    fnop
+    fnop
+    fnop;                                       loop_begin; // expect T9-loop-no-setloop:error
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop
+    .global     _loop_label
+_loop_label:                                    // the form with labels sets the size too
+    set.loop    2, _first, _last
+    nop
+_first:
+    fnop;                                       loop_begin
+    fnop
+_last:
+    fnop;                                       loop_end
+    set.loop    2                            ; // expect T9-loop-no-size:error
+    nop
+    fnop;                                       loop_begin
+    fnop
+    fnop;                                       loop_end
+    rts
+    fnop
+    fnop

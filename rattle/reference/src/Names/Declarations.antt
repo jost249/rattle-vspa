@@ -153,6 +153,11 @@ abbrev rattle_externs : Ast Sort.declaration → List (Ast Sort.item)
 rattle_externs (Ast.extern_block _ members) = list_of members
 rattle_externs _ = []
 
+-- Whether it is an `extern "C"` block, whose functions are foreign code.
+abbrev is_c_block : Ast Sort.declaration → Bool
+is_c_block (Ast.extern_block abi _) = spells "\"C\"" abi
+is_c_block _ = false
+
 -- An item, with the source from its start on. One between braces has none, so it can't use a derive macro.
 abbrev pub Written : Type 0
 Written = Ast Sort.item × Text
@@ -263,7 +268,8 @@ mod _ (files : Files) where
               (elim file [ none ↦ declare_item other fuel around | some len ↦ other len around ])
         externs ←
             try_flat_map (rattle_externs here.syntax)
-              λ it. declare_item other fuel (record parent { is_extern = true }) (it, [])
+              λ it. declare_item other fuel
+                  (record parent { is_extern = true; is_foreign = is_c_block here.syntax }) (it, [])
         items ← get
         let call : Call = record { input = derive_input source; is_derive = true; locals = none }
         pure (

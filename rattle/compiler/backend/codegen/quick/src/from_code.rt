@@ -75,6 +75,7 @@ use crate::from_code::rooms::Rooms;
 use crate::table::Table;
 use crate::{calls, data};
 use base::ItemId;
+use layout::Word;
 use flat_ir::{Kind, LASTING, NONE, Object, byte, marker, shifted_up};
 use specializer::Written;
 use specializer::code::{Code, Instruction, NO_CODE, Op};
@@ -162,6 +163,10 @@ where
     ensures exists { IsTrue result → IsIndexed r.new.l.b }
 {
     r.code = readable_code(s);
+    // This backend makes code for x86-64 alone.
+    if !s.layouts().word().is(Word::Bits64) {
+        return false;
+    }
     store_is_small(s);
     r.own.types.forget();
     let (ahead, has_doubles) = vectors::look_ahead(r, s);

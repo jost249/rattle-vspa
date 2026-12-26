@@ -1,0 +1,207 @@
+-- The kernel's code (`VspaCode.Kernels.code_with`) keeps the contract that a program assumes of `own_fir_any`, so nothing false is assumed.
+mod Kept {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌≤◌
+from Rattle.kernel_words.specs.Lemmas.Blocks {𝓁} use Small, lent, words
+from Rattle.line_kernels.specs use LinesReq
+from Rattle.line_kernels.specs.Lemmas.Keeping {𝓁} use HasTwo, two_met, two_rule
+from VspaCode.Kernels use LineKernelWith, asked, arguments_with, code_with, line_asks, line_run, number_asks, run_with, when_met, with_number
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use starred_result
+from RattleAssertions.Quantifiers use given
+from RattleOwnership.Meaning {𝓁} use mean
+from RattleOwnership.Values use HasType
+from RattleSep.Places.Typing use unit_typed
+use Rattle.kernel_fir_any.contracts {𝓁} as contracts
+from Rattle.core.specs.Lemmas.Threads.AtomicTypes {𝓁} use value_of_content
+from Rattle.core.specs.Threads.AtomicWord use as_number, is_unsigned
+from RattleAssertions.Assertion {𝓁} use Resources, ◌∗◌
+from RattleDescriptions.Calls use Floor, Wanted
+from RattleDescriptions.Callable {𝓁} use row_at
+from RattleDescriptions.Crate {𝓁} use Contents
+from RattleDescriptions.Function {𝓁} use HasTriples, at_floor, partial_offer, ranked_offer, spec_at
+from RattleDescriptions.Use {𝓁} use Basics, Host
+from RattleForeign.Verified {𝓁} use ForeignCode, Keeps
+from std.Bool use true
+from std.Logic use inl, inr
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Callee, Value, int, ptr, unit
+from RattleOwnership.Alive {𝓁} use alive
+from RattleOwnership.Formula {𝓁} use Row
+from RattleOwnership.Model use left_of, number_of, right_of
+from RattleOwnership.References use scalar_model
+from RattleOwnership.Values use first_value, int_type, other_values, pointer_of, raw_pointer_type
+from RattleSep.Statements.Scalars use typed_raw
+from RattleSep.Triple {𝓁} use pure_rule
+from RattleSpecs.Proofs.SepAssertion {𝓁} use along, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, have, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleSpecs.Steps {𝓁, 𝓁} use on_thread
+from RattleTriples.Triple {𝓁} use Triple
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Observing use observed_possible
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSpecs.Contract {𝓁} use Meets, Typed, the_logic
+from RattleSpecs.Forms.Header {𝓁, 𝓁} use RowsOf, contract_at, read_change, read_off, row_for
+from RattleSpecs.Forms.Picking {𝓁, 𝓁} use Contract
+from RattleSpecs.Proofs.SepTripleStarting use from_each
+from RattleSpecs.Spec {𝓁} use Trees
+from native.Bool use leb-eq-true_iff
+from native.List use length
+from std.Option use Option, none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The numbers of lines and the words written, as `impl Kernel2` has them. Only `made` and the bound look at `t`.
+abbrev lines : ℕ → ℕ
+lines = (contracts.impl-Kernel2-for-FirAny-T-members 0).lines
+
+abbrev first : ℕ → ℕ
+first = (contracts.impl-Kernel2-for-FirAny-T-members 0).first
+
+abbrev second : ℕ → ℕ
+second = (contracts.impl-Kernel2-for-FirAny-T-members 0).second
+
+abbrev made : (t n : ℕ) → List ℕ → List ℕ → List ℕ
+made t = (contracts.impl-Kernel2-for-FirAny-T-members t).made
+
+abbrev allowed : (t n : ℕ) → Type 0
+allowed t = (contracts.impl-Kernel2-for-FirAny-T-members t).allowed
+
+-- What the proof needs of the kernel: these numbers and these words, and that each is a word.
+pub record IsKernel (kernel : LineKernelWith) : Type 0 where
+  pub f : ℕ → ℕ
+  pub g : ℕ → ℕ
+  pub inputs : kernel.inputs ≡ [ f, g ]
+  pub writes : (n : ℕ) → kernel.lines n ≡ lines n
+  pub reads_a : (n : ℕ) → f n ≡ first n
+  pub reads_b : (n : ℕ) → g n ≡ second n
+  pub makes : (n t : ℕ) (a b : List ℕ) → kernel.made n t [ a, b ] ≡ made t n a b
+  pub bounds : (n t : ℕ) → allowed t n → (kernel.least ≤ t) × (t ≤ kernel.most)
+  pub words : (n t : ℕ) (a b : List ℕ) → length a ≡ 32 * first n → length b ≡ 32 * second n → Small a → Small b → Small (made t n a b)
+
+abbrev at_count : {kernel : LineKernelWith} → IsKernel kernel → (n t : ℕ) → HasTwo (with_number kernel t) n (lines n) (first n) (second n) (made t n)
+at_count K n t = record {
+  f = K.f;
+  g = K.g;
+  inputs = K.inputs;
+  writes = K.writes n;
+  reads_a = K.reads_a n;
+  reads_b = K.reads_b n;
+  makes = K.makes n t;
+  long = (contracts.impl-Kernel2-for-FirAny-T-members t).long n;
+  words = K.words n t;
+}
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (G : Basics) (little : S.declarations.target.endianness ≡ little_endian)
+    {kernel : LineKernelWith} (K : IsKernel kernel) where
+  at_any_floor : (generics : contracts.fir_any_kernel-contract.Generics) (wanted : Wanted) (own : Floor)
+      → Meets (code_with kernel) (row_at (contracts.fir_any_kernel-contract.at_generics S.declarations generics).callable wanted own)
+  unfolding code_with
+  at_any_floor generics wanted own z arguments typed = from_each λ is.
+      let instance builtins = G.runtime.builtins in
+      let it = z.picked.0 in
+      let vy = first_value it.values in
+      let va = first_value (other_values it.values) in
+      let vb = first_value (other_values (other_values it.values)) in
+      let vn = first_value (other_values (other_values (other_values it.values))) in
+      let vt = first_value (other_values (other_values (other_values (other_values it.values)))) in
+      let mine : Typed [ raw_pointer_type, raw_pointer_type, raw_pointer_type, int_type u32, int_type u32 ] [ vy, va, vb, vn, vt ] =
+        subst (Typed [ raw_pointer_type, raw_pointer_type, raw_pointer_type, int_type u32, int_type u32 ]) (sym is) typed in
+      let n = as_number vn in
+      let is_n : vn ≡ int u32 (pos n) = value_of_content (is_unsigned u32 refl) mine.1.1.1.0 in
+      let t = as_number vt in
+      let is_t : vt ≡ int u32 (pos t) = value_of_content (is_unsigned u32 refl) mine.1.1.1.1.0 in
+      let y = pointer_of vy in
+      let a = pointer_of va in
+      let b = pointer_of vb in
+      let two = at_count K n t in
+      let inner = line_run (with_number kernel t) (some (y, [ a, b ], n)) in
+      let same : asked (number_asks kernel t) inner ≡ code_with kernel arguments (scalar Ty.unit) =
+        (λ i. run_with kernel (arguments_with (sym K.inputs i) [ ptr y, ptr a, ptr b, int u32 (pos n), int u32 (pos t) ]))
+        ∙ sym (λ i. code_with kernel
+          [ (typed_raw mine.0).0 i, (typed_raw mine.1.0).0 i, (typed_raw mine.1.1.0).0 i, is_n i, is_t i ] (scalar Ty.unit))
+        ∙ ap (λ values. code_with kernel values (scalar Ty.unit)) is in
+      let g = it.ghost.1.lower in
+      let count_n = number_of (left_of (right_of (right_of (right_of it.models)))) in
+      let count_t = number_of (left_of (right_of (right_of (right_of (right_of it.models))))) in
+      let ByCaller = alive z.token ∗ on_thread z.thread in
+      let Facts = (length g.into ≡ 32 * lines n) × (length g.from_a ≡ 32 * first n) × (length g.from_b ≡ 32 * second n) × (count_n ≡ n)
+        × (line_asks (with_number kernel t) y.address [ a.address, b.address ] n ≡ true) × (count_t ≡ t) × (number_asks kernel t ≡ true) in
+      let open_all = by do
+        from [ "alive", "thread", "arguments", "clauses", "into", "a", "b" ]
+        have [ "arguments" ] [ "y", "xa", "xb", "n", "t", "none" ] itself
+        m_y ← obtain "y" (scalar_out _ _ _)
+        m_a ← obtain "xa" (scalar_out _ _ _)
+        m_b ← obtain "xb" (scalar_out _ _ _)
+        m_n ← obtain "n" (scalar_out _ _ _)
+        m_t ← obtain "t" (scalar_out _ _ _)
+        h ← obtain "clauses" (observed_possible _)
+        let model_n : count_n ≡ n =
+            ap number_of (sym m_n) ∙ ap (λ v. number_of (scalar_model v)) is_n
+        let model_t : count_t ≡ t =
+            ap number_of (sym m_t) ∙ ap (λ v. number_of (scalar_model v)) is_t
+        let at_y : number_of (left_of (left_of it.models)) ≡ y.address =
+            ap (λ m. number_of (left_of m)) (sym m_y)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.0).0
+        let at_a : number_of (left_of (left_of (right_of it.models))) ≡ a.address =
+            ap (λ m. number_of (left_of m)) (sym m_a)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.1.0).0
+        let at_b : number_of (left_of (left_of (right_of (right_of it.models)))) ≡ b.address =
+            ap (λ m. number_of (left_of m)) (sym m_b)
+            ∙ ap (λ v. number_of (left_of (scalar_model v))) (typed_raw mine.1.1.0).0
+        let asks = h.1.0.lower
+        let req : LinesReq y.address a.address b.address n (lines n) (first n) (second n) =
+            subst (λ (m : ℕ). LinesReq y.address a.address b.address m (lines m) (first m) (second m)) model_n
+              (coe 0 1 (i. LinesReq (at_y i) (at_a i) (at_b i) count_n (lines count_n) (first count_n) (second count_n)) asks.unnamed-1)
+        let met = two_met two y.address a.address b.address req (omega req.pos) omega omega
+        let bound = K.bounds n t (coe 0 1 (i. allowed (model_t i) (model_n i)) asks.unnamed-5)
+        let in_bounds : number_asks kernel t ≡ true =
+            rw ((leb-eq-true_iff _ _).1 bound.0, (leb-eq-true_iff _ _).1 bound.1) refl
+        let facts : Facts = (asks.unnamed-2 ∙ ap (λ m. 32 * lines m) model_n, asks.unnamed-3 ∙ ap (λ m. 32 * first m) model_n,
+            asks.unnamed-4 ∙ ap (λ m. 32 * second m) model_n, model_n, met, model_t, in_bounds)
+        exact [ "into", "a", "b", "alive", "thread" ] (choosing _ facts itself)
+      in
+      let row = row_at (contracts.fir_any_kernel-contract.at_generics S.declarations generics).callable wanted own in
+      let Post = λ (v : Value). given (HasType row.result v) (mean (row.post z v)) in
+      let left = λ (m : ℕ × ℕ). words little y (made m.1 m.0 g.from_a g.from_b) ∗ lent little a g.share_a g.from_a g.held_a ∗ lent little b g.share_b g.from_b g.held_b in
+      let Pre = words little y g.into ∗ lent little a g.share_a g.from_a g.held_a ∗ lent little b g.share_b g.from_b g.held_b ∗ ByCaller in
+      strengthen open_all (from_each λ (facts : Facts).
+        subst (λ code. Triple (row.claim z) Pre code Post) (when_met inner facts.6 ∙ same) (
+          two_rule little _ two y a b g.share_a g.share_b g.held_a g.held_b g.into g.from_a g.from_b facts.4 facts.0 facts.1 facts.2
+            (strengthen (by do
+                from [ "y", "a", "b", "alive", "thread" ]
+                exact [ "alive", "thread", "y", "a", "b" ] (
+                  choosing _ unit_typed (mono itself (mono itself (
+                    along left (λ i. (sym facts.3 i, sym facts.5 i)) ⨾ starred_result G Ty.unit _ _ unit (λ _. tt) itself)))))
+              (pure_rule unit Post))))
+
+  mod _ {IsEnough : _ → Wanted → Floor → Floor → Type 0} where
+    meets_each : (callee : Callee) (row : Row)
+        → RowsOf (HasTriples contracts.fir_any_kernel-contract S.declarations G.markers IsEnough) callee row
+        → Meets (code_with kernel) row
+    meets_each _ _ (read_off (at_floor g wanted witnesses own _) zero found) =
+        let h = spec_at contracts.fir_any_kernel-contract S.declarations G.markers g wanted witnesses own in
+        subst (λ (c : Contract). Meets (code_with kernel) (row_for h.signature c))
+          (ap (λ (o : Option Contract). elim o [ some c ↦ c | none ↦ contract_at h 0 ]) found)
+          (at_any_floor g wanted own)
+    meets_each _ _ (read_off (at_floor _ _ _ _ _) (suc _) found) = absurd (cc only found)
+    meets_each _ _ (read_change (at_floor _ _ _ _ _) _ found) = absurd (cc only found)
+
+-- For a verdict's `Axioms foreign`, where `foreign` has the kernel's code for this function.
+pub keeps : {kernel : LineKernelWith} → IsKernel kernel → (host : Host) (contents : Contents) (foreign : ForeignCode)
+    → foreign contracts.fir_any_kernel-contract.id ≡ code_with kernel
+    → host.target.endianness ≡ little_endian
+    → Keeps host contents foreign contracts.fir_any_kernel-contract
+unfolding partial_offer ranked_offer
+keeps K host _ foreign is_code little = record {
+  meets = λ ⦃R⦄ ⦃S⦄ G _ same _ callee row promised.
+      let here = ap (λ D. D.target.endianness) (sym same) ∙ little in
+      subst (λ (tree : Trees). Meets tree row) (sym is_code) (elim promised.1 [
+        | inl it ↦ meets_each G here K callee row it
+        | inr it ↦ meets_each G here K callee row it
+      ]);
+}

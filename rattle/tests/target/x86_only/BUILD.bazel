@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A crate that lists only x86_64-linux. With `--//bazel:target=vspa2` its MIR doesn't build, since
+# its proofs may count on a 64-bit word.
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "interpreter_test")
+
+rattle_binary(
+    name = "x86_only",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["//library/std"],
+)
+
+interpreter_test(
+    name = "x86_only_interpreter_test",
+    size = "small",
+    output = "expected.txt",
+    program = ":x86_only",
+    tags = ["manual"],
+)

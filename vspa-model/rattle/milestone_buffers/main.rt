@@ -1,0 +1,65 @@
+// Buffers of a function's own, of 16-bit samples and of bytes: the delay line of a FIR filter, and the header of a packet with its checksum.
+
+// The newest sample goes in at `at`, over the oldest one.
+fn push(line: &mut [i16; 8], at: usize, x: i16) {
+    line[at & 7] = x;
+}
+
+// The sum of taps times samples, the newest sample first. The taps are Q15.
+fn mac(line: &[i16; 8], taps: &[i16; 8], at: usize) -> i32 {
+    let mut sum: i32 = 0;
+    let mut k: usize = 0;
+    while k < 8 {
+        let x = line[at.wrapping_sub(k) & 7] as i32;
+        sum = sum.wrapping_add(x.wrapping_mul(taps[k] as i32));
+        k = k.wrapping_add(1);
+    }
+    sum
+}
+
+// Sixteen samples through the filter. The line starts empty and is gone at the end.
+fn fir(x: &[i16; 16], taps: &[i16; 8], y: &mut [i32; 16]) {
+    let mut line: [i16; 8] = [0; 8];
+    let mut i: usize = 0;
+    while i < 16 {
+        push(&mut line, i, x[i]);
+        y[i] = mac(&line, taps, i);
+        i = i.wrapping_add(1);
+    }
+}
+
+// CRC-8 with the polynomial x^8 + x^2 + x + 1.
+fn crc8(x: &[u8; 7]) -> u8 {
+    let mut c: u8 = 0;
+    let mut i: usize = 0;
+    while i < 7 {
+        c = c ^ x[i];
+        let mut k: u32 = 0;
+        while k < 8 {
+            c = if c & 0x80 != 0 { (c << 1) ^ 7 } else { c << 1 };
+            k = k.wrapping_add(1);
+        }
+        i = i.wrapping_add(1);
+    }
+    c
+}
+
+// The header of a packet: a kind, a number and a length, the low byte first, and one free byte. Returns its checksum.
+fn header(kind: u32, number: u32, len: u32) -> u32 {
+    let mut h: [u8; 7] = [0; 7];
+    h[0] = (kind & 0xff) as u8;
+    h[1] = (number & 0xff) as u8;
+    h[2] = ((number >> 8) & 0xff) as u8;
+    h[3] = ((number >> 16) & 0xff) as u8;
+    h[4] = (len & 0xff) as u8;
+    h[5] = ((len >> 8) & 0xff) as u8;
+    crc8(&h) as u32
+}
+
+fn main() -> u8 {
+    let x: [i16; 16] = [100, -200, 300, -400, 500, -600, 700, -800, 900, -1000, 1100, -1200, 1300, -1400, 1500, -1600];
+    let taps: [i16; 8] = [-512, 0, 4608, 12288, 12288, 4608, 0, -512];
+    let mut y: [i32; 16] = [0; 16];
+    fir(&x, &taps, &mut y);
+    (y[15] as u32 & header(1, 0x123456, 64) & 0xff) as u8
+}

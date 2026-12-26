@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.crc_message.crate.given use crc32-given
+from Rattle.crc_message.specs use after, steps
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, bit_xor, cond, eqb, false, length, refl, inl, inr, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, set
+
+abbrev pub crc32 {𝓁} : crc32-given {𝓁, _}
+crc32 = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.crc ≡ after now.message.now now.i);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-bit = λ now. (now.bit ≤ 32) × (now.reg ≡ steps now.bit now.mixed);
+  loop-bit-measure = λ now. 32 - now.bit;
+}

@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The targets that the reference translates for. `x86_64` is the semantics' own; `vspa2` is NXP's
+-- VSPA2 DSP: 32-bit words, byte addresses (two to a 16-bit DMEM half-word), the low half-word at
+-- the even address, one core and no operating system.
+
+from RattleLanguage.Target use Target, bits32, little_endian
+from std.Bool use false
+from std.Path use refl
+
+pub from RattleLanguage.Target use x86_64
+
+abbrev pub vspa2 : Target
+vspa2 = record {
+  pointer_size = bits32;
+  pointer_align = 4;
+  -- NXP's C compiler aligns `long long` and `double` to 8 bytes (vspa-model/docs/BACKEND.md).
+  int_max_align = 8;
+  are_powers = (2, 3, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 4;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = false;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}

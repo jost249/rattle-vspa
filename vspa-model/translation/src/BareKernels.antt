@@ -1,0 +1,315 @@
+-- Functions as Rattle specializes them, translated without the checks of what Rattle's run faults on (`Decls.bare`): `copy_lines`,
+-- `sum_lo2_fixed` and `bitrev` of the milestone's kernels (tests/agree/fixtures/specialized). Their twins have no `abort`, but for `to_three`'s: a panic of the program stays. It and `minus_half` are written for the test. The theorems are those of `Instances.antt`: where an index is out of range or the
+-- result of a `strict` operator out of its type's, Rattle's run faults, and `Gives` says nothing of such a run; a program with a verdict has none.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Params use ArgWords, plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use translation_aborts, translation_sound
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use Decls, TypeDefs, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, true
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub no_defs : TypeDefs
+no_defs _ = none
+
+-- The slices that `copy_lines` takes.
+abbrev pub slice_defs : TypeDefs
+slice_defs id = pick (eqb id 7) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id 8) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none)
+
+abbrev pub bare_types : TypeDefs → Decls
+bare_types defs = record { defs = defs; outs = λ _. none; drops = λ _ _ _. none; bare = true; loose = false; small_arrays = false; tables = λ _. none }
+
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+abbrev pub bare_to_three_mir : Function
+bare_to_three_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.u32 ∷ []; result = M.int M.u32; variables = M.bool ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 1 (M.binary M.gt (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 3))) (M.seq (M.cond (M.copy 1) (M.seq (M.abort M.user_abort) M.skip) M.skip) (M.seq (M.assign 2 (M.binary (M.sub M.strict) (M.int M.u32) (M.constant (M.int M.u32) 3) (M.copy 0))) (M.seq (M.return (M.copy 2)) M.skip)))}
+
+abbrev pub bare_to_three_fn : V.Fn
+bare_to_three_fn = record { name = "to_three"; params = 1; locals = 3; body = (V.scons (V.assign 1 (V.binary V.is_below (V.const 3) (V.loc 0))) (V.scons (V.cond (V.loc 1) (V.scons (V.abort) V.snil) V.snil) (V.scons (V.assign 2 (V.binary V.subtract (V.const 3) (V.loc 0))) (V.scons (V.ret (V.loc 2)) V.snil)))) }
+
+pub bare_to_three_translates : translate_with (bare_types no_defs) no_foreigns names "to_three" bare_to_three_mir ≡ some bare_to_three_fn
+bare_to_three_translates = refl
+
+abbrev pub bare_to_three_need : String → ℕ
+bare_to_three_need _ = 4 * (bare_to_three_fn.locals + 3) + 4 * (bare_to_three_fn.params - 6)
+
+pub bare_to_three_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_to_three_need "to_three" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_to_three_fn.locals (length xs - 6)) bare_to_three_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations bare_to_three_mir [] values result) memory (Returned bm v m' memory)
+bare_to_three_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_to_three_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "to_three" bare_to_three_mir bare_to_three_fn bare_to_three_translates (need_at_of bare_to_three_need "to_three" bare_to_three_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub bare_to_three_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_to_three_need "to_three" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_to_three_fn.locals (length xs - 6)) bare_to_three_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations bare_to_three_mir [] values result) memory (λ _ _. ⊥)
+bare_to_three_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_to_three_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "to_three" bare_to_three_mir bare_to_three_fn bare_to_three_translates (need_at_of bare_to_three_need "to_three" bare_to_three_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+abbrev pub bare_minus_half_mir : Function
+bare_minus_half_mir = record {generics = record {parameter_count = 0; terms = []}; parameters = M.int M.i32 ∷ []; result = M.int M.i32; variables = M.int M.i32 ∷ M.int M.i32 ∷ []; body = M.seq (M.assign 1 (M.binary (M.shr M.strict) (M.int M.i32) (M.copy 0) (M.constant (M.int M.i32) 1))) (M.seq (M.assign 2 (M.unary M.neg (M.int M.i32) (M.copy 1))) (M.seq (M.return (M.copy 2)) M.skip))}
+
+abbrev pub bare_minus_half_fn : V.Fn
+bare_minus_half_fn = record { name = "minus_half"; params = 1; locals = 3; body = (V.scons (V.assign 1 (V.binary V.shift_right_signed (V.loc 0) (V.const 1))) (V.scons (V.assign 2 (V.binary V.subtract (V.const 0) (V.loc 1))) (V.scons (V.ret (V.loc 2)) V.snil))) }
+
+pub bare_minus_half_translates : translate_with (bare_types no_defs) no_foreigns names "minus_half" bare_minus_half_mir ≡ some bare_minus_half_fn
+bare_minus_half_translates = refl
+
+abbrev pub bare_minus_half_need : String → ℕ
+bare_minus_half_need _ = 4 * (bare_minus_half_fn.locals + 3) + 4 * (bare_minus_half_fn.params - 6)
+
+pub bare_minus_half_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_minus_half_need "minus_half" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_minus_half_fn.locals (length xs - 6)) bare_minus_half_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations bare_minus_half_mir [] values result) memory (Returned bm v m' memory)
+bare_minus_half_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_minus_half_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "minus_half" bare_minus_half_mir bare_minus_half_fn bare_minus_half_translates (need_at_of bare_minus_half_need "minus_half" bare_minus_half_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub bare_minus_half_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_minus_half_need "minus_half" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_minus_half_fn.locals (length xs - 6)) bare_minus_half_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations bare_minus_half_mir [] values result) memory (λ _ _. ⊥)
+bare_minus_half_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_minus_half_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "minus_half" bare_minus_half_mir bare_minus_half_fn bare_minus_half_translates (need_at_of bare_minus_half_need "minus_half" bare_minus_half_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+abbrev pub bare_sum_lo2_fixed_mir : Function
+bare_sum_lo2_fixed_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.array (M.int M.u32) 32) ∷ []}; parameters = []; result = M.int M.u32; variables = M.int M.u32 ∷ M.int M.u32 ∷ M.usize ∷ M.non_null ∷ M.generic 0 ∷ M.bool ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.usize ∷ M.bool ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ []; body = M.seq (M.with_storage 3 (M.generic 0) (M.seq (M.assign 4 (M.intrinsic (M.repeat (M.generic 0)) (M.constant (M.int M.u32) 0 ∷ []))) (M.seq (M.store (M.deref (M.copy 3) (M.generic 0)) (M.copy 4)) (M.seq (M.assign 0 (M.operand (M.constant (M.int M.u32) 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 5 (M.binary M.lt (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 32))) (M.seq (M.cond (M.copy 5) (M.seq (M.assign 6 (M.binary (M.add M.wrapping) (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 1))) (M.seq (M.assign 7 (M.binary (M.mul M.wrapping) (M.int M.u32) (M.constant (M.int M.u32) 98305) (M.copy 6))) (M.seq (M.assign 8 (M.cast (M.int M.u32) M.usize (M.copy 0))) (M.seq (M.store (M.element_of (M.deref (M.copy 3) (M.generic 0)) (M.copy 8)) (M.copy 7)) (M.seq (M.assign 0 (M.binary (M.add M.wrapping) (M.int M.u32) (M.copy 0) (M.constant (M.int M.u32) 1))) M.skip))))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.assign 1 (M.operand (M.constant (M.int M.u32) 0))) (M.seq (M.assign 2 (M.operand (M.constant M.usize 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 9 (M.binary M.lt M.usize (M.copy 2) (M.constant M.usize 32))) (M.seq (M.cond (M.copy 9) (M.seq (M.assign 10 (M.load (M.element_of (M.deref (M.copy 3) (M.generic 0)) (M.copy 2)))) (M.seq (M.assign 11 (M.binary M.bit_and (M.int M.u32) (M.copy 10) (M.constant (M.int M.u32) 32767))) (M.seq (M.assign 1 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 11))) (M.seq (M.assign 2 (M.binary (M.add M.strict) M.usize (M.copy 2) (M.constant M.usize 1))) M.skip)))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.assign 12 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 1) (M.copy 1))) M.skip))))))))) (M.seq (M.return (M.copy 12)) M.skip)}
+
+abbrev pub bare_sum_lo2_fixed_fn : V.Fn
+bare_sum_lo2_fixed_fn = record { name = "sum_lo2_fixed"; params = 0; locals = 87; body = (V.scons (V.assign 3 (V.addr_of 75)) (V.scons (V.assign 3 (V.binary V.add (V.loc 3) (V.const 124))) (V.scons (V.assign 3 (V.binary V.land (V.loc 3) (V.const 4294967168))) (V.scons (V.assign 81 (V.copy (V.loc 3))) (V.scons (V.assign 80 (V.copy (V.const 0))) (V.scons (V.assign 76 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 77 (V.binary V.is_below (V.loc 76) (V.const 32))) (V.scons (V.cond (V.loc 77) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 78 (V.binary V.shift_left (V.loc 76) (V.const 2))) (V.scons (V.assign 79 (V.binary V.add (V.loc 81) (V.loc 78))) (V.scons (V.store V.bits32 (V.loc 79) (V.loc 80)) (V.scons (V.assign 76 (V.binary V.add (V.loc 76) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.assign 0 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 5 (V.binary V.is_below (V.loc 0) (V.const 32))) (V.scons (V.cond (V.loc 5) (V.scons (V.assign 6 (V.binary V.add (V.loc 0) (V.const 1))) (V.scons (V.assign 7 (V.binary V.multiply (V.const 98305) (V.loc 6))) (V.scons (V.assign 8 (V.copy (V.loc 0))) (V.scons (V.assign 84 (V.binary V.shift_left (V.loc 8) (V.const 2))) (V.scons (V.assign 84 (V.binary V.add (V.loc 3) (V.loc 84))) (V.scons (V.store V.bits32 (V.loc 84) (V.loc 7)) (V.scons (V.assign 0 (V.binary V.add (V.loc 0) (V.const 1))) V.snil))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.assign 1 (V.copy (V.const 0))) (V.scons (V.assign 2 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 9 (V.binary V.is_below (V.loc 2) (V.const 32))) (V.scons (V.cond (V.loc 9) (V.scons (V.assign 86 (V.binary V.shift_left (V.loc 2) (V.const 2))) (V.scons (V.assign 86 (V.binary V.add (V.loc 3) (V.loc 86))) (V.scons (V.assign 10 (V.load V.bits32 (V.loc 86))) (V.scons (V.assign 11 (V.binary V.land (V.loc 10) (V.const 32767))) (V.scons (V.assign 1 (V.binary V.add (V.loc 1) (V.loc 11))) (V.scons (V.assign 2 (V.binary V.add (V.loc 2) (V.const 1))) V.snil)))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.assign 12 (V.binary V.add (V.loc 1) (V.loc 1))) (V.scons (V.ret (V.loc 12)) V.snil)))))))))))))) }
+
+pub bare_sum_lo2_fixed_translates : translate_with (bare_types no_defs) no_foreigns names "sum_lo2_fixed" bare_sum_lo2_fixed_mir ≡ some bare_sum_lo2_fixed_fn
+bare_sum_lo2_fixed_translates = refl
+
+abbrev pub bare_sum_lo2_fixed_need : String → ℕ
+bare_sum_lo2_fixed_need _ = 4 * (bare_sum_lo2_fixed_fn.locals + 3) + 4 * (bare_sum_lo2_fixed_fn.params - 6)
+
+pub bare_sum_lo2_fixed_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_sum_lo2_fixed_need "sum_lo2_fixed" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_sum_lo2_fixed_fn.locals (length xs - 6)) bare_sum_lo2_fixed_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations bare_sum_lo2_fixed_mir [] values result) memory (Returned bm v m' memory)
+bare_sum_lo2_fixed_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_sum_lo2_fixed_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "sum_lo2_fixed" bare_sum_lo2_fixed_mir bare_sum_lo2_fixed_fn bare_sum_lo2_fixed_translates (need_at_of bare_sum_lo2_fixed_need "sum_lo2_fixed" bare_sum_lo2_fixed_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub bare_sum_lo2_fixed_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_sum_lo2_fixed_need "sum_lo2_fixed" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_sum_lo2_fixed_fn.locals (length xs - 6)) bare_sum_lo2_fixed_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations bare_sum_lo2_fixed_mir [] values result) memory (λ _ _. ⊥)
+bare_sum_lo2_fixed_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_sum_lo2_fixed_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "sum_lo2_fixed" bare_sum_lo2_fixed_mir bare_sum_lo2_fixed_fn bare_sum_lo2_fixed_translates (need_at_of bare_sum_lo2_fixed_need "sum_lo2_fixed" bare_sum_lo2_fixed_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+abbrev pub bare_bitrev_mir : Function
+bare_bitrev_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.array (M.int M.u32) 1024) ∷ []}; parameters = M.non_null ∷ M.non_null ∷ []; result = M.unit; variables = M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.bool ∷ M.usize ∷ M.int M.u32 ∷ M.bool ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.usize ∷ []; body = M.seq (M.assign 2 (M.operand (M.constant (M.int M.u32) 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 6 (M.binary M.lt (M.int M.u32) (M.copy 2) (M.constant (M.int M.u32) 1024))) (M.seq (M.cond (M.copy 6) (M.seq (M.assign 7 (M.cast (M.int M.u32) M.usize (M.copy 2))) (M.seq (M.assign 8 (M.load (M.element_of (M.deref (M.copy 1) (M.generic 0)) (M.copy 7)))) (M.seq (M.assign 3 (M.operand (M.copy 2))) (M.seq (M.assign 4 (M.operand (M.constant (M.int M.u32) 0))) (M.seq (M.assign 5 (M.operand (M.constant (M.int M.u32) 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 9 (M.binary M.lt (M.int M.u32) (M.copy 5) (M.constant (M.int M.u32) 10))) (M.seq (M.cond (M.copy 9) (M.seq (M.assign 10 (M.binary (M.mul M.strict) (M.int M.u32) (M.copy 4) (M.constant (M.int M.u32) 2))) (M.seq (M.assign 11 (M.binary M.bit_and (M.int M.u32) (M.copy 3) (M.constant (M.int M.u32) 1))) (M.seq (M.assign 4 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 10) (M.copy 11))) (M.seq (M.assign 3 (M.binary (M.shr M.strict) (M.int M.u32) (M.copy 3) (M.constant (M.int M.i32) 1))) (M.seq (M.assign 5 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 5) (M.constant (M.int M.u32) 1))) M.skip))))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.assign 12 (M.cast (M.int M.u32) M.usize (M.copy 4))) (M.seq (M.store (M.element_of (M.deref (M.copy 0) (M.generic 0)) (M.copy 12)) (M.copy 8)) (M.seq (M.assign 2 (M.binary (M.add M.strict) (M.int M.u32) (M.copy 2) (M.constant (M.int M.u32) 1))) M.skip))))))))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.return (M.constant M.unit 0)) M.skip))}
+
+abbrev pub bare_bitrev_fn : V.Fn
+bare_bitrev_fn = record { name = "bitrev"; params = 2; locals = 17; body = (V.scons (V.assign 2 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 6 (V.binary V.is_below (V.loc 2) (V.const 1024))) (V.scons (V.cond (V.loc 6) (V.scons (V.assign 7 (V.copy (V.loc 2))) (V.scons (V.assign 14 (V.binary V.shift_left (V.loc 7) (V.const 2))) (V.scons (V.assign 14 (V.binary V.add (V.loc 1) (V.loc 14))) (V.scons (V.assign 8 (V.load V.bits32 (V.loc 14))) (V.scons (V.assign 3 (V.copy (V.loc 2))) (V.scons (V.assign 4 (V.copy (V.const 0))) (V.scons (V.assign 5 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 9 (V.binary V.is_below (V.loc 5) (V.const 10))) (V.scons (V.cond (V.loc 9) (V.scons (V.assign 10 (V.binary V.multiply (V.loc 4) (V.const 2))) (V.scons (V.assign 11 (V.binary V.land (V.loc 3) (V.const 1))) (V.scons (V.assign 4 (V.binary V.add (V.loc 10) (V.loc 11))) (V.scons (V.assign 3 (V.binary V.shift_right (V.loc 3) (V.const 1))) (V.scons (V.assign 5 (V.binary V.add (V.loc 5) (V.const 1))) V.snil))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.assign 12 (V.copy (V.loc 4))) (V.scons (V.assign 16 (V.binary V.shift_left (V.loc 12) (V.const 2))) (V.scons (V.assign 16 (V.binary V.add (V.loc 0) (V.loc 16))) (V.scons (V.store V.bits32 (V.loc 16) (V.loc 8)) (V.scons (V.assign 2 (V.binary V.add (V.loc 2) (V.const 1))) V.snil))))))))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))) }
+
+pub bare_bitrev_translates : translate_with (bare_types no_defs) no_foreigns names "bitrev" bare_bitrev_mir ≡ some bare_bitrev_fn
+bare_bitrev_translates = refl
+
+abbrev pub bare_bitrev_need : String → ℕ
+bare_bitrev_need _ = 4 * (bare_bitrev_fn.locals + 3) + 4 * (bare_bitrev_fn.params - 6)
+
+pub bare_bitrev_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_bitrev_need "bitrev" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_bitrev_fn.locals (length xs - 6)) bare_bitrev_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations bare_bitrev_mir [] values result) memory (Returned bm v m' memory)
+bare_bitrev_sound program Returns narrow little aligned bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_bitrev_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "bitrev" bare_bitrev_mir bare_bitrev_fn bare_bitrev_translates (need_at_of bare_bitrev_need "bitrev" bare_bitrev_fn refl)
+      values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub bare_bitrev_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_bitrev_need "bitrev" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_bitrev_fn.locals (length xs - 6)) bare_bitrev_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations bare_bitrev_mir [] values result) memory (λ _ _. ⊥)
+bare_bitrev_aborts program narrow little aligned bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false (bare_types no_defs) no_foreigns names narrow little aligned bare_bitrev_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "bitrev" bare_bitrev_mir bare_bitrev_fn bare_bitrev_translates (need_at_of bare_bitrev_need "bitrev" bare_bitrev_fn refl)
+      values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+abbrev pub bare_copy_lines_mir : Function
+bare_copy_lines_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.named_term 7 (0 ∷ []) ∷ M.named_term 8 (0 ∷ []) ∷ []}; parameters = M.generic 1 ∷ M.generic 2 ∷ M.usize ∷ []; result = M.unit; variables = M.usize ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.usize ∷ M.bool ∷ M.non_null ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.bool ∷ M.int M.u32 ∷ M.bool ∷ M.int M.u32 ∷ M.int M.u32 ∷ M.non_null ∷ []; body = M.seq (M.assign 6 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 2))) (M.seq (M.assign 3 (M.operand (M.constant M.usize 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 7 (M.binary M.lt M.usize (M.copy 3) (M.copy 6))) (M.seq (M.cond (M.copy 7) (M.seq (M.assign 8 (M.extract (M.copy 1) 0 0)) (M.seq (M.assign 9 (M.load (M.further (M.deref (M.copy 8) (M.int M.u32)) (M.copy 3)))) (M.seq (M.assign 10 (M.binary M.bit_and (M.int M.u32) (M.copy 9) (M.constant (M.int M.u32) 65535))) (M.seq (M.assign 11 (M.binary M.eq (M.int M.u32) (M.copy 10) (M.constant (M.int M.u32) 32768))) (M.seq (M.cond (M.copy 11) (M.seq (M.assign 4 (M.operand (M.constant (M.int M.u32) 0))) M.skip) (M.seq (M.assign 4 (M.operand (M.copy 10))) M.skip)) (M.seq (M.assign 12 (M.binary (M.shr M.strict) (M.int M.u32) (M.copy 9) (M.constant (M.int M.i32) 16))) (M.seq (M.assign 13 (M.binary M.eq (M.int M.u32) (M.copy 12) (M.constant (M.int M.u32) 32768))) (M.seq (M.cond (M.copy 13) (M.seq (M.assign 5 (M.operand (M.constant (M.int M.u32) 0))) M.skip) (M.seq (M.assign 5 (M.operand (M.copy 12))) M.skip)) (M.seq (M.assign 14 (M.binary (M.shl M.strict) (M.int M.u32) (M.copy 5) (M.constant (M.int M.i32) 16))) (M.seq (M.assign 15 (M.binary M.bit_or (M.int M.u32) (M.copy 4) (M.copy 14))) (M.seq (M.assign 16 (M.extract (M.copy 0) 0 0)) (M.seq (M.store (M.further (M.deref (M.copy 16) (M.int M.u32)) (M.copy 3)) (M.copy 15)) (M.seq (M.assign 3 (M.binary (M.add M.strict) M.usize (M.copy 3) (M.constant M.usize 1))) M.skip))))))))))))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) (M.seq (M.return (M.constant M.unit 0)) M.skip)))}
+
+abbrev pub bare_copy_lines_fn : V.Fn
+bare_copy_lines_fn = record { name = "copy_lines"; params = 5; locals = 26; body = (V.scons (V.assign 19 (V.copy (V.loc 0))) (V.scons (V.assign 20 (V.copy (V.loc 1))) (V.scons (V.assign 21 (V.copy (V.loc 2))) (V.scons (V.assign 22 (V.copy (V.loc 3))) (V.scons (V.assign 23 (V.copy (V.loc 4))) (V.scons (V.assign 0 (V.copy (V.loc 19))) (V.scons (V.assign 17 (V.copy (V.loc 20))) (V.scons (V.assign 1 (V.copy (V.loc 21))) (V.scons (V.assign 18 (V.copy (V.loc 22))) (V.scons (V.assign 2 (V.copy (V.loc 23))) (V.scons (V.assign 6 (V.binary V.multiply (V.const 32) (V.loc 2))) (V.scons (V.assign 3 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 7 (V.binary V.is_below (V.loc 3) (V.loc 6))) (V.scons (V.cond (V.loc 7) (V.scons (V.assign 8 (V.copy (V.loc 1))) (V.scons (V.assign 24 (V.binary V.shift_left (V.loc 3) (V.const 2))) (V.scons (V.assign 24 (V.binary V.add (V.loc 8) (V.loc 24))) (V.scons (V.assign 9 (V.load V.bits32 (V.loc 24))) (V.scons (V.assign 10 (V.binary V.land (V.loc 9) (V.const 65535))) (V.scons (V.assign 11 (V.binary V.is_equal (V.loc 10) (V.const 32768))) (V.scons (V.cond (V.loc 11) (V.scons (V.assign 4 (V.copy (V.const 0))) V.snil) (V.scons (V.assign 4 (V.copy (V.loc 10))) V.snil)) (V.scons (V.assign 12 (V.binary V.shift_right (V.loc 9) (V.const 16))) (V.scons (V.assign 13 (V.binary V.is_equal (V.loc 12) (V.const 32768))) (V.scons (V.cond (V.loc 13) (V.scons (V.assign 5 (V.copy (V.const 0))) V.snil) (V.scons (V.assign 5 (V.copy (V.loc 12))) V.snil)) (V.scons (V.assign 14 (V.binary V.shift_left (V.loc 5) (V.const 16))) (V.scons (V.assign 15 (V.binary V.lor (V.loc 4) (V.loc 14))) (V.scons (V.assign 16 (V.copy (V.loc 0))) (V.scons (V.assign 25 (V.binary V.shift_left (V.loc 3) (V.const 2))) (V.scons (V.assign 25 (V.binary V.add (V.loc 16) (V.loc 25))) (V.scons (V.store V.bits32 (V.loc 25) (V.loc 15)) (V.scons (V.assign 3 (V.binary V.add (V.loc 3) (V.const 1))) V.snil))))))))))))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil)))))))))))))) }
+
+pub bare_copy_lines_translates : translate_with (bare_types slice_defs) no_foreigns names "copy_lines" bare_copy_lines_mir ≡ some bare_copy_lines_fn
+bare_copy_lines_translates = refl
+
+abbrev pub bare_copy_lines_need : String → ℕ
+bare_copy_lines_need _ = 4 * (bare_copy_lines_fn.locals + 3) + 4 * (bare_copy_lines_fn.params - 6)
+
+pub bare_copy_lines_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK slice_defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_copy_lines_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_copy_lines_fn.locals (length xs - 6)) bare_copy_lines_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations bare_copy_lines_mir [] values result) memory (Returned bm v m' memory)
+bare_copy_lines_sound program Returns narrow little aligned defs_ok bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false (bare_types slice_defs) no_foreigns names narrow little aligned bare_copy_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines" bare_copy_lines_mir bare_copy_lines_fn bare_copy_lines_translates (need_at_of bare_copy_lines_need "copy_lines" bare_copy_lines_fn refl)
+      values result e xs top m v e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub bare_copy_lines_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK slice_defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + bare_copy_lines_need "copy_lines" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top bare_copy_lines_fn.locals (length xs - 6)) bare_copy_lines_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations bare_copy_lines_mir [] values result) memory (λ _ _. ⊥)
+bare_copy_lines_aborts program narrow little aligned defs_ok bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false (bare_types slice_defs) no_foreigns names narrow little aligned bare_copy_lines_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "copy_lines" bare_copy_lines_mir bare_copy_lines_fn bare_copy_lines_translates (need_at_of bare_copy_lines_need "copy_lines" bare_copy_lines_fn refl)
+      values result e xs top m e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)

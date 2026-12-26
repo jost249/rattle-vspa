@@ -1,0 +1,501 @@
+-- Enum locals of which a variant holds a struct of words (`Cx.trees`): `a := E::k { … }`, whose fields are words and struct locals, a copy of another such
+-- local, and the struct in a variant taken out into a struct local. A struct local with structs in it goes the same way, as a single variant without a
+-- number (`Translate.led`).
+
+from RattleLanguage.Syntax use u8
+from VspaTranslation.Values use InRange
+from VspaTranslation.Translate use u8s
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete, gives
+from RattleDenotation.Denotation use Flow, normally, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use bind, is_some, only_if, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, fits, from_values, int, next_value, no_values, to_values, unit
+from RattleLists.Cases use both_true, by_test
+from RattleMemory.Memory use Memory
+from RattleTrees.Node use ret
+from VspaTranslation.Enums use Copied, moves_run, retyped_distinct, wide_copied
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Loops use set_other
+from VspaTranslation.Matches use same_rows_eq
+from VspaTranslation.Translate use bare_at, byte_word, choice_operand, chosen, chosen_value, tag_local
+from VspaTranslation.Operands use same_word_eq
+from VspaTranslation.Relation use Among, Base, FieldIs, Fields, Frame, Good, Map, Rel, Rows, WideIs, base_of, flat_at, flat_wides, retyped_in, unpacked, variant_value
+from VspaTranslation.Steps use Ends, Sane
+from VspaTranslation.StructCalls use kinds_length
+from VspaTranslation.Structs use Sources, fitting, Steady, as_struct, assigns_run, moved_sources, moved_steady, operand_field, operand_steady, rel_unpacked, rel_wide
+from VspaTranslation.Translate use
+    Cx, Tree, Word, assign_all, flat, flat_wide, inner, inner_part, joined, leaf, only_words, operand_kind, operand_of, other_fields, retyped, same_kinds, same_word, skipped,
+    fits_word, led, led_at, led_consts, row_fits, same_led, struct_operand, tree_inner, tree_operands, u32w, word, word_locals, word_operand, words_in
+from VspaTranslation.TreeValues use led_values, retyped_same, flat_same, in_skipped, inner_is, unpacked_at
+from VspaTranslation.Trees use Acts, Claim, Gives, acting, acts_on, by_action, finishes, in_turn
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff, ltb-eq-true_iff
+from native.List use get_elem?, length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Values and their words
+
+-- The other way of `TreeValues.unpacked_at`.
+pub packed_at : {bm : Map} {memory : Memory} {e : V.Locals} (trees : Option (List Tree)) (ts : List Tree) (variants : Option (List (List Word)))
+    (ws : List (ℕ × Word)) (own : Concrete) (v : ℕ) (vals xs : Values) (t : Tree)
+    → trees ≡ some ts → Rows variants ts → get_elem? ts v ≡ some t → row_fits variants ws t ≡ true → flat t vals ≡ some xs
+    → Fields bm memory e (retyped ws (led variants (words_in t))) (led_values variants v xs)
+    → WideIs bm memory e variants ws (unpacked trees (some (aggregate own v vals)))
+packed_at {bm} {memory} {e} trees ts variants ws own v vals xs t deep rows at fits is fields =
+    subst⁻¹ (λ u. WideIs bm memory e variants ws (unpacked u (some (aggregate own v vals)))) deep (by_kind variants v rows at fits fields)
+  where
+    nth_map : (ts : List Tree) (v : ℕ) (t : Tree) → get_elem? ts v ≡ some t → get_elem? (map words_in ts) v ≡ some (words_in t)
+    nth_map (u ∷ _) zero t is = ap (λ (x : Tree). some (words_in x)) (some-injective _ _ is)
+    nth_map (_ ∷ us) (suc v) t is = nth_map us v t is
+    nth_map [] _ _ never = absurd (none-ne-some _ never)
+    by_kind : (variants : Option (List (List Word))) (v : ℕ) → Rows variants ts → get_elem? ts v ≡ some t → row_fits variants ws t ≡ true
+        → Fields bm memory e (retyped ws (led variants (words_in t))) (led_values variants v xs)
+        → WideIs bm memory e variants ws (unpacked (some ts) (some (aggregate own v vals)))
+    by_kind (some vs) v rows at fits fields =
+        subst⁻¹ (λ s. WideIs bm memory e (some s) ws (unpacked (some ts) (some (aggregate own v vals)))) rows
+          (rw (at, is) (words_in t, nth_map ts v t at, (ltb-eq-true_iff _ _).0 fits, fields))
+    by_kind none zero rows at fits fields = rw (at, is) (subst (λ us. Fields bm memory e us xs) (retyped_same ws (words_in t) fits) fields)
+    by_kind none (suc v) (u, one) at _ _ = absurd (none-ne-some _ (subst (λ us. get_elem? us (suc v) ≡ some t) one at))
+
+-- A struct of words is its own words.
+flat_words : {bm : Map} {memory : Memory} {e : V.Locals} (t : Tree) (from : List (ℕ × Word)) (its : Values) → only_words t ≡ true
+    → same_kinds from (words_in t) ≡ true → Fields bm memory e from its → flat t its ≡ some its
+flat_words leaf [] no_values _ _ _ = refl
+flat_words (word k rest) (jk ∷ from) (next_value x its) plain same (_, more) =
+    let (_, others) = both_true _ _ same in rw (flat_words rest from its plain others more) refl
+flat_words leaf [] (next_value _ _) _ _ never = absurd never
+flat_words leaf (_ ∷ _) _ _ never _ = absurd (cc only never)
+flat_words (word _ _) [] _ _ never _ = absurd (cc only never)
+flat_words (word _ _) (_ ∷ _) no_values _ _ never = absurd never
+flat_words (inner _ _) _ _ never _ _ = absurd (cc only never)
+flat_words (chosen _ _) _ _ never _ _ = absurd (cc only never)
+
+-- The words of one struct local, as operands for others of the same types.
+word_sources : {bm : Map} {memory : Memory} {e : V.Locals} (us : List (ℕ × Word)) (from : List (ℕ × Word)) (ks : List Word) (its : Values)
+    → length ks ≤ length us → same_kinds from ks ≡ true → Fields bm memory e from its → Sources bm memory e (retyped us ks) (word_locals from) its
+word_sources [] [] [] no_values _ _ _ = tt
+word_sources (_ ∷ _) [] [] no_values _ _ _ = tt
+word_sources {bm} {memory} {e} (u ∷ us) (jk ∷ from) (k ∷ ks) (next_value x its) le same (is, more) =
+    let (one, others) = both_true _ _ same in
+    (subst (λ (j : Word). FieldIs bm memory j x (e jk.0)) (same_word_eq jk.1 k one) is, word_sources us from ks its (omega le) others more)
+word_sources _ [] [] (next_value _ _) _ _ never = absurd never
+word_sources _ [] (_ ∷ _) _ _ never _ = absurd (cc only never)
+word_sources _ (_ ∷ _) [] _ _ never _ = absurd (cc only never)
+word_sources _ (_ ∷ _) (_ ∷ _) no_values _ _ never = absurd never
+word_sources [] (_ ∷ _) (_ ∷ _) (next_value _ _) never _ _ = absurd (omega never)
+
+sources_joined : {bm : Map} {memory : Memory} {e : V.Locals} (us : List (ℕ × Word)) (ks js : List Word) (xs ys : List V.Operand) (ps bs : Values)
+    → length ks ≤ length us → Sources bm memory e (retyped us ks) xs ps → Sources bm memory e (retyped (skipped (length ks) us) js) ys bs
+    → Sources bm memory e (retyped us (ks ++ js)) (xs ++ ys) (joined ps bs)
+sources_joined [] [] js [] ys no_values bs _ _ it = it
+sources_joined (_ ∷ _) [] js [] ys no_values bs _ _ it = it
+sources_joined (u ∷ us) (k ∷ ks) js (x ∷ xs) ys (next_value p ps) bs le (is, more) it = (is, sources_joined us ks js xs ys ps bs (omega le) more it)
+sources_joined [] [] _ (_ ∷ _) _ no_values _ _ never _ = absurd never
+sources_joined [] [] _ (_ ∷ _) _ (next_value _ _) _ _ never _ = absurd never
+sources_joined [] [] _ [] _ (next_value _ _) _ _ never _ = absurd never
+sources_joined (_ ∷ _) [] _ (_ ∷ _) _ no_values _ _ never _ = absurd never
+sources_joined (_ ∷ _) [] _ (_ ∷ _) _ (next_value _ _) _ _ never _ = absurd never
+sources_joined (_ ∷ _) [] _ [] _ (next_value _ _) _ _ never _ = absurd never
+sources_joined [] (_ ∷ _) _ _ _ _ _ never _ _ = absurd (omega never)
+sources_joined (_ ∷ _) (_ ∷ _) _ [] _ no_values _ _ never _ = absurd never
+sources_joined (_ ∷ _) (_ ∷ _) _ [] _ (next_value _ _) _ _ never _ = absurd never
+sources_joined (_ ∷ _) (_ ∷ _) _ (_ ∷ _) _ no_values _ _ never _ = absurd never
+
+skipped_length : (n : ℕ) (us : List (ℕ × Word)) → n ≤ length us → n + length (skipped n us) ≡ length us
+skipped_length zero us _ = omega
+skipped_length (suc n) (_ ∷ us) le = omega (skipped_length n us (omega le))
+skipped_length (suc _) [] never = absurd (omega never)
+
+-- ## The fields of a variant
+
+when_found : (b : Bool) (x : Option (List V.Operand)) {y : List V.Operand} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+when_found true x is = (refl, is)
+when_found false x never = absurd (none-ne-some _ never)
+
+pub struct_operand_found : (c : Cx) (ks : List Word) (o : R.Operand) (ys : List V.Operand) → struct_operand c ks o ≡ some ys
+    → (b : Local) × (from : List (ℕ × Word)) × (o ≡ R.copy b) × (c.variants b ≡ none) × (flat_wide c b ≡ some from) × (same_kinds from ks ≡ true) × (word_locals from ≡ ys)
+struct_operand_found c ks (R.copy b) ys is = by_test (is_some (c.variants b))
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no.
+      let (from, from_is, r) = bind_found (flat_wide c b) _ (rw no at is) in
+      let (same, made) = only_if_found (same_kinds from ks) _ r in
+      (b, from, refl, no_variants (c.variants b) no, from_is, same, made))
+  where
+    no_variants : (vs : Option (List (List Word))) → is_some vs ≡ false → vs ≡ none
+    no_variants none _ = refl
+    no_variants (some _) never = absurd (cc only never)
+struct_operand_found _ _ (R.constant _ _) _ never = absurd (none-ne-some _ never)
+
+word_operand_found : (c : Cx) (k : Word) (o : R.Operand) (x : V.Operand) → word_operand c k o ≡ some x
+    → (j : Word) × (operand_of c o ≡ some x) × (operand_kind c o ≡ some j) × (fits_word j k ≡ true)
+word_operand_found c k o x is =
+    let (y, y_is, r1) = bind_found (operand_of c o) _ is in
+    let (j, j_is, r2) = bind_found (operand_kind c o) _ r1 in
+    let (fit, made) = only_if_found (fits_word j k) _ r2 in
+    (j, y_is ∙ ap some made, j_is, fit)
+
+pub choice_operand_found : (c : Cx) (vs : List (List Word)) (o : R.Operand) (x : V.Operand) → choice_operand c vs o ≡ some x
+    → (b : Local) × (j : ℕ) × (k : Word) × (o ≡ R.copy b) × (flat_wide c b ≡ some [ (j, k) ]) × (c.variants b ≡ some vs) × (length vs < 257) × (V.loc j ≡ x)
+choice_operand_found c vs (R.copy b) x is =
+    let (ws, ws_is, r1) = bind_found (flat_wide c b) _ is in
+    let (jv, tag, r2) = bind_found (tag_local ws (c.variants b)) _ r1 in
+    let (tests, made) = only_if_found _ _ r2 in
+    let (same, few) = both_true _ _ tests in
+    let (k, one, variants) = by_word ws (c.variants b) jv tag in
+    (b, jv.0, k, refl, ws_is ∙ ap some one, variants ∙ ap some (same_rows_eq jv.1 vs same), (ltb-eq-true_iff _ _).0 few, made)
+  where
+    by_word : (ws : List (ℕ × Word)) (vb : Option (List (List Word))) (jv : ℕ × List (List Word)) → tag_local ws vb ≡ some jv
+        → (k : Word) × (ws ≡ [ (jv.0, k) ]) × (vb ≡ some jv.1)
+    by_word (jk ∷ []) (some vs) jv is =
+        (jk.1, ap (λ (p : ℕ × List (List Word)). [ (p.0, jk.1) ]) (some-injective _ _ is), ap (λ (p : ℕ × List (List Word)). some p.1) (some-injective _ _ is))
+    by_word (_ ∷ []) none _ never = absurd (none-ne-some _ never)
+    by_word [] _ _ never = absurd (none-ne-some _ never)
+    by_word (_ ∷ (_ ∷ _)) _ _ never = absurd (none-ne-some _ never)
+choice_operand_found _ _ (R.constant _ _) _ never = absurd (none-ne-some _ never)
+
+below_length : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → i < length xs
+below_length (_ ∷ xs) zero x _ = omega
+below_length (_ ∷ xs) (suc i) x is = omega (below_length xs i x is)
+below_length [] _ _ never = absurd (none-ne-some _ never)
+
+abbrev number_of : Value → ℕ
+number_of (int _ (pos n)) = n
+number_of _ = 0
+
+-- What an enum local of one word holds, as a word of eight bits: its variant's number.
+pub choice_value : (bm : Map) (memory : Memory) (e : V.Locals) (vs : List (List Word)) (j : ℕ) (k : Word) (v : Value) → length vs < 257
+    → WideIs bm memory e (some vs) [ (j, k) ] (some v)
+    → (own : Concrete) × (n : ℕ) × (v ≡ aggregate own n no_values) × (bare_at vs n ≡ true) × FieldIs bm memory byte_word (chosen_value n) (e j)
+choice_value bm memory e vs j k (aggregate own n vals) few (ks, ks_at, short, (((is, below), _, _), rest)) =
+    let ks_is : ks ≡ [] = nothing ks (omega short) in
+    let vals_none : vals ≡ no_values = no_vals ks vals ks_is rest in
+    let at_n : get_elem? vs n ≡ some [] = subst (λ l. get_elem? vs n ≡ some l) ks_is ks_at in
+    let n_is : n ≡ e j = ap number_of is in
+    let small : n < 256 = omega (below_length vs n ks ks_at, few) in
+    (own, n, ap (aggregate own n) vals_none, rw ((ltb-eq-true_iff _ _).1 small, at_n) refl, ((ap chosen_value n_is, in_byte (e j) (omega (small, n_is))), tt, tt))
+  where
+    fits_byte : (n : ℕ) → n < 256 → fits u8 (pos n) ≡ true
+    fits_byte n lt = grind_qf only lt
+    in_byte : (n : ℕ) → n < 256 → InRange u8s n
+    in_byte n lt = record { fit = fits_byte n lt; below = omega lt }
+    nothing : (ks : List Word) → length ks ≤ 0 → ks ≡ []
+    nothing [] _ = refl
+    nothing (_ ∷ _) never = absurd (omega never)
+    no_vals : (ks : List Word) (vals : Values) → ks ≡ [] → Fields bm memory e (retyped [] ks) vals → vals ≡ no_values
+    no_vals _ no_values _ _ = refl
+    no_vals [] (next_value _ _) _ never = absurd never
+    no_vals (_ ∷ _) (next_value _ _) _ never = absurd never
+choice_value _ _ _ _ _ _ _ _ never = absurd never
+
+pub tree_sources : (context : Context) {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+    (t : Tree) (os : List R.Operand) (xs : List V.Operand) (vs : List Value) (us : List (ℕ × Word))
+    → tree_operands c t os ≡ some xs → Rel context bm base c locals memory e → traverse (read context locals) os ≡ some vs → length (words_in t) ≤ length us
+    → (fl : Values) × (flat t (to_values vs) ≡ some fl) × Sources bm memory e (retyped us (words_in t)) xs fl
+tree_sources context {bm} {memory = memory} {e = e} leaf [] xs vs us is rel found le =
+    (no_values, subst (λ (ws : List Value). flat leaf (to_values ws) ≡ some no_values) (some-injective _ _ found) refl,
+     subst (λ ys. Sources bm memory e (retyped us []) ys no_values) (some-injective _ _ is) (nothing us))
+  where
+    nothing : (us : List (ℕ × Word)) → Sources bm memory e (retyped us []) [] no_values
+    nothing [] = tt
+    nothing (_ ∷ _) = tt
+tree_sources context {bm} {base} {c} {locals} {memory} {e} (word k rest) (o ∷ os) xs vs (u ∷ us) is rel found le =
+    let (x, x_is, r1) = bind_found (word_operand c k o) _ is in
+    let (ys, ys_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    let (j, o_is, j_is, fit) = word_operand_found c k o x x_is in
+    let (v, v_is, f1) = bind_found (read context locals o) _ found in
+    let (others, others_is, f2) = bind_found (traverse (read context locals) os) _ f1 in
+    let (fl, fl_is, more) = tree_sources context rest os ys others us ys_is rel others_is (omega le) in
+    (next_value v fl,
+     subst (λ (ws : List Value). flat (word k rest) (to_values ws) ≡ some (next_value v fl)) (some-injective _ _ f2) (rw fl_is refl),
+     subst (λ zs. Sources bm memory e ((u.0, k) ∷ retyped us (words_in rest)) zs (next_value v fl)) (some-injective _ _ made)
+       (fitting bm memory j k v (V.val e x) fit (operand_field context o x j o_is j_is rel v v_is), more))
+tree_sources context {bm} {base} {c} {locals} {memory} {e} (inner fields rest) (o ∷ os) xs vs us is rel found le =
+    let (plain, r0) = when_found (only_words fields) _ is in
+    let (ys, ys_is, r1) = bind_found (struct_operand c (words_in fields) o) _ r0 in
+    let (zs, zs_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    let (b, from, o_is, struct_b, at_b, same, ys_are) = struct_operand_found c (words_in fields) o ys ys_is in
+    let (v, v_is, f1) = bind_found (read context locals o) _ found in
+    let (others, others_is, f2) = bind_found (traverse (read context locals) os) _ f1 in
+    let both : length (words_in fields ++ words_in rest) ≡ length (words_in fields) + length (words_in rest) = length-append (words_in fields) (words_in rest) in
+    let first_fits : length (words_in fields) ≤ length us = omega (le, both) in
+    let (fl, fl_is, more) = tree_sources context rest os zs others (skipped (length (words_in fields)) us) zs_is rel others_is
+      (omega (le, both, skipped_length (length (words_in fields)) us first_fits)) in
+    let at_b' : locals b ≡ some v = subst (λ p. read context locals p ≡ some v) o_is v_is in
+    let held : WideIs bm memory e none from (some v) =
+      subst (λ s. WideIs bm memory e s from (some v)) struct_b (subst (WideIs bm memory e (c.variants b) from) at_b' (flat_wides context rel b from at_b)) in
+    let (its, flat_v, first) = by_value plain first_fits from same v held in
+    (joined its fl,
+     subst (λ (ws : List Value). flat (inner fields rest) (to_values ws) ≡ some (joined its fl)) (some-injective _ _ f2) (flat_v (to_values others) fl fl_is),
+     subst (λ qs. Sources bm memory e (retyped us (words_in fields ++ words_in rest)) qs (joined its fl)) (some-injective _ _ made)
+       (sources_joined us (words_in fields) (words_in rest) ys zs its fl first_fits
+         (subst (λ qs. Sources bm memory e (retyped us (words_in fields)) qs its) ys_are first) more))
+  where
+    by_value : only_words fields ≡ true → length (words_in fields) ≤ length us → (from : List (ℕ × Word)) → same_kinds from (words_in fields) ≡ true
+        → (v : Value) → WideIs bm memory e none from (some v)
+        → (its : Values) × ((vals fl : Values) → flat rest vals ≡ some fl → flat (inner fields rest) (next_value v vals) ≡ some (joined its fl))
+          × Sources bm memory e (retyped us (words_in fields)) (word_locals from) its
+    by_value plain fits from same (aggregate own zero its) held =
+        (its, (λ vals fl is. rw (flat_words fields from its plain same held, is) refl), word_sources us from (words_in fields) its fits same held)
+    by_value _ _ _ _ (aggregate _ (suc _) _) never = absurd never
+    by_value _ _ _ _ _ never = absurd never
+tree_sources context {bm} {base} {c} {locals} {memory} {e} (chosen vs rest) (o ∷ os) xs ws (u ∷ us) is rel found le =
+    let (x, x_is, r1) = bind_found (choice_operand c vs o) _ is in
+    let (ys, ys_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    let (b, j, k, o_is, at_b, variants_b, few, x_as) = choice_operand_found c vs o x x_is in
+    let (v, v_is, f1) = bind_found (read context locals o) _ found in
+    let (others, others_is, f2) = bind_found (traverse (read context locals) os) _ f1 in
+    let (fl, fl_is, more) = tree_sources context rest os ys others us ys_is rel others_is (omega le) in
+    let at_b' : locals b ≡ some v = subst (λ p. read context locals p ≡ some v) o_is v_is in
+    let held : WideIs bm memory e (some vs) [ (j, k) ] (some v) =
+      subst (λ s. WideIs bm memory e s [ (j, k) ] (some v)) variants_b (subst (WideIs bm memory e (c.variants b) [ (j, k) ]) at_b' (flat_wides context rel b [ (j, k) ] at_b)) in
+    let (own, n, v_as, bare, field) = choice_value bm memory e vs j k v few held in
+    (next_value (chosen_value n) fl,
+     subst (λ (ws : List Value). flat (chosen vs rest) (to_values ws) ≡ some (next_value (chosen_value n) fl)) (some-injective _ _ f2)
+       (ap (λ v. flat (chosen vs rest) (next_value v (to_values others))) v_as ∙ rw (bare, fl_is) refl),
+     subst (λ zs. Sources bm memory e ((u.0, byte_word) ∷ retyped us (words_in rest)) zs (next_value (chosen_value n) fl)) (some-injective _ _ made)
+       (subst (λ x. FieldIs bm memory byte_word (chosen_value n) (V.val e x)) x_as field, more))
+tree_sources _ (chosen _ _) (_ ∷ _) _ _ [] _ _ _ never = absurd (omega never)
+tree_sources _ (chosen _ _) [] _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+tree_sources _ (word _ _) (_ ∷ _) _ _ [] _ _ _ never = absurd (omega never)
+tree_sources _ leaf (_ ∷ _) _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+tree_sources _ (word _ _) [] _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+tree_sources _ (inner _ _) [] _ _ _ never _ _ _ = absurd (none-ne-some _ never)
+
+steady_joined : (all : List (ℕ × Word)) (xs ys : List V.Operand) → Steady all xs → Steady all ys → Steady all (xs ++ ys)
+steady_joined all [] ys _ it = it
+steady_joined all (_ ∷ xs) ys (here, more) it = (here, steady_joined all xs ys more it)
+
+locals_steady : (all from : List (ℕ × Word)) → ((i : ℕ) → Among i all → Among i from → ⊥) → Steady all (word_locals from)
+locals_steady all [] _ = tt
+locals_steady all (fr ∷ from) apart =
+    ((λ d v e it. set_other e d v fr.0 (λ is_d. apart d it (inl (sym is_d)))), locals_steady all from (λ i it there. apart i it (inr there)))
+
+pub tree_steady : {c : Cx} {next : ℕ} → Good c next → (a : Local) (all : List (ℕ × Word)) (ts : List Tree) → c.wide a ≡ some all → c.trees a ≡ some ts
+    → (t : Tree) (os : List R.Operand) (xs : List V.Operand) → tree_operands c t os ≡ some xs → Steady all xs
+tree_steady good a all ts at deep leaf [] xs is = subst (Steady all) (some-injective _ _ is) tt
+tree_steady {c} good a all ts at deep (word k rest) (o ∷ os) xs is =
+    let (x, x_is, r1) = bind_found (word_operand c k o) _ is in
+    let (ys, ys_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    subst (Steady all) (some-injective _ _ made)
+      (operand_steady good a all at o x (word_operand_found c k o x x_is).1, tree_steady good a all ts at deep rest os ys ys_is)
+tree_steady {c} good a all ts at deep (inner fields rest) (o ∷ os) xs is =
+    let (_, r0) = when_found (only_words fields) _ is in
+    let (ys, ys_is, r1) = bind_found (struct_operand c (words_in fields) o) _ r0 in
+    let (zs, zs_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    let (b, from, _, _, at_b, _, ys_are) = struct_operand_found c (words_in fields) o ys ys_is in
+    let (wide_b, plain_b) = flat_at c b at_b in
+    let differ : a ≡ b → ⊥ = λ same. none-ne-some _ (sym plain_b ∙ subst (λ i. c.trees i ≡ some ts) same deep) in
+    subst (Steady all) (some-injective _ _ made)
+      (steady_joined all ys zs (subst (Steady all) ys_are (locals_steady all from (good.wide_apart a b all from at wide_b differ)))
+        (tree_steady good a all ts at deep rest os zs zs_is))
+tree_steady {c} good a all ts at deep (chosen vs rest) (o ∷ os) xs is =
+    let (x, x_is, r1) = bind_found (choice_operand c vs o) _ is in
+    let (zs, zs_is, made) = bind_found (tree_operands c rest os) _ r1 in
+    let (b, j, k, _, at_b, _, _, x_as) = choice_operand_found c vs o x x_is in
+    let (wide_b, plain_b) = flat_at c b at_b in
+    let differ : a ≡ b → ⊥ = λ same. none-ne-some _ (sym plain_b ∙ subst (λ i. c.trees i ≡ some ts) same deep) in
+    subst (Steady all) (some-injective _ _ made)
+      (steady_joined all [ x ] zs (subst (λ x. Steady all [ x ]) x_as (locals_steady all [ (j, k) ] (good.wide_apart a b all [ (j, k) ] at wide_b differ)))
+        (tree_steady good a all ts at deep rest os zs zs_is))
+tree_steady _ _ _ _ _ _ (chosen _ _) [] _ never = absurd (none-ne-some _ never)
+tree_steady _ _ _ _ _ _ leaf (_ ∷ _) _ never = absurd (none-ne-some _ never)
+tree_steady _ _ _ _ _ _ (word _ _) [] _ never = absurd (none-ne-some _ never)
+tree_steady _ _ _ _ _ _ (inner _ _) [] _ never = absurd (none-ne-some _ never)
+
+-- The same for all words of such a local: an enum has the variant's number first.
+led_sources : (context : Context) {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+    (variants : Option (List (List Word))) (t : Tree) (k : ℕ) (os : List R.Operand) (xs : List V.Operand) (vs : List Value) (ws : List (ℕ × Word))
+    → tree_operands c t os ≡ some xs → Rel context bm base c locals memory e → traverse (read context locals) os ≡ some vs → k < 4294967296
+    → row_fits variants ws t ≡ true
+    → (fl : Values) × (flat t (to_values vs) ≡ some fl) × Sources bm memory e (retyped ws (led variants (words_in t))) (led_consts variants k xs) (led_values variants k fl)
+led_sources context none t k os xs vs ws is rel found _ fits =
+    tree_sources context t os xs vs ws is rel found (omega (kinds_length ws (words_in t) fits))
+led_sources context (some _) t k os xs vs (_ ∷ us) is rel found small fits =
+    let short = (ltb-eq-true_iff _ _).0 fits in
+    let (fl, fl_is, sources) = tree_sources context t os xs vs us is rel found (omega short) in
+    (fl, fl_is, (((refl, small), tt, tt), sources))
+led_sources _ (some _) _ _ _ _ _ [] _ _ _ _ never = absurd (omega ((ltb-eq-true_iff _ _).0 never))
+
+led_steady : (all : List (ℕ × Word)) (variants : Option (List (List Word))) (k : ℕ) (xs : List V.Operand) → Steady all xs → Steady all (led_consts variants k xs)
+led_steady _ none _ _ it = it
+led_steady _ (some _) _ _ it = ((λ _ _ _ _. refl), it)
+
+-- The copy of such a local.
+led_copied : (bm : Map) (memory : Memory) (e e' : V.Locals) (variants : Option (List (List Word))) (ws from : List (ℕ × Word)) (xs : List V.Operand) (x : Value)
+    → other_fields ws from ≡ some xs → Copied e e' from ws → WideIs bm memory e variants from (some x) → WideIs bm memory e' variants ws (some x)
+led_copied bm memory e e' (some vs) ws from xs x _ copied it = wide_copied bm memory e e' vs from ws x copied it
+led_copied bm memory e e' none ws from xs (aggregate _ zero vals) is copied it = by_field ws from xs vals is copied it
+  where
+    by_field : (ws from : List (ℕ × Word)) (xs : List V.Operand) (vals : Values) → other_fields ws from ≡ some xs → Copied e e' from ws
+        → Fields bm memory e from vals → Fields bm memory e' ws vals
+    by_field [] [] _ no_values _ _ _ = tt
+    by_field (jk ∷ ws) (fr ∷ from) xs (next_value v vs) is (here', more) (here, there) =
+        let (rest, rest_is, r1) = bind_found (other_fields ws from) _ is in
+        by_test (same_word fr.1 jk.1)
+          (λ same. (subst⁻¹ (FieldIs bm memory jk.1 v) here' (subst (λ k. FieldIs bm memory k v (e fr.0)) (same_word_eq fr.1 jk.1 same) here),
+                    by_field ws from rest vs rest_is more there))
+          (λ other. absurd (none-ne-some _ (rw other at r1)))
+    by_field [] [] _ (next_value _ _) _ _ never = absurd never
+    by_field (_ ∷ _) (_ ∷ _) _ no_values _ _ never = absurd never
+    by_field [] (_ ∷ _) _ _ never _ _ = absurd (none-ne-some _ never)
+    by_field (_ ∷ _) [] _ _ never _ _ = absurd (none-ne-some _ never)
+led_copied _ _ _ _ none _ _ _ (aggregate _ (suc _) _) _ _ never = absurd never
+led_copied _ _ _ _ none _ _ _ _ _ _ never = absurd never
+
+-- Two locals of the same trees, both enums or both structs, have the same variants.
+same_variants : (one other : Option (List (List Word))) (ts : List Tree) → same_led one other ≡ true → Rows one ts → Rows other ts → one ≡ other
+same_variants none none _ _ _ _ = refl
+same_variants (some _) (some _) _ _ a b = ap some (a ∙ sym b)
+same_variants none (some _) _ never _ _ = absurd (cc only never)
+same_variants (some _) none _ never _ _ = absurd (cc only never)
+
+-- ## The statements
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- `a := E::k { … }`: afterwards the first word is the variant's number, and the next ones are the fields' words.
+  pub tree_built : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (ts : List Tree) (ty : Ty) (k : ℕ) (os : List R.Operand) (t : Tree) (xs : List V.Operand)
+      (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.wide a ≡ some ws → c.trees a ≡ some ts → get_elem? ts k ≡ some t → k < 4294967296 → row_fits (c.variants a) ws t ≡ true → tree_operands c t os ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all (retyped ws (led (c.variants a) (words_in t))) (led_consts (c.variants a) k xs)) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.construct ty k os)) locals) memory (Post' c o)
+  tree_built {c} {next} {locals} {memory} {e} {chk} prog n a ws ts ty k os t xs m o good rel sane held at deep k_at small short xs_is h =
+      in_turn W (by_action W
+        (acts_on W (concrete context ty) _ λ own _.
+          acts_on W (traverse (read context locals) os) _ λ vals found.
+            acting W (some (ret (aggregate own k (to_values vals))))
+              (finishes W context c.tys locals a (aggregate own k (to_values vals)) λ _.
+                let ks : List Word = led (c.variants a) (words_in t) in
+                let (fl, fl_is, sources) = led_sources context (c.variants a) t k os xs vals ws xs_is rel found small short in
+                let (e', o_is, keep, fields) = assigns_run {chk = chk} prog bm memory ws (retyped ws ks) (led_consts (c.variants a) k xs) (led_values (c.variants a) k fl)
+                  (retyped_in ws ks) (retyped_distinct ws ks (good.wide_distinct a ws at))
+                  (led_steady ws (c.variants a) k xs (tree_steady good a ws ts at deep t os xs xs_is)) n ftop e m o
+                  sources h in
+                subst⁻¹ (λ oo. Post' c oo (normally (update locals a (aggregate own k (to_values vals)))) memory) o_is
+                  (rel_unpacked a ws (aggregate own k (to_values vals)) good at (λ i out. keep i (λ it. out (retyped_in ws ks i it)))
+                     (packed_at (c.trees a) ts (c.variants a) ws own k (to_values vals) fl t deep (good.trees_rows a ts deep) k_at short fl_is fields) rel, sane,
+                   held_update c ftop bm locals m a (aggregate own k (to_values vals)) held (good.wide_kind a ws at).4))))
+
+  -- `a := b` for two such locals.
+  pub tree_moved : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a b : Local) (ws from : List (ℕ × Word)) (ts : List Tree) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → c.wide a ≡ some ws → c.trees a ≡ some ts → c.wide b ≡ some from → c.trees b ≡ some ts → same_led (c.variants a) (c.variants b) ≡ true → (a ≡ b → ⊥)
+      → other_fields ws from ≡ some xs → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.operand (R.copy b))) locals) memory (Post' c o)
+  tree_moved {c} {next} {locals} {memory} {e} {chk} prog n a b ws from ts xs m o good rel sane held at deep at_b deep_b alike differ xs_is h =
+      in_turn W (by_action W (acts_on W (read context locals (R.copy b)) _ λ x found.
+        acting W (some (ret x)) (finishes W context c.tys locals a x λ _.
+          let (y, y_is) = some_value ts x in
+          let variants_are : c.variants a ≡ c.variants b = same_variants (c.variants a) (c.variants b) ts alike (good.trees_rows a ts deep) (good.trees_rows b ts deep_b) in
+          let was0 : WideIs bm memory e (c.variants b) from (unpacked (c.trees b) (some x)) =
+            subst (λ v. WideIs bm memory e (c.variants b) from (unpacked (c.trees b) v)) found (rel.wides b from at_b) in
+          let was : WideIs bm memory e (c.variants a) from (some y) =
+            subst⁻¹ (λ s. WideIs bm memory e s from (some y)) variants_are
+              (subst (WideIs bm memory e (c.variants b) from) (ap (λ t. unpacked t (some x)) deep_b ∙ y_is) was0) in
+          let (e', o_is, keep, copied) = moves_run {chk = chk} prog ws from xs (good.wide_distinct a ws at) (good.wide_apart a b ws from at at_b differ)
+            xs_is n ftop e m o h in
+          let now : WideIs bm memory e' (c.variants a) ws (unpacked (c.trees a) (some x)) =
+            subst⁻¹ (WideIs bm memory e' (c.variants a) ws) (ap (λ t. unpacked t (some x)) deep ∙ y_is)
+              (led_copied bm memory e e' (c.variants a) ws from xs y xs_is copied was) in
+          subst⁻¹ (λ oo. Post' c oo (normally (update locals a x)) memory) o_is
+            (rel_unpacked a ws x good at keep now rel, sane, held_update c ftop bm locals m a x held (good.wide_kind a ws at).4))))
+    where
+      some_value : (ts : List Tree) (x : Value) → (y : Value) × (unpacked (some ts) (some x) ≡ some y)
+      some_value ts (aggregate own v vals) = by_flat (bind (get_elem? ts v) λ t. flat t vals)
+        where
+          by_flat : (r : Option Values) → (y : Value) × (elim r [ | some xs ↦ some (aggregate own v xs) | none ↦ some unit ] ≡ some y)
+          by_flat (some xs) = (aggregate own v xs, refl)
+          by_flat none = (unit, refl)
+      some_value ts _ = (unit, refl)
+
+  -- `a := b.k.f` for the struct in field `f` of variant `k` of such a local.
+  pub inner_moved : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a b : Local) (v f : ℕ) (ws from : List (ℕ × Word)) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ none → inner_part c b v f ≡ some from
+      → other_fields ws from ≡ some xs → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.extract (R.copy b) v f)) locals) memory (Post' c o)
+  inner_moved {c} {next} {locals} {memory} {e} {chk} prog n a b v f ws from xs m o good rel sane held at struct part xs_is h =
+      let (ts, deep, r1) = bind_found (c.trees b) _ part in
+      let (all, wide_b, r2) = bind_found (c.wide b) _ r1 in
+      let (t, t_at, r3) = bind_found (get_elem? ts v) _ r2 in
+      let ((off, fs), in_t, r4) = bind_found (tree_inner t f) _ r3 in
+      let (both_are, made) = only_if_found (only_words fs && row_fits (c.variants b) all t) _ r4 in
+      let (plain, fits) = both_true _ _ both_are in
+      let (wide_a, plain_a) = flat_at c a at in
+      let from_is : retyped (skipped (led_at (c.variants b) off) all) (words_in fs) ≡ from = made in
+      let differ : a ≡ b → ⊥ = λ same. none-ne-some _ (sym plain_a ∙ subst⁻¹ (λ i. c.trees i ≡ some ts) same deep) in
+      let apart : (i : ℕ) → Among i ws → Among i from → ⊥ = λ i it there.
+        good.wide_apart a b ws all wide_a wide_b differ i it
+          (in_skipped (led_at (c.variants b) off) all i (retyped_in (skipped (led_at (c.variants b) off) all) (words_in fs) i (subst⁻¹ (Among i) from_is there))) in
+      in_turn W (by_action W (acts_on W (locals b) _
+        (by_value ts all t off fs t_at in_t plain fits from_is apart wide_a (good.trees_rows b ts deep)
+          (subst (λ u. WideIs bm memory e (c.variants b) all (unpacked u (locals b))) deep (rel.wides b all wide_b)))))
+    where
+      Goal : Value → Type 0
+      Goal x = Acts W (elim x [
+        | aggregate _ own fields ↦ cond (eqb own v) (bind (get_elem? (from_values fields) f) gives) none
+        | _ ↦ none
+      ]) memory (λ z after. Gives W (RattleDenotation.Denotation.finish_with context c.tys locals a z) after (Post' c o))
+      by_inner : (ts : List Tree) (all : List (ℕ × Word)) (t : Tree) (off : ℕ) (fs : Tree) (own : Concrete) (vals : Values) (x : Value)
+          → get_elem? ts v ≡ some t → tree_inner t f ≡ some (off, fs) → only_words fs ≡ true → row_fits (c.variants b) all t ≡ true → retyped (skipped (led_at (c.variants b) off) all) (words_in fs) ≡ from
+          → Rows (c.variants b) ts → WideIs bm memory e (c.variants b) all (unpacked (some ts) (some (aggregate own v vals)))
+          → get_elem? (from_values vals) f ≡ some x → (own' : Concrete) × (its : Values) × (x ≡ aggregate own' 0 its) × Fields bm memory e from its
+      by_inner ts all t off fs own vals x t_at in_t plain fits from_is rows holds x_is =
+          let (fl, fl_is, fields) = unpacked_at ts (c.variants b) all own v vals t rows t_at fits holds in
+          let (own', its, ys, x_as, flat_is, holds') = inner_led (c.variants b) all t vals fl f off fs x fl_is in_t fields x_is in
+          (own', its, x_as, subst (λ ps. Fields bm memory e ps its) from_is
+            (subst⁻¹ (Fields bm memory e (retyped (skipped (led_at (c.variants b) off) all) (words_in fs))) (flat_same fs its ys plain flat_is) holds'))
+        where
+          inner_led : (variants : Option (List (List Word))) (all : List (ℕ × Word)) (t : Tree) (vals fl : Values) (f off : ℕ) (fs : Tree) (x : Value)
+              → flat t vals ≡ some fl → tree_inner t f ≡ some (off, fs)
+              → Fields bm memory e (retyped all (led variants (words_in t))) (led_values variants v fl) → get_elem? (from_values vals) f ≡ some x
+              → (own' : Concrete) × (its ys : Values) × (x ≡ aggregate own' 0 its) × (flat fs its ≡ some ys)
+                × Fields bm memory e (retyped (skipped (led_at variants off) all) (words_in fs)) ys
+          inner_led none all t vals fl f off fs x fl_is in_t fields x_is = inner_is t all vals fl f off fs x fl_is in_t fields x_is
+          inner_led (some _) (_ ∷ us) t vals fl f off fs x fl_is in_t (_, fields) x_is = inner_is t us vals fl f off fs x fl_is in_t fields x_is
+          inner_led (some _) [] _ _ _ _ _ _ _ _ _ never _ = absurd never
+      by_value : (ts : List Tree) (all : List (ℕ × Word)) (t : Tree) (off : ℕ) (fs : Tree)
+          → get_elem? ts v ≡ some t → tree_inner t f ≡ some (off, fs) → only_words fs ≡ true → row_fits (c.variants b) all t ≡ true → retyped (skipped (led_at (c.variants b) off) all) (words_in fs) ≡ from
+          → ((i : ℕ) → Among i ws → Among i from → ⊥) → c.wide a ≡ some ws
+          → Rows (c.variants b) ts → WideIs bm memory e (c.variants b) all (unpacked (some ts) (locals b))
+          → (x : Value) → locals b ≡ some x → Goal x
+      by_value ts all t off fs t_at in_t plain fits from_is apart wide_a rows holds (aggregate own u vals) found = by_test (eqb u v)
+          (λ yes. rw yes (acts_on W (get_elem? (from_values vals) f) gives λ x x_is.
+            let u_is : u ≡ v = (eqb-eq-true_iff u v).0 yes in
+            let holds' : WideIs bm memory e (c.variants b) all (unpacked (some ts) (some (aggregate own v vals))) =
+              subst (λ i. WideIs bm memory e (c.variants b) all (unpacked (some ts) (some (aggregate own i vals)))) u_is
+                (subst (λ y. WideIs bm memory e (c.variants b) all (unpacked (some ts) y)) found holds) in
+            let (own', its, x_as, fields) = by_inner ts all t off fs own vals x t_at in_t plain fits from_is rows holds' x_is in
+            acting W (some (ret x)) (finishes W context c.tys locals a x λ _.
+              let (e', o_is, keep, fields') = assigns_run {chk = chk} prog bm memory ws ws xs its (λ _ it. it)
+                (good.wide_distinct a ws wide_a) (moved_steady ws ws from xs apart xs_is) n ftop e m o (moved_sources ws from xs its xs_is fields) h in
+              subst⁻¹ (λ y. Post' c o (normally (update locals a y)) memory) x_as
+                (subst⁻¹ (λ oo. Post' c oo (normally (update locals a (aggregate own' 0 its))) memory) o_is
+                  (rel_wide a ws (aggregate own' 0 its) good at keep (as_struct bm memory e' ws (aggregate own' 0 its) struct fields') rel, sane,
+                   held_update c ftop bm locals m a (aggregate own' 0 its) held (good.wide_kind a ws wide_a).4)))))
+          (λ no. rw no (acting W none tt))
+      by_value _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = acting W none tt

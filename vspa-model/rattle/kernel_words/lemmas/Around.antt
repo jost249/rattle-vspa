@@ -1,0 +1,72 @@
+-- What a safe function over such a kernel needs, whatever its blocks are.
+mod Around {𝓁} where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists, given, truth
+from RattleDescriptions.Use {𝓁} use Basics
+from RattleLanguage.Bytes use overlap, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use int_align
+from RattleLanguage.Types use array_of
+from RattleLanguage.Value use Pointer, Value
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, Scalar
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Meaning {𝓁} use own
+from RattleOwnership.Model use Model, number, number_of
+from RattleOwnership.Name {𝓁} use Name
+from RattleOwnership.Observations.Observing use observed
+from RattleOwnership.References use scalar_model
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use HasLayout, int_type, type_align
+from RattleSep.Places.Arrays {𝓁} use array_size
+from RattleSep.Places.Typing use layout_is
+from RattleSpecs.Proofs.SepAssertion {𝓁} use comm, first, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use for_each, for_each_beside, give
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Observing use observed_possible
+from native.Bool use leb
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub renumbered : (words : List ℕ) → map number_of (map number words) ≡ words
+renumbered [] = refl
+renumbered (word ∷ rest) = ap (word ∷◌) (renumbered rest)
+
+pub sides : (a s b t : ℕ) → 0 < s → 0 < t → overlap (range a s) (range b t) ≡ false → (a + s ≤ b) ⊎ (b + t ≤ a)
+sides a s b t some_a some_b e = pick (leb (a + s) b) refl
+  where
+    pick : (r : Bool) → leb (a + s) b ≡ r → (a + s ≤ b) ⊎ (b + t ≤ a)
+    pick true h = inl (grind only h)
+    pick false h = inr (grind only (h, e, some_a, some_b))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ (wide : int_align S.declarations.target 4 ≡ 4) where
+  pub word_align : type_align (int_type u32) ≡ 4
+  word_align =
+      ap (λ (l : Layout). l.align)
+        (layout_is (int_type u32) (int_layout S.declarations.target u32) refl)
+      ∙ wide
+
+  pub words_align : {count : ℕ} → HasLayout (array_of (int_type u32) count) → type_align (array_of (int_type u32) count) ≡ 4
+  words_align has = (array_size S.valid_target has).1 ∙ word_align
+
+-- What a call leaves for its starred clauses, and for the others.
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub starred_rest : (v : Value) (Owned Seen : Model × Value → Assertion) (Q : Assertion)
+      → (exists λ (o : Model × Value). given (v ≡ o.1) (Owned o) ∗ Seen o ∗ Q) ⊢ Q
+  starred_rest _ _ _ _ = for_each λ _. second _ ⨾ second _
+
+  pub starred_seen : (G : Basics) (ty : Ty) (v : Value) (Holds : Model × Value → Ends → Type 𝓁) (Q : Assertion)
+      → (exists λ (o : Model × Value). given (v ≡ o.1) (own (Scalar ty) o.0 v) ∗ observed (Holds o) ∗ Q)
+        ⊢ truth ((π : Ends) × Holds (scalar_model v, v) π)
+  starred_seen G ty v Holds Q = for_each λ o.
+      for_each_beside _ _ λ e.
+        let instance builtins = G.runtime.builtins in
+        mono (scalar_out ty o.0 v) (first _)
+        ⨾ for_each_beside _ _ λ m.
+          second _ ⨾ observed_possible _
+          ⨾ for_each λ z. give (z.0, subst (λ o. Holds o z.0) (λ i. (sym m i, sym e i)) z.1)

@@ -10,7 +10,7 @@ from Rattle.body.specs.Types use Access, shared, unique
 from RattleReference.Checks.Boxes use check_move_from, check_still_boxed
 from RattleReference.Elaboration.Builder use
     Build, Steps, a_finally, all_items, apart, as_body, compute, constant, emit, end_of, move_to,
-    new_local, top_of, unreachable
+    new_local, the_target, top_of, unreachable
 from RattleReference.Elaboration.Calls use borrow_elements, call_item, call_subslice, call_trait
 from RattleReference.Elaboration.Closures use closure_value
 from RattleReference.Elaboration.Control use run_block, run_if, run_match
@@ -216,7 +216,8 @@ mod _ ⦃inner : Elaborator⦄ where
 
   abbrev value_expression : Position → Expr → Build Variable
   value_expression position = elim [
-    | literal τ it ↦ do constant τ (← lift (bits_of (← all_items) (literal τ it)))
+    | literal τ it ↦ do
+      constant τ (← lift (bits_of (← the_target) (← all_items) (literal τ it)))
     | apply τ operation operands ↦
         with_operands position (operation_value position τ operation (from_many operands))
     | closure τ is_move expected patterns body ↦

@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The targets that layouts are computed for, one for each width of word.
+
+from Rattle.layout.types use word-Word as Word
+from RattleLanguage.Target use Target, bits32, little_endian, x86_64
+from std.Bool use false, true
+from std.Path use refl
+
+-- NXP's VSPA2 DSP: 32-bit words, byte addresses, one core and no operating system. It lives here,
+-- not in `RattleLanguage.Target`, until the prover needs it, because a change to the logic needs a
+-- new compiler.
+--
+-- Where the numbers come from (vspa-model/docs/BACKEND.md):
+-- * `pointer_size`, `pointer_align`: a pointer is a byte address `2h + b` in one 32-bit register, as
+--   decided in §4.4 (option 1). That is our own choice: fsvspacc's pointers hold half-word addresses.
+-- * `int_max_align = 8`: measured (§4.4). fsvspacc gives `long long`, `double` and `long double`
+--   8 bytes and an alignment of 8, as the offset of a field after one `char` shows; `int`, `long`,
+--   `float` and pointers 4 and 4. So `u64`, `i64` and `f64` are 8-aligned; fsvspacc has no 128-bit
+--   type, and `u128` is 8-aligned too.
+-- * Not modelled: fsvspacc also aligns any struct larger than one half-word to 4 bytes. The
+--   language's layout rules give a struct the largest alignment of its fields, so such a struct has
+--   to say `#[repr(C, align(4))]` to have fsvspacc's layout.
+abbrev pub vspa2 : Target
+vspa2 = record {
+  pointer_size = bits32;
+  pointer_align = 4;
+  int_max_align = 8;
+  are_powers = (2, 3, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 4;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = true;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}
+
+abbrev pub target_of : Word → Target
+target_of Word.Bits32 = vspa2
+target_of Word.Bits64 = x86_64

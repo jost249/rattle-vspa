@@ -1,0 +1,423 @@
+-- The runs of `main` of a `LineProgram`, between its call and its end: it comes to the call with the message in its storage (`comes_to_call`), and from the call's
+-- return it sends the storage's bytes and ends with 0 (`its_end`). The layouts of the message's types compute only where the size is a number, so what they give is
+-- a record of equations (`Facts`), which each program shows by `refl`.
+
+from RattleLanguage.Options use bind, ◌>>=◌ as ◌>>=ₒ◌
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Syntax use FunctionId, Function
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesProgram as L
+from Prim.Native.Nat use ◌*◌, suc, ℕ, ◌%◌, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context, gives, performs
+from RattleDenotation.Denotation use Flow, and_then, choose_nans, context_of, finish_with, normally, or_fault, run_body, run_statement, run_rvalue, run_action
+from RattleDenotation.Expressions use Locals, read, update, evaluate, store_action
+from RattleDenotation.Operations use Invocation, call, Op, Call, on_memory, system_call
+from RattleDenotation.Platform use Event
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Syntax use Body, Statement, Ty, assign, i32, u32
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, bool, int, ptr, unit
+from RattleMachine.Machine use Starts, State, Steps, halted, returned, running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World, sent_numbers
+from RattleMemory.Memory use Memory, load_bytes, pointer_into
+from RattleMemory.Result use done
+from RattleTrees.Node use op, ◌⊕◌
+from RattleTrees.Tree use pure, root, trigger, ◌>>=◌, Tree, node
+from RattleVspaHost.Messages use complete, receive
+from VspaTranslation.Forward use Leads, calling_now, leads_first, run_bind, run_nans, run_pure
+from VspaTranslation.MainWalk use a_word, on_chip
+from VspaTranslation.MainWalk use
+    Entered, Flows, Goes, Holds, IsFirst, IsMain, Message, P, Runs, Sent, Storage, Walk, Whole, after_body, answered, assigned, begins_so, bytes_of, enters, finishes, goes_to,
+    known_value, leads_found, no_locals, one_then, received_log, receives, rest_ends, sends, stored_whole, word_loaded
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Walk use NeverFaults, awake
+from native.Nat use add-zero
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inr, inl
+from std.Option use none, some, Option
+from std.Path use ap, refl, subst, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- The status that `main` answers with.
+abbrev pub done_status : ℕ
+done_status = 1
+
+
+mod _ (p : LineProgram) (some_bytes : 0 < 2 * p.count) (few_bytes : 2 * p.count < 2147483648) where
+  abbrev size : ℕ
+  size = L.size p
+
+  abbrev main_generics : M.Generics
+  main_generics = L.main_generics p
+
+  abbrev main_variables : List M.Ty
+  main_variables = L.main_variables p
+
+  abbrev storage_body : Body
+  storage_body = L.storage_body p
+
+  abbrev main_mir : Function
+  main_mir = L.main_mir p
+
+  mod _ (rest : Program) (first : State) (fine : NeverFaults (on_chip rest) first) (at : ℕ) (even : at % 128 ≡ 0) where
+    abbrev pub program : Program
+    program = on_chip rest
+
+    abbrev context : Context
+    context = elim (context_of program.declarations main_mir []) [ some it ↦ it | none ↦ record { declarations = program.declarations; environment = [] } ]
+
+    abbrev types : List Ty
+    types = main_variables
+
+    abbrev pub walk : Walk
+    walk = record {
+      size = size; align = 128; some_bytes = some_bytes; few_bytes = few_bytes; at = at; even = even; rest = program; first = first; fine = fine; context = context; types = types
+    }
+
+    -- ## The locals
+
+    abbrev four : (id a : ℕ) (v1 v2 v3 v4 : Value) → Locals
+    four id a v1 v2 v3 v4 = update (update (update (update (update (no_locals walk main_generics (M.generic 1) storage_body) 0 (ptr (P id a))) 1 v1) 2 v2) 3 v3) 4 v4
+
+    abbrev five : (id a : ℕ) (v1 v2 v3 v4 : Value) → Locals
+    five id a v1 v2 v3 v4 = update (four id a v1 v2 v3 v4) 5 (ptr (P id a))
+
+    abbrev six : (id a : ℕ) (v1 v2 v3 v4 : Value) → Locals
+    six id a v1 v2 v3 v4 = update (five id a v1 v2 v3 v4) 6 (int i32 (pos size))
+
+    abbrev eight : (id a : ℕ) (v1 v2 v3 v4 : Value) → Locals
+    eight id a v1 v2 v3 v4 = update (update (six id a v1 v2 v3 v4) 7 (bool true)) 8 (bool false)
+
+    -- At the call. Local 9 is the request's number.
+    abbrev pub nine : (id a : ℕ) (v1 v2 v3 v4 v9 : Value) → Locals
+    nine id a v1 v2 v3 v4 v9 = update (eight id a v1 v2 v3 v4) 9 v9
+
+    -- ## The statements
+
+    abbrev s1 : Statement
+    s1 = M.assign 1 (M.operand (M.constant (M.generic 3) 0))
+    abbrev s2 : Statement
+    s2 = M.assign 2 (M.construct (M.generic 4) 0 (M.copy 1 ∷ []))
+    abbrev s3 : Statement
+    s3 = M.assign 3 (M.construct (M.generic 6) 0 [])
+    abbrev s4 : Statement
+    s4 = M.assign 4 (M.construct (M.generic 1) 0 (M.copy 2 ∷ M.copy 3 ∷ []))
+    abbrev s5 : Statement
+    s5 = M.store (M.deref (M.copy 0) (M.generic 1)) (M.copy 4)
+    abbrev s6 : Statement
+    s6 = M.assign 5 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0))
+    abbrev s7 : Statement
+    s7 = M.assign 6 (M.intrinsic (M.system_call "vspa_receive") (M.copy 5 ∷ M.constant M.usize size ∷ []))
+    abbrev s8 : Statement
+    s8 = M.assign 7 (M.binary M.eq M.isize (M.copy 6) (M.constant M.isize size))
+    abbrev s9 : Statement
+    s9 = M.assign 8 (M.unary M.not M.bool (M.copy 7))
+    abbrev s10 : Statement
+    s10 = M.cond (M.copy 8) (M.seq (M.return (M.constant (M.int M.u8) 1)) M.skip) M.skip
+    abbrev s11 : Statement
+    s11 = M.assign 9 (M.load (M.element_of (M.field_of (M.element_of (M.deref (M.copy 0) (M.generic 7)) (M.constant M.usize 0)) 0 0) (M.constant M.usize 0)))
+    abbrev s12 : Statement
+    s12 = M.call 10 (M.function p.callee_id []) (M.copy 0 ∷ [])
+    abbrev s13 : Statement
+    s13 = M.assign 11 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0))
+    abbrev s14 : Statement
+    s14 = M.assign 12 (M.intrinsic (M.system_call "vspa_complete") (M.copy 9 ∷ M.constant (M.int M.u32) 1 ∷ M.constant (M.int M.u32) 0 ∷ M.copy 11 ∷ M.constant M.usize size ∷ []))
+
+    abbrev b14 : Body
+    b14 = M.seq s14 M.skip
+    abbrev b13 : Body
+    b13 = M.seq s13 b14
+    abbrev b12 : Body
+    b12 = M.seq s12 b13
+    abbrev b11 : Body
+    b11 = M.seq s11 b12
+    abbrev b10 : Body
+    b10 = M.seq s10 b11
+    abbrev b9 : Body
+    b9 = M.seq s9 b10
+    abbrev b8 : Body
+    b8 = M.seq s8 b9
+    abbrev b7 : Body
+    b7 = M.seq s7 b8
+    abbrev b6 : Body
+    b6 = M.seq s6 b7
+    abbrev b5 : Body
+    b5 = M.seq s5 b6
+    abbrev b4 : Body
+    b4 = M.seq s4 b5
+    abbrev b3 : Body
+    b3 = M.seq s3 b4
+    abbrev b2 : Body
+    b2 = M.seq s2 b3
+    abbrev b1 : Body
+    b1 = M.seq s1 b2
+
+    -- The address of the message's first word, as `main` computes it.
+    abbrev pub from : ℕ → ℕ
+    from a = suc a + 0 + 0 + 0
+
+    -- ## What a given program shows by `refl`: with a size that is a variable, the layouts don't compute.
+
+    abbrev address : M.Rvalue
+    address = M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0)
+
+    abbrev ten : (id a : ℕ) (v1 v2 v3 v4 v9 value : Value) → Locals
+    ten id a v1 v2 v3 v4 v9 value = update (nine id a v1 v2 v3 v4 v9) 10 value
+
+    abbrev loads_first : (id from : ℕ) → Tree (Op ⊕ Call) Value
+    loads_first id from = node (op (inl (on_memory (load (pointer_into id from) 4 4))) λ found. or_fault (a_word walk found))
+
+    abbrev receives_it : (id a : ℕ) → Tree (Op ⊕ Call) Value
+    receives_it id a = node (op (inl (system_call "vspa_receive" (ptr (P id a) ∷ int M.u32 (pos size) ∷ []))) λ result. or_fault (some (int i32 result)))
+
+    abbrev completes_it : (id a w0 : ℕ) → Tree (Op ⊕ Call) Value
+    completes_it id a w0 =
+        node (op (inl (system_call "vspa_complete" (int M.u32 (pos w0) ∷ int M.u32 (pos done_status) ∷ int M.u32 (pos 0) ∷ ptr (P id a) ∷ int M.u32 (pos size) ∷ [])))
+          λ result. or_fault (some (int i32 result)))
+
+    pub record Facts : Type 0 where
+      pub main : IsMain walk main_generics (M.generic 1) storage_body p.main_id
+      pub made : (v2 v3 : Value) → Value
+      pub makes : (id a : ℕ) (v1 v2 v3 : Value) → let locals : Locals = update (update (update (update (no_locals walk main_generics (M.generic 1) storage_body) 0 (ptr (P id a))) 1 v1) 2 v2) 3 v3 in
+          run_rvalue context.declarations.target (M.construct (M.generic 1) 0 (M.copy 2 ∷ M.copy 3 ∷ [])) (evaluate context locals (M.construct (M.generic 1) 0 (M.copy 2 ∷ M.copy 3 ∷ []))) ≡ run_action (some (made v2 v3) >>=ₒ gives)
+      pub encoded : (v4 : Value) (nans : ℕ) → Option Bytes
+      pub stores : (id a : ℕ) (v1 v2 v3 v4 : Value) (nans : ℕ) → run_action (store_action context (four id a v1 v2 v3 v4) (M.deref (M.copy 0) (M.generic 1)) (M.copy 4) nans)
+          ≡ run_action (bind (encoded v4 nans) λ bytes. performs (on_memory (store (P id a) size 128 bytes)) λ _. some unit)
+      pub address_before : (id a : ℕ) (v1 v2 v3 v4 : Value) → run_rvalue context.declarations.target address (evaluate context (four id a v1 v2 v3 v4) address) ≡ run_action (some (ptr (pointer_into id (suc a + 0))) >>=ₒ gives)
+      pub receive_is : (id a : ℕ) (v1 v2 v3 v4 : Value) → run_statement context types s7 (five id a v1 v2 v3 v4) ≡ receives_it id a >>= finish_with context types (five id a v1 v2 v3 v4) 6
+      pub whole : (id a : ℕ) (v1 v2 v3 v4 : Value) → let test : M.Rvalue = M.binary M.eq M.isize (M.copy 6) (M.constant M.isize size) in
+          run_rvalue context.declarations.target test (evaluate context (six id a v1 v2 v3 v4) test) ≡ run_action (some (bool true) >>=ₒ gives)
+      pub load_is : (id a : ℕ) (v1 v2 v3 v4 : Value) → run_statement context types s11 (eight id a v1 v2 v3 v4) ≡ loads_first id (from a) >>= finish_with context types (eight id a v1 v2 v3 v4) 9
+      pub address_after : (id a : ℕ) (v1 v2 v3 v4 v9 value : Value) → run_rvalue context.declarations.target address (evaluate context (ten id a v1 v2 v3 v4 v9 value) address) ≡ run_action (some (ptr (pointer_into id (suc a + 0))) >>=ₒ gives)
+      pub complete_is : (id a : ℕ) (v1 v2 v3 v4 : Value) (w0 : ℕ) (value : Value) → let locals : Locals = update (ten id a v1 v2 v3 v4 (int M.u32 (pos w0)) value) 11 (ptr (P id a)) in
+          run_statement context types s14 locals ≡ completes_it id a w0 >>= finish_with context types locals 12
+
+    -- ## To the call
+
+    abbrev pub its_call : (id a : ℕ) → Invocation
+    its_call id a = call (record { id = p.callee_id; generic_args = [] }) (ptr (P id a) ∷ []) (scalar M.unit)
+
+    -- `main` comes to its call of the callee, and to all that follows: with `next` after the rest of the storage's body.
+    pub record AtCall (message : List ℕ) (id a : ℕ) (next : Flow → Computation) (callers : List Caller) : Type 0 where
+      pub v1 : Value
+      pub v2 : Value
+      pub v3 : Value
+      pub v4 : Value
+      pub v9 : Value
+      pub world : World
+      pub steps : Steps program first (running [ at_node (root (run_body context types b12 (nine id a v1 v2 v3 v4 v9) >>= next)) callers ] world)
+      pub holds : Holds size program (bytes_of message) id a (received_log size message) world
+      pub loaded : IsFirst walk id (from a) v9 world
+
+    mod _ (facts : Facts) (its_receive : rest.system_calls "vspa_receive" ≡ some receive) (message : List ℕ) (its_message : Message size message) (id a : ℕ) where
+      abbrev There : World → Type 0
+      There = Holds size program (bytes_of message) id a (received_log size message)
+
+      abbrev Goal : Body → Locals → World → Type 0
+      Goal body locals world = Leads program first fine (run_body context types body locals) world (AtCall message id a)
+
+      at_known : (body : Body) {locals later : Locals} (world : World) → later ≡ locals → Goal body locals world → Goal body later world
+      at_known body world same = subst⁻¹ (λ locals. Goal body locals world) same
+
+      from_11 : (v1 v2 v3 v4 : Value) (world : World) → There world → Goal b11 (eight id a v1 v2 v3 v4) world
+      from_11 v1 v2 v3 v4 world it =
+          one_then walk s11 b12 (eight id a v1 v2 v3 v4) world {P = After}
+            (subst⁻¹ (λ t. Runs walk t world (Flows walk After)) (facts.load_is id a v1 v2 v3 v4) (run_bind program first fine (loads_first id (from a)) (finish_with context types (eight id a v1 v2 v3 v4) 9) world {P = Loaded} {Q = Flows walk After} (word_loaded walk (bytes_of message) id a (from a) (received_log size message) world it)
+              (λ value later (there, loaded) next callers here.
+                let (flow, last, (its, flow_is, (its_is, last_is)), on) = finishes walk 9 (M.int u32) value (eight id a v1 v2 v3 v4) later there.0.still refl next callers here in
+                (flow, last, (its, flow_is, (value, its_is, subst⁻¹ (Loaded value) last_is (there, loaded))), on))))
+            (λ later w (v9, its_is, (there, loaded)). at_known b12 w its_is
+              (λ next callers here. record { v1 = v1; v2 = v2; v3 = v3; v4 = v4; v9 = v9; world = w; steps = here; holds = there; loaded = loaded }))
+        where
+          Loaded : Value → World → Type 0
+          Loaded value later = There later × IsFirst walk id (from a) value later
+
+          After : Locals → World → Type 0
+          After its later = (v9 : Value) × (its ≡ nine id a v1 v2 v3 v4 v9) × Loaded v9 later
+
+      from_8 : (v1 v2 v3 v4 : Value) (world : World) → There world → Goal b8 (six id a v1 v2 v3 v4) world
+      from_8 v1 v2 v3 v4 world it =
+          goes_to walk s8 b9 e6 e7 world {R = AtCall message id a} (known_value walk 7 (M.binary M.eq M.isize (M.copy 6) (M.constant M.isize size)) M.bool (bool true) e6 world it.0.still refl (facts.whole id a v1 v2 v3 v4))
+            (goes_to walk s9 b10 e7 e8 world {R = AtCall message id a} (known_value walk 8 (M.unary M.not M.bool (M.copy 7)) M.bool (bool false) e7 world it.0.still refl refl)
+              (goes_to walk s10 b11 e8 e8 world {R = AtCall message id a}
+                (run_bind program first fine (or_fault (some false)) _ world {P = λ holds later. (holds ≡ false) × (later ≡ world)} {Q = Flows walk (Goes walk e8 world)}
+                  (run_pure program first fine false world {Q = λ holds later. (holds ≡ false) × (later ≡ world)} (refl, refl))
+                  (λ holds later (not_so, same).
+                    subst⁻¹ (λ holds. Runs walk (cond holds (run_body context types (M.seq (M.return (M.constant (M.int M.u8) 1)) M.skip) e8) (pure (normally e8))) later (Flows walk (Goes walk e8 world))) not_so
+                      (run_pure program first fine (normally e8) later {Q = Flows walk (Goes walk e8 world)} (e8, refl, (refl, same)))))
+                (from_11 v1 v2 v3 v4 world it)))
+        where
+          e6 : Locals
+          e6 = six id a v1 v2 v3 v4
+
+          e7 : Locals
+          e7 = update e6 7 (bool true)
+
+          e8 : Locals
+          e8 = eight id a v1 v2 v3 v4
+
+      from_7 : (v1 v2 v3 v4 : Value) (world : World) → Storage size program id a [] world → Goal b7 (five id a v1 v2 v3 v4) world
+      from_7 v1 v2 v3 v4 world its =
+          one_then walk s7 b8 (five id a v1 v2 v3 v4) world {P = After}
+            (subst⁻¹ (λ t. Runs walk t world (Flows walk After)) (facts.receive_is id a v1 v2 v3 v4) (run_bind program first fine (receives_it id a) (finish_with context types (five id a v1 v2 v3 v4) 6) world {P = λ value later. (value ≡ int i32 (pos size)) × There later} {Q = Flows walk After}
+              (receives walk its_receive id a message its_message world its)
+              (λ value later (value_is, there) next callers here.
+                let (flow, last, (its, flow_is, (its_is, last_is)), on) = finishes walk 6 M.isize value (five id a v1 v2 v3 v4) later there.0.still refl next callers here in
+                (flow, last, (its, flow_is, (its_is ∙ ap (update (five id a v1 v2 v3 v4) 6) value_is, subst⁻¹ There last_is there)), on))))
+            (λ later w (its_is, there). at_known b8 w its_is (from_8 v1 v2 v3 v4 w there))
+        where
+          After : Locals → World → Type 0
+          After its later = (its ≡ six id a v1 v2 v3 v4) × There later
+
+      from_6 : (v1 v2 v3 v4 : Value) (world : World) → Storage size program id a [] world → Goal b6 (four id a v1 v2 v3 v4) world
+      from_6 v1 v2 v3 v4 world its =
+          goes_to walk s6 b7 (four id a v1 v2 v3 v4) (update (four id a v1 v2 v3 v4) 5 (ptr (pointer_into id (suc a + 0)))) world {R = AtCall message id a}
+            (known_value walk 5 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0)) M.raw_pointer (ptr (pointer_into id (suc a + 0))) (four id a v1 v2 v3 v4) world its.still refl (facts.address_before id a v1 v2 v3 v4))
+            (at_known b7 world (ap (λ n. update (four id a v1 v2 v3 v4) 5 (ptr (pointer_into id n))) (add-zero (suc a))) (from_7 v1 v2 v3 v4 world its))
+
+      from_5 : (v1 v2 v3 v4 : Value) (world : World) → Storage size program id a [] world → Goal b5 (four id a v1 v2 v3 v4) world
+      from_5 v1 v2 v3 v4 world its =
+          one_then walk s5 b6 (four id a v1 v2 v3 v4) world {P = After}
+            (run_bind program first fine (choose_nans (some v4)) _ world {P = λ _ later. later ≡ world} {Q = Flows walk After} (run_nans program first fine (some v4) world its.still)
+              (λ nans later same.
+                run_bind program first fine (run_action (store_action context (four id a v1 v2 v3 v4) (M.deref (M.copy 0) (M.generic 1)) (M.copy 4) nans)) (λ _. pure (normally (four id a v1 v2 v3 v4))) later {P = λ _ later. Whole walk id a later} {Q = Flows walk After}
+                  (subst⁻¹ (λ t. Runs walk t later (λ _ later. Whole walk id a later)) (facts.stores id a v1 v2 v3 v4 nans) (stored_whole walk id a (facts.encoded v4 nans) later (subst⁻¹ (Storage size program id a []) same its)))
+                  (λ _ last whole. run_pure program first fine (normally (four id a v1 v2 v3 v4)) last {Q = Flows walk After} (four id a v1 v2 v3 v4, refl, (refl, whole.1.0)))))
+            (λ later w (its_is, there). at_known b6 w its_is (from_6 v1 v2 v3 v4 w there))
+        where
+          After : Locals → World → Type 0
+          After its later = (its ≡ four id a v1 v2 v3 v4) × Storage size program id a [] later
+
+      from_1 : (world : World) → Storage size program id a [] world → Goal storage_body (update (no_locals walk main_generics (M.generic 1) storage_body) 0 (ptr (P id a))) world
+      from_1 world its =
+          one_then walk s1 b2 e0 world
+            (assigned walk 1 (M.operand (M.constant (M.generic 3) 0)) (M.generic 3) (read context e0 (M.constant (M.generic 3) 0)) e0 world its.still refl refl)
+            (λ later w (v1, _, (its_is, w_is)). at_known b2 w its_is (from_2 v1 w (moved_to w_is its)))
+        where
+          moved_to : {world w : World} → w ≡ world → Storage size program id a [] world → Storage size program id a [] w
+          moved_to same = subst⁻¹ (Storage size program id a []) same
+
+          e0 : Locals
+          e0 = update (no_locals walk main_generics (M.generic 1) storage_body) 0 (ptr (P id a))
+
+          from_4 : (v1 v2 v3 : Value) (world : World) → Storage size program id a [] world → Goal b4 (update (update (update e0 1 v1) 2 v2) 3 v3) world
+          from_4 v1 v2 v3 world its =
+              one_then walk s4 b5 (update (update (update e0 1 v1) 2 v2) 3 v3) world
+                (assigned walk 4 (M.construct (M.generic 1) 0 (M.copy 2 ∷ M.copy 3 ∷ [])) (M.generic 1) (some (facts.made v2 v3)) (update (update (update e0 1 v1) 2 v2) 3 v3) world its.still refl (facts.makes id a v1 v2 v3))
+                (λ later w (v4, _, (its_is, w_is)). at_known b5 w its_is (from_5 v1 v2 v3 v4 w (moved_to w_is its)))
+
+          from_3 : (v1 v2 : Value) (world : World) → Storage size program id a [] world → Goal b3 (update (update e0 1 v1) 2 v2) world
+          from_3 v1 v2 world its =
+              one_then walk s3 b4 (update (update e0 1 v1) 2 v2) world
+                (assigned walk 3 (M.construct (M.generic 6) 0 []) (M.generic 6) (some _) (update (update e0 1 v1) 2 v2) world its.still refl refl)
+                (λ later w (v3, _, (its_is, w_is)). at_known b4 w its_is (from_4 v1 v2 v3 w (moved_to w_is its)))
+
+          from_2 : (v1 : Value) (world : World) → Storage size program id a [] world → Goal b2 (update e0 1 v1) world
+          from_2 v1 world its =
+              one_then walk s2 b3 (update e0 1 v1) world
+                (assigned walk 2 (M.construct (M.generic 4) 0 (M.copy 1 ∷ [])) (M.generic 4) (some _) (update e0 1 v1) world its.still refl refl)
+                (λ later w (v2, _, (its_is, w_is)). at_known b3 w its_is (from_3 v1 v2 w (moved_to w_is its)))
+
+    -- What `main` does after the storage's body.
+    abbrev pub to_the_end : (id a : ℕ) → Flow → Computation
+    to_the_end id a = after_body walk main_generics (M.generic 1) storage_body id a pure
+
+    -- `main` at its call, with where the storage lies: at a multiple of 128 below the end of the address space, and as the image's message by 4096.
+    pub record Called (message : List ℕ) : Type 0 where
+      pub id : ℕ
+      pub a : ℕ
+      pub call : AtCall message id a (to_the_end id a) (pure ∷ [])
+      pub near : suc a % 4096 ≡ at % 4096
+      pub inside : suc a + size < 4294967296
+
+    pub comes_to_call : Facts → rest.system_calls "vspa_receive" ≡ some receive → Starts program (L.main_call p) first → Safe {program = program} first
+        → (message : List ℕ) → Message size message → Called message
+    comes_to_call facts its_receive starts safe message its_message =
+        let (memory, kept, is) = begins_so program (L.main_call p) first starts safe in
+        let its : Entered walk main_generics (M.generic 1) storage_body = enters walk main_generics (M.generic 1) storage_body p.main_id facts.main memory kept is in
+        record {
+          id = its.id; a = its.a; near = its.room.near; inside = its.room.inside;
+          call = from_1 facts its_receive message its_message its.id its.a its.world its.room.its (to_the_end its.id its.a) (pure ∷ []) its.steps
+        }
+
+    -- After the call: `main` keeps the result, and goes on.
+    abbrev pub after_call : (id a : ℕ) (locals : Locals) → (Flow → Computation) → Value → Computation
+    after_call id a locals next value = finish_with context types locals 10 value >>= λ flow. and_then (run_body context types b13) flow >>= next
+
+    -- `main` makes the call.
+    pub calls_it : (id a : ℕ) (v1 v2 v3 v4 v9 : Value) (world : World) (next : Flow → Computation) (callers : List Caller)
+        → Steps program first (running [ at_node (root (run_body context types b12 (nine id a v1 v2 v3 v4 v9) >>= next)) callers ] world)
+        → Steps program first (running [ at_node (op (inr (its_call id a)) λ value. pure value >>= after_call id a (nine id a v1 v2 v3 v4 v9) next) callers ] world)
+    calls_it id a v1 v2 v3 v4 v9 world =
+        leads_first program first fine (run_statement context types s12 locals) (and_then (run_body context types b13)) world
+          {R = λ next callers. Steps program first (running [ at_node (op (inr (its_call id a)) λ value. pure value >>= λ value. finish_with context types locals 10 value >>= next) callers ] world)}
+          (leads_found walk _ (record { id = p.callee_id; generic_args = [] }) _ world refl
+            (leads_found walk _ (ptr (P id a) ∷ []) _ world refl
+              (leads_found walk _ (scalar M.unit) _ world refl
+                (leads_first program first fine (trigger (inr (its_call id a))) (finish_with context types locals 10) world
+                  (calling_now program first fine (its_call id a) world)))))
+      where
+        locals : Locals
+        locals = nine id a v1 v2 v3 v4 v9
+
+    -- ## From the call's return to the end
+
+    -- `main` ended: with 0, and the trace says that it sent the storage's bytes.
+    pub record AtEnd (id a w0 : ℕ) (trace : List Event) (memory : Memory) : Type 0 where
+      pub bytes : Bytes
+      pub loads : load_bytes memory (P id a) size 1 ≡ done bytes
+      pub steps : Steps program first (halted (returned (int M.u8 (pos 0))) (trace ++ answered size w0 done_status (sent_numbers size bytes λ _. 0)))
+
+    -- From where the callee returned, with the first word of the storage in local 9, `main` answers and ends.
+    pub its_end : Facts → rest.system_calls "vspa_complete" ≡ some complete → (id a : ℕ) (v1 v2 v3 v4 v9 : Value) (w0 : ℕ) → v9 ≡ int u32 (pos w0) → (value : Value) (world : World)
+        → awake program world → Steps program first (running [ at_node (root (after_call id a (nine id a v1 v2 v3 v4 v9) (to_the_end id a) value)) (pure ∷ []) ] world)
+        → AtEnd id a w0 world.trace world.memory
+    its_end facts its_complete id a v1 v2 v3 v4 v9 w0 v9_is value world still here =
+        let (flow1, w1, (its1, is1, (its1_is, same1)), on1) =
+          finishes walk 10 M.unit value (nine id a v1 v2 v3 v4 v9) world still refl (λ flow. and_then (run_body context types b13) flow >>= to_the_end id a) (pure ∷ []) here in
+        let known : flow1 ≡ normally (L10 value) = is1 ∙ ap normally its1_is ∙ ap (λ v9. normally (update (nine id a v1 v2 v3 v4 v9) 10 value)) v9_is in
+        let (flow2, w2, (is2, sent), on2) =
+          body_ends value world still (to_the_end id a) (pure ∷ [])
+            (subst (λ (it : Flow × World). Steps program first (running [ at_node (root (and_then (run_body context types b13) it.0 >>= to_the_end id a)) (pure ∷ []) ] it.1)) (λ i. (known i, same1 i)) on1) in
+        record {
+          bytes = sent.1.0; loads = sent.1.1;
+          steps = subst (λ trace. Steps program first (halted (returned (int M.u8 (pos 0))) trace)) sent.1.2
+            (rest_ends walk main_generics (M.generic 1) storage_body p.main_id facts.main id a (L12 value) w2 sent.0
+              (subst (λ flow. Steps program first (running [ at_node (root (to_the_end id a flow)) (pure ∷ []) ] w2)) is2 on2))
+        }
+      where
+        L10 : Value → Locals
+        L10 value = update (nine id a v1 v2 v3 v4 (int u32 (pos w0))) 10 value
+
+        L11 : Value → Locals
+        L11 value = update (L10 value) 11 (ptr (P id a))
+
+        L12 : Value → Locals
+        L12 value = update (L11 value) 12 (int i32 (pos 0))
+
+        Ends : Value → World → Flow → World → Type 0
+        Ends value world flow later = (flow ≡ normally (L12 value)) × Sent walk id a w0 done_status world later
+
+        last_ends : (value : Value) (world : World) → awake program world → Runs walk (run_body context types b14 (L11 value)) world (Ends value world)
+        last_ends value world still =
+            run_bind program first fine (run_statement context types s14 (L11 value)) _ world {P = Ends value world} {Q = Ends value world}
+              (subst⁻¹ (λ t. Runs walk t world (Ends value world)) (facts.complete_is id a v1 v2 v3 v4 w0 value) (run_bind program first fine (completes_it id a w0) (finish_with context types (L11 value) 12) world {P = λ value later. (value ≡ int i32 (pos 0)) × Sent walk id a w0 done_status world later} {Q = Ends value world}
+                (sends walk its_complete id a w0 done_status world still)
+                (λ result later (result_is, sent) next callers here.
+                  let (flow, last, (its, flow_is, (its_is, last_is)), on) = finishes walk 12 M.isize result (L11 value) later sent.0 refl next callers here in
+                  (flow, last, (flow_is ∙ ap normally (its_is ∙ ap (update (L11 value) 12) result_is), subst⁻¹ (Sent walk id a w0 done_status world) last_is sent), on))))
+              (λ flow later (flow_is, sent). subst⁻¹ (λ flow. Runs walk (and_then (run_body context types M.skip) flow) later (Ends value world)) flow_is
+                (run_pure program first fine (normally (L12 value)) later {Q = Ends value world} (refl, sent)))
+
+        body_ends : (value : Value) (world : World) → awake program world → Runs walk (run_body context types b13 (L10 value)) world (Ends value world)
+        body_ends value world still =
+            run_bind program first fine (run_statement context types s13 (L10 value)) _ world {P = Flows walk (Goes walk (L11 value) world)} {Q = Ends value world}
+              (λ next callers here.
+                let (flow, later, (its, flow_is, (its_is, same)), on) = known_value walk 11 (M.address_of (M.field_of (M.deref (M.copy 0) (M.generic 1)) 0 0)) M.raw_pointer (ptr (pointer_into id (suc a + 0))) (L10 value) world still refl (facts.address_after id a v1 v2 v3 v4 (int u32 (pos w0)) value) next callers here in
+                (flow, later, (its, flow_is, (its_is ∙ ap (λ n. update (L10 value) 11 (ptr (pointer_into id n))) (add-zero (suc a)), same)), on))
+              (λ flow later (its, flow_is, (its_is, same)).
+                subst⁻¹ (λ (it : Flow × World). Runs walk (and_then (run_body context types b14) it.0) it.1 (Ends value world)) (λ i. ((flow_is ∙ ap normally its_is) i, same i)) (last_ends value world still))

@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.layout.specs.Internal.Functions use
-    StillFind, entry_at, home_in, home_of, id_at, id_for, memo_at, root_at
+    StillFind, entry_at, home_in, home_of, id_at, id_for, memo_at, root_at, word_of
 from Rattle.layout.specs.Internal.Lookups use entry_for, scalar_at
 from Rattle.layout.specs.Internal.Owning use Stays
 from Rattle.layout.specs.Internal.Places use KeepPlaces
@@ -47,6 +47,9 @@ mod _ (old new : Layouts) (stays : Stays old.table.kept.memo new.table.kept.memo
     (places : KeepPlaces old.table.kept.shared new.table.kept.shared) where
   unfolding entry_at home_of id_at id_for memo_at root_at
 
+  word_stays : word_of new ≡ word_of old
+  word_stays = stays.word
+
   at_root : (item place : ℕ) (id : ShapeId)
       → and_then (id_at old) (root_at old item place) ≡ Some id
       → and_then (id_at new) (root_at new item place) ≡ Some id
@@ -59,7 +62,7 @@ mod _ (old new : Layouts) (stays : Stays old.table.kept.memo new.table.kept.memo
           | inl same ↦ elim (split_found found.now.root) [
             | inl no_root ↦ absurd (not_none {a = id} (rw (there, same, no_root) at is))
             | inr (_, has_root) ↦
-                rw (still, same, has_root, still) (rw (there, same, has_root, there) at is)
+                rw (still, same, has_root, still, word_stays) (rw (there, same, has_root, there) at is)
           ]
         ]
   ]
@@ -69,7 +72,8 @@ mod _ (old new : Layouts) (stays : Stays old.table.kept.memo new.table.kept.memo
     at = λ handle id is.
         let seen : Home = record { owner = None; ty = handle } in
         elim (split_found (scalar_at handle)) [
-          | inr (_, scalar) ↦ rw (scalar, scalar) (rw (scalar, scalar) at is)
+          | inr (_, scalar) ↦
+              rw (scalar, scalar, word_stays) (rw (scalar, scalar) at is)
           | inl other ↦ elim (split_found (entry_for old.table.kept.memo handle)) [
             | inl missing ↦ absurd (not_none {a = id} (rw (other, missing, other, missing) at is))
             | inr (entry, there) ↦

@@ -1,0 +1,44 @@
+// Helper functions called beside array locals: with a word, a struct and an enum as the result, and one with an array of its own.
+
+enum Side {
+    Low,
+    High,
+}
+
+struct Halves {
+    lo: u32,
+    hi: u32,
+}
+
+fn halves(x: u32) -> Halves {
+    Halves { lo: x & 0xffff, hi: x >> 16 }
+}
+
+fn side(x: u32) -> Side {
+    if x < 0x8000_0000 { Side::Low } else { Side::High }
+}
+
+// Its array lies in its own frame.
+fn mix(x: u32, y: u32) -> u32 {
+    let t = [x ^ y, x & y];
+    t[0] ^ (t[1] << 1)
+}
+
+fn smooth(a: u32, b: u32) -> u32 {
+    let mut c = [a, b, a ^ b];
+    let mut i = 0usize;
+    while i < 3 {
+        c[i] = mix(c[i], b).wrapping_add(a);
+        i += 1;
+    }
+    let h = halves(c[1]);
+    c[2] = c[2] ^ h.lo;
+    match side(c[0]) {
+        Side::Low => c[1] ^ h.hi,
+        Side::High => c[2].wrapping_add(c[0]),
+    }
+}
+
+fn main() -> u8 {
+    (smooth(3, 2) & 0xff) as u8
+}

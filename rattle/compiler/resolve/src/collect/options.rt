@@ -166,12 +166,15 @@ impl CrateSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BuildTarget {
     X64Linux,
+    /// NXP's VSPA2 DSP: a 32-bit word and no operating system.
+    Vspa2,
 }
 
 impl BuildTarget {
     fn named(name: &str) -> Option<BuildTarget> {
         match name {
             "x86_64-linux" => Some(BuildTarget::X64Linux),
+            "vspa2" => Some(BuildTarget::Vspa2),
             _ => None,
         }
     }
@@ -179,6 +182,7 @@ impl BuildTarget {
     pub fn name(self) -> &'static str {
         match self {
             BuildTarget::X64Linux => "x86_64-linux",
+            BuildTarget::Vspa2 => "vspa2",
         }
     }
 }
@@ -420,6 +424,7 @@ impl Encode for BuildTarget {
     fn encode(&self, out: &mut Encoder) {
         match self {
             BuildTarget::X64Linux => 0u8.encode(out),
+            BuildTarget::Vspa2 => 1u8.encode(out),
         }
     }
 
@@ -427,6 +432,7 @@ impl Encode for BuildTarget {
     fn decode(input: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         match u8::decode(input)? {
             0 => Ok(BuildTarget::X64Linux),
+            1 => Ok(BuildTarget::Vspa2),
             _ => Err(input.error(DecodeErrorKind::InvalidValue)),
         }
     }

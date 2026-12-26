@@ -333,7 +333,7 @@ reads_parameters old listed typed returned first uses until kept expects finds r
     let all : Reads old typed λ _. Unit = reads_then expects finds.reads λ _ _ _ _ _. tt in
     record {
       is_kept = all.is_kept;
-      follows = λ program ready follows. rw keeps.keeps (all.follows program ready follows);
+      follows = λ program ready x86 follows. rw keeps.keeps (all.follows program ready x86 follows);
       same = rw keeps.keeps all.same;
       was_supported = λ is. all.was_supported (supported is);
       claim = λ source about is fit (no_fields, empty, no_address) (receiving, is_reached) room.

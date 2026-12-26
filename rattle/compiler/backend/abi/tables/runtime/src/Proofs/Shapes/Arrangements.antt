@@ -171,7 +171,7 @@ mod _ (repr : Repr) where
     case_at v = case_of repr v (get_or variants v [])
 
     pub is_enum_of :
-        Suits repr variants
+        Suits x86_64 repr variants
         → (count : ℕ) → length variants ≡ count
         → count < 2 ^ 32
         → repr.align ≤ max_type_size x86_64
@@ -204,7 +204,7 @@ mod _ (repr : Repr) where
     }
 
     pub tags_are_widths :
-        Suits repr variants
+        Suits x86_64 repr variants
         → Each (Each IsProper) variants
         → let chosen = tag_size x86_64 (cases_from repr 0 variants) in
           IsWidth (fixed_tag_size repr.tag) × IsWidth chosen × 0 < chosen

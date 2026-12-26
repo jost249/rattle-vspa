@@ -11,9 +11,10 @@ from Rattle.flat.types use
     data-Datum as Datum, data-Lowerer as Lowerer, data-Type as Written-Type, from_mir-Home as Home,
     from_mir-Reader as Reader
 from Rattle.flat_rules.specs.Reading.Known use Run, size_of
-from Rattle.layout.specs.Internal.Functions use answers_of, home_of, id_at, id_for, id_of_type
+from Rattle.layout.specs.Internal.Functions use answers_of, home_of, id_at, id_for, id_of_type, word_of
 from Rattle.layout.specs.Internal.Lookups use scalar_at
 from Rattle.layout.specs.Types.Layouts use Layouts
+from Rattle.layout.types use word-Word as Word
 from Rattle.mir.specs.Meaning use ty_of
 from Rattle.mir.types use ty-Format as Format, ty-IntTy as IntTy, ty-Ty as Ty
 from Rattle.o3_tracking.specs.Known use size_in
@@ -34,9 +35,20 @@ from RattleLanguage.Value use Value
 from RattleLists.Cases use by_test
 from native.List use get_elem?
 from std.Bool use false, true
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `usize` and `isize` have the shape of the layouts' word.
+word_has_shape : (layouts : Layouts) (ty : Ty) (word : Word)
+    → word_of layouts ≡ word
+    → (ty ≡ Ty.Usize) ⊎ (ty ≡ Ty.Isize)
+    → is_some ((shapes_of layouts).shape (ty_of ty)) ≡ true
+unfolding id_of_type id_for home_of id_at scalar_at
+word_has_shape _ _ Word.Bits32 same (inl is) = rw (is, same) refl
+word_has_shape _ _ Word.Bits32 same (inr is) = rw (is, same) refl
+word_has_shape _ _ Word.Bits64 same (inl is) = rw (is, same) refl
+word_has_shape _ _ Word.Bits64 same (inr is) = rw (is, same) refl
 
 pub scalar_has_shape : (layouts : Layouts) (ty : Ty)
     → is_kept ty ≡ true
@@ -57,6 +69,8 @@ scalar_has_shape _ (Ty.Float Format.Binary32) _ = refl
 scalar_has_shape _ (Ty.Float Format.Binary64) _ = refl
 scalar_has_shape _ (Ty.MaybeNan Format.Binary32) _ = refl
 scalar_has_shape _ (Ty.MaybeNan Format.Binary64) _ = refl
+scalar_has_shape layouts Ty.Usize _ = word_has_shape layouts _ (word_of layouts) refl (inl refl)
+scalar_has_shape layouts Ty.Isize _ = word_has_shape layouts _ (word_of layouts) refl (inr refl)
 scalar_has_shape _ _ _ = refl
 
 pub kept_is_fixed : (layouts : Layouts) (ty : Ty) → is_kept ty ≡ true → IsFixed layouts ty
@@ -84,7 +98,7 @@ mod _ (r : Reader) (l : Lowerer) (ty : Ty) (result : Written-Type) where
     has_form = λ context supported is_for_x86 sound.
         let (id, found, each) = finds.has_form supported in
         let (own, is_own, describes) = sound.shape ty id found in
-        (own, rw is_for_x86 is_own, each _ own is_for_x86 describes);
+        (own, is_own, each _ own is_for_x86 describes);
   }
 
   pub shaped_has_shape :

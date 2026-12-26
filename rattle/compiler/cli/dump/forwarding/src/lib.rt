@@ -1,0 +1,114 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Parts are from rattle/compiler/lower/src/foreign_call.rt, changed.
+
+//! The test before the body of a C function is left out. This has no spec.
+
+use base::ItemId;
+use mir::{BodyBuf, Entry, Function, FunctionRef, List, Operand, Statement};
+
+/// Whether the function does nothing but call `adapter` with its own arguments and return the result.
+///
+/// It writes that body as `lower`'s `foreign_call.rt` does, and compares the bytes.
+pub fn only_forwards(function: &Function<'_>, adapter: ItemId) -> bool {
+    let Ok(returned) = u32::try_from(function.parameters.len()) else {
+        return false;
+    };
+    let mut arguments = Vec::new();
+    for parameter in 0..returned {
+        arguments.push(Operand::Copy(parameter));
+    }
+
+    let mut body = BodyBuf::new();
+    let callee = FunctionRef::Function(adapter, List::empty());
+    body.push(&Statement::Call(returned, callee, List::new(&arguments)));
+    body.push(&Statement::Return(Operand::Copy(returned)));
+
+    let mut variables = function.variables.clone();
+    matches!(variables.next(), Some(it) if it == function.result)
+        && variables.next().is_none()
+        && matches!(function.entry, Entry::Start)
+        && function.body.is_same(&body.as_body())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::only_forwards;
+    use base::ItemId;
+    use mir::{BodyBuf, Entry, Function, FunctionRef, Generics, List, Operand, Statement, Ty};
+
+    fn adapter() -> ItemId {
+        ItemId::root("extern").child("adapter")
+    }
+
+    fn call(body: &mut BodyBuf, callee: ItemId, arguments: &[Operand]) {
+        let callee = FunctionRef::Function(callee, List::empty());
+        body.push(&Statement::Call(2, callee, List::new(arguments)));
+    }
+
+    /// The test for a function of two parameters with these variables and this body.
+    fn forwards(body: &BodyBuf, variables: &[Ty]) -> bool {
+        let ty = Ty::Unit;
+        only_forwards(
+            &Function {
+                generics: Generics {
+                    parameter_count: 0,
+                    terms: List::empty(),
+                },
+                parameters: List::new(&[ty, ty]),
+                result: ty,
+                variables: List::new(variables),
+                entry: Entry::Start,
+                body: body.as_body(),
+            },
+            adapter(),
+        )
+    }
+
+    fn own() -> [Operand; 2] {
+        [Operand::Copy(0), Operand::Copy(1)]
+    }
+
+    #[test]
+    fn a_call_of_the_adapter_forwards() {
+        let mut body = BodyBuf::new();
+        call(&mut body, adapter(), &own());
+        body.push(&Statement::Return(Operand::Copy(2)));
+        assert!(forwards(&body, &[Ty::Unit]));
+        assert!(!forwards(&body, &[Ty::Unit, Ty::Unit]));
+        assert!(!forwards(&body, &[]));
+    }
+
+    #[test]
+    fn another_callee_does_not() {
+        let mut body = BodyBuf::new();
+        call(&mut body, ItemId::root("extern").child("other"), &own());
+        body.push(&Statement::Return(Operand::Copy(2)));
+        assert!(!forwards(&body, &[Ty::Unit]));
+    }
+
+    #[test]
+    fn exchanged_arguments_do_not() {
+        let mut body = BodyBuf::new();
+        call(&mut body, adapter(), &[Operand::Copy(1), Operand::Copy(0)]);
+        body.push(&Statement::Return(Operand::Copy(2)));
+        assert!(!forwards(&body, &[Ty::Unit]));
+    }
+
+    #[test]
+    fn a_second_call_does_not() {
+        let mut body = BodyBuf::new();
+        call(&mut body, adapter(), &own());
+        call(&mut body, adapter(), &own());
+        body.push(&Statement::Return(Operand::Copy(2)));
+        assert!(!forwards(&body, &[Ty::Unit]));
+    }
+
+    #[test]
+    fn another_result_does_not() {
+        let mut body = BodyBuf::new();
+        call(&mut body, adapter(), &own());
+        body.push(&Statement::Return(Operand::Copy(0)));
+        assert!(!forwards(&body, &[Ty::Unit]));
+    }
+}

@@ -75,6 +75,9 @@ impl<'a> Items<'a> for &'a Declared {
     fn limits(&self) -> CompilationConfig {
         CompilationConfig::default()
     }
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 pub fn executable<B: Backend>(

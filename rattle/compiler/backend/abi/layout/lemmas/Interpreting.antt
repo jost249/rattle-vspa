@@ -8,7 +8,7 @@ from Rattle.layout.specs.Errors use IsDefinite
 from Rattle.layout.specs.Handles use Meaning, value_of
 from Rattle.layout.specs.Internal.Lookups use entry_for, shape_in
 from Rattle.layout.specs.Internal.Memos use
-    FixedItems, HasContents, HasShape, Includes, IsMeant, IsRight, IsValid, behind
+    FixedItems, HasContents, HasShape, Includes, IsFixedIn, IsMeant, IsRight, IsValid, behind
 from Rattle.layout.specs.Internal.Nodes use Grows, Keeps, first_node
 from Rattle.layout.specs.Internal.Owning use
     AreDistinct, IsClosed, IsOwn, IsReady, IsScalarOrKept, KeepNoLayouts, Tends
@@ -51,13 +51,15 @@ from std.Bool use false, true
 from std.List use List
 from std.Logic use inl, inr
 from std.Option use Option, none, none as None, some, some as Some
+from Rattle.layout.specs.Word use target_of
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub has_meanings : (items : FixedItems) (table : Table (Bor Item))
     → IsAcyclic table.nodes
     → HasMeanings (known_of items table)
-has_meanings _ table acyclic program is_x86_64 =
-    let it = has_meaning table.nodes acyclic program is_x86_64 λ _. a_const 0 in (it.0, it.1, it.2)
+has_meanings items table acyclic program is_target =
+    let it = has_meaning table.nodes acyclic program items.0.1 is_target λ _. a_const 0 in
+    (it.0, it.1, it.2, it.4)
 
 -- ---- The meaning in which the items are all that is declared
 
@@ -75,8 +77,10 @@ pub own_meaning : (known : Known)
     → OwnMeaning known
 own_meaning known unshared distinct has =
     let own = own_program known.items unshared distinct in
-    let (m, same, explains) = has own.program own.is_x86_64 in
-    record { meaning = m; fits = (rw same own.includes, explains); types = rw same own.types }
+    let (m, same, explains, word) = has own.program own.target in
+    record {
+      meaning = m; fits = (rw same own.includes, explains, word); types = rw same own.types
+    }
 
 mod _ (known : Known) (own : OwnMeaning known)
     (right : Each (IsRight own.meaning) known.memo.entries) (ty : Concrete)
@@ -183,9 +187,13 @@ mod _ {before after : Unshared} {P : Meaning → Type 0} (old new : Table (Bor I
     (same : before.map.now ≡ items) where
   pub step_at :
       (m : Meaning) → IsMeaningOf m (known_of items new) → IsMeaningOf m (known_of items old) × P m
-  step_at m (has, explains) =
-      let it = step.at m (subst (Includes m.program) (sym same ∙ step.precedes) has) explains in
-      ((has, it.0), it.1)
+  step_at m (has, explains, word) =
+      let it =
+        step.at m
+          (subst (IsFixedIn m.program) (sym same ∙ step.precedes)
+            (has, m.is_target ∙ ap target_of word))
+          explains in
+      ((has, it.0, word), it.1)
 
   pub is_meant :
       OwnMeaning (known_of items new)
@@ -195,7 +203,9 @@ mod _ {before after : Unshared} {P : Meaning → Type 0} (old new : Table (Bor I
       → IsMeant unshared_source behind after old new
   is_meant own valid = record {
     meaning = own.meaning;
-    is_in = subst (Includes own.meaning.program) (sym same ∙ step.precedes) own.fits.0;
+    is_in =
+        subst (IsFixedIn own.meaning.program) (sym same ∙ step.precedes)
+          (own.fits.0, own.meaning.is_target ∙ ap target_of own.fits.2);
     explains = own.fits.1;
     valid = valid own.meaning (step_at own.meaning own.fits).0;
   }
@@ -232,5 +242,5 @@ learns_by_growth {P} {items} old new grows is same =
         shows = still_shows items old new grows.keeps;
         sizes = λ _ _ it. rw same it;
         shapes = λ _ _ it. rw same it;
-        at = λ m (has, explains). let it = grows.at m explains in ((has, it.0), it.1);
+        at = λ m (has, explains, word). let it = grows.at m explains in ((has, it.0, word), it.1);
       })

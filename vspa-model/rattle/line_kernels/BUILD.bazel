@@ -1,0 +1,10 @@
+# Kernels over lines of 32 words, as foreign code by address, and one safe function for all that have two inputs.
+# At vspa2 there is only `line_kernels.dev`, since Bazel's object step for a library knows x86_64 alone.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "line_kernels",
+    logic = "//rattle/c_kernels:logic",
+    visibility = ["//visibility:public"],
+    deps = ["//rattle/kernel_words"],
+)

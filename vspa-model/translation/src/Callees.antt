@@ -1,0 +1,181 @@
+-- The premises of the soundness theorems for a program given as a list of callees: `ProgOK` and `NeedOK` (`Sound.antt`)
+-- hold when Rattle's program has the callees' MIR and every callee is right (`Right`: its code is in the twin's program, is
+-- what `translate` gives of the MIR, and its stack is `need`'s). For a program written out, `Right` is checked by
+-- computing.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLists.Cases use by_test, none_or_some
+from RattleMemory.Memory use Memory
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Kept use NoOwn, Outcomes, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use NeedOK, ProgOK, translation_aborts, translation_sound
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use Decls, Made, TypeDefs, no_foreigns, translate_made, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use false, true
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A function that others call: its number, its name, what its result is if it is a struct or an enum, its MIR, and the
+-- twin's code.
+pub record Callee : Type 0 where
+  pub id : FunctionId
+  pub name : String
+  pub made : Option Made
+  pub mir : Function
+  pub fn : V.Fn
+
+abbrev pub Each : (Callee → Type 0) → List Callee → Type 0
+Each P [] = Unit
+Each P (c ∷ cs) = P c × Each P cs
+
+-- What the translation of a caller is given: the names of the callees with a word result, and those of the others.
+abbrev pub names_of : List Callee → FunctionId → Option String
+names_of [] _ = none
+names_of (c ∷ cs) id = pick (eqb id c.id) (elim c.made [ none ↦ some c.name | some _ ↦ names_of cs id ]) (names_of cs id)
+
+abbrev pub outs_of : List Callee → FunctionId → Option (String × Made)
+outs_of [] _ = none
+outs_of (c ∷ cs) id = pick (eqb id c.id) (elim c.made [ none ↦ outs_of cs id | some ks ↦ some (c.name, ks) ]) (outs_of cs id)
+
+abbrev pub types_of : TypeDefs → List Callee → Decls
+types_of defs cs = record { defs = defs; outs = outs_of cs; drops = λ _ _ _. none; bare = false; loose = false; small_arrays = false; tables = λ _. none }
+
+-- A callee's translation.
+abbrev pub code_of : Decls → (FunctionId → Option String) → Callee → Option V.Fn
+code_of types names c = elim c.made [
+  | none ↦ translate_with types no_foreigns names c.name c.mir
+  | some ks ↦ translate_made types no_foreigns names c.name ks c.mir
+]
+
+-- Rattle's program has it.
+abbrev pub Has : Program → Callee → Type 0
+Has program c = program.functions c.id ≡ some c.mir
+
+abbrev pub Right : TypeDefs → List Callee → V.Program → (need : String → ℕ) → Callee → Type 0
+Right defs all prog need c =
+    (V.find_fn prog c.name ≡ some c.fn) × (code_of (types_of defs all) (names_of all) c ≡ some c.fn) × NeedAt need c.name c.fn
+
+both_each : (P Q : Callee → Type 0) (cs : List Callee) → Each P cs → Each Q cs → Each (λ c. P c × Q c) cs
+both_each P Q [] _ _ = tt
+both_each P Q (c ∷ cs) (p, ps) (q, qs) = ((p, q), both_each P Q cs ps qs)
+
+name_found : (P : Callee → Type 0) (cs : List Callee) → Each P cs → (id : FunctionId) (name : String) → names_of cs id ≡ some name
+    → (c : Callee) × P c × (c.id ≡ id) × (c.made ≡ none) × (c.name ≡ name)
+name_found P [] _ id name never = absurd (none-ne-some _ never)
+name_found P (c ∷ cs) (p, ps) id name is = by_test (eqb id c.id)
+  (λ yes. elim (none_or_some c.made) [
+    | inl word ↦ (c, p, sym ((eqb-eq-true_iff id c.id).0 yes), word, some-injective _ _ (rw (yes, word) at is))
+    | inr (ks, made) ↦ name_found P cs ps id name (rw (yes, made) at is)
+  ])
+  (λ other. name_found P cs ps id name (rw other at is))
+
+out_found : (P : Callee → Type 0) (cs : List Callee) → Each P cs → (id : FunctionId) (name : String) (ks : Made) → outs_of cs id ≡ some (name, ks)
+    → (c : Callee) × P c × (c.id ≡ id) × (c.made ≡ some ks) × (c.name ≡ name)
+out_found P [] _ id name ks never = absurd (none-ne-some _ never)
+out_found P (c ∷ cs) (p, ps) id name ks is = by_test (eqb id c.id)
+  (λ yes. elim (none_or_some c.made) [
+    | inl word ↦ out_found P cs ps id name ks (rw (yes, word) at is)
+    | inr (js, made) ↦
+        let same : ◌≡◌ {A = String × Made} (c.name, js) (name, ks) = some-injective _ _ (rw (yes, made) at is) in
+        (c, p, sym ((eqb-eq-true_iff id c.id).0 yes), made ∙ ap (λ (it : String × Made). some it.1) same, ap (λ (it : String × Made). it.0) same)
+  ])
+  (λ other. out_found P cs ps id name ks (rw other at is))
+
+mod _ (program : Program) (Returns : Outcomes) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs : TypeDefs) (all : List Callee) (prog : V.Program) (need : String → ℕ) where
+  abbrev types : Decls
+  types = types_of defs all
+
+  abbrev names : FunctionId → Option String
+  names = names_of all
+
+  pub callees_ok : TypesOK defs program.declarations → Each (Has program) all → Each (Right defs all prog need) all
+      → ProgOK program Returns prog false types no_foreigns names narrow little aligned need
+  callees_ok defs_ok has right =
+      let each = both_each (Has program) (Right defs all prog need) all has right in
+      (λ id name named g found.
+        let (c, (there, (at, code, _)), id_is, word, name_is) = name_found (λ c. Has program c × Right defs all prog need c) all each id name named in
+        let code' : translate_with types no_foreigns names c.name c.mir ≡ some c.fn = rw word at code in
+        (c.mir, subst (λ i. program.functions i ≡ some c.mir) id_is there,
+         subst (λ x. translate_with types no_foreigns names x c.mir ≡ some g) name_is (code' ∙ same_code c.name name c.fn g name_is at found)),
+       λ id name ks named g found.
+        let (c, (there, (at, code, _)), id_is, made, name_is) = out_found (λ c. Has program c × Right defs all prog need c) all each id name ks named in
+        let code' : translate_made types no_foreigns names c.name ks c.mir ≡ some c.fn = rw made at code in
+        (c.mir, subst (λ i. program.functions i ≡ some c.mir) id_is there,
+         subst (λ x. translate_made types no_foreigns names x ks c.mir ≡ some g) name_is (code' ∙ same_code c.name name c.fn g name_is at found)),
+       defs_ok,
+       λ _ _ _ _ never. absurd (none-ne-some _ never))
+    where
+      same_code : (nm name : String) (f g : V.Fn) → nm ≡ name → V.find_fn prog nm ≡ some f → V.find_fn prog name ≡ some g → some f ≡ some g
+      same_code nm name f g is at found = sym at ∙ subst⁻¹ (λ x. V.find_fn prog x ≡ some g) is found
+
+  pub callees_need : Each (Right defs all prog need) all → NeedOK program Returns prog false types no_foreigns names narrow little aligned need
+  callees_need right =
+      (λ id name named g found.
+        let (c, (at, _, stack), _, _, name_is) = name_found (Right defs all prog need) all right id name named in
+        moved c.name name c.fn g name_is at stack found,
+       λ id name ks named g found.
+        let (c, (at, _, stack), _, _, name_is) = out_found (Right defs all prog need) all right id name ks named in
+        moved c.name name c.fn g name_is at stack found,
+       λ _ _ _ _ never. absurd (none-ne-some _ never))
+    where
+      moved : (nm name : String) (f g : V.Fn) → nm ≡ name → V.find_fn prog nm ≡ some f → NeedAt need nm f → V.find_fn prog name ≡ some g → NeedAt need name g
+      moved nm name f g is at stack found =
+          subst (λ x. NeedAt need x g) is
+            (subst (NeedAt need nm) (some-injective _ _ (sym at ∙ subst⁻¹ (λ x. V.find_fn prog x ≡ some g) is found)) stack)
+
+-- The soundness theorem of a function with a word result, for a program of callees: a run that returns, and one that panics.
+mod _ (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs : TypeDefs) (all : List Callee) (prog : V.Program) (need : String → ℕ)
+    (defs_ok : TypesOK defs program.declarations) (has : Each (Has program) all) (right : Each (Right defs all prog need) all)
+    (name : String) (mir : Function) (fn : V.Fn)
+    (code : translate_with (types_of defs all) no_foreigns (names_of all) name mir ≡ some fn) (stack : NeedAt need name fn) where
+  pub caller_sound : (Returns : Value → Type 0) (bm : Map)
+      → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+        (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → V.exec prog n (V.callee_top top fn.locals (length xs - 6)) fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+      → Gives (watch_of program (strict Returns)) (denotation program.declarations mir [] values result) memory (Returned bm v m' memory)
+  caller_sound Returns bm n values result e xs top m v e' m' memory args kept mirror lo hi clear lo_le up hi_le even =
+      translation_sound program (strict Returns) prog false (types_of defs all) no_foreigns (names_of all) narrow little aligned need
+        (callees_ok program (strict Returns) narrow little aligned defs all prog need defs_ok has right)
+        (callees_need program (strict Returns) narrow little aligned defs all prog need right)
+        (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+        bm lo name mir fn code stack values result e xs top m v e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even
+
+  pub caller_aborts : (bm : Map)
+      → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+        (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+      → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+      → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → V.exec prog n (V.callee_top top fn.locals (length xs - 6)) fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+      → Gives (watch_of program any_abort) (denotation program.declarations mir [] values result) memory (λ _ _. ⊥)
+  caller_aborts bm n values result e xs top m e' m' memory args kept mirror lo hi clear lo_le up hi_le even h =
+      translation_aborts program any_abort prog false (types_of defs all) no_foreigns (names_of all) narrow little aligned need
+        (callees_ok program any_abort narrow little aligned defs all prog need defs_ok has right)
+        (callees_need program any_abort narrow little aligned defs all prog need right)
+        (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+        bm lo name mir fn code stack values result e xs top m e' m' memory (plain_args args) (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)

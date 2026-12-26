@@ -1,0 +1,322 @@
+-- The kernels' code is a script, so a program that calls them may be optimized.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌
+from RattleDenotation.Operations use on_world, plain
+from RattleIntegers.Integer use pos
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Syntax use FunctionId, u32
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Provenance, Value, int, ptr, to_block, unit
+from RattleMirOptimizer.Foreign use
+    IsTame, Script, all_seen, faults, loads, pointer_at, provenances, returns, run, stores
+from RattleTrees.Node use fault, op
+from RattleTrees.Tree use node, pure
+from VspaCode.Kernels use
+    Code, LineKernel, LineKernelWith, addresses, arguments_with, asked, at_word, bitrev_asks, bitrev_code, bytes_of_word, code_with, copy_asks, copy_code,
+    inputs_in, inputs_with, known, line_arguments, line_asks, line_code, line_run, loading, loading_all, number_asks, number_in, numbers_of, run_with,
+    storing, sum_lo2_asks, sum_lo2_code, with_number, word_seen
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The same three checks as in the code.
+known_word : Option ℕ → (ℕ → Script) → Script
+known_word (some w) next = next w
+known_word none _ = faults
+
+on_word : (address : ℕ) → Script → Script
+on_word address next = cond (eqb (address % 4) 0) next faults
+
+pub when : (met : Bool) → Script → Script
+when met next = cond met next faults
+
+pub loads_block : (argument x count : ℕ) (next : List ℕ → Script) → Script
+loads_block argument x zero next = next []
+loads_block argument x (suc count) next =
+    loads argument x 4 λ b. known_word (word_seen b) λ w.
+      loads_block argument (x + 4) count λ rest. next (w ∷ rest)
+
+pub stores_block : (argument y : ℕ) (words : List ℕ) (next : Script) → Script
+stores_block argument y [] next = next
+stores_block argument y (w ∷ words) next =
+    stores argument y 4 (λ i. get_or (bytes_of_word w) i 0) (stores_block argument (y + 4) words next)
+
+mod _ (from : ℕ → Provenance) where
+  same_known : (seen : Option ℕ) (code : ℕ → Code) (script : ℕ → Script)
+      → ((w : ℕ) → code w ≡ run from (script w))
+      → known seen code ≡ run from (known_word seen script)
+  unfolding known_word node
+  same_known (some w) code script same = same w
+  same_known none _ _ _ = refl
+
+  same_on_word : (address : ℕ) (code : Code) (script : Script)
+      → code ≡ run from script → at_word address code ≡ run from (on_word address script)
+  unfolding on_word node
+  same_on_word address code script same = elim (eqb (address % 4) 0)
+      as (λ b. cond b code (node fault) ≡ run from (cond b script faults)) [
+    | true ↦ same
+    | false ↦ refl
+  ]
+
+  pub same_when : (met : Bool) (code : Code) (script : Script) → code ≡ run from script → asked met code ≡ run from (when met script)
+  unfolding when node
+  same_when true code script same = same
+  same_when false _ _ _ = refl
+
+  -- From here the two are the same, access by access.
+  pub same_loading : (argument x count : ℕ) (code : List ℕ → Code) (script : List ℕ → Script)
+      → ((words : List ℕ) → code words ≡ run from (script words))
+      → loading (from argument) x count code ≡ run from (loads_block argument x count script)
+  unfolding loading loads_block node
+  same_loading argument x zero code script same = same []
+  same_loading argument x (suc count) code script same = λ i. node (
+      op (inl (on_world (plain (load (pointer_at (from argument) x) 4 1)))) λ found.
+        same_known (word_seen λ j. number_in (found j))
+          (λ w. loading (from argument) (x + 4) count λ rest. code (w ∷ rest))
+          (λ w. loads_block argument (x + 4) count λ rest. script (w ∷ rest))
+          (λ w. same_loading argument (x + 4) count
+            (λ rest. code (w ∷ rest)) (λ rest. script (w ∷ rest)) λ rest. same (w ∷ rest)) i)
+
+  pub same_storing : (argument y : ℕ) (words : List ℕ) (code : Code) (script : Script)
+      → code ≡ run from script
+      → storing (from argument) y words code ≡ run from (stores_block argument y words script)
+  unfolding storing stores_block node
+  same_storing argument y [] code script same = same
+  same_storing argument y (w ∷ words) code script same = λ i. node (
+      op (inl (on_world (plain (store (pointer_at (from argument) y) 4 1 (numbers_of w)))))
+        λ _. same_storing argument (y + 4) words code script same i)
+
+pub ends : (from : ℕ → Provenance) → pure unit ≡ run from (returns unit)
+ends _ = refl
+
+mod _ (copied : ℕ → List ℕ → List ℕ) where
+  copy_script : FunctionId → List Value → Concrete → Script
+  copy_script _ [ ptr y, ptr x, int _ (pos n) ] _ =
+      when (copy_asks y.address x.address n) (on_word y.address (
+        on_word x.address (
+          loads_block 1 x.address (32 * (n + 5)) λ from. stores_block 0 y.address (copied n from) (returns unit))))
+  copy_script _ _ _ = faults
+
+  copy_follows : (id : FunctionId) (arguments : List Value) (result : Concrete)
+      → copy_code copied arguments result
+        ≡ run (provenances arguments) (copy_script id (all_seen 0 arguments) result)
+  unfolding copy_code copy_script node
+  copy_follows _ [ ptr y, ptr x, int t (pos n) ] _ =
+      let from = provenances [ ptr y, ptr x, int t (pos n) ] in
+      same_when from (copy_asks y.address x.address n) _ _ (same_on_word from y.address _ _ (
+        same_on_word from x.address _ _ (
+          same_loading from 1 x.address (32 * (n + 5)) _ _ λ words.
+            same_storing from 0 y.address (copied n words) _ _ (ends from))))
+  copy_follows _ _ _ = refl
+
+  pub copy_is_tame : IsTame λ _. copy_code copied
+  copy_is_tame = record { script = copy_script; follows = copy_follows }
+
+mod _ (reversed : List ℕ → List ℕ) where
+  bitrev_script : FunctionId → List Value → Concrete → Script
+  bitrev_script _ [ ptr dst, ptr src ] _ =
+      when (bitrev_asks dst.address src.address) (on_word dst.address (
+        on_word src.address (
+          loads_block 1 src.address 1024 λ from. stores_block 0 dst.address (reversed from) (returns unit))))
+  bitrev_script _ _ _ = faults
+
+  bitrev_follows : (id : FunctionId) (arguments : List Value) (result : Concrete)
+      → bitrev_code reversed arguments result
+        ≡ run (provenances arguments) (bitrev_script id (all_seen 0 arguments) result)
+  unfolding bitrev_code bitrev_script node
+  bitrev_follows _ [ ptr dst, ptr src ] _ =
+      let from = provenances [ ptr dst, ptr src ] in
+      same_when from (bitrev_asks dst.address src.address) _ _ (same_on_word from dst.address _ _ (
+        same_on_word from src.address _ _ (
+          same_loading from 1 src.address 1024 _ _ λ words.
+            same_storing from 0 dst.address (reversed words) _ _ (ends from))))
+  bitrev_follows _ _ _ = refl
+
+  pub bitrev_is_tame : IsTame λ _. bitrev_code reversed
+  bitrev_is_tame = record { script = bitrev_script; follows = bitrev_follows }
+
+mod _ (summed : List ℕ → ℕ) where
+  sum_lo2_script : FunctionId → List Value → Concrete → Script
+  sum_lo2_script _ [ ptr line ] _ =
+      when (sum_lo2_asks line.address) (loads_block 0 line.address 32 λ words. returns (int u32 (pos (summed words))))
+  sum_lo2_script _ _ _ = faults
+
+  sum_lo2_follows : (id : FunctionId) (arguments : List Value) (result : Concrete)
+      → sum_lo2_code summed arguments result
+        ≡ run (provenances arguments) (sum_lo2_script id (all_seen 0 arguments) result)
+  unfolding sum_lo2_code sum_lo2_script node
+  sum_lo2_follows _ [ ptr line ] _ =
+      let from = provenances [ ptr line ] in
+      same_when from (sum_lo2_asks line.address) _ _ (same_loading from 0 line.address 32 _ _ λ _. refl)
+  sum_lo2_follows _ _ _ = refl
+
+  pub sum_lo2_is_tame : IsTame λ _. sum_lo2_code summed
+  sum_lo2_is_tame = record { script = sum_lo2_script; follows = sum_lo2_follows }
+
+-- ## Kernels over lines, with any number of inputs
+
+loads_all : (argument n : ℕ) → List (ℕ → ℕ) → List Pointer → (List (List ℕ) → Script) → Script
+loads_all argument n (f ∷ fs) (x ∷ xs) next =
+    loads_block argument x.address (32 * f n) λ words. loads_all (argument + 1) n fs xs λ rest. next (words ∷ rest)
+loads_all _ _ _ _ next = next []
+
+-- What the code finds in the arguments, and what the script finds in what it is told of them.
+abbrev Points : (from : ℕ → Provenance) (argument : ℕ) → (own told : List Pointer) → Type 0
+Points _ _ [] [] = Unit
+Points from argument (x ∷ xs) (told ∷ rest) =
+    (x.provenance ≡ from argument) × (x.address ≡ told.address) × Points from (argument + 1) xs rest
+Points _ _ _ _ = ⊥
+
+abbrev Finds : (from : ℕ → Provenance) (argument : ℕ) → (own told : Option (List Pointer × ℕ)) → Type 0
+Finds _ _ none none = Unit
+Finds from argument (some (xs, n)) (some (told, m)) = Points from argument xs told × (n ≡ m)
+Finds _ _ _ _ = ⊥
+
+same_addresses : (from : ℕ → Provenance) (argument : ℕ) (xs told : List Pointer) → Points from argument xs told → addresses xs ≡ addresses told
+same_addresses _ _ [] [] _ = refl
+same_addresses from argument (x ∷ xs) (it ∷ told) (_, here, rest) =
+    λ i. here i ∷ same_addresses from (argument + 1) xs told rest i
+same_addresses _ _ [] (_ ∷ _) never = absurd never
+same_addresses _ _ (_ ∷ _) [] never = absurd never
+
+finds : (from : ℕ → Provenance) (argument : ℕ) (fs : List (ℕ → ℕ)) (values : List Value)
+    → ((i : ℕ) → from (argument + i) ≡ provenances values i)
+    → Finds from argument (inputs_in fs values) (inputs_in fs (all_seen argument values))
+finds from argument (_ ∷ fs) (ptr x ∷ values) same =
+    also (inputs_in fs values) (inputs_in fs (all_seen (argument + 1) values))
+      (finds from (argument + 1) fs values λ i. ap from omega ∙ same (suc i))
+  where
+    also : (own told : Option (List Pointer × ℕ)) → Finds from (argument + 1) own told
+        → Finds from argument (elim own [ | some (xs, n) ↦ some (x ∷ xs, n) | none ↦ none ])
+            (elim told [ | some (xs, n) ↦ some (pointer_at (to_block argument) x.address ∷ xs, n) | none ↦ none ])
+    also none none _ = tt
+    also (some _) (some _) (points, count) = ((sym (same 0) ∙ ap from omega, refl, points), count)
+    also none (some _) never = absurd never
+    also (some _) none never = absurd never
+finds _ _ [] [ int _ (pos _) ] _ = (tt, refl)
+finds _ _ _ _ _ = tt
+
+mod _ (from : ℕ → Provenance) where
+  same_loads : (argument n : ℕ) (fs : List (ℕ → ℕ)) (xs told : List Pointer) → Points from argument xs told
+      → (code : List (List ℕ) → Code) (script : List (List ℕ) → Script)
+      → ((words : List (List ℕ)) → code words ≡ run from (script words))
+      → loading_all n fs xs code ≡ run from (loads_all argument n fs told script)
+  unfolding loading_all loads_all
+  same_loads argument n (f ∷ fs) (x ∷ xs) (it ∷ told) (block, here, rest) code script same =
+      (λ i. loading (block i) (here i) (32 * f n) λ words. loading_all n fs xs λ more. code (words ∷ more))
+        ∙ same_loading from argument it.address (32 * f n) _ _ λ words.
+            same_loads (argument + 1) n fs xs told rest _ (λ more. script (words ∷ more)) λ more. same (words ∷ more)
+  same_loads _ _ [] [] [] _ _ _ same = same []
+  same_loads _ _ [] (_ ∷ _) (_ ∷ _) _ _ _ same = same []
+  same_loads _ _ (_ ∷ _) [] [] _ _ _ same = same []
+  same_loads _ _ _ [] (_ ∷ _) never _ _ _ = absurd never
+  same_loads _ _ _ (_ ∷ _) [] never _ _ _ = absurd never
+
+mod _ (kernel : LineKernel) where
+  line_steps : Option (Pointer × List Pointer × ℕ) → Script
+  line_steps none = faults
+  line_steps (some (y, xs, n)) =
+      when (line_asks kernel y.address (addresses xs) n) (
+        loads_all 1 n kernel.inputs xs λ from. stores_block 0 y.address (kernel.made n from) (returns unit))
+
+  line_script : FunctionId → List Value → Concrete → Script
+  line_script _ values _ = line_steps (line_arguments kernel.inputs values)
+
+  -- What the code and the script do with an output `y` and what they find in the arguments after it.
+  steps_agree : (from : ℕ → Provenance) (y : Pointer) → y.provenance ≡ from 0
+      → (own told : Option (List Pointer × ℕ)) → Finds from 1 own told
+      → line_run kernel (elim own [ | some (xs, n) ↦ some (y, xs, n) | none ↦ none ])
+        ≡ run from (line_steps (elim told [
+            | some (xs, n) ↦ some (pointer_at (to_block 0) y.address, xs, n)
+            | none ↦ none
+          ]))
+  unfolding line_steps node
+  steps_agree _ _ _ none none _ = refl
+  steps_agree from y block (some (xs, n)) (some (told, m)) (points, count) =
+      (λ i. asked (line_asks kernel y.address (same_addresses from 1 xs told points i) (count i)) (
+        loading_all (count i) kernel.inputs xs λ words.
+          storing (block i) y.address (kernel.made (count i) words) (pure unit)))
+        ∙ same_when from (line_asks kernel y.address (addresses told) m) _ _ (
+            same_loads from 1 m kernel.inputs xs told points _ _ λ words.
+              same_storing from 0 y.address (kernel.made m words) _ _ (ends from))
+  steps_agree _ _ _ none (some _) never = absurd never
+  steps_agree _ _ _ (some _) none never = absurd never
+
+  after : (y : Pointer) (values : List Value) (i : ℕ) → provenances (ptr y ∷ values) (1 + i) ≡ provenances values i
+  after y values i =
+      let same : 1 + i ≡ suc i = omega in
+      ap (provenances (ptr y ∷ values)) same
+
+  line_follows : (id : FunctionId) (arguments : List Value) (result : Concrete)
+      → line_code kernel arguments result ≡ run (provenances arguments) (line_script id (all_seen 0 arguments) result)
+  unfolding line_code line_script line_steps node
+  line_follows _ (ptr y ∷ values) _ =
+      steps_agree (provenances (ptr y ∷ values)) y refl _ _
+        (finds (provenances (ptr y ∷ values)) 1 kernel.inputs values (after y values))
+  line_follows _ _ _ = refl
+
+  -- Any kernel over lines, whatever words it makes: `specialized` in a program's `IsVerified` asks this of the code it calls.
+  pub line_is_tame : IsTame λ _. line_code kernel
+  line_is_tame = record { script = line_script; follows = line_follows }
+
+-- ## The same with one more number
+
+abbrev FindsWith : (from : ℕ → Provenance) (argument : ℕ) → (own told : Option (List Pointer × ℕ × ℕ)) → Type 0
+FindsWith _ _ none none = Unit
+FindsWith from argument (some (xs, n, t)) (some (told, m, u)) = Points from argument xs told × (n ≡ m) × (t ≡ u)
+FindsWith _ _ _ _ = ⊥
+
+finds_with : (from : ℕ → Provenance) (argument : ℕ) (fs : List (ℕ → ℕ)) (values : List Value)
+    → ((i : ℕ) → from (argument + i) ≡ provenances values i)
+    → FindsWith from argument (inputs_with fs values) (inputs_with fs (all_seen argument values))
+finds_with from argument (_ ∷ fs) (ptr x ∷ values) same =
+    also (inputs_with fs values) (inputs_with fs (all_seen (argument + 1) values))
+      (finds_with from (argument + 1) fs values λ i. ap from omega ∙ same (suc i))
+  where
+    also : (own told : Option (List Pointer × ℕ × ℕ)) → FindsWith from (argument + 1) own told
+        → FindsWith from argument (elim own [ | some (xs, n, t) ↦ some (x ∷ xs, n, t) | none ↦ none ])
+            (elim told [ | some (xs, n, t) ↦ some (pointer_at (to_block argument) x.address ∷ xs, n, t) | none ↦ none ])
+    also none none _ = tt
+    also (some _) (some _) (points, count, number) = ((sym (same 0) ∙ ap from omega, refl, points), count, number)
+    also none (some _) never = absurd never
+    also (some _) none never = absurd never
+finds_with _ _ [] [ int _ (pos _), int _ (pos _) ] _ = (tt, refl, refl)
+finds_with _ _ _ _ _ = tt
+
+mod _ (kernel : LineKernelWith) where
+  with_steps : Option (Pointer × List Pointer × ℕ × ℕ) → Script
+  with_steps none = faults
+  with_steps (some (y, xs, n, t)) = when (number_asks kernel t) (line_steps (with_number kernel t) (some (y, xs, n)))
+
+  with_script : FunctionId → List Value → Concrete → Script
+  with_script _ values _ = with_steps (arguments_with kernel.inputs values)
+
+  with_agree : (from : ℕ → Provenance) (y : Pointer) → y.provenance ≡ from 0
+      → (own told : Option (List Pointer × ℕ × ℕ)) → FindsWith from 1 own told
+      → run_with kernel (elim own [ | some (xs, n, t) ↦ some (y, xs, n, t) | none ↦ none ])
+        ≡ run from (with_steps (elim told [
+            | some (xs, n, t) ↦ some (pointer_at (to_block 0) y.address, xs, n, t)
+            | none ↦ none
+          ]))
+  unfolding with_steps node
+  with_agree _ _ _ none none _ = refl
+  with_agree from y block (some (xs, n, t)) (some (told, m, u)) (points, count, number) =
+      (λ i. asked (number_asks kernel (number i)) (line_run (with_number kernel (number i)) (some (y, xs, n))))
+        ∙ same_when from (number_asks kernel u) _ _
+            (steps_agree (with_number kernel u) from y block (some (xs, n)) (some (told, m)) (points, count))
+  with_agree _ _ _ none (some _) never = absurd never
+  with_agree _ _ _ (some _) none never = absurd never
+
+  with_follows : (id : FunctionId) (arguments : List Value) (result : Concrete)
+      → code_with kernel arguments result ≡ run (provenances arguments) (with_script id (all_seen 0 arguments) result)
+  unfolding code_with with_script with_steps node
+  with_follows _ (ptr y ∷ values) _ =
+      with_agree (provenances (ptr y ∷ values)) y refl _ _
+        (finds_with (provenances (ptr y ∷ values)) 1 kernel.inputs values (after (with_number kernel 0) y values))
+  with_follows _ _ _ = refl
+
+  pub with_is_tame : IsTame λ _. code_with kernel
+  with_is_tame = record { script = with_script; follows = with_follows }

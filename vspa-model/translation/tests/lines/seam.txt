@@ -1,0 +1,766 @@
+# Read and found to say the same: see docs/MESSAGE_CLOSED.md. Made by statement.sh, not by hand.
+
+## AnTT
+@ src/Lines.antt verdict_lines_gives
+(p : LineProgram) → (shown : Shown p) → {program : Program} → {Input : Type 0} → {loader : Loader Input} → {claim : Input → Claim {κ, μ}} → (config : RuntimeConfig) → (correct : IsCorrectForAllInputs loader program p.main_id claim) → (input : Input) → (may_give : loader.may_give input ≡ true) → (functions : Functions) → (specialized : AreSpecialized (loaded loader program p.main_id input) functions) → (ignore_ids : CallsIgnoreIds program.system_calls) → (is_it : L.IsLines p (given_out config correct input may_give functions specialized ignore_ids)) → KL.InTable (W.kernels p) p.kernels → L.Fits p (out p shown config correct input may_give functions specialized ignore_ids is_it) → (out p shown config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_receive ≡ some receive → (out p shown config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_complete ≡ some complete → (first : State) → (starts : Starts (its_program p shown config correct input may_give functions specialized ignore_ids is_it) (L.main_call p) first) → PlacedAs starts.0.of_static p.tables → (words : List ℕ) → IsBytes (L.size p) words → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → W.WordImageHas p words at reply c G top m → (e : V.Locals) → Gives p shown config correct input may_give functions specialized ignore_ids is_it words at reply c G top m e
+
+@ src/Lines.antt Gives
+record Gives {κ μ} (p : LineProgram) (shown : Shown p) (program : RattleDenotation.Program.Program) (Input : Type 0) (loader : Loader Input) (claim : Input → Claim {κ, μ}) (config : RuntimeConfig) (correct : IsCorrectForAllInputs {κ, μ} Input loader program p.main_id claim) (input : Input) (may_give : ◌≡◌ {0} Bool (loader.may_give input) true) (functions : Functions) (specialized : AreSpecialized (loaded Input loader program p.main_id input) functions) (ignore_ids : CallsIgnoreIds program.system_calls) (is_it : IsLines p (given_out {κ, μ} program Input loader p.main_id claim config correct input may_give functions specialized ignore_ids)) (words : List {0} ℕ) (at : ℕ) (reply : ℕ) (c : Foreign) (G : ℕ → Bool) (top : ℕ) (m : Mem) (e : Locals) : Type μ where
+  no_array : ◌≡◌ {0} Bool (takes_addr p.callee_stmts) false
+  fuel : ℕ
+  status : ℕ
+  status_word : ◌<◌ status (\nat 4294967296)
+  after : Mem
+  halves : (h : ℕ) → ◌<◌ (after h) (\nat 65536)
+  sent : List {0} ℕ
+  is_sent : IsSent p.count after (◌/◌ at (\nat 2)) sent
+  meets : ∥◌∥₁ {μ} ((claim input).ensures (\nat 0) (◌++◌ {0} Event (received_log (VspaTranslation.LinesProgram.size p) words) (answered (VspaTranslation.LinesProgram.size p) (load_value m bits32 at) status sent)))
+  ends : ◌≡◌ {0} Told (exec_told (kernels p) (own_of (VspaTranslation.LinesCallee.line_prog p)) (image p at reply (named c)) G fuel top (entering p at reply (named c)) e m) (inr record {0 = done; 1 = set_l e (\nat 0) (\nat 0); 2 = apply_writes after (c.sem (◌∷◌ reply (◌∷◌ (load_value m bits32 at) (◌∷◌ status (◌∷◌ (\nat 0) [])))) after).1})
+
+
+@ src/Lines.antt Shown
+record Shown (p : LineProgram) : Type 0 where
+  works : AllWork p.kernels
+  translated : Translated p
+  sizes : Sizes p
+  checks : (rest : RattleDenotation.Program.Program) → Checks p rest
+  shows : (rest : RattleDenotation.Program.Program) → (first : State) → (fine : NeverFaults (on_chip (line_program p rest)) first) → (at : ℕ) → (even : ◌≡◌ {0} ℕ (◌%◌ at (\nat 128)) (\nat 0)) → Facts p sizes.bytes.some_bytes sizes.bytes.few_bytes (line_program p rest) first fine at even
+
+
+@ src/LinesWords.antt WordImageHas
+record WordImageHas (p : LineProgram) (message : List {0} ℕ) (at : ℕ) (reply : ℕ) (c : Foreign) (G : ℕ → Bool) (top : ℕ) (m : Mem) : Type 0 where
+  lo : ℕ
+  hi : ℕ
+  whole : ◌≡◌ {0} ℕ (◌%◌ at (\nat 4)) (\nat 0)
+  aligned : ◌≡◌ {0} ℕ (◌%◌ at (\nat 128)) (\nat 0)
+  ends : ◌≤◌ (◌+◌ at (VspaTranslation.LinesProgram.size p)) (\nat 4294967296)
+  reply_word : ◌<◌ reply (\nat 4294967296)
+  holds : (i : ℕ) → ◌<◌ i p.count → ◌≡◌ {0} ℕ (m (◌+◌ (◌/◌ at (\nat 2)) i)) (◌+◌ (nth message (◌*◌ (\nat 2) i)) (◌*◌ (\nat 256) (nth message (◌+◌ (◌*◌ (\nat 2) i) (\nat 1)))))
+  allowed : (i : ℕ) → ◌<◌ i p.count → ◌≡◌ {0} Bool (G (◌+◌ (◌/◌ at (\nat 2)) i)) true
+  clear : ◌⊎◌ {0, 0} (◌≤◌ (◌+◌ at (VspaTranslation.LinesProgram.size p)) lo) (◌≤◌ hi at)
+  above : ◌≤◌ lo (◌+◌ top (\nat 64))
+  fits : ◌≤◌ (◌+◌ top (◌+◌ (\nat 80) (callee_need p p.callee))) hi
+  below : ◌≤◌ hi (\nat 4294967296)
+  even : ◌≡◌ {0} ℕ (◌%◌ top (\nat 4)) (\nat 0)
+  small : (h : ℕ) → ◌<◌ (m h) (\nat 65536)
+  tables : HasAll m G lo hi p.tables
+  beside : Beside at (VspaTranslation.LinesProgram.size p) p.tables
+  writes : (request : ℕ) → (status : ℕ) → ◌<◌ request (\nat 4294967296) → ◌<◌ status (\nat 4294967296) → (m' : Mem) → ((h : ℕ) → ◌<◌ (m' h) (\nat 65536)) → ◌≡◌ {0} Bool (all_in G (written (c.sem (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) [])))) m').1)) true
+
+
+@ src/LinesWords.antt kernels
+kernels : LineProgram → VspaTranslation.Told.Kernels
+kernels = λ p k. cond {0} (Option {0} (List {0} ℕ → List {0} ℕ)) (same_name k.sym (\string "rattle_complete")) (some (λ x. [])) (reads_of p.kernels k.sym)
+
+
+@ src/LinesWords.antt named
+named : Foreign → Foreign
+named = λ c. let x : Foreign = cut c in record {sym = \string "rattle_complete"; kinds = x.kinds; sem = x.sem; result = x.result; pre = x.pre}
+
+
+@ src/WordRoutine.antt cut
+cut : Foreign → Foreign
+cut = λ c. record {sym = c.sym; kinds = c.kinds; sem = λ list m. c.sem (map {0, 0} ℕ ℕ to_word list) (to_halves m); result = c.result; pre = λ x. true}
+
+
+@ src/WordRoutine.antt to_word
+to_word : ℕ → ℕ
+to_word = λ n. ◌%◌ n (\nat 4294967296)
+
+
+@ src/WordRoutine.antt to_halves
+to_halves : Mem → Mem
+to_halves = λ m h. ◌%◌ (m h) (\nat 65536)
+
+
+@ src/LinesTwin.antt image
+image : LineProgram → ℕ → ℕ → Foreign → VspaTranslation.Mir.Program
+image = λ p at reply c. ◌∷◌ (main_fn p at reply c) (VspaTranslation.LinesTwin.line_prog p)
+
+
+@ src/LinesTwin.antt entering
+entering.@abbrev : Stmts
+entering.@abbrev = ◌⸴◌ (VspaTranslation.Mir.call (\nat 0) (fn (\string "main")) []) snil
+
+entering : LineProgram → ℕ → ℕ → Foreign → Stmts
+entering = λ p at reply c. entering.@abbrev
+
+
+@ src/LinesTwin.antt main_fn
+main_fn : LineProgram → ℕ → ℕ → Foreign → Fn
+main_fn = λ p at reply c. record {name = \string "main"; params = \nat 0; locals = \nat 17; body = ◌⸴◌ (assign (\nat 0) (copy (const at))) (◌⸴◌ (assign (\nat 6) (copy (const (VspaTranslation.LinesTwin.size p)))) (◌⸴◌ (assign (\nat 7) (binary is_equal (loc (\nat 6)) (const (VspaTranslation.LinesTwin.size p)))) (testing.@abbrev p reply c)))}
+
+
+@ src/LinesCallee.antt line_prog
+VspaTranslation.LinesCallee.line_prog : LineProgram → VspaTranslation.Mir.Program
+VspaTranslation.LinesCallee.line_prog = λ p. ◌∷◌ (callee_fn p) []
+
+
+@ src/LinesCallee.antt callee_fn
+callee_fn : LineProgram → Fn
+callee_fn = λ p. record {name = p.callee; params = \nat 1; locals = p.callee_locals; body = p.callee_stmts}
+
+
+@ src/LinesCallee.antt callee_need
+callee_need : LineProgram → String → ℕ
+callee_need = λ p x. ◌*◌ (\nat 4) (◌+◌ (callee_fn p).locals (\nat 3))
+
+
+@ src/LineRoutines.antt Routine
+record Routine : Type 0 where
+  code : List {0} Value → Concrete → Code
+  twin : Foreign
+  reads : List {0} ℕ → List {0} ℕ
+  writes : List {0} ℕ → List {0} (ℕ × ℕ)
+
+
+@ src/KernelsOk.antt IsKernel
+IsKernel : RattleDenotation.Program.Program → (List {0} Value → Concrete → Code) → FunctionId → Type 0
+IsKernel = λ program code id. ◌≡◌ {0} (List {0} Value → Concrete → Tree (◌⊕◌ Op Call) Value) (program.foreign id) code × ◌≡◌ {0} (Option {0} Function) (program.functions id) none
+
+
+@ src/KernelList.antt Kernel
+Kernel : Type 0
+Kernel = FunctionId × Routine
+
+
+@ src/KernelList.antt Each
+Each : (Kernel → Type 0) → List {0} Kernel → Type 0
+Each = λ Holds. let Each.@elim : List {0} Kernel → Type 0 = elim List {0, 1} Kernel (λ x. Type 0) (Unit {0}) (λ k rest hrest. Holds k × hrest) in λ x. Each.@elim x
+
+
+@ src/KernelList.antt AllWork
+AllWork : List {0} Kernel → Type 0
+AllWork = Each (λ k. Works k.1)
+
+
+@ src/KernelList.antt InTable
+InTable : VspaTranslation.Mir.Kernels → List {0} Kernel → Type 0
+InTable = λ table. Each (λ k. ◌≡◌ {0} (Option {0} (List {0} ℕ → List {0} ℕ)) (table k.1.twin) (some k.1.reads))
+
+
+@ src/KernelList.antt AreThere
+AreThere : RattleDenotation.Program.Program → List {0} Kernel → Type 0
+AreThere = λ program. Each (λ k. IsKernel program k.1.code k.0)
+
+
+@ src/KernelList.antt ids
+ids : List {0} Kernel → List {0} FunctionId
+ids = let ids.@elim : List {0} Kernel → List {0} FunctionId = elim List {0, 0} Kernel (λ x. List {0} FunctionId) [] (λ k rest hrest. ◌∷◌ k.0 hrest) in λ x. ids.@elim x
+
+
+@ src/KernelList.antt reads_of
+reads_of : List {0} Kernel → String → Option {0} (List {0} ℕ → List {0} ℕ)
+reads_of = let reads_of.@elim : List {0} Kernel → String → Option {0} (List {0} ℕ → List {0} ℕ) = elim List {0, 0} Kernel (λ x. String → Option {0} (List {0} ℕ → List {0} ℕ)) (λ x. none) (λ k rest hrest sym. cond {0} (Option {0} (List {0} ℕ → List {0} ℕ)) (same_name sym k.1.twin.sym) (some k.1.reads) (hrest sym)) in λ x sym. reads_of.@elim x sym
+
+
+@ src/KernelList.antt code_of
+code_of : List {0} Kernel → FunctionId → (List {0} Value → Concrete → Code) → List {0} Value → Concrete → Code
+code_of = let code_of.@elim : List {0} Kernel → FunctionId → (List {0} Value → Concrete → Code) → List {0} Value → Concrete → Code = elim List {0, 0} Kernel (λ x. FunctionId → (List {0} Value → Concrete → Code) → List {0} Value → Concrete → Code) (λ x other. other) (λ k rest hrest id other. cond {0} (List {0} Value → Concrete → Code) (eqb id k.0) k.1.code (hrest id other)) in λ x id other. code_of.@elim x id other
+
+
+@ src/Told.antt exec_told
+exec_told : VspaTranslation.Told.Kernels → (String → ℕ → ℕ → Bool) → VspaTranslation.Mir.Program → (ℕ → Bool) → ℕ → ℕ → Stmts → Locals → Mem → Told
+exec_told = λ kernels own prog. let exec_told.@elim : ℕ → (ℕ → Bool) → ℕ → Stmts → Locals → Mem → Told = elim ℕ {0} (λ fuel. (ℕ → Bool) → ℕ → Stmts → Locals → Mem → Told) (λ G top x x' x''. inl out_of_fuel) (λ f hf G top x e m. elim Stmts {0} (λ x'. Unit {0}) (λ x'. Locals → Mem → Told) (λ x' x''. record {}) (λ x' x'' x3. record {}) (λ x' x'' x3. record {}) (λ x' x'' x3 x4 x5. record {}) (λ x' x''. record {}) (λ x' x''. record {}) (λ x'. record {}) (λ x'. record {}) record {} (λ e' m'. inr record {0 = done; 1 = e'; 2 = m'}) (λ x' h_ rest hrest e' m'. elim Stmt {0} (λ x''. Stmts → Locals → Mem → Told) (λ x''. Unit {0}) (λ l rv rest' e'' m''. or_stuck Word (guarded_value G e'' m'' top rv) (λ v. hf G top rest' (set_l e'' l v) m'')) (λ w p v rest' e'' m''. cond {0} Told (may_touch G w (val e'' p)) (hf G top rest' e'' (store_effect m'' w (val e'' p) (val e'' v))) (inl stuck)) (λ l x'' args rest' e'' m''. elim Callee {0} (λ x3. List {0} Operand → Stmts → Locals → Mem → Told) (λ name args' rest'' e3 m3. or_stuck Fn (find_fn prog name) (λ g. let its : ℕ = callee_top top g.locals (◌-◌ (length {0} Operand args') (\nat 6)) in told_call (hf (λ h. ◌||◌ (G h) (own name its h)) its g.body (entry_locals e3 args') m3) e3 (λ v m'''. hf G top rest'' (set_l e3 l v) m'''))) (λ g args' rest'' e3 m3. let r : Word × List {0} (ℕ × ℕ) = g.sem (map {0, 0} Operand Word (val e3) args') m3 in cond {0} Told (may_call kernels G g (map {0, 0} Operand Word (val e3) args') m3) (hf G top rest'' (put g e3 l r.0) (apply_writes m3 r.1)) (inl stuck)) x'' args rest' e'' m'') (λ o a ha b hb rest' e'' m''. told_cond (hf G top (cond {0} Stmts (eqb (val e'' o) (\nat 0)) b a) e'' m'') (λ e''' m'''. hf G top rest' e''' m''')) (λ b hb rest' e'' m''. told_block (hf G top b e'' m'') (λ e''' m'''. hf G top rest' e''' m''')) (λ b hb rest' e'' m''. told_block (hf G top b e'' m'') (λ e''' m'''. hf G top (◌⸴◌ (loop b) rest') e''' m''')) (λ d rest' e'' m''. inr record {0 = exits d; 1 = e''; 2 = m''}) (λ o rest' e'' m''. inr record {0 = returns (val e'' o); 1 = e''; 2 = m''}) (λ rest' e'' m''. inr record {0 = aborts; 1 = e''; 2 = m''}) record {} (λ x'' x3 x4 x5. record {}) x' rest e' m') x e m) in λ G fuel top x e m. exec_told.@elim fuel G top x e m
+
+
+@ src/Told.antt or_stuck
+or_stuck : (A : Type 0) → Option {0} A → (A → Told) → Told
+or_stuck = λ A. let or_stuck.@elim : Option {0} A → (A → Told) → Told = elim Option {0, 0} A (λ x. (A → Told) → Told) (λ x. inl stuck) (λ a k. k a) in λ x k. or_stuck.@elim x k
+
+
+@ src/Told.antt told_call
+told_call : Told → Locals → (Word → Mem → Told) → Told
+told_call = let told_call.@elim : ◌⊎◌ {0, 0} Stop Out → Locals → (Word → Mem → Told) → Told = elim ◌⊎◌ {0, 0, 0} Stop Out (λ x. Locals → (Word → Mem → Told) → Told) (λ why x x'. inl why) (λ x e k. the (Res → Locals → Mem → Locals → (Word → Mem → Told) → Told) (λ x' x'' m e' k'. elim Res {0} (λ x3. Locals → Mem → Locals → (Word → Mem → Told) → Told) (λ x3 x4 x5 x6. inl stuck) (λ x3 x4 x5 x6 x7. inl stuck) (λ v x3 m' x4 k''. k'' v m') (λ x3 m' e'' k''. inr record {0 = aborts; 1 = e''; 2 = m'}) x' x'' m e' k') x.0 x.1 x.2 e k) in λ x e k. told_call.@elim x e k
+
+
+@ src/Own.antt own_of
+own_of : VspaTranslation.Mir.Program → String → ℕ → ℕ → Bool
+own_of = λ prog name top h. let x : Option {0} Fn = find_fn prog name in elim Option {0, 0} Fn (λ x'. Bool) false (λ g. own_half g top h) x
+
+
+@ src/Marks.antt takes_addr
+@0 : Stmt → Type 0
+@0 = λ x. Bool
+
+@1 : Stmts → Type 0
+@1 = λ x. Bool
+
+@2 : (x : Stmt) → VspaTranslation.Mir.Stmt.Below {0} @0 @1 x → @0 x
+@2 = let takes_one.@elim : (x : Stmt) → VspaTranslation.Mir.Stmt.Below {0} @0 @1 x → Bool = elim Stmt {0} (λ x. VspaTranslation.Mir.Stmt.Below {0} @0 @1 x → Bool) (λ x. Unit {0}) (λ x x' H. elim Rvalue {0} (λ x''. VspaTranslation.Mir.Stmt.Below {0} @0 @1 (assign x x'') → Bool) (λ x'' H'. false) (λ x'' x3 H'. false) (λ x'' a b H'. false) (λ x'' x3 H'. false) (λ x'' H'. true) (λ k w H'. false) x' H) (λ x p v H. false) (λ x x' x'' H. false) (λ x a ha b hb H. ◌||◌ H.0 H.2) (λ b hb H. H.0) (λ b hb H. H.0) (λ x H. false) (λ x H. false) (λ H. false) record {} (λ x x' x'' x3. record {}) in λ x H. takes_one.@elim x H
+
+@3 : (x : Stmts) → VspaTranslation.Mir.Stmts.Below {0} @0 @1 x → @1 x
+@3 = let takes_addr.@elim : (x : Stmts) → VspaTranslation.Mir.Stmts.Below {0} @0 @1 x → Bool = elim Stmts {0} (λ x. Unit {0}) (λ x. VspaTranslation.Mir.Stmts.Below {0} @0 @1 x → Bool) (λ x x'. record {}) (λ x x' x''. record {}) (λ x x' x''. record {}) (λ x x' x'' x3 x4. record {}) (λ x x'. record {}) (λ x x'. record {}) (λ x. record {}) (λ x. record {}) record {} (λ H. false) (λ s hs rest hrest H. ◌||◌ H.0 H.2) in λ x H. takes_addr.@elim x H
+
+@5 : (x : Stmts) → @1 x
+@5 = rec_below {0} @0 @1 @2 @3
+
+takes_addr : Stmts → Bool
+takes_addr = λ x. @5 x
+
+
+@ src/LinesProgram.antt LineProgram
+record LineProgram : Type 0 where
+  count : ℕ
+  words : ℕ
+  lines : ℕ
+  main_id : FunctionId
+  callee_id : FunctionId
+  room_id : TypeId
+  line_id : TypeId
+  kernels : List {0} Kernel
+  tables : List {0} Table
+  callee : String
+  callee_generics : Generics
+  callee_variables : List {0} Ty
+  callee_body : Body
+  callee_locals : ℕ
+  callee_stmts : Stmts
+
+
+@ src/LinesProgram.antt size
+VspaTranslation.LinesProgram.size : LineProgram → ℕ
+VspaTranslation.LinesProgram.size = λ p. ◌*◌ (\nat 2) p.count
+
+
+@ src/LinesProgram.antt main_call
+main_call : LineProgram → Invocation
+main_call = λ p. RattleDenotation.Operations.call record {id = p.main_id; generic_args = []} [] (scalar (int u8))
+
+
+@ src/LinesProgram.antt line_program
+line_program : LineProgram → RattleDenotation.Program.Program → RattleDenotation.Program.Program
+line_program = λ p rest. record {declarations = line_declarations p rest; functions = λ id. cond {0} (Option {0} Function) (eqb id p.main_id) (some (main_mir p)) (cond {0} (Option {0} Function) (eqb id p.callee_id) (some (callee_mir p)) (cond {0} (Option {0} Function) (is_kernel (ids p.kernels) id) none (rest.functions id))); statics = rest.statics; system_calls = rest.system_calls; foreign = λ id. code_of p.kernels id (rest.foreign id)}
+
+
+@ src/LinesProgram.antt Fits
+Fits : LineProgram → RattleDenotation.Program.Program → Type 0
+Fits = λ p rest. ◌<◌ (◌+◌ (◌+◌ (statics_room (line_program p rest) slack.@abbrev (rooms.@abbrev p) (kernels.@abbrev p) rest.statics) (\nat 65536)) slack.@abbrev) (address_space vspa2)
+
+
+@ src/LinesProgram.antt IsLines
+record IsLines (p : LineProgram) (program : RattleDenotation.Program.Program) : Type 0 where
+  target : ◌≡◌ {0} Target program.declarations.target vspa2
+  limits : ◌≡◌ {0} ℕ program.declarations.limits.max_type_depth depth
+  types : TypesOK (defs p) program.declarations
+  main : ◌≡◌ {0} (Option {0} Function) (program.functions p.main_id) (some (main_mir p))
+  callee : ◌≡◌ {0} (Option {0} Function) (program.functions p.callee_id) (some (callee_mir p))
+  there : AreThere program p.kernels
+  tables : Among program.statics p.tables
+
+
+@ src/TableList.antt Table
+record Table : Type 0 where
+  item : Static
+  index : ℕ
+  at : ℕ
+  words : List {0} ℕ
+  size : ℕ
+
+
+@ src/TableList.antt table_end
+table_end : Table → ℕ
+table_end = λ t. ◌+◌ t.at (◌*◌ (\nat 2) (◌/◌ (◌+◌ t.size (\nat 1)) (\nat 2)))
+
+
+@ src/TableList.antt Among
+Among : List {0} Static → List {0} Table → Type 0
+Among = λ statics. let Among.@elim : List {0} Table → Type 0 = elim List {0, 1} Table (λ x. Type 0) (Unit {0}) (λ t ts hts. ◌≡◌ {0} (Option {0} Static) (get_elem? {0} Static statics t.index) (some t.item) × hts) in λ x. Among.@elim x
+
+
+@ src/TableList.antt PlacedAs
+PlacedAs : (StaticId → ℕ) → List {0} Table → Type 0
+PlacedAs = λ address. let PlacedAs.@elim : List {0} Table → Type 0 = elim List {0, 1} Table (λ x. Type 0) (Unit {0}) (λ t ts hts. ◌≡◌ {0} ℕ (◌%◌ t.at (\nat 4096)) (◌%◌ (address t.item.id) (\nat 4096)) × hts) in λ x. PlacedAs.@elim x
+
+
+@ src/TwinTables.antt HasOne
+HasOne : Mem → (ℕ → Bool) → ℕ → ℕ → Table → Type 0
+HasOne = λ m G lo hi t. HasTable m t.at t.size t.words × ◌≡◌ {0} ℕ (◌%◌ t.at (\nat 4)) (\nat 0) × ◌≤◌ (table_end t) (\nat 4294967296) × ((h : ℕ) → ◌≤◌ t.at (◌*◌ (\nat 2) h) → ◌≤◌ (◌+◌ (◌*◌ (\nat 2) h) (\nat 2)) (table_end t) → ◌≡◌ {0} Bool (G h) true) × ◌⊎◌ {0, 0} (◌≤◌ (table_end t) lo) (◌≤◌ hi t.at)
+
+
+@ src/TwinTables.antt HasAll
+HasAll : Mem → (ℕ → Bool) → ℕ → ℕ → List {0} Table → Type 0
+HasAll = λ m G lo hi. let HasAll.@elim : List {0} Table → Type 0 = elim List {0, 1} Table (λ x. Type 0) (Unit {0}) (λ t ts hts. HasOne m G lo hi t × hts) in λ x. HasAll.@elim x
+
+
+@ src/TwinTables.antt Beside
+Beside : ℕ → ℕ → List {0} Table → Type 0
+Beside = λ at size. let Beside.@elim : List {0} Table → Type 0 = elim List {0, 1} Table (λ x. Type 0) (Unit {0}) (λ t ts hts. ◌⊎◌ {0, 0} (◌≤◌ (◌+◌ at size) t.at) (◌≤◌ (table_end t) at) × hts) in λ x. Beside.@elim x
+
+
+@ src/MainTwin.antt nth
+nth : List {0} ℕ → ℕ → ℕ
+nth = let nth.@elim : List {0} ℕ → ℕ → ℕ = elim List {0, 0} ℕ (λ x. ℕ → ℕ) (λ x. \nat 0) (λ n rest hrest x. elim ℕ {0} (λ x'. ℕ) n (λ i hi. hrest i) x) in λ x x'. nth.@elim x x'
+
+
+@ src/Sent.antt IsSent
+record IsSent (count : ℕ) (m : Mem) (h : ℕ) (sent : List {0} ℕ) : Type 0 where
+  size : ◌≡◌ {0} ℕ (length {0} Byte (map {0, 0} ℕ Byte VspaTranslation.MainRuns.letter sent)) (◌*◌ (\nat 2) count)
+  count_is : ◌≡◌ {0} ℕ (length {0} ℕ sent) (◌*◌ (\nat 2) count)
+  bytes : ◌≡◌ {0} Bool (all Byte is_byte (map {0, 0} ℕ Byte VspaTranslation.MainRuns.letter sent)) true
+  holds : (i : ℕ) → ◌<◌ i count → ◌≡◌ {0} ℕ (m (◌+◌ h i)) (◌+◌ (nth sent (◌*◌ (\nat 2) i)) (◌*◌ (\nat 256) (nth sent (◌+◌ (◌*◌ (\nat 2) i) (\nat 1)))))
+
+
+@ src/MainWalk.antt letter
+VspaTranslation.MainWalk.letter : ℕ → Byte
+VspaTranslation.MainWalk.letter = λ n. byte n no_provenance
+
+
+@ src/MainWalk.antt Message
+record Message (size : ℕ) (message : List {0} ℕ) : Type 0 where
+  sized : ◌≡◌ {0} ℕ (length {0} Byte (map {0, 0} ℕ Byte VspaTranslation.MainWalk.letter message)) size
+  count : ◌≡◌ {0} ℕ (length {0} ℕ message) size
+  bytes : ◌≡◌ {0} Bool (all Byte is_byte (map {0, 0} ℕ Byte VspaTranslation.MainWalk.letter message)) true
+
+
+@ src/MainWalk.antt received_log
+received_log : ℕ → List {0} ℕ → List {0} Event
+received_log = λ size message. ◌∷◌ (requested (\nat 0) (asks size)) (◌∷◌ (replied (\nat 0) record {request = asks size; received = ◌∷◌ message []; result = pos size}) [])
+
+
+@ src/MainWalk.antt answered
+answered : ℕ → ℕ → ℕ → List {0} ℕ → List {0} Event
+answered = λ size request status sent. ◌∷◌ (requested (\nat 0) (answers_with size request status sent)) (◌∷◌ (replied (\nat 0) (reply_to (answers_with size request status sent))) [])
+
+
+@ src/MainWalk.antt answers_with
+answers_with : ℕ → ℕ → ℕ → List {0} ℕ → SystemRequest
+answers_with = λ size request status sent. record {name = \string "vspa_complete"; arguments = ◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) (◌∷◌ size []))); sent = ◌∷◌ sent []}
+
+
+@ src/MainWalk.antt asks
+asks : ℕ → SystemRequest
+asks = λ size. record {name = \string "vspa_receive"; arguments = ◌∷◌ size []; sent = []}
+
+
+@ src/MainWalk.antt reply_to
+reply_to : SystemRequest → Exchange
+reply_to = λ request. record {request = request; received = []; result = pos (\nat 0)}
+
+
+@ src/MainRuns.antt letter
+VspaTranslation.MainRuns.letter : ℕ → Byte
+VspaTranslation.MainRuns.letter = λ n. byte n no_provenance
+
+## Lean
+
+def Vspa.Backend.SourceGives : (Mir.Foreign → Mir.Program) →
+  String → EntryCalls.Place → Nat → (List Nat → Vspa.Word → Vspa.Word → List Nat → Prop) → Prop :=
+fun Q name q need Contract =>
+  ∀ (words : List Nat) (c : Mir.Foreign) (G : Nat → Bool) (top : Nat) (m : Nat → Vspa.Half) (lo hi : Nat),
+    ImageHas words q need c G top m lo hi →
+      ∀ (e : Nat → Vspa.Word),
+        ∃ fuel status after sent,
+          HoldsBytes after (q.message / 2) (q.size / 2) sent ∧
+            Contract words (readWord m (q.message / 2)) status sent ∧
+              Mir.execG G (Q c) fuel top [Mir.Stmt.call 0 (Mir.Callee.fn name) []] e m =
+                some
+                  (Mir.Res.done, Mir.setL e 0 0#32,
+                    Mir.applyWrites after
+                      (c.sem [BitVec.ofNat 32 q.reply, readWord m (q.message / 2), status, 0#32] after).snd)
+structure Vspa.Backend.ImageHas (words : List Nat) (q : EntryCalls.Place) (need : Nat) (c : Mir.Foreign)
+  (G : Nat → Bool) (top : Nat) (m : Nat → Vspa.Half) (lo hi : Nat) : Prop
+number of parameters: 9
+fields:
+  Vspa.Backend.ImageHas.whole : q.message % 4 = 0
+  Vspa.Backend.ImageHas.ends : q.message + q.size ≤ 4294967296
+  Vspa.Backend.ImageHas.message : HoldsBytes m (q.message / 2) (q.size / 2) words
+  Vspa.Backend.ImageHas.allowed : ∀ (i : Nat), i < q.size / 2 → G (q.message / 2 + i) = true
+  Vspa.Backend.ImageHas.clear : q.message + q.size ≤ lo ∨ hi ≤ q.message
+  Vspa.Backend.ImageHas.above : lo ≤ top + 64
+  Vspa.Backend.ImageHas.fits : top + need ≤ hi
+  Vspa.Backend.ImageHas.below : hi ≤ 4294967296
+  Vspa.Backend.ImageHas.even : top % 4 = 0
+  Vspa.Backend.ImageHas.reads : ∀ (request status : Vspa.Word) (h : Nat),
+      ¬c.reads [BitVec.ofNat 32 q.reply, request, status, 0#32] h
+  Vspa.Backend.ImageHas.may : ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half),
+      c.pre [BitVec.ofNat 32 q.reply, request, status, 0#32] m'
+  Vspa.Backend.ImageHas.writes : ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half) (w : Nat × Vspa.Half),
+      w ∈ (c.sem [BitVec.ofNat 32 q.reply, request, status, 0#32] m').snd → G w.fst = true
+constructor:
+  Vspa.Backend.ImageHas.mk {words : List Nat} {q : EntryCalls.Place} {need : Nat} {c : Mir.Foreign} {G : Nat → Bool}
+    {top : Nat} {m : Nat → Vspa.Half} {lo hi : Nat} (whole : q.message % 4 = 0) (ends : q.message + q.size ≤ 4294967296)
+    (message : HoldsBytes m (q.message / 2) (q.size / 2) words)
+    (allowed : ∀ (i : Nat), i < q.size / 2 → G (q.message / 2 + i) = true)
+    (clear : q.message + q.size ≤ lo ∨ hi ≤ q.message) (above : lo ≤ top + 64) (fits : top + need ≤ hi)
+    (below : hi ≤ 4294967296) (even : top % 4 = 0)
+    (reads : ∀ (request status : Vspa.Word) (h : Nat), ¬c.reads [BitVec.ofNat 32 q.reply, request, status, 0#32] h)
+    (may :
+      ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half), c.pre [BitVec.ofNat 32 q.reply, request, status, 0#32] m')
+    (writes :
+      ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half) (w : Nat × Vspa.Half),
+        w ∈ (c.sem [BitVec.ofNat 32 q.reply, request, status, 0#32] m').snd → G w.fst = true) :
+    ImageHas words q need c G top m lo hi
+structure Vspa.Backend.HoldsBytes (m : Nat → Vspa.Half) (h n : Nat) (bs : List Nat) : Prop
+number of parameters: 4
+fields:
+  Vspa.Backend.HoldsBytes.size : bs.length = 2 * n
+  Vspa.Backend.HoldsBytes.bytes : ∀ (b : Nat), b ∈ bs → b < 256
+  Vspa.Backend.HoldsBytes.holds : ∀ (i : Nat),
+      i < n → BitVec.toNat (m (h + i)) = bs.getD (2 * i) 0 + 256 * bs.getD (2 * i + 1) 0
+constructor:
+  Vspa.Backend.HoldsBytes.mk {m : Nat → Vspa.Half} {h n : Nat} {bs : List Nat} (size : bs.length = 2 * n)
+    (bytes : ∀ (b : Nat), b ∈ bs → b < 256)
+    (holds : ∀ (i : Nat), i < n → BitVec.toNat (m (h + i)) = bs.getD (2 * i) 0 + 256 * bs.getD (2 * i + 1) 0) :
+    HoldsBytes m h n bs
+structure Vspa.Backend.Mir.Foreign : Type
+number of parameters: 0
+fields:
+  Vspa.Backend.Mir.Foreign.sym : String
+  Vspa.Backend.Mir.Foreign.kinds : List CArg
+  Vspa.Backend.Mir.Foreign.sem : List Vspa.Word → (Nat → Vspa.Half) → Vspa.Word × List (Nat × Vspa.Half)
+  Vspa.Backend.Mir.Foreign.pre : List Vspa.Word → (Nat → Vspa.Half) → Prop :=
+    fun x x_1 => True
+  Vspa.Backend.Mir.Foreign.reads : List Vspa.Word → Nat → Prop :=
+    fun x x_1 => True
+  Vspa.Backend.Mir.Foreign.result : Bool :=
+    true
+constructor:
+  Vspa.Backend.Mir.Foreign.mk (sym : String) (kinds : List CArg)
+    (sem : List Vspa.Word → (Nat → Vspa.Half) → Vspa.Word × List (Nat × Vspa.Half))
+    (pre : List Vspa.Word → (Nat → Vspa.Half) → Prop) (reads : List Vspa.Word → Nat → Prop) (result : Bool) :
+    Mir.Foreign
+equations:
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_1 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : List Mir.Stmt) (x_4 : Nat → Vspa.Word) (x_5 : Nat → Vspa.Half), Mir.execG x x_1 0 x_2 x_3 x_4 x_5 = none
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_2 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (n : Nat),
+  Mir.execG x x_1 n.succ x_2 [] x_3 x_4 = some (Mir.Res.done, x_3, x_4)
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_3 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (l : Nat) (rv : Mir.Rvalue),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.assign l rv :: rest) x_3 x_4 =
+    match Mir.Rvalue.evalG x x_3 x_4 x_2 rv with
+    | some v => Mir.execG x x_1 f x_2 rest (Mir.setL x_3 l v) x_4
+    | none => none
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_4 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (w : Width) (p v : Mir.Operand),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.store w p v :: rest) x_3 x_4 =
+    if Mir.storeOk x w (Mir.Operand.val x_3 p) = true then
+      Mir.execG x x_1 f x_2 rest x_3 (storeEffect x_4 w (Mir.Operand.val x_3 p) (Mir.Operand.val x_3 v))
+    else none
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_5 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (l : Nat) (name : String)
+  (args : List Mir.Operand),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.call l (Mir.Callee.fn name) args :: rest) x_3 x_4 =
+    match List.find? (fun x => x.name == name) x_1 with
+    | none => none
+    | some fn =>
+      have e0 := fun i => if h : i < args.length then Mir.Operand.val x_3 args[i] else 0#32;
+      have top' := Mir.calleeTop x_2 fn.locals (args.length - 6);
+      match
+        Mir.called (Mir.Stmt.takesAddrL fn.body) x (Mir.execG (Mir.plus x (fn.arrAt top')) x_1 f top' fn.body e0)
+          x_4 with
+      | some (Mir.Res.ret v, fst, m') => Mir.execG x x_1 f x_2 rest (Mir.setL x_3 l v) m'
+      | some (Mir.Res.abort, fst, m') => some (Mir.Res.abort, x_3, m')
+      | x => none
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_6 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (l : Nat) (g : Mir.Foreign)
+  (args : List Mir.Operand),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.call l (Mir.Callee.foreign g) args :: rest) x_3 x_4 =
+    match g.sem (List.map (fun x => Mir.Operand.val x_3 x) args) x_4 with
+    | (v, ws) =>
+      if
+          (ws.all fun w => x w.fst) = true ∧
+            g.pre (List.map (fun x => Mir.Operand.val x_3 x) args) x_4 ∧
+              ∀ (h : Nat), g.reads (List.map (fun x => Mir.Operand.val x_3 x) args) h → x h = true then
+        Mir.execG x x_1 f x_2 rest (g.put x_3 l v) (Mir.applyWrites x_4 ws)
+      else none
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_7 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (o : Mir.Operand)
+  (a b : List Mir.Stmt),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.cond o a b :: rest) x_3 x_4 =
+    match Mir.execG x x_1 f x_2 (if Mir.Operand.val x_3 o ≠ 0#32 then a else b) x_3 x_4 with
+    | some (Mir.Res.done, e', m') => Mir.execG x x_1 f x_2 rest e' m'
+    | r => r
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_8 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest b : List Mir.Stmt),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.block b :: rest) x_3 x_4 =
+    match Mir.execG x x_1 f x_2 b x_3 x_4 with
+    | some (Mir.Res.done, e', m') => Mir.execG x x_1 f x_2 rest e' m'
+    | some (Mir.Res.exit 0, e', m') => Mir.execG x x_1 f x_2 rest e' m'
+    | some (Mir.Res.exit d.succ, e', m') => some (Mir.Res.exit d, e', m')
+    | r => r
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_9 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest b : List Mir.Stmt),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.loop b :: rest) x_3 x_4 =
+    match Mir.execG x x_1 f x_2 b x_3 x_4 with
+    | some (Mir.Res.done, e', m') => Mir.execG x x_1 f x_2 (Mir.Stmt.loop b :: rest) e' m'
+    | some (Mir.Res.exit 0, e', m') => Mir.execG x x_1 f x_2 (Mir.Stmt.loop b :: rest) e' m'
+    | some (Mir.Res.exit d.succ, e', m') => some (Mir.Res.exit d, e', m')
+    | r => r
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_10 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (d : Nat),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.exit d :: rest) x_3 x_4 = some (Mir.Res.exit d, x_3, x_4)
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_11 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt) (o : Mir.Operand),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.ret o :: rest) x_3 x_4 = some (Mir.Res.ret (Mir.Operand.val x_3 o), x_3, x_4)
+@[backward_defeq] theorem Vspa.Backend.Mir.execG.eq_12 : ∀ (x : Nat → Bool) (x_1 : Mir.Program) (x_2 : Nat)
+  (x_3 : Nat → Vspa.Word) (x_4 : Nat → Vspa.Half) (f : Nat) (rest : List Mir.Stmt),
+  Mir.execG x x_1 f.succ x_2 (Mir.Stmt.abort :: rest) x_3 x_4 = some (Mir.Res.abort, x_3, x_4)
+def Vspa.Backend.Mir.called : Bool →
+  (Nat → Bool) →
+    ((Nat → Vspa.Half) → Option (Mir.Res × (Nat → Vspa.Word) × (Nat → Vspa.Half))) →
+      (Nat → Vspa.Half) → Option (Mir.Res × (Nat → Vspa.Word) × (Nat → Vspa.Half)) :=
+fun arr G run m =>
+  match run m with
+  | none => none
+  | some x => if arr = true → Mir.Settled G run m x then some x else none
+def Vspa.Backend.Mir.Settled : (Nat → Bool) →
+  ((Nat → Vspa.Half) → Option (Mir.Res × (Nat → Vspa.Word) × (Nat → Vspa.Half))) →
+    (Nat → Vspa.Half) → Mir.Res × (Nat → Vspa.Word) × (Nat → Vspa.Half) → Prop :=
+fun G run m x =>
+  ∀ (m0 : Nat → Vspa.Half),
+    (∀ (h : Nat), G h = true ∨ 2 ^ 31 ≤ h → m0 h = m h) →
+      ∃ e1 m1, run m0 = some (x.fst, e1, m1) ∧ ∀ (h : Nat), m0 h = m h → m1 h = x.snd.snd h
+def Vspa.Backend.Mir.Fn.arrAt : Mir.Fn → Nat → Nat → Bool :=
+fun g top h =>
+  Mir.Stmt.takesAddrL g.body && h.blt (2 ^ 31 - 2) &&
+    (List.range g.locals).any fun l => g.isArr l && (h / 2).beq ((top - 4 * (l + 2)) / 4)
+equations:
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddr.eq_1 : ∀ (l l_1 : Nat),
+  (Mir.Stmt.assign l (Mir.Rvalue.addrOf l_1)).takesAddr = true
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddr.eq_2 : ∀ (o : Mir.Operand) (a b : List Mir.Stmt),
+  (Mir.Stmt.cond o a b).takesAddr = (Mir.Stmt.takesAddrL a || Mir.Stmt.takesAddrL b)
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddr.eq_3 : ∀ (b : List Mir.Stmt),
+  (Mir.Stmt.block b).takesAddr = Mir.Stmt.takesAddrL b
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddr.eq_4 : ∀ (b : List Mir.Stmt),
+  (Mir.Stmt.loop b).takesAddr = Mir.Stmt.takesAddrL b
+theorem Vspa.Backend.Mir.Stmt.takesAddr.eq_5 : ∀ (x : Mir.Stmt),
+  (∀ (l l_1 : Nat), x = Mir.Stmt.assign l (Mir.Rvalue.addrOf l_1) → False) →
+    (∀ (o : Mir.Operand) (a b : List Mir.Stmt), x = Mir.Stmt.cond o a b → False) →
+      (∀ (b : List Mir.Stmt), x = Mir.Stmt.block b → False) →
+        (∀ (b : List Mir.Stmt), x = Mir.Stmt.loop b → False) → x.takesAddr = false
+equations:
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddrL.eq_1 : Mir.Stmt.takesAddrL [] = false
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.takesAddrL.eq_2 : ∀ (s : Mir.Stmt) (rest : List Mir.Stmt),
+  Mir.Stmt.takesAddrL (s :: rest) = (s.takesAddr || Mir.Stmt.takesAddrL rest)
+def Vspa.Backend.putC : Mir.Program → Mir.Foreign → Mir.Program :=
+fun P c =>
+  List.map (fun f => { name := f.name, params := f.params, locals := f.locals, body := Mir.Stmt.putL c f.body }) P
+def Vspa.Backend.Mir.Program.asks : Mir.Program → List String → Mir.Asks → Mir.Program :=
+fun P S R => List.map (Mir.Fn.asks S R) P
+def Vspa.Backend.Mir.Fn.asks : List String → Mir.Asks → Mir.Fn → Mir.Fn :=
+fun S R f => { name := f.name, params := f.params, locals := f.locals, body := Mir.Stmt.asksL S R f.body }
+equations:
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.asks.eq_1 : ∀ (S : List String) (R : Mir.Asks) (l : Nat)
+  (g : Mir.Foreign) (args : List Mir.Operand),
+  Mir.Stmt.asks S R (Mir.Stmt.call l (Mir.Callee.foreign g) args) =
+    Mir.Stmt.call l (Mir.Callee.foreign (Mir.Foreign.asks S R g)) args
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.asks.eq_2 : ∀ (S : List String) (R : Mir.Asks) (o : Mir.Operand)
+  (a b : List Mir.Stmt),
+  Mir.Stmt.asks S R (Mir.Stmt.cond o a b) = Mir.Stmt.cond o (Mir.Stmt.asksL S R a) (Mir.Stmt.asksL S R b)
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.asks.eq_3 : ∀ (S : List String) (R : Mir.Asks) (b : List Mir.Stmt),
+  Mir.Stmt.asks S R (Mir.Stmt.block b) = Mir.Stmt.block (Mir.Stmt.asksL S R b)
+@[backward_defeq] theorem Vspa.Backend.Mir.Stmt.asks.eq_4 : ∀ (S : List String) (R : Mir.Asks) (b : List Mir.Stmt),
+  Mir.Stmt.asks S R (Mir.Stmt.loop b) = Mir.Stmt.loop (Mir.Stmt.asksL S R b)
+theorem Vspa.Backend.Mir.Stmt.asks.eq_5 : ∀ (S : List String) (R : Mir.Asks) (x : Mir.Stmt),
+  (∀ (l : Nat) (g : Mir.Foreign) (args : List Mir.Operand), x = Mir.Stmt.call l (Mir.Callee.foreign g) args → False) →
+    (∀ (o : Mir.Operand) (a b : List Mir.Stmt), x = Mir.Stmt.cond o a b → False) →
+      (∀ (b : List Mir.Stmt), x = Mir.Stmt.block b → False) →
+        (∀ (b : List Mir.Stmt), x = Mir.Stmt.loop b → False) → Mir.Stmt.asks S R x = x
+def Vspa.Backend.Mir.Foreign.asks : List String → Mir.Asks → Mir.Foreign → Mir.Foreign :=
+fun S R g =>
+  match S.contains g.sym with
+  | true => { sym := g.sym, kinds := g.kinds, sem := g.sem, pre := R g.sym, reads := g.reads, result := g.result }
+  | false => g
+
+## The names of the first part, in full
+
+ℕ = Prim.Native.Nat.ℕ
+◌%◌ = Prim.Native.Nat.◌%◌
+◌*◌ = Prim.Native.Nat.◌*◌
+◌+◌ = Prim.Native.Nat.◌+◌
+◌-◌ = Prim.Native.Nat.◌-◌
+◌/◌ = Prim.Native.Nat.◌/◌
+◌<◌ = Prim.Native.Nat.◌<◌
+◌≤◌ = Prim.Native.Nat.◌≤◌
+String = Prim.Native.String.String
+Unit = Prim.Unit
+∥◌∥₁ = Prim.∥◌∥₁
+RuntimeConfig = RattleBehavior.Budget.RuntimeConfig
+Call = RattleDenotation.Operations.Call
+Invocation = RattleDenotation.Operations.Invocation
+Op = RattleDenotation.Operations.Op
+Event = RattleDenotation.Platform.Event
+Exchange = RattleDenotation.Platform.Exchange
+SystemRequest = RattleDenotation.Platform.SystemRequest
+replied = RattleDenotation.Platform.replied
+requested = RattleDenotation.Platform.requested
+Claim = RattleGuarantees.Guarantee.Claim
+IsCorrectForAllInputs = RattleGuarantees.Verified.IsCorrectForAllInputs
+Loader = RattleGuarantees.Verified.Loader
+loaded = RattleGuarantees.Verified.loaded
+pos = RattleIntegers.Integer.pos
+is_byte = RattleLanguage.Layout.Scalars.is_byte
+all = RattleLanguage.Options.all
+Body = RattleLanguage.Syntax.Body
+Function = RattleLanguage.Syntax.Function
+FunctionId = RattleLanguage.Syntax.FunctionId
+Generics = RattleLanguage.Syntax.Generics
+Static = RattleLanguage.Syntax.Static
+StaticId = RattleLanguage.Syntax.StaticId
+Ty = RattleLanguage.Syntax.Ty
+TypeId = RattleLanguage.Syntax.TypeId
+int = RattleLanguage.Syntax.int
+u8 = RattleLanguage.Syntax.u8
+Target = RattleLanguage.Target.Target
+address_space = RattleLanguage.Target.address_space
+Concrete = RattleLanguage.Types.Concrete
+scalar = RattleLanguage.Types.scalar
+Byte = RattleLanguage.Value.Byte
+Value = RattleLanguage.Value.Value
+byte = RattleLanguage.Value.byte
+no_provenance = RattleLanguage.Value.no_provenance
+State = RattleMachine.Machine.State
+CallsIgnoreIds = RattleMirOptimizer.BlockIds.CallsIgnoreIds
+Functions = RattleMirOptimizer.Inlined.Functions
+AreSpecialized = RattleSpecializer.Specialized.AreSpecialized
+◌⊕◌ = RattleTrees.Node.◌⊕◌
+Tree = RattleTrees.Tree.Tree
+vspa2 = RattleVspaHost.Target.vspa2
+Code = VspaCode.Kernels.Code
+is_kernel = VspaTranslation.Calm.is_kernel
+statics_room = VspaTranslation.Calm.statics_room
+AllWork = VspaTranslation.KernelList.AllWork
+AreThere = VspaTranslation.KernelList.AreThere
+Each = VspaTranslation.KernelList.Each
+InTable = VspaTranslation.KernelList.InTable
+Kernel = VspaTranslation.KernelList.Kernel
+code_of = VspaTranslation.KernelList.code_of
+ids = VspaTranslation.KernelList.ids
+reads_of = VspaTranslation.KernelList.reads_of
+IsKernel = VspaTranslation.KernelsOk.IsKernel
+Routine = VspaTranslation.LineRoutines.Routine
+Works = VspaTranslation.LineRoutines.Works
+Translated = VspaTranslation.LinesCallee.Translated
+callee_fn = VspaTranslation.LinesCallee.callee_fn
+callee_need = VspaTranslation.LinesCallee.callee_need
+Checks = VspaTranslation.LinesProgram.Checks
+Fits = VspaTranslation.LinesProgram.Fits
+IsLines = VspaTranslation.LinesProgram.IsLines
+LineProgram = VspaTranslation.LinesProgram.LineProgram
+callee_mir = VspaTranslation.LinesProgram.callee_mir
+defs = VspaTranslation.LinesProgram.defs
+kernels.@abbrev = VspaTranslation.LinesProgram.kernels.@abbrev
+line_declarations = VspaTranslation.LinesProgram.line_declarations
+line_program = VspaTranslation.LinesProgram.line_program
+main_call = VspaTranslation.LinesProgram.main_call
+main_mir = VspaTranslation.LinesProgram.main_mir
+rooms.@abbrev = VspaTranslation.LinesProgram.rooms.@abbrev
+slack.@abbrev = VspaTranslation.LinesProgram.slack.@abbrev
+Facts = VspaTranslation.LinesRuns.Facts
+Sizes = VspaTranslation.LinesTwin.Sizes
+entering = VspaTranslation.LinesTwin.entering
+entering.@abbrev = VspaTranslation.LinesTwin.entering.@abbrev
+image = VspaTranslation.LinesTwin.image
+main_fn = VspaTranslation.LinesTwin.main_fn
+testing.@abbrev = VspaTranslation.LinesTwin.testing.@abbrev
+WordImageHas = VspaTranslation.LinesWords.WordImageHas
+kernels = VspaTranslation.LinesWords.kernels
+named = VspaTranslation.LinesWords.named
+nth = VspaTranslation.MainTwin.nth
+Message = VspaTranslation.MainWalk.Message
+answered = VspaTranslation.MainWalk.answered
+answers_with = VspaTranslation.MainWalk.answers_with
+asks = VspaTranslation.MainWalk.asks
+on_chip = VspaTranslation.MainWalk.on_chip
+received_log = VspaTranslation.MainWalk.received_log
+reply_to = VspaTranslation.MainWalk.reply_to
+takes_addr = VspaTranslation.Marks.takes_addr
+@0 = VspaTranslation.Marks.takes_addr.@0
+@1 = VspaTranslation.Marks.takes_addr.@1
+@2 = VspaTranslation.Marks.takes_addr.@2
+@3 = VspaTranslation.Marks.takes_addr.@3
+@5 = VspaTranslation.Marks.takes_addr.@5
+depth = VspaTranslation.MessageRoom.depth
+Callee = VspaTranslation.Mir.Callee
+Fn = VspaTranslation.Mir.Fn
+Foreign = VspaTranslation.Mir.Foreign
+Locals = VspaTranslation.Mir.Locals
+Mem = VspaTranslation.Mir.Mem
+Operand = VspaTranslation.Mir.Operand
+Out = VspaTranslation.Mir.Out
+Res = VspaTranslation.Mir.Res
+Rvalue = VspaTranslation.Mir.Rvalue
+Stmt = VspaTranslation.Mir.Stmt
+Stmts = VspaTranslation.Mir.Stmts
+rec_below = VspaTranslation.Mir.Stmts.rec_below
+Word = VspaTranslation.Mir.Word
+aborts = VspaTranslation.Mir.aborts
+all_in = VspaTranslation.Mir.all_in
+apply_writes = VspaTranslation.Mir.apply_writes
+assign = VspaTranslation.Mir.assign
+binary = VspaTranslation.Mir.binary
+bits32 = VspaTranslation.Mir.bits32
+callee_top = VspaTranslation.Mir.callee_top
+const = VspaTranslation.Mir.const
+copy = VspaTranslation.Mir.copy
+done = VspaTranslation.Mir.done
+entry_locals = VspaTranslation.Mir.entry_locals
+exits = VspaTranslation.Mir.exits
+find_fn = VspaTranslation.Mir.find_fn
+fn = VspaTranslation.Mir.fn
+is_equal = VspaTranslation.Mir.is_equal
+load_value = VspaTranslation.Mir.load_value
+loc = VspaTranslation.Mir.loc
+loop = VspaTranslation.Mir.loop
+may_call = VspaTranslation.Mir.may_call
+may_touch = VspaTranslation.Mir.may_touch
+put = VspaTranslation.Mir.put
+returns = VspaTranslation.Mir.returns
+same_name = VspaTranslation.Mir.same_name
+set_l = VspaTranslation.Mir.set_l
+snil = VspaTranslation.Mir.snil
+store_effect = VspaTranslation.Mir.store_effect
+val = VspaTranslation.Mir.val
+written = VspaTranslation.Mir.written
+◌⸴◌ = VspaTranslation.Mir.◌⸴◌
+own_half = VspaTranslation.Own.own_half
+own_of = VspaTranslation.Own.own_of
+IsSent = VspaTranslation.Sent.IsSent
+TypesOK = VspaTranslation.StructLayout.TypesOK
+Among = VspaTranslation.TableList.Among
+PlacedAs = VspaTranslation.TableList.PlacedAs
+Table = VspaTranslation.TableList.Table
+table_end = VspaTranslation.TableList.table_end
+HasTable = VspaTranslation.TablesStay.HasTable
+Stop = VspaTranslation.Told.Stop
+Told = VspaTranslation.Told.Told
+exec_told = VspaTranslation.Told.exec_told
+guarded_value = VspaTranslation.Told.guarded_value
+or_stuck = VspaTranslation.Told.or_stuck
+out_of_fuel = VspaTranslation.Told.out_of_fuel
+stuck = VspaTranslation.Told.stuck
+told_block = VspaTranslation.Told.told_block
+told_call = VspaTranslation.Told.told_call
+told_cond = VspaTranslation.Told.told_cond
+Beside = VspaTranslation.TwinTables.Beside
+HasAll = VspaTranslation.TwinTables.HasAll
+HasOne = VspaTranslation.TwinTables.HasOne
+NeverFaults = VspaTranslation.Walk.NeverFaults
+cut = VspaTranslation.WordRoutine.cut
+to_halves = VspaTranslation.WordRoutine.to_halves
+to_word = VspaTranslation.WordRoutine.to_word
+Gives = VspaVerdict.Lines.Gives
+Shown = VspaVerdict.Lines.Shown
+given_out = VspaVerdict.Verdict.given_out
+eqb = native.Bool.eqb
+get_elem? = native.List.get_elem?
+length = native.List.length
+Bool = std.Bool.Bool
+cond = std.Bool.cond
+false = std.Bool.false
+true = std.Bool.true
+◌||◌ = std.Bool.◌||◌
+List = std.List.Defs.List
+[] = std.List.Defs.[]
+map = std.List.Defs.map
+◌++◌ = std.List.Defs.◌++◌
+◌∷◌ = std.List.Defs.◌∷◌
+inl = std.Logic.inl
+inr = std.Logic.inr
+◌⊎◌ = std.Logic.◌⊎◌
+Option = std.Option.Option
+none = std.Option.none
+some = std.Option.some
+◌≡◌ = std.Path.◌≡◌

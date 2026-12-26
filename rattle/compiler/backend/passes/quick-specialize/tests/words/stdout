@@ -1,0 +1,10 @@
+x86_64  Outer<Inner, 3>: specialized, main returns 3
+x86_64  Outer<Inner, 4294967295>: specialized, main returns 4294967295
+x86_64  Outer<Inner, 4294967296>: specialized, main returns 4294967296
+x86_64  Outer<Inner, 3>, [(); 2147483648]: specialized, main returns 3
+x86_64  Outer<Inner, 3>, [(); 8589934592]: declined, an array too long to count has no bound
+vspa2   Outer<Inner, 3>: specialized, main returns 3
+vspa2   Outer<Inner, 4294967295>: specialized, main returns 4294967295
+vspa2   Outer<Inner, 4294967296>: declined, the constant doesn't fit a 32-bit usize
+vspa2   Outer<Inner, 3>, [(); 2147483648]: specialized, main returns 3
+vspa2   Outer<Inner, 3>, [(); 8589934592]: declined, an array too long to count has no bound

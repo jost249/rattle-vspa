@@ -68,7 +68,7 @@ impl<'a> Machine<'a> {
             evaluator: Evaluator {
                 types: Types::new(program.items(), options.limits.max_interpreted_elements),
                 program,
-                world: World::new(options),
+                world: World::new(options, program.word()),
                 decoded: 0,
             },
             threads: Vec::new(),
@@ -327,7 +327,7 @@ impl<'a> Machine<'a> {
         let invocation = Invocation {
             callee: spawned.callee,
             arguments: vec![Value::Pointer(spawned.argument)],
-            result: Concrete::scalar(Ty::Unit),
+            result: Concrete::scalar(Ty::Unit, self.program.word()),
         };
         self.add_thread(invocation, spawned.view)
     }

@@ -1,0 +1,89 @@
+-- What the two changed lines of the semantics say (`make.py`), and where `panics` holds. Checked beside the changed semantics only.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Context, as_pointer, as_usize, concrete
+from RattleDenotation.Denotation use aborting, choose_nans, finish_with, normally, run_action, run_rvalue, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, read, store_action
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Options use bind
+use RattleLanguage.Syntax as R
+from RattleLanguage.Syntax use Local, Operand, Place, Rvalue, Ty, assign, deref, element_of, field_of, store, strict, user_abort, wrapping
+from RattleLanguage.Types use Concrete, array_of, scalar
+from RattleLanguage.Value use Pointer, int
+from RattleLists.Cases use by_test
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.Panics use binary_panics, cast_panics, index_panics, neg_panics, panics, place_panics
+from native.Bool use ltb
+from std.Bool use false, not, true
+from std.List use List
+from std.Option use none, some
+from std.Path use refl, ◌≡◌
+
+mod _ (context : Context) (types : List Ty) (target : Local) (rvalue : Rvalue) (locals : Locals) where
+  -- Where an operator, a cast or an index has no value, the assignment aborts.
+  pub aborts_there : panics context locals rvalue ≡ true → run_statement context types (assign target rvalue) locals ≡ aborting user_abort
+  aborts_there it = rw it refl
+
+  -- Everywhere else it is Rattle's.
+  pub same_elsewhere : panics context locals rvalue ≡ false → run_statement context types (assign target rvalue) locals
+      ≡ (run_rvalue context.declarations.target rvalue (evaluate context locals rvalue) >>= finish_with context types locals target)
+  same_elsewhere it = rw it refl
+
+mod _ (context : Context) (types : List Ty) (place : Place) (source : Operand) (locals : Locals) where
+  -- Where an index of the place is past its array, the store aborts.
+  pub store_aborts_there : place_panics context locals place ≡ true → run_statement context types (store place source) locals ≡ aborting user_abort
+  store_aborts_there it = rw it refl
+
+  -- Everywhere else it is Rattle's.
+  pub store_same_elsewhere : place_panics context locals place ≡ false → run_statement context types (store place source) locals
+      ≡ (choose_nans (read context locals source) >>= λ nans. run_action (store_action context locals place source nans) >>= λ _. pure (normally locals))
+  store_same_elsewhere it = rw it refl
+
+  -- A place without an index is never one.
+  no_index : (q : Operand) (ty : Ty) (v f : ℕ) → place_panics context locals (field_of (deref q ty) v f) ≡ false
+  no_index _ _ _ _ = refl
+
+-- An index of an array behind a pointer: past the end where it is not below the length, and nowhere else. The array has a layout.
+index_decides : (context : Context) (locals : Locals) (pointer index : Operand) (ty : Ty) (P : Pointer) (own : Concrete) (len i : ℕ) (L : Layout)
+    → bind (read context locals pointer) as_pointer ≡ some P → concrete context ty ≡ some (array_of own len) → layout_of context.declarations (array_of own len) ≡ some L → bind (read context locals index) (as_usize context) ≡ some i
+    → place_panics context locals (element_of (deref pointer ty) index) ≡ not (ltb i len)
+index_decides _ _ _ _ _ _ _ len i _ at_pointer at_array laid at_index = rw (at_index, at_pointer, at_array, laid)
+    (by_test (ltb i len) (λ near. rw near refl) (λ far. rw far refl))
+
+-- Without a layout no index is past the end: Rattle aborts there with `type_overflow`, and the store or assignment does what Rattle's does.
+no_layout_decides : (context : Context) (locals : Locals) (pointer index : Operand) (ty : Ty) (P : Pointer) (own : Concrete) (len i : ℕ)
+    → bind (read context locals pointer) as_pointer ≡ some P → concrete context ty ≡ some (array_of own len) → layout_of context.declarations (array_of own len) ≡ none
+    → bind (read context locals index) (as_usize context) ≡ some i → place_panics context locals (element_of (deref pointer ty) index) ≡ false
+no_layout_decides _ _ _ _ _ _ _ _ _ at_pointer at_array bare at_index = rw (at_index, at_pointer, at_array, bare) refl
+
+add_overflows : binary_panics (R.add strict) (int R.u32 (pos 4294967295)) (int R.u32 (pos 1)) ≡ true
+add_overflows = refl
+
+add_fits : binary_panics (R.add strict) (int R.u32 (pos 4294967294)) (int R.u32 (pos 1)) ≡ false
+add_fits = refl
+
+add_wraps : binary_panics (R.add wrapping) (int R.u32 (pos 4294967295)) (int R.u32 (pos 1)) ≡ false
+add_wraps = refl
+
+divides_by_0 : binary_panics (R.div strict) (int R.u32 (pos 5)) (int R.u32 (pos 0)) ≡ true
+divides_by_0 = refl
+
+shifts_too_far : binary_panics (R.shl strict) (int R.u16 (pos 1)) (int R.u32 (pos 16)) ≡ true
+shifts_too_far = refl
+
+-- Operands of two types: no run of well-typed MIR has them, and they stay a fault.
+two_types : binary_panics (R.add strict) (int R.u32 (pos 4294967295)) (int R.i32 (pos 1)) ≡ false
+two_types = refl
+
+no_negative : neg_panics (int R.i32 (negsuc 2147483647)) ≡ true
+no_negative = refl
+
+no_such_u32 : cast_panics (scalar (Ty.int R.u32)) (int R.i32 (negsuc 0)) ≡ true
+no_such_u32 = refl
+
+past_the_end : index_panics (array_of (scalar (Ty.int R.u32)) 4) 4 ≡ true
+past_the_end = refl
+
+the_last : index_panics (array_of (scalar (Ty.int R.u32)) 4) 3 ≡ false
+the_last = refl

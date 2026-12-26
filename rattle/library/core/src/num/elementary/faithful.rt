@@ -56,10 +56,10 @@ where
     ensures { AreMended N F-Function.gives x values missed result }
 {
     let (arguments, mut y) = (x.to_array(), values.to_array());
-    let mut i = next_one(missed, 0);
+    let mut i = next_one(missed, 0, N);
     while i < N {
         y[i] = F::of_one(arguments[i]);
-        i = next_one(missed, i + 1);
+        i = next_one(missed, i + 1, N);
     }
     Simd::from_array(y)
 }
@@ -92,23 +92,24 @@ where
     ensures { AreBothMended N F-OfTwo.gives x y values missed result }
 {
     let (firsts, seconds, mut z) = (x.to_array(), y.to_array(), values.to_array());
-    let mut i = next_one(missed, 0);
+    let mut i = next_one(missed, 0, N);
     while i < N {
         z[i] = F::of_one(firsts[i], seconds[i]);
-        i = next_one(missed, i + 1);
+        i = next_one(missed, i + 1, N);
     }
     Simd::from_array(z)
 }
 
-/// The first bit that is set from `start` on, or else `usize::MAX`.
+/// The first bit that is set from `start` on, or else `end`. The bit may be past `end` too.
 #[inline]
-fn next_one(bits: u64, start: usize) -> usize
+fn next_one(bits: u64, start: usize, end: usize) -> usize
+    requires { start ≤ end }
     ensures later { start ≤ result }
     ensures skipped { (i : ℕ) → start ≤ i → i < result → test_bit bits i ≡ false }
-    ensures found { result + 1 < 2 ^ usize_bits → test_bit bits result ≡ true }
+    ensures found { result < end → test_bit bits result ≡ true }
 {
     if start >= 64 || bits >> start == 0 {
-        return usize::MAX;
+        return end;
     }
     start + (bits >> start).trailing_zeros() as usize
 }

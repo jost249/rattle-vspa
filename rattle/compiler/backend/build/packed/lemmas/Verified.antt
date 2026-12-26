@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The MIR that `pack` gives out never faults and keeps `main`'s contract, if the written MIR has a
+-- verdict. For functions with no MIR, that is a verdict beside `foreign`, which says what they do.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Program use code_of
+from Rattle.codegen.types use unit-Named as Named
+from Rattle.mir.specs.Types.Items.ItemFunction use Function
+from Rattle.specializing.specs.Packed use ArePacked, IsMadeOf, replacing
+from RattleBare.Contract use KeepsContract, specialized_keeps_contract
+from RattleBare.Safe use running, specialized_is_safe
+from RattleBehavior.Behavior use Allows, Behavior, HangingCalls, IsSafe
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleGuarantees.Crates use link
+from RattleGuarantees.Guarantee use Claim
+from RattleGuarantees.Verified use IsCorrectForAllInputs, IsVerified, Loader, loaded
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use Target
+from RattleLists.Members use in_front
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Foreign use Foreign, IsTame, no_code_is_tame
+from RattleMirOptimizer.Inlined use with_functions
+from RattleSpecializer.Specialized use AreSpecialized
+from RattleTables.Table use IsIn
+from std.Bool use true
+from std.List use List, map
+from std.Option use Option
+from std.Path use refl, ◌≡◌
+
+-- The program of `IsVerifiedBeside`. With `no_foreign_code`, it is that of `IsVerified`.
+abbrev pub linked_beside : Foreign → Target → CompilationConfig
+    → (system_calls : (name : String) → Option SystemCall) → List Crate
+    → Program
+linked_beside foreign target limits system_calls crates =
+    record (link target limits system_calls (map code_of crates)) { foreign = foreign }
+
+mod _ {κ μ} {foreign : Foreign} {target : Target} {limits : CompilationConfig}
+    {system_calls : (name : String) → Option SystemCall} {Input : Type 0} {loader : Loader Input}
+    {crates : List Crate} {main : ℕ} {claim : Input → Claim {κ, μ}}
+    {functions : List (Named Function)} (config : RuntimeConfig)
+    (packed : ArePacked target limits crates functions)
+    (is_tame : IsTame foreign)
+    (avoids : (it : Named Function) → IsIn it functions → foreign it.id ≡ no_foreign_code it.id)
+    (correct : IsCorrectForAllInputs loader
+      (linked_beside foreign target limits system_calls crates)
+      main claim)
+    (ignore_ids : CallsIgnoreIds system_calls)
+    (input : Input) (may_give : loader.may_give input ≡ true) where
+  abbrev pub written : Program
+  written = loaded loader (linked_beside foreign target limits system_calls crates) main input
+
+  -- Its statics are the program's and then the loader's.
+  is_made : IsMadeOf target limits crates functions written
+  is_made = record {
+    declarations = refl;
+    same_functions = refl;
+    has_statics = λ it listed. in_front _ (loader.statics input) it listed;
+    is_tame = is_tame;
+    avoids = avoids;
+  }
+
+  pub are_specialized : AreSpecialized written (replacing functions written.functions)
+  are_specialized = packed.within written is_made
+
+  -- What a backend is given: the crates' functions, with these in the place of their own.
+  abbrev pub given_out : Program
+  given_out = with_functions written (replacing functions written.functions)
+
+  pub packed_is_safe : IsSafe (running config given_out main)
+  packed_is_safe =
+      (specialized_is_safe config correct input may_give _ are_specialized ignore_ids).0
+
+  pub packed_keeps_contract : (may_hang : HangingCalls) (behavior : Behavior)
+      → Allows (running config given_out main) may_hang behavior
+      → (time : ℕ) → ∥ KeepsContract (claim input) (behavior time) ∥₁
+  packed_keeps_contract =
+      specialized_keeps_contract config correct input may_give _ are_specialized ignore_ids
+
+-- With a plain verdict, nothing is assumed of other code, since there is none.
+mod _ {κ μ} {target : Target} {limits : CompilationConfig}
+    {system_calls : (name : String) → Option SystemCall} {Input : Type 0} {loader : Loader Input}
+    {crates : List Crate} {main : ℕ} {claim : Input → Claim {κ, μ}}
+    {functions : List (Named Function)} (config : RuntimeConfig)
+    (packed : ArePacked target limits crates functions)
+    (verified : IsVerified target limits system_calls loader (map code_of crates) main claim)
+    (ignore_ids : CallsIgnoreIds system_calls)
+    (input : Input) (may_give : loader.may_give input ≡ true) where
+  abbrev pub alone : Program
+  alone = given_out config packed no_code_is_tame (λ _ _. refl) verified.correct ignore_ids input
+      may_give
+
+  pub alone_is_safe : IsSafe (running config alone main)
+  alone_is_safe =
+      packed_is_safe config packed no_code_is_tame (λ _ _. refl) verified.correct ignore_ids input
+        may_give
+
+  pub alone_keeps_contract : (may_hang : HangingCalls) (behavior : Behavior)
+      → Allows (running config alone main) may_hang behavior
+      → (time : ℕ) → ∥ KeepsContract (claim input) (behavior time) ∥₁
+  alone_keeps_contract =
+      packed_keeps_contract config packed no_code_is_tame (λ _ _. refl) verified.correct ignore_ids
+        input may_give

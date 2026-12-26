@@ -6,6 +6,7 @@ mod Handles {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌<◌
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
+from Rattle.layout.specs.Word use target_of
 use Rattle.specializer.crate.needs {𝓁} as goal
 from Rattle.specializer.crate.proofs.Borrows {𝓁} use ended_at
 from Rattle.specializer.specs.Internal.Terms.Meaning use is_value
@@ -49,12 +50,13 @@ terms-fields-handles-add-returns-else-add-clause-steps known =
           let earlier = still_handles denote known.add-handle.ensures.earlier table.handles in
           let laid =
             still_laid denote
-              (known.add-handle.ensures.found declarations table.lists.is_for_x86 lists
+              (known.add-handle.ensures.found declarations
+                (table.lists.is_for_target ∙ ap target_of (sym table.layouts_word)) lists
                 table.can_load)
               table.laid in
           let (last, grows) =
             with_handles declarations old _ (λ i. record (trusted_of old) { noted = sym same i })
-              table (denote, right) earlier laid in
+              table known.add-handle.ensures.word (denote, right) earlier laid in
           (last, grows, tt);
     })
 
@@ -82,7 +84,8 @@ terms-fields-handles-add-returns-clause-steps known =
           let earlier = still_handles denote known.add-handle.ensures.earlier table.handles in
           let laid =
             still_laid denote
-              (known.add-handle.ensures.found declarations table.lists.is_for_x86 lists
+              (known.add-handle.ensures.found declarations
+                (table.lists.is_for_target ∙ ap target_of (sym table.layouts_word)) lists
                 table.can_load)
               table.laid in
           let (value, has) = is_there (value_of old known.args.term) known.requires.value.2 in
@@ -99,7 +102,8 @@ terms-fields-handles-add-returns-clause-steps known =
             } in
           let (last, grows) =
             with_handles declarations old _ (λ i. record (trusted_of old) { noted = sym same i })
-              table (denote, right) (one_more_handle known.remember.ensures.value own earlier)
+              table known.add-handle.ensures.word (denote, right)
+              (one_more_handle known.remember.ensures.value own earlier)
               laid in
           (last, grows, own);
     })
@@ -177,10 +181,11 @@ terms-fields-handles-add_scalar-returns-clause-steps known =
           let old = known.args.terms.old in
           let own =
             scalar_handle old known.args.term _ known.scalar-handle.result table
-              known.scalar_at.ensures.value known.scalar-handle.ensures.value
+              known.scalar_at.ensures.value
+              (rw known.word.ensures.value at known.scalar-handle.ensures.value)
               known.requires.value.2 in
           let (last, grows) =
-            with_handles declarations old _ refl table (λ _ _ it. it, table.can_load)
+            with_handles declarations old _ refl table refl (λ _ _ it. it, table.can_load)
               (one_more_handle known.remember.ensures.value own table.handles) table.laid in
           (last, grows, own);
     })

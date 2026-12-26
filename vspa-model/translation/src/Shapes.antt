@@ -1,0 +1,164 @@
+-- How a run of the twin's code can end, computed from the code: a body with no abort and no call of a function, whose last statement is a
+-- `return` and whose exits stay inside, ends in a returned value if it ends (`only_returns`).
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use may_call, may_touch, ◌⸴◌
+from VspaTranslation.Told use Kernels, Told, exec_told, guarded_value, or_stuck, stuck, told_block, told_cond
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond as pick, false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.List use map
+from std.Option use Option, none, some
+from std.Path use ap, fun_ext, refl, subst, ◌≡◌
+
+abbrev mutual
+  -- No abort, no call of a function, and no exit further out than `d` levels.
+  pub stays : ℕ → V.Stmts → Bool
+  stays _ V.snil = true
+  stays d (s ⸴ rest) = stays_one d s && stays d rest
+
+  pub stays_one : ℕ → V.Stmt → Bool
+  stays_one _ (V.assign _ _) = true
+  stays_one _ (V.store _ _ _) = true
+  stays_one _ (V.call _ (V.foreign _) _) = true
+  stays_one _ (V.call _ (V.fn _) _) = false
+  stays_one d (V.cond _ a b) = stays d a && stays d b
+  stays_one d (V.block b) = stays (suc d) b
+  stays_one d (V.loop b) = stays (suc d) b
+  stays_one d (V.exit i) = ltb i d
+  stays_one _ (V.ret _) = true
+  stays_one _ V.abort = false
+
+abbrev pub ends_in_return : V.Stmts → Bool
+ends_in_return V.snil = false
+ends_in_return (V.ret _ ⸴ V.snil) = true
+ends_in_return (_ ⸴ V.snil) = false
+ends_in_return (_ ⸴ (s ⸴ rest)) = ends_in_return (s ⸴ rest)
+
+-- `may_end`: whether the code may run off its end.
+abbrev Inside : (may_end : Bool) → ℕ → V.Res → Type 0
+Inside may_end _ V.done = may_end ≡ true
+Inside _ d (V.exits i) = ltb i d ≡ true
+Inside _ _ (V.returns _) = Unit
+Inside _ _ V.aborts = ⊥
+
+abbrev Told_in : Bool → ℕ → Told → Type 0
+Told_in may_end d (inr (r, _, _)) = Inside may_end d r
+Told_in _ _ (inl _) = Unit
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- After a statement the rest runs; the last one is a return, or the code may run off its end.
+abbrev Open : Bool → V.Stmts → Type 0
+Open true _ = Unit
+Open false code = ends_in_return code ≡ true
+
+abbrev NotReturn : V.Stmt → Type 0
+NotReturn (V.ret _) = ⊥
+NotReturn _ = Unit
+
+later : (w : Bool) (s : V.Stmt) (rest : V.Stmts) → NotReturn s → Open w (s ⸴ rest) → Open w rest
+later true _ _ _ _ = tt
+later false s (_ ⸴ _) _ ends = ends
+later false (V.ret _) V.snil never _ = absurd never
+later false (V.assign _ _) V.snil _ never = absurd (cc only never)
+later false (V.store _ _ _) V.snil _ never = absurd (cc only never)
+later false (V.call _ _ _) V.snil _ never = absurd (cc only never)
+later false (V.cond _ _ _) V.snil _ never = absurd (cc only never)
+later false (V.block _) V.snil _ never = absurd (cc only never)
+later false (V.loop _) V.snil _ never = absurd (cc only never)
+later false (V.exit _) V.snil _ never = absurd (cc only never)
+later false V.abort V.snil _ never = absurd (cc only never)
+
+in_block : (w : Bool) (d : ℕ) (t : Told) (k : V.Locals → V.Mem → Told) → Told_in true (suc d) t → ((e : V.Locals) (m : V.Mem) → Told_in w d (k e m)) → Told_in w d (told_block t k)
+in_block w d (inl _) k _ _ = tt
+in_block w d (inr (V.done, e, m)) k _ each = each e m
+in_block w d (inr (V.exits zero, e, m)) k _ each = each e m
+in_block w d (inr (V.exits (suc i), e, m)) k inside _ = grind_qf only inside
+in_block w d (inr (V.returns _, e, m)) k _ _ = tt
+in_block w d (inr (V.aborts, e, m)) k never _ = absurd never
+
+in_cond : (w : Bool) (d : ℕ) (t : Told) (k : V.Locals → V.Mem → Told) → Told_in true d t → ((e : V.Locals) (m : V.Mem) → Told_in w d (k e m)) → Told_in w d (told_cond t k)
+in_cond w d (inl _) k _ _ = tt
+in_cond w d (inr (V.done, e, m)) k _ each = each e m
+in_cond w d (inr (V.exits i, e, m)) k inside _ = inside
+in_cond w d (inr (V.returns _, e, m)) k _ _ = tt
+in_cond w d (inr (V.aborts, e, m)) k never _ = absurd never
+
+in_found : (w : Bool) (d : ℕ) {A : Type 0} (found : Option A) (k : A → Told) → ((a : A) → Told_in w d (k a)) → Told_in w d (or_stuck found k)
+in_found w d none _ _ = tt
+in_found w d (some a) _ each = each a
+
+on_side : {a b : V.Stmts} (P : V.Stmts → Type 0) (test : Bool) → P a → P b → P (pick test b a)
+on_side _ true _ two = two
+on_side _ false one _ = one
+
+in_test : (w : Bool) (d : ℕ) (test : Bool) (t : Told) → Told_in w d t → Told_in w d (pick test t (inl stuck))
+in_test w d true _ it = it
+in_test w d false _ _ = tt
+
+-- Such code runs in one program as in another.
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (one two : V.Program) where
+  pub same_run : (G : ℕ → Bool) (n d top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → stays d code ≡ true
+      → exec_told kernels own one G n top code e m ≡ exec_told kernels own two G n top code e m
+  same_run G zero _ _ _ _ _ _ = refl
+  same_run G (suc n) _ _ V.snil _ _ _ = refl
+  same_run G (suc n) d top (V.ret _ ⸴ _) e m _ = refl
+  same_run G (suc n) d top (V.exit _ ⸴ _) e m _ = refl
+  same_run G (suc n) d top (V.abort ⸴ _) e m _ = refl
+  same_run G (suc n) d top (V.call _ (V.fn _) _ ⸴ _) e m never = absurd (cc only never)
+  same_run G (suc n) d top (V.assign l rv ⸴ rest) e m ok = ap (or_stuck (guarded_value G e m top rv)) (fun_ext λ v. same_run G n d top rest _ m ok)
+  same_run G (suc n) d top (V.store x p v ⸴ rest) e m ok = ap (λ t. pick (may_touch G x (V.val e p)) t (inl stuck)) (same_run G n d top rest e _ ok)
+  same_run G (suc n) d top (V.call l (V.foreign g) args ⸴ rest) e m ok = 
+      ap (λ t. pick (may_call kernels G g (map (V.val e) args) m) t (inl stuck))
+        (same_run G n d top rest (V.put g e l (g.sem (map (V.val e) args) m).0) (V.apply_writes m (g.sem (map (V.val e) args) m).1) ok)
+  same_run G (suc n) d top (V.cond o a b ⸴ rest) e m ok =
+      let (sides, others) = both (stays d a && stays d b) (stays d rest) ok in
+      let (in_a, in_b) = both (stays d a) (stays d b) sides in
+      λ i. told_cond
+        (on_side (λ code. exec_told kernels own one G n top code e m ≡ exec_told kernels own two G n top code e m) (eqb (V.val e o) 0) (same_run G n d top a e m in_a) (same_run G n d top b e m in_b) i)
+        λ e' m'. same_run G n d top rest e' m' others i
+  same_run G (suc n) d top (V.block b ⸴ rest) e m ok =
+      let (inside, others) = both (stays (suc d) b) (stays d rest) ok in
+      λ i. told_block (same_run G n (suc d) top b e m inside i) λ e' m'. same_run G n d top rest e' m' others i
+  same_run G (suc n) d top (V.loop b ⸴ rest) e m ok =
+      λ i. told_block (same_run G n (suc d) top b e m (both (stays (suc d) b) (stays d rest) ok).0 i) λ e' m'. same_run G n d top (V.loop b ⸴ rest) e' m' ok i
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) where
+  shape : (w : Bool) (G : ℕ → Bool) (n d top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → stays d code ≡ true → Open w code
+      → Told_in w d (exec_told kernels own prog G n top code e m)
+  shape w G zero _ _ _ _ _ _ _ = tt
+  shape true G (suc n) _ _ V.snil _ _ _ _ = refl
+  shape false G (suc n) _ _ V.snil _ _ _ never = absurd (cc only never)
+  shape w G (suc n) d top (V.ret _ ⸴ _) e m _ _ = tt
+  shape w G (suc n) d top (V.exit i ⸴ rest) e m ok _ = (both _ _ ok).0
+  shape w G (suc n) d top (V.abort ⸴ rest) e m never _ = absurd (cc only never)
+  shape w G (suc n) d top (V.call _ (V.fn _) _ ⸴ rest) e m never _ = absurd (cc only never)
+  shape w G (suc n) d top (V.assign l rv ⸴ rest) e m ok ends =
+      in_found w d (guarded_value G e m top rv) _ λ v. shape w G n d top rest _ m ok (later w (V.assign l rv) rest tt ends)
+  shape w G (suc n) d top (V.store x p v ⸴ rest) e m ok ends = in_test w d (may_touch G x (V.val e p)) _ (shape w G n d top rest e _ ok (later w (V.store x p v) rest tt ends))
+  shape w G (suc n) d top (V.call l (V.foreign g) args ⸴ rest) e m ok ends =
+      in_test w d (may_call kernels G g _ m) _ (shape w G n d top rest _ _ ok (later w (V.call l (V.foreign g) args) rest tt ends))
+  shape w G (suc n) d top (V.cond o a b ⸴ rest) e m ok ends =
+      let (one, two) = both _ _ ok in
+      let (in_a, in_b) = both _ _ one in
+      in_cond w d _ _ (on_side (λ code. Told_in true d (exec_told kernels own prog G n top code e m)) (eqb (V.val e o) 0) (shape true G n d top a e m in_a tt) (shape true G n d top b e m in_b tt)) λ e' m'. shape w G n d top rest e' m' two (later w (V.cond o a b) rest tt ends)
+  shape w G (suc n) d top (V.block b ⸴ rest) e m ok ends =
+      let (one, two) = both _ _ ok in
+      in_block w d _ _ (shape true G n (suc d) top b e m one tt) λ e' m'. shape w G n d top rest e' m' two (later w (V.block b) rest tt ends)
+  shape w G (suc n) d top (V.loop b ⸴ rest) e m ok ends =
+      in_block w d _ _ (shape true G n (suc d) top b e m (both _ _ ok).0 tt) λ e' m'. shape w G n d top (V.loop b ⸴ rest) e' m' ok ends
+
+  pub only_returns : (G : ℕ → Bool) (n top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) → stays 0 code ≡ true → ends_in_return code ≡ true
+      → exec_told kernels own prog G n top code e m ≡ inr o → (v : ℕ) × (o.0 ≡ V.returns v)
+  only_returns G n top code e m (r, e', m') ok ends is = by_shape r (subst (Told_in false 0) is (shape false G n 0 top code e m ok ends))
+    where
+      by_shape : (r : V.Res) → Inside false 0 r → (v : ℕ) × (r ≡ V.returns v)
+      by_shape V.done never = absurd (cc only never)
+      by_shape (V.exits i) never = absurd (grind_qf only never)
+      by_shape (V.returns v) _ = (v, refl)
+      by_shape V.aborts never = absurd never

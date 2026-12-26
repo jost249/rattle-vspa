@@ -19,6 +19,7 @@ from Rattle.layout.specs.Types.Item use Item
 from Rattle.layout.specs.Types.MemoEntry use Entry
 from Rattle.layout.specs.Types.MemoMeasured use Measured
 from Rattle.layout.specs.Types.Table use Table
+from Rattle.layout.specs.Word use target_of
 from Rattle.layout.specs.Types.WaitingOpen use Open
 from Rattle.layout.specs.Types.WaitingProgress use Progress
 from Rattle.layout.types use
@@ -50,6 +51,7 @@ held_by it = record { ty = it.held; depth = it.depth }
 pub record Inserts (old : Borrowing (Bor Item)) (entry : Entry) (new : Borrowing (Bor Item))
     : Type 0 where
   pub entries : new.memo.entries ≡ old.memo.entries ++ [ entry ]
+  pub word : new.memo.word ≡ old.memo.word
   pub found : entry_for new.memo entry.ty ≡ Some entry
   pub stays : entry_for old.memo entry.ty ≡ None → Stays old.memo new.memo
   pub adds : AddsBelow (suc entry.measured.height) old.memo new.memo
@@ -82,7 +84,8 @@ mod _ {S : Type 0} (source : Source S) where
   mod _ (shares : Bool) where
     pub record LaysOut (old : Seen S) (ty : Concrete) (depth : ℕ) (new : Seen S)
         (result : Result Measured Error) : Type 0 where
-      pub within : IfOk result (IsWithin depth ty)
+      pub within : IfOk result (IsWithin old.kept.memo.word depth ty)
+      pub word : new.kept.memo.word ≡ old.kept.memo.word
       pub step : Moves old new λ m. Measures m.program depth (value_of m ty) result
       pub tends : Meant old new → TendsParts shares old.nodes new.nodes old.kept.memo new.kept.memo
       pub places : KeepPlaces old.kept.shared new.kept.shared
@@ -93,6 +96,7 @@ mod _ {S : Type 0} (source : Source S) where
     pub record WorksOut (Given : Meaning → Type 0) (old : Seen S) (ty : Concrete) (depth : ℕ)
         (new : Seen S) (result : Result Progress Error) : Type 0 where
       pub is_for : IfOk result (IsFor new.kept.memo ty depth)
+      pub word : new.kept.memo.word ≡ old.kept.memo.word
       pub place : IfOk result (HasPlace (length new.kept.shared))
       pub named : IfOk result (IsNamed new.nodes)
       pub step : Moves old new λ m. Given m → Nears m depth ty result
@@ -103,7 +107,7 @@ mod _ {S : Type 0} (source : Source S) where
 
     abbrev pub CanStart : Seen S → Wanted → Type 0
     CanStart old it =
-        Allows source old.items it.depth
+        Allows source old.items old.kept.memo.word it.depth
         × Knows old.nodes it.ty
         × IsNew old.kept.memo it.ty it.depth
 

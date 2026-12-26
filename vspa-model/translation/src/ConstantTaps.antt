@@ -1,0 +1,142 @@
+-- `FirMessage.fir` with its taps in the image: the kernel reads them from a constant table of one line. It is here so that what the theorems ask of a program with tables
+-- is asked of one, and can be met: the checks pass by `refl`, and for every message there is an image (`LinesTwin.quiet_there`), with the taps at 8576. No program in
+-- rattle/ is this one.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, FunctionId, Static, StaticId, TypeId
+use RattleLanguage.Syntax as M
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use Starts, State
+from RattleMachine.Statics use Placement
+from RattleVspaHost.Target use vspa2
+from VspaTranslation.KernelList use AllWork
+from VspaTranslation.LineKernels use fir16_proper, own_fir16
+from VspaTranslation.LineRoutines use Routine, Works, line_routine, line_works
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesReturn as N
+use VspaTranslation.LinesRuns as R
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.MainWalk use Message, on_chip
+from VspaTranslation.MessageIds use pair_id, slice_id
+use VspaTranslation.Mir as V
+use VspaTranslation.NextMessage as Next
+from VspaTranslation.Settles use trusts_from
+from VspaTranslation.TableList use Table
+from VspaTranslation.Walk use NeverFaults
+use native.Nat
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The ids are those of `fir_message`.
+abbrev pub main_id : FunctionId
+main_id = 0x8366192c09c20d7b
+
+abbrev pub callee_id : FunctionId
+callee_id = 0x9d5ba815476b54da
+
+abbrev pub fir16_id : FunctionId
+fir16_id = 0x3b0ed5d0828582c9
+
+abbrev pub room_id : TypeId
+room_id = 0x292f05c09b866315
+
+abbrev pub line_id : TypeId
+line_id = 0x4798b64920677db6
+
+abbrev fir16_routine : Routine
+fir16_routine = line_routine "own_fir16" own_fir16
+
+abbrev pub fir16_twin : V.Foreign
+fir16_twin = fir16_routine.twin
+
+pub fir16_works : Works fir16_routine
+fir16_works = line_works "own_fir16" own_fir16 fir16_proper
+
+-- The line, with 32 times the two half words 0x3c00 and 0x4000.
+abbrev pub taps_id : StaticId
+taps_id = 7
+
+abbrev pub taps_static : Static
+taps_static = record {
+  id = taps_id; terms = M.named_term line_id [] ∷ M.type_term (M.int M.u32) ∷ M.const_term 32 ∷ M.array_term 1 2 ∷ []; type = M.generic 0;
+  initial = M.aggregate_constant (M.generic 0) 0 (M.next_constant (M.repeat_constant (M.generic 3) 32 (M.scalar_constant (M.int M.u32) 1073757184)) M.no_constants);
+  writable = false
+}
+
+abbrev pub taps : Table
+taps = record {
+  item = taps_static; index = 0; at = 8576; size = 128;
+  words = 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ 15360 ∷ 16384 ∷ []
+}
+
+abbrev its_generics : M.Generics
+its_generics = record {parameter_count = 0; terms = M.named_term line_id [] ∷ M.named_term slice_id (0 ∷ []) ∷ M.named_term pair_id (1 ∷ 1 ∷ []) ∷ []}
+
+abbrev its_variables : List M.Ty
+its_variables = M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.unit ∷ []
+
+abbrev its_body : Body
+its_body = M.seq (M.assign 1 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 20)))) (M.seq (M.with_storage 2 (M.generic 2) (M.seq (M.assign 3 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) M.skip)) (M.seq (M.assign 5 (M.static_pointer taps_id)) (M.seq (M.call 6 (M.function fir16_id []) (M.copy 1 ∷ M.copy 3 ∷ M.copy 5 ∷ M.constant (M.int M.u32) 16 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip))))
+
+abbrev its_code : V.Stmts
+its_code = (V.scons (V.assign 7 (V.binary V.multiply (V.const 20) (V.const 128))) (V.scons (V.assign 7 (V.binary V.add (V.loc 0) (V.loc 7))) (V.scons (V.assign 1 (V.copy (V.loc 7))) (V.scons (V.assign 12 (V.binary V.multiply (V.const 1) (V.const 128))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.loc 12))) (V.scons (V.assign 3 (V.copy (V.loc 12))) (V.scons (V.assign 5 (V.copy (V.const 8576))) (V.scons (V.call 6 (V.foreign fir16_twin) ((V.loc 1) ∷ (V.loc 3) ∷ (V.loc 5) ∷ (V.const 16) ∷ [])) (V.scons (V.ret (V.const 0)) V.snil)))))))))
+
+abbrev pub fixed : LineProgram
+fixed = record {
+  count = 2304; words = 1152; lines = 36;
+  main_id = main_id; callee_id = callee_id; room_id = room_id; line_id = line_id;
+  kernels = (fir16_id, fir16_routine) ∷ []; tables = taps ∷ []; callee = "filter";
+  callee_generics = its_generics; callee_variables = its_variables; callee_body = its_body; callee_locals = 13; callee_stmts = its_code
+}
+
+pub works : AllWork fixed.kernels
+works = (fir16_works, tt)
+
+pub translated : C.Translated fixed
+translated = record { translates = refl; words = ((refl, trusts_from its_code (fir16_works.words, tt)), tt); clean = refl; found = refl; enough = refl; inks = refl; ending = refl; no_array = refl; tables = ((refl, refl, refl), tt); apart = refl }
+
+pub sizes : T.Sizes fixed
+sizes = record { bytes = record { some_bytes = omega; few_bytes = omega }; same = refl; two_halves = omega; stays = refl; returns = refl; other = refl }
+
+pub fitting : T.Fitting fixed
+fitting = record { room = omega; frame = omega; names = (refl, tt); reply_word = refl; reply_fits = λ _ _ _. refl; tables_fit = refl; apart = refl }
+
+pub checks : (rest : Program) → L.Checks fixed rest
+checks _ = record { calm = refl; there = ((refl, refl), tt); callee = refl; enters = λ _. refl; room = refl }
+
+pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program fixed rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+    → R.Facts fixed sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program fixed rest) first fine at even
+shows _ _ _ _ _ = record {
+  main = record {
+    called = refl; known = refl; tables = refl; goes = refl; checks = refl; pointer_first = λ _. refl; begins = refl; ends = λ _. refl; zero = λ _. refl; fits = refl
+  };
+  made = _; makes = λ _ _ _ _ _. refl; encoded = _; stores = λ _ _ _ _ _ _ _. refl; address_before = λ _ _ _ _ _ _. refl; receive_is = λ _ _ _ _ _ _. refl;
+  whole = λ _ _ _ _ _ _. refl; load_is = λ _ _ _ _ _ _. refl; address_after = λ _ _ _ _ _ _ _ _. refl; complete_is = λ _ _ _ _ _ _ _ _. refl
+}
+
+-- For every message there is an image with all that is asked of one, the taps in it.
+pub image_there : (message : List ℕ) (its_message : Message (L.size fixed) message)
+    → T.ImageHas fixed message 3840 (3840 + L.size fixed) (T.quiet fixed) (T.both_known fixed) (T.in_message fixed) V.stack_top0 (T.there fixed message)
+image_there = T.quiet_there fixed fitting
+
+-- A program with this table alone, and a start of it with the table where the image has it. So the premises about the tables can be met too (`L.Placed`).
+abbrev alone : Program → Program
+alone rest = record rest { statics = [ taps_static ] }
+
+abbrev there : Placement vspa2
+there = record { of_static = λ _. 8576; of_nans = λ _. 0; of_function = λ _ _. (0, native.Nat.zero-lt-suc _); of_table = λ _ _. (0, native.Nat.zero-lt-suc _) }
+
+pub starts_there : (rest : Program) → (first : State) × Starts (L.line_program fixed (alone rest)) (L.main_call fixed) first
+starts_there rest = (_, (there, refl))
+
+pub placed_there : (rest : Program) → L.Placed fixed (alone rest) (starts_there rest).1
+unfolding starts_there
+placed_there rest = record { among = (refl, tt); near = (refl, tt) }
+
+-- The routine that stores the reply behind the message writes to no table.
+pub spared_there : Next.Spares fixed (3840 + L.size fixed) (T.loud fixed)
+spared_there _ _ _ = refl

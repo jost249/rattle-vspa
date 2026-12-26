@@ -1,0 +1,23 @@
+-- The theorems about calls of kernels ask that the program has the kernels' code under the ids that its MIR calls, and no MIR there (`IsKernel`). Such
+-- programs exist: any program becomes one if the kernels are put under those ids, and nothing else of it changes. Without this a theorem could ask for what no program has.
+
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId
+from VspaCode.Kernels use line_code
+from VspaTranslation.KernelsOk use IsKernel
+from VspaTranslation.LineKernels use own_cmul_conj
+from native.Bool use eqb
+from std.Bool use cond as pick
+from std.Option use none
+from std.Path use refl
+
+abbrev pub with_product_kernel : (kernel : FunctionId) → Program → Program
+with_product_kernel kernel program = record program {
+  functions = λ id. pick (eqb id kernel) none (program.functions id);
+  foreign = λ id. pick (eqb id kernel) (line_code own_cmul_conj) (program.foreign id)
+}
+
+mod _ (program : Program) where
+  -- The id of `LineProduct.foreigns`.
+  pub product_there : IsKernel (with_product_kernel 2 program) (line_code own_cmul_conj) 2
+  product_there = (refl, refl)

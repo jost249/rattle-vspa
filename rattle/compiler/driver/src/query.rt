@@ -27,6 +27,7 @@ use crate::scratch::{LatestMarks, Scratches, SpareTested};
 use base::ItemId;
 use codegen::Header;
 use engine::{Mode, Pending, Queries, QueryKey, Reader, Rules};
+use layout::Word;
 use limits::{CompilationConfig, EffortConfig};
 use parallel::Shards;
 use pool::Pool;
@@ -180,6 +181,8 @@ impl Value {
 pub struct Passes {
     pub(crate) mode: Mode,
     pub(crate) limits: CompilationConfig,
+    /// The width of the target's words.
+    pub(crate) word: Word,
     pub(crate) effort: EffortConfig,
     /// The crate as it last resolved with no errors. It starts out with no items.
     pub(crate) scope: Scope,
@@ -197,8 +200,9 @@ impl Passes {
         Passes {
             mode,
             limits,
+            word: Word::Bits64,
             effort,
-            scope: Scope::empty(krate, limits, effort),
+            scope: Scope::empty(krate, limits, effort, Word::Bits64),
             batch_of: Shards::empty(),
             scratches: Scratches::new(),
             marks: Box::new(LatestMarks::new()),

@@ -13,6 +13,7 @@ ghost {
 ghost { from Rattle.codegen.specs.Internal.Pieces use IsDraft, IsPiece };
 ghost { from Rattle.codegen.specs.Internal.Reading use ReadsMore, read_by };
 ghost { from Rattle.mir.specs.Items use generics_of };
+ghost { from Rattle.layout.specs.Internal.Functions use word_of };
 ghost { from RattleLemmas.Results use IfOk };
 
 use crate::callees::{Neighbors, all_callees, own_headers};
@@ -421,6 +422,7 @@ fn load<'a>(
 #[never_panics]
 fn restart_if_spent(layouts: &mut Layouts<'_>)
     ensures { StaysRight layouts.old layouts.new }
+    ensures word { word_of layouts.new ≡ word_of layouts.old }
 {
     if layouts.gave_up() {
         layouts.clear();

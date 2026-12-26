@@ -1,0 +1,393 @@
+-- Enum locals (`Cx.variants`): what the twin's code for them does. The first word of one is the number of its variant, and the
+-- next ones are the words of that variant's fields; what is after them, the twin copies and nothing is said of. An enum in
+-- `with_storage` memory (`Translate.enum_slot`) is kept in the same way.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, as_pointer, concrete, performs
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Layout.Shapes use Field, Shape
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Values, aggregate, fits, int, next_value, no_values, ptr, to_values, unit
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory, load_bytes, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.BlockStore use any_nans
+from VspaTranslation.Blocks use Stores, after_store_live, loads_stored
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.EnumLayout use EnumLaid
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Kept use NoOwn, Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Operands use enum_found, same_word_eq
+from VspaTranslation.Relation use flat_at, flat_wides
+from VspaTranslation.Translate use flat_wide
+from VspaTranslation.Relation use
+    Among, Contents, DeadKept, Distinct, FieldIs, Fields, Frame, Good, InSlot, Map, Rel, VariantIs, WideIs, base_of, dead_kept_changed, dead_kept_refl,
+    enum_contents, fields_map, reach_kept, retyped_in, row_numbered, slot_set, stored, variant_in, variant_same, variant_value, widest_bounds
+from VspaTranslation.Steps use Ends, RetOk, Sane, sane_changed
+from VspaTranslation.StructLayout use WordFields
+from VspaTranslation.StructSlots use numbered_distinct, numbered_in, parts_read, parts_written
+from VspaTranslation.Structs use assigns_run, built_sources, built_steady, rel_wide, row_length
+from VspaTranslation.Translate use
+    Cx, Word, assign_all, enum_of, enum_slot, field_operands, numbered, operand_kind, operand_of, other_fields, retyped, row_words, same_word, u32w, widest
+from VspaTranslation.Trees use Claim, Gives, Run, acting, acts_on, acts_with_layout, at_once, by_action, finishes, if_found, in_turn
+from VspaTranslation.Twin use exec_assign_cons
+use VspaTranslation.Mir as V
+from native.Bool use ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Copies
+
+-- The locals `ws` hold now what the locals `from` held.
+abbrev pub Copied : V.Locals → V.Locals → (from ws : List (ℕ × Word)) → Type 0
+Copied e e' [] [] = Unit
+Copied e e' (fr ∷ from) (jk ∷ ws) = (e' jk.0 ≡ e fr.0) × Copied e e' from ws
+Copied _ _ _ _ = ⊥
+
+copied_set : (e e' : V.Locals) (d v : ℕ) (from ws : List (ℕ × Word)) → (Among d from → ⊥) → Copied (V.set_l e d v) e' from ws → Copied e e' from ws
+copied_set e e' d v [] [] _ _ = tt
+copied_set e e' d v (fr ∷ from) (jk ∷ ws) out (is, rest) =
+    (is ∙ set_other e d v fr.0 (λ same. out (inl (sym same))), copied_set e e' d v from ws (λ it. out (inr it)) rest)
+copied_set _ _ _ _ [] (_ ∷ _) _ never = absurd never
+copied_set _ _ _ _ (_ ∷ _) [] _ never = absurd never
+
+pub moves_run : {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (ws from : List (ℕ × Word)) (xs : List V.Operand) → Distinct ws
+    → ((i : ℕ) → Among i ws → Among i from → ⊥) → other_fields ws from ≡ some xs
+    → (n top : ℕ) (e : V.Locals) (m : V.Mem) (o : V.Out) → V.exec_with chk prog n top (assign_all ws xs) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((i : ℕ) → (Among i ws → ⊥) → e' i ≡ e i) × Copied e e' from ws
+moves_run {chk} prog [] [] xs _ _ is n top e m o h =
+    let h' : V.exec_with chk prog n top V.snil e m ≡ some o = subst⁻¹ (λ ys. V.exec_with chk prog n top (assign_all [] ys) e m ≡ some o) (some-injective _ _ is) h in
+    nothing n h'
+  where
+    nothing : (n : ℕ) → V.exec_with chk prog n top V.snil e m ≡ some o
+        → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((i : ℕ) → (⊥ → ⊥) → e' i ≡ e i) × Copied e e' [] []
+    nothing zero h = absurd (none-ne-some o h)
+    nothing (suc n) h = (e, sym (some-injective _ _ h), λ _ _. refl, tt)
+moves_run {chk} prog (jk ∷ ws) (fr ∷ from) xs (fresh, distinct) apart is n top e m o h =
+    let (rest, rest_is, r1) = bind_found (other_fields ws from) _ is in
+    by_test (same_word fr.1 jk.1)
+      (λ same.
+        let xs_is : V.loc fr.0 ∷ rest ≡ xs = some-injective _ _ (rw same at r1) in
+        let h' = subst⁻¹ (λ ys. V.exec_with chk prog n top (assign_all (jk ∷ ws) ys) e m ≡ some o) xs_is h in
+        let (g, v, ev, h1) = exec_assign_cons {chk = chk} prog n top jk.0 (V.copy (V.loc fr.0)) (assign_all ws rest) e m o h' in
+        let v_is : e fr.0 ≡ v = some-injective _ _ ev in
+        let e1 : V.Locals = V.set_l e jk.0 v in
+        let (e', o_is, keep, copied) = moves_run {chk = chk} prog ws from rest distinct (λ i it there. apart i (inr it) (inr there)) rest_is
+          g top e1 m o h1 in
+        (e', o_is, (λ i out. keep i (λ it. out (inr it)) ∙ set_other e jk.0 v i (λ same. out (inl same))),
+         (keep jk.0 fresh ∙ set_same e jk.0 v ∙ sym v_is, copied_set e e' jk.0 v from ws (λ it. apart jk.0 (inl refl) (inr it)) copied)))
+      (λ other. absurd (none-ne-some _ (rw other at r1)))
+moves_run _ [] (_ ∷ _) _ _ _ never _ _ _ _ _ _ = absurd (none-ne-some _ never)
+moves_run _ (_ ∷ _) [] _ _ _ never _ _ _ _ _ _ = absurd (none-ne-some _ never)
+
+pub copied_length : (e e' : V.Locals) (from ws : List (ℕ × Word)) → Copied e e' from ws → length from ≡ length ws
+copied_length e e' [] [] _ = refl
+copied_length e e' (_ ∷ from) (_ ∷ ws) (_, rest) = ap suc (copied_length e e' from ws rest)
+copied_length _ _ [] (_ ∷ _) never = absurd never
+copied_length _ _ (_ ∷ _) [] never = absurd never
+
+copied_fields : (bm : Map) (memory : Memory) (e e' : V.Locals) (from ws : List (ℕ × Word)) (ks : List Word) (vals : Values) → Copied e e' from ws
+    → Fields bm memory e (retyped from ks) vals → Fields bm memory e' (retyped ws ks) vals
+copied_fields bm memory e e' (fr ∷ from) (jk ∷ ws) (k ∷ ks) (next_value x vals) (is, rest) (here, there) =
+    (subst⁻¹ (FieldIs bm memory k x) is here, copied_fields bm memory e e' from ws ks vals rest there)
+copied_fields _ _ _ _ (_ ∷ _) (_ ∷ _) (_ ∷ _) no_values _ never = absurd never
+copied_fields _ _ _ _ (_ ∷ _) (_ ∷ _) [] _ _ it = it
+copied_fields _ _ _ _ [] [] _ _ _ it = it
+copied_fields _ _ _ _ [] (_ ∷ _) _ _ never _ = absurd never
+copied_fields _ _ _ _ (_ ∷ _) [] _ _ never _ = absurd never
+
+-- The copy stands for the same value.
+pub wide_copied : (bm : Map) (memory : Memory) (e e' : V.Locals) (vs : List (List Word)) (from ws : List (ℕ × Word)) (x : Value)
+    → Copied e e' from ws → WideIs bm memory e (some vs) from (some x) → WideIs bm memory e' (some vs) ws (some x)
+wide_copied bm memory e e' vs from ws (aggregate _ v vals) copied (ks, at, fit, fields) =
+    (ks, at, omega (fit, copied_length e e' from ws copied),
+     copied_fields bm memory e e' from ws (u32w ∷ ks) (next_value (variant_value v) vals) copied fields)
+wide_copied _ _ _ _ _ _ _ _ _ never = absurd never
+
+pub as_enum : (bm : Map) (memory : Memory) (e : V.Locals) (variants : Option (List (List Word))) (vs : List (List Word)) (ws : List (ℕ × Word))
+    (x : Value) → variants ≡ some vs → WideIs bm memory e (some vs) ws (some x) → WideIs bm memory e variants ws (some x)
+as_enum bm memory e variants vs ws x is = subst⁻¹ (λ s. WideIs bm memory e s ws (some x)) is
+
+-- An enum of a single word, in the twin's local `j`: one without fields, of the variant whose number the local holds.
+pub tag_word : (bm : Map) (memory : Memory) (e : V.Locals) (vs : List (List Word)) (j : ℕ) (k : Word) (x : Value)
+    → WideIs bm memory e (some vs) [ (j, k) ] (some x)
+    → (own : Concrete) × (x ≡ aggregate own (e j) no_values) × (get_elem? vs (e j) ≡ some []) × (e j < 4294967296)
+tag_word bm memory e vs j k (aggregate own v no_values) ([], at, _, (((same, small), _, _), _)) =
+    let v_is : v ≡ e j = number_is v (e j) same in
+    (own, ap (λ (n : ℕ). aggregate own n no_values) v_is, subst (λ n. get_elem? vs n ≡ some []) v_is at, small)
+  where
+    number_is : (v w : ℕ) → variant_value v ≡ variant_value w → v ≡ w
+    number_is v w same = ap number same
+      where
+        number : Value → ℕ
+        number (int _ (pos n)) = n
+        number _ = 0
+tag_word _ _ _ _ _ _ (aggregate _ _ (next_value _ _)) ([], _, _, (_, never)) = absurd never
+tag_word _ _ _ _ _ _ (aggregate _ _ _) (_ ∷ _, _, short, _) = absurd (omega short)
+tag_word _ _ _ _ _ _ _ never = absurd never
+
+pub tag_wide : (bm : Map) (memory : Memory) (e : V.Locals) (vs : List (List Word)) (j v : ℕ) (k : Word) (own : Concrete)
+    → e j ≡ v → get_elem? vs v ≡ some [] → v < 4294967296 → WideIs bm memory e (some vs) [ (j, k) ] (some (aggregate own v no_values))
+tag_wide bm memory e vs j v k own holds at small =
+    ([], at, omega refl, (((ap variant_value (sym holds), omega (holds, small)), tt, tt), tt))
+
+-- The words of a variant, numbered from `i` on.
+pub row_wide : (bm : Map) (memory : Memory) (e : V.Locals) (vs : List (List Word)) (i v : ℕ) (ks : List Word) (own : Concrete) (vals : Values)
+    → get_elem? vs v ≡ some ks → FieldIs bm memory u32w (variant_value v) (e i) → Fields bm memory e (numbered (suc i) ks) vals
+    → WideIs bm memory e (some vs) (numbered i (row_words vs)) (some (aggregate own v vals))
+row_wide bm memory e vs i v ks own vals at tag fields =
+    (ks, at, omega (widest_bounds vs v ks at, row_length i vs),
+     subst⁻¹ (λ ws. Fields bm memory e ws (next_value (variant_value v) vals)) (row_numbered i vs v ks at) (tag, fields))
+
+pub wide_row : (bm : Map) (memory : Memory) (e : V.Locals) (vs : List (List Word)) (i v : ℕ) (ks : List Word) (own : Concrete) (vals : Values)
+    → get_elem? vs v ≡ some ks → WideIs bm memory e (some vs) (numbered i (row_words vs)) (some (aggregate own v vals))
+    → FieldIs bm memory u32w (variant_value v) (e i) × Fields bm memory e (numbered (suc i) ks) vals
+wide_row bm memory e vs i v ks own vals at (ks', at', _, fields) =
+    let same : ks' ≡ ks = some-injective _ _ (sym at' ∙ at) in
+    subst (λ ws. Fields bm memory e ws (next_value (variant_value v) vals)) (row_numbered i vs v ks at)
+      (subst (λ js. Fields bm memory e (retyped (numbered i (row_words vs)) (u32w ∷ js)) (next_value (variant_value v) vals)) same fields)
+
+pub retyped_distinct : (ws : List (ℕ × Word)) (ks : List Word) → Distinct ws → Distinct (retyped ws ks)
+retyped_distinct (jk ∷ ws) (k ∷ ks) (fresh, rest) = ((λ it. fresh (retyped_in ws ks jk.0 it)), retyped_distinct ws ks rest)
+retyped_distinct (_ ∷ _) [] _ = tt
+retyped_distinct [] _ _ = tt
+
+in_row : (k0 : ℕ) (vs : List (List Word)) (i : ℕ) → Among i (numbered k0 (row_words vs)) → (k0 ≤ i) × (i < k0 + suc (widest vs))
+in_row k0 vs i it =
+    let (lo, hi) = numbered_in k0 (row_words vs) i it in (lo, omega (hi, VspaTranslation.Relation.blanks_length (widest vs)))
+
+-- ## The statements
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  abbrev Post' : Cx → V.Out → Claim Flow
+  Post' c o = Ends program Returns context frame bm ftop c o
+
+  -- `a := E::k { … }`: afterwards `a`'s words hold the variant's number and the fields.
+  -- `return a` of an enum local without fields: the number of its variant.
+  pub tag_return_step : {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a : Local) (j : ℕ) (k : Word) (vs : List (List Word)) (m : V.Mem)
+      → flat_wide c a ≡ some [ (j, k) ] → c.variants a ≡ some vs → c.out ≡ none → c.tag ≡ some vs
+      → Rel context bm (base_of frame) c locals memory e → Sane program Returns context frame bm ftop m memory
+      → Gives W (run_statement context c.tys (R.return (R.copy a)) locals) memory
+          (Ends program Returns context frame bm ftop c (V.returns (e j), e, m))
+  tag_return_step {c} {locals} {memory} {e} a j k vs m at enum no_out tag rel sane = if_found W _ λ flow found.
+      let (x, read_x, made) = bind_found (read context locals (R.copy a)) _ found in
+      let wide : WideIs bm memory e (some vs) [ (j, k) ] (some x) =
+        subst (λ s. WideIs bm memory e s [ (j, k) ] (some x)) enum (subst (WideIs bm memory e (c.variants a) [ (j, k) ]) read_x (flat_wides context rel a [ (j, k) ] at)) in
+      let (own, is, there, small) = tag_word bm memory e vs j k x wide in
+      subst (λ fl. Ends program Returns context frame bm ftop c (V.returns (e j), e, m) fl memory) (some-injective _ _ made)
+        (subst⁻¹ (λ out. RetOk program Returns context frame bm ftop out c.tag (e j) e m x memory) no_out
+          (subst⁻¹ (λ t. RetOk program Returns context frame bm ftop none t (e j) e m x memory) tag (own, is, there, small, sane)))
+
+  pub enum_built : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (vs : List (List Word)) (ty : Ty) (k : ℕ) (os : List R.Operand) (ks : List Word) (xs : List V.Operand)
+      (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → get_elem? vs k ≡ some ks → length ks < length ws
+      → field_operands c (retyped ws (u32w ∷ ks)) (R.constant (Ty.int R.u32) k ∷ os) ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all (retyped ws (u32w ∷ ks)) xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.construct ty k os)) locals) memory (Post' c o)
+  enum_built {c} {next} {locals} {memory} {e} {chk} prog n a ws vs ty k os ks xs m o good rel sane held at enum k_at short xs_is h =
+      in_turn W (by_action W
+        (acts_on W (concrete context ty) _ λ own _.
+          acts_on W (traverse (read context locals) os) _ λ vals found.
+            acting W (some (ret (aggregate own k (to_values vals))))
+              (finishes W context c.tys locals a (aggregate own k (to_values vals)) λ _.
+                let ks1 : List Word = u32w ∷ ks in
+                let all_found : traverse (read context locals) (R.constant (Ty.int R.u32) k ∷ os) ≡ some (variant_value k ∷ vals) =
+                  rw (constant_is k (first_small (retyped ws ks1) xs_is), found) refl in
+                let (e', o_is, keep, fields) = assigns_run {chk = chk} prog bm memory ws (retyped ws ks1) xs (to_values (variant_value k ∷ vals))
+                  (retyped_in ws ks1) (retyped_distinct ws ks1 (good.wide_distinct a ws (flat_at c a at).0))
+                  (built_steady good a ws at (retyped ws ks1) (R.constant (Ty.int R.u32) k ∷ os) xs xs_is) n ftop e m o
+                  (built_sources context (retyped ws ks1) (R.constant (Ty.int R.u32) k ∷ os) xs (variant_value k ∷ vals) xs_is rel all_found) h in
+                subst⁻¹ (λ oo. Post' c oo (normally (update locals a (aggregate own k (to_values vals)))) memory) o_is
+                  (rel_wide a ws (aggregate own k (to_values vals)) good at (λ i out. keep i (λ it. out (retyped_in ws ks1 i it)))
+                     (as_enum bm memory e' (c.variants a) vs ws (aggregate own k (to_values vals)) enum (ks, k_at, short, fields)) rel, sane,
+                   held_update c ftop bm locals m a (aggregate own k (to_values vals)) held (good.wide_kind a ws (flat_at c a at).0).4))))
+    where
+      first_small : (us : List (ℕ × Word)) → field_operands c us (R.constant (Ty.int R.u32) k ∷ os) ≡ some xs → ltb k 4294967296 ≡ true
+      first_small (jk ∷ us) is =
+          let (x, x_is, _) = bind_found (operand_of c (R.constant (Ty.int R.u32) k)) _ is in
+          by_test (ltb k 4294967296) (λ yes. yes) (λ no. absurd (none-ne-some x (rw no at x_is)))
+      first_small [] never = absurd (none-ne-some _ never)
+      constant_is : (k : ℕ) → ltb k 4294967296 ≡ true → read context locals (R.constant (Ty.int R.u32) k) ≡ some (variant_value k)
+      constant_is k small =
+          let lt : k < 4294967296 = (ltb-eq-true_iff k 4294967296).0 small in
+          let fit : fits R.u32 (pos k) ≡ true = grind in
+          rw (small, fit, fit) refl
+
+  -- `a := b` for enum locals.
+  pub enum_moved : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a b : Local) (ws from : List (ℕ × Word)) (vs : List (List Word)) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → flat_wide c b ≡ some from → c.variants b ≡ some vs → (a ≡ b → ⊥)
+      → other_fields ws from ≡ some xs → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.operand (R.copy b))) locals) memory (Post' c o)
+  enum_moved {c} {next} {locals} {memory} {e} {chk} prog n a b ws from vs xs m o good rel sane held at enum at_b enum_b differ xs_is h =
+      in_turn W (by_action W (acts_on W (read context locals (R.copy b)) _ λ x found.
+        acting W (some (ret x)) (finishes W context c.tys locals a x λ _.
+          let was : WideIs bm memory e (some vs) from (some x) =
+            subst (λ s. WideIs bm memory e s from (some x)) enum_b (subst (WideIs bm memory e (c.variants b) from) found (flat_wides context rel b from at_b)) in
+          let (e', o_is, keep, copied) = moves_run {chk = chk} prog ws from xs (good.wide_distinct a ws (flat_at c a at).0) (good.wide_apart a b ws from (flat_at c a at).0 (flat_at c b at_b).0 differ)
+            xs_is n ftop e m o h in
+          subst⁻¹ (λ oo. Post' c oo (normally (update locals a x)) memory) o_is
+            (rel_wide a ws x good at keep (as_enum bm memory e' (c.variants a) vs ws x enum (wide_copied bm memory e e' vs from ws x copied was)) rel, sane,
+             held_update c ftop bm locals m a x held (good.wide_kind a ws (flat_at c a at).0).4))))
+
+  -- `a := *p` for an enum local `a`.
+  pub load_enum : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (k0 j : ℕ) (vs : List (List Word)) (kn : Option ℕ) (xs : List V.Operand)
+      (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → enum_of c place ≡ some (k0, j, vs, kn) → other_fields ws (numbered k0 (row_words vs)) ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.load place)) locals) memory (Post' c o)
+  load_enum {c} {next} {locals} {memory} {e} {chk} prog n a ws place k0 j vs kn xs m o good rel sane held at enum s_is xs_is h =
+      let (p, place_is, sp) = enum_found c place (k0, j, vs, kn) s_is in
+      let sl = rel.slots p (k0, enum_slot j vs kn) sp in
+      let ty = Ty.generic j in
+      let Post : Claim Value = λ value later. Gives W (finish_with context c.tys locals a value) later (Post' c o) in
+      subst⁻¹ (λ q. Gives W (run_statement context c.tys (R.assign a (R.load q)) locals) memory (Post' c o)) place_is
+        (in_turn W (by_action W (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+          let (v0, at_p, as_p) = bind_found (locals p) as_pointer found in
+          let held_p : some (ptr sl.pointer) ≡ some v0 = sym sl.is_pointer ∙ at_p in
+          let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+          acts_on W (concrete context ty) _ λ own own_is.
+          acts_with_layout W context own _ λ L L_is.
+          let (S, laid, size_is, holds, _) = enum_contents {context = context} {vs = vs} {kn = kn} own L own_is L_is sl.holds in
+          (acting W (performs (on_memory (load P L.size L.align)) L.decode) (tt, λ choice answer later performed.
+            let (bytes, loaded, back) =
+              done_first (load_bytes memory P L.size L.align) (λ bytes. done (bytes, memory)) performed in
+            let pair = same_done back in
+            let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+            let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+            let agree = loads_stored memory sl.pointer L.size L.align bytes sl.bytes
+              (subst⁻¹ (λ q. load_bytes memory q L.size L.align ≡ done bytes) P_is loaded)
+              (subst (λ z. Stores memory sl.pointer z sl.bytes) size_is sl.stores) in
+            (subst (λ it. NoOwn it) at_later sane.0,
+             λ value decoded.
+               let (v, fs, vals, value_is, reads, fs_at, vals_is) = laid.decodes bytes value (subst⁻¹ (λ b. L.decode b ≡ some value) at_answer decoded) in
+               let (tag, fs', ks, fs'_at, ks_at, parts0) = holds v (sym (variant_same target S L.size bytes sl.bytes laid.tag_inside agree) ∙ reads) in
+               let fs_same : fs' ≡ fs = some-injective _ _ (sym fs'_at ∙ fs_at) in
+               let parts = subst (λ gs. VspaTranslation.Relation.Parts target bm memory e (suc k0) gs ks sl.bytes) fs_same parts0 in
+               let (ks2, ks2_at, words2) = laid.words v fs fs_at in
+               let words = subst (WordFields target fs) (some-injective _ _ (sym ks2_at ∙ ks_at)) words2 in
+               let fields = parts_read target (suc k0) fs ks bytes sl.bytes vals words parts (λ r it. agree r (laid.inside v fs fs_at r it)) vals_is in
+               let was : WideIs bm memory e (some vs) (numbered k0 (row_words vs)) (some value) =
+                 subst⁻¹ (λ y. WideIs bm memory e (some vs) (numbered k0 (row_words vs)) (some y)) value_is
+                   (row_wide bm memory e vs k0 v ks own vals ks_at tag fields) in
+               subst (λ it. Post value it) at_later
+                 (finishes W context c.tys locals a value λ _.
+                   let apart : (i : ℕ) → Among i ws → Among i (numbered k0 (row_words vs)) → ⊥ = λ i in_a in_s.
+                     (good.wide_word a ws (flat_at c a at).0 i in_a).2 p (k0, enum_slot j vs kn) sp (in_row k0 vs i in_s) in
+                   let (e', o_is, keep, copied) = moves_run {chk = chk} prog ws (numbered k0 (row_words vs)) xs (good.wide_distinct a ws (flat_at c a at).0) apart xs_is
+                     n ftop e m o h in
+                   subst⁻¹ (λ oo. Post' c oo (normally (update locals a value)) memory) o_is
+                     (rel_wide a ws value good at keep
+                        (as_enum bm memory e' (c.variants a) vs ws value enum (wide_copied bm memory e e' vs (numbered k0 (row_words vs)) ws value copied was)) rel,
+                      sane, held_update c ftop bm locals m a value held (good.wide_kind a ws (flat_at c a at).0).4))))))))
+
+  -- `*p := a` for an enum local `a`.
+  pub store_enum : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (place : R.Place) (k0 j : ℕ) (vs : List (List Word)) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ some vs → enum_of c place ≡ some (k0, j, vs, none) → other_fields (numbered k0 (row_words vs)) ws ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all (numbered k0 (row_words vs)) xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.store place (R.copy a)) locals) memory (Post' c o)
+  store_enum {c} {next} {locals} {memory} {e} {chk} prog n a ws place k0 j vs xs m o good rel sane held at enum s_is xs_is h =
+      let s : ℕ × VspaTranslation.Translate.Slotted = (k0, enum_slot j vs none) in
+      let row : List (ℕ × Word) = numbered k0 (row_words vs) in
+      let (p, place_is, sp) = enum_found c place (k0, j, vs, none) s_is in
+      let sl = rel.slots p s sp in
+      let ty = Ty.generic j in
+      let pl = R.deref (R.copy p) ty in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context locals pl (R.copy a) nans) >>= λ _. pure (normally locals) in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally locals)) later (Post' c o) in
+      subst⁻¹ (λ q. Gives W (run_statement context c.tys (R.store q (R.copy a)) locals) memory (Post' c o)) place_is
+        (in_turn W {first = choose_nans (read context locals (R.copy a))} {second = K}
+        (any_nans program Returns context frame bm ftop (read context locals (R.copy a)) memory (λ nans later. Gives W (K nans) later (Post' c o)) λ z.
+          in_turn W (by_action W
+            (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ P found.
+              let (v0, at_p, as_p) = bind_found (locals p) as_pointer found in
+              let held_p : some (ptr sl.pointer) ≡ some v0 = sym sl.is_pointer ∙ at_p in
+              let P_is : sl.pointer ≡ P = cc only (held_p, as_p) in
+              let is_p : locals p ≡ some (ptr P) = sl.is_pointer ∙ ap (λ q. some (ptr q)) P_is in
+              acts_on W (concrete context ty) _ λ own own_is.
+              acts_with_layout W context own _ λ L L_is.
+              let (S, laid, size_is, _, _) = enum_contents {context = context} {vs = vs} {kn = none} own L own_is L_is sl.holds in
+              acts_on W (bind (read context locals (R.copy a)) (L.encode z)) _ λ bytes found_b.
+                let (x, read_x, encoded) = bind_found (read context locals (R.copy a)) (L.encode z) found_b in
+                let (own', v, vals, fs, ks, x_is, fs_at, ks_at, words, written, reads) = laid.encodes z x bytes encoded in
+                let was : WideIs bm memory e (some vs) ws (some (aggregate own' v vals)) =
+                  subst (λ y. WideIs bm memory e (some vs) ws (some y)) x_is
+                    (subst (λ t. WideIs bm memory e t ws (some x)) enum (subst (WideIs bm memory e (c.variants a) ws) read_x (flat_wides context rel a ws at))) in
+                let (e', o_is, keep, copied) = moves_run {chk = chk} prog row ws xs (numbered_distinct k0 (row_words vs))
+                  (λ i in_s in_a. (good.wide_word a ws (flat_at c a at).0 i in_a).2 p s sp (in_row k0 vs i in_s)) xs_is n ftop e m o h in
+                let (tag, fields) = wide_row bm memory e' vs k0 v ks own' vals ks_at (wide_copied bm memory e e' vs ws row (aggregate own' v vals) copied was) in
+                let keep' : (i : ℕ) → i < next → (InSlot i s → ⊥) → e' i ≡ e i = λ i _ out. keep i (λ it. out (in_row k0 vs i it)) in
+                let holds : (later : Memory) → DeadKept memory later → Contents context bm later e' k0 L.size bytes (enum_slot j vs none) =
+                  λ later dead.
+                    let kept : (i : ℕ) (k : Word) (y : Value) → FieldIs bm memory k y (e' i) → FieldIs bm later k y (e' i) =
+                      λ i k y (is, low, reach). (is, low, reach_kept y dead reach) in
+                    let here : VariantIs target bm later e' k0 S vs bytes v =
+                      (kept k0 u32w (variant_value v) tag, fs, ks, fs_at, ks_at,
+                       parts_written target context.declarations refl (suc k0) fs ks vals bytes written
+                         (fields_map (numbered (suc k0) ks) vals (λ i k y _ it. kept i k y it) fields)) in
+                    (own, L, S, laid, refl,
+                     (λ v' there. subst (VariantIs target bm later e' k0 S vs bytes) (some-injective _ _ (sym reads ∙ there)) here), tt) in
+                acting W _ (tt, λ choice answer later performed.
+                  let (changed, stored_now, back) =
+                    done_first (store_bytes memory P L.size L.align bytes) (λ changed. done (tt, changed)) performed in
+                  let at_later : changed ≡ later = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                  let Good' : Memory → Type 0 = λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it) in
+                  let ends : (mm : Memory) → Rel context bm (base_of frame) c locals mm e' → Sane program Returns context frame bm ftop m mm → Good' mm =
+                    λ mm rel' sane'. (sane'.0, λ _ _. at_once W _
+                      (subst⁻¹ (λ oo. Post' c oo (normally locals) mm) o_is (rel', sane', held))) in
+                  subst Good' at_later (elim (after_store_live memory P L.size L.align bytes changed stored_now) [
+                    | inl (empty, same_mem) ↦ subst Good' same_mem (ends memory
+                        (slot_set context p s good rel sp keep' (dead_kept_refl memory) omega (λ q t sq _ it. it) (record {
+                          pointer = sl.pointer;
+                          is_pointer = sl.is_pointer;
+                          id = sl.id;
+                          has_id = sl.has_id;
+                          in_memory = sl.in_memory;
+                          size = L.size;
+                          bytes = bytes;
+                          stores = λ _ _ _ i lt. absurd (omega (lt, empty));
+                          holds = holds memory (dead_kept_refl memory);
+                        })) sane)
+                    | inr (it, live) ↦ ends changed
+                        (stored context p s L.size bytes P good rel sp keep' is_p it live (holds changed (dead_kept_changed it live)))
+                        (sane_changed program Returns context frame bm ftop it
+                          (rel.above p s sp P is_p it.id it.is_in.0).0
+                          (rel.unmapped p s sp P is_p it.id it.is_in.0) sane)
+                  ]))))))

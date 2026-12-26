@@ -1,0 +1,80 @@
+// Driver for the proved kernels of `vspa_kernels` (C4) on the milestone route of docs/BACKEND.md
+// section 11. stage0's front end reads no contracts, so `kernels.rt` is made from the proved source
+// by `rattle/bootstrap/vspa/without-contracts.sh` (its first lines say how): the same bodies,
+// without `#[total]`, `requires` and `ensures`. Each root has at most two `u32` parameters.
+//
+// - `sum_lo2_ab(a, b)` fills a line of 32 words from two u32 and returns the kernel of it.
+//   Lean reference: `sumLo2Spec (fun i => a ^^^ (b * i))` (Proofs/SumLo2.lean), all in Word.
+// - `sum_lo2_fixed()`: words 0x00018001 * (i + 1), low halves 0x8001 * (i + 1) & 0x7FFF.
+// - `bitrev_at(a, b)`: `bitrev` of the words `a ^ (b * i)`; returns `dst[b mod 1024]`.
+// - `copy_lines_at(a, b)`: `copy_lines` of two lines of `a ^ (b * i)`; returns `y[b mod 64]`.
+// - `store_line_at(a, b)`: `store_line` stores `a` into all 32 words of a caller's line through a
+//   `&mut` pointer (no calls, no array values: a fixture for pointer stores); returns `line[b mod 32]`.
+//
+// Outside today's subset (section 11.1): arrays, slices, `&`/`&mut` and `usize`.
+
+mod kernels;
+
+fn sum_lo2_ab(a: u32, b: u32) -> u32 {
+    let mut line = [0u32; 32];
+    let mut i: u32 = 0;
+    while i < 32 {
+        line[i as usize] = a ^ b.wrapping_mul(i);
+        i = i.wrapping_add(1);
+    }
+    kernels::sum_lo2_indexed(&line)
+}
+
+fn sum_lo2_fixed() -> u32 {
+    let mut line = [0u32; 32];
+    let mut i: u32 = 0;
+    while i < 32 {
+        line[i as usize] = 0x0001_8001u32.wrapping_mul(i.wrapping_add(1));
+        i = i.wrapping_add(1);
+    }
+    kernels::sum_lo2_indexed(&line)
+}
+
+fn bitrev_at(a: u32, b: u32) -> u32 {
+    let mut src = [0u32; 1024];
+    let mut dst = [0u32; 1024];
+    let mut i: u32 = 0;
+    while i < 1024 {
+        src[i as usize] = a ^ b.wrapping_mul(i);
+        i = i.wrapping_add(1);
+    }
+    kernels::bitrev(&mut dst, &src);
+    dst[(b & 1023) as usize]
+}
+
+fn copy_lines_at(a: u32, b: u32) -> u32 {
+    let mut x = [0u32; 64];
+    let mut y = [0u32; 64];
+    let mut i: u32 = 0;
+    while i < 64 {
+        x[i as usize] = a ^ b.wrapping_mul(i);
+        i = i.wrapping_add(1);
+    }
+    kernels::copy_lines(&mut y, &x, 2);
+    y[(b & 63) as usize]
+}
+
+fn store_line(line: &mut [u32; 32], v: u32) {
+    let mut i: u32 = 0;
+    while i < 32 {
+        line[i as usize] = v;
+        i = i.wrapping_add(1);
+    }
+}
+
+fn store_line_at(a: u32, b: u32) -> u32 {
+    let mut line = [0u32; 32];
+    store_line(&mut line, a);
+    line[(b & 31) as usize]
+}
+
+fn main() -> u8 {
+    let x = sum_lo2_ab(0x1234_5678, 0x9e37_79b9) ^ sum_lo2_fixed() ^ bitrev_at(1, 2)
+        ^ copy_lines_at(0x8000_8000, 3) ^ store_line_at(0x5a5a_5a5a, 7);
+    (x & 0xff) as u8
+}

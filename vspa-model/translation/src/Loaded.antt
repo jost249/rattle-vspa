@@ -1,0 +1,174 @@
+-- The memory that a program starts with (`RattleMachine.Statics.initial_memory`) has each constant table: the static's block is the one that `find_static`
+-- finds, it lies where the placement says, and its bytes are the half words of `Tables.table_of`.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, type_layout
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, overwrite, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Options use all, bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Function, Static, StaticId, Term, skip
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Environment, instantiate
+from RattleLanguage.Value use BlockId, Pointer, byte, uninit
+from RattleLists.Cases use by_test
+from RattleMachine.Statics use Placement, add_static, add_statics, initial_memory, value_of_constant
+from RattleMemory.Memory use Block, Memory, allocate, find_block, holds_static, new_block, static
+from RattleMemory.Result use Result, done, require, required, ◌>>=◌ as ◌>>=ᵣ◌, ◌>>◌
+from VspaTranslation.Blocks use after_allocate, after_required
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.LineStructs use context_lines
+from VspaTranslation.Relation use ByteIs, KeepsBetween, Map
+from VspaTranslation.Resolve use context_resolves
+from VspaTranslation.StaticSpots use StaticsAt, found_still
+from VspaTranslation.Stores use overwrite_in
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Tables use table_is, table_of, table_size
+from VspaTranslation.Translate use TypeDefs
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The block of a static whose half words are `table`, `size` bytes. `can`: whether Rattle lets it be written.
+abbrev pub TableAt : (address size : ℕ) → List ℕ → (can : Bool) → Block → Type 0
+TableAt address size table can b = (b.writable ≡ can) × (b.addresses.start ≡ address) × (b.live ≡ true) × (b.addresses.size ≡ size)
+    × ((h k : ℕ) → k < 2 → 2 * h + k < size
+      → (w x : ℕ) × (p : RattleLanguage.Value.Provenance) × (get_elem? table h ≡ some w) × (b.contents (address + (2 * h + k)) ≡ byte x p) × ByteIs k w x)
+
+-- The static is found, and its block is such a one.
+abbrev pub Found : StaticId → (address size : ℕ) → List ℕ → (can : Bool) → Memory → Type 0
+Found id address size table can memory = (k : ℕ) × (b : Block) × (find_block (holds_static id) 0 memory ≡ some (k, b)) × TableAt address size table can b
+
+-- **A table that can't be written has its words after every run that keeps what `KeepsBetween` says**, so after every run of the translated functions.
+pub table_kept : {id : StaticId} {address size : ℕ} {table : List ℕ} {bm : Map} {memory later : Memory} → (its : Found id address size table false memory)
+    → KeepsBetween bm (length memory) memory later → (after : Found id address size table false later) × (after.1 ≡ its.1)
+table_kept {id} {address} {size} {table} {memory = memory} {later = later} (k, b, found, at) (_, _, still) =
+    let (b', found', _, fixed) = found_still id memory later k b found still in
+    ((k, b', found', subst⁻¹ (TableAt address size table false) (fixed at.0) at), fixed at.0)
+
+found_before : (test : Block → Bool) (first : ℕ) (memory : Memory) (new : Block) (k : ℕ) (b : Block) → find_block test first memory ≡ some (k, b)
+    → find_block test first (memory ++ [ new ]) ≡ some (k, b)
+found_before test first [] new k b never = absurd (none-ne-some (k, b) never)
+found_before test first (x ∷ memory) new k b is = by_test (test x)
+    (λ yes. rw yes (rw yes at is))
+    (λ no. rw no (found_before test (first + 1) memory new k b (rw no at is)))
+
+found_last : (test : Block → Bool) (first : ℕ) (memory : Memory) (new : Block) → all (λ old. not (test old)) memory ≡ true → test new ≡ true
+    → find_block test first (memory ++ [ new ]) ≡ some (first + length memory, new)
+found_last test first [] new _ holds = rw holds (ap (λ (n : ℕ). some (n, new)) {x = first} omega)
+found_last test first (x ∷ memory) new none_yet holds = by_test (test x)
+    (λ yes. absurd (cc only (rw yes at none_yet)))
+    (λ no. rw no (found_last test (first + 1) memory new (rw no at none_yet) holds ∙ ap (λ (n : ℕ). some (n, new)) {x = first + 1 + length memory} omega))
+
+mod _ (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32) (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (placement : Placement program.declarations.target) (types : TypeDefs) (defs_ok : TypesOK types program.declarations) where
+  abbrev its_contents : Static → Context → Layout → Option Bytes
+  its_contents item context layout = bind (value_of_constant program placement item.id context item.initial) (layout.encode (placement.of_nans item.id))
+
+  mod _ (contents : Static → Context → Layout → Option Bytes) where
+    -- What `add_static` adds: one block, where no block of this static was.
+    added : (item : Static) (memory later : Memory) → add_static program placement contents item memory ≡ done later
+        → (all (λ old. not (holds_static item.id old)) memory ≡ true)
+          × (environment : Environment) × (instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) [] ≡ some environment)
+          × (layout : Layout) × (type_layout (record { declarations = program.declarations; environment = environment }) item.type ≡ some layout)
+          × (bytes : Bytes) × (contents item (record { declarations = program.declarations; environment = environment }) layout ≡ some bytes)
+          × (later ≡ memory ++ [ record (new_block (static item.id) (range (placement.of_static item.id) layout.size)
+              (overwrite (range (placement.of_static item.id) layout.size) bytes λ _. uninit)) { writable = item.writable } ])
+    added item memory later is =
+        let go : Environment → Result Memory = λ environment.
+          (required (type_layout (record { declarations = program.declarations; environment = environment }) item.type) >>=ᵣ λ layout.
+           required (contents item (record { declarations = program.declarations; environment = environment }) layout) >>=ᵣ λ bytes.
+           allocate program.declarations.target
+             (record (new_block (static item.id) (range (placement.of_static item.id) layout.size)
+               (overwrite (range (placement.of_static item.id) layout.size) bytes λ _. uninit)) { writable = item.writable }) layout.align memory
+           >>=ᵣ λ made. done made.1) in
+        let (_, none_yet, r1) = done_first (require (all (λ old. not (holds_static item.id old)) memory)) _ is in
+        let (environment, env_is, r2) = after_required (instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) []) go r1 in
+        let context : Context = record { declarations = program.declarations; environment = environment } in
+        let (layout, layout_is, r3) = after_required (type_layout context item.type) _ r2 in
+        let (bytes, bytes_are, r4) = after_required (contents item context layout) _ r3 in
+        let addresses = range (placement.of_static item.id) layout.size in
+        let new : Block = record (new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit)) { writable = item.writable } in
+        let (made, makes, r5) = done_first (allocate program.declarations.target new layout.align memory) _ r4 in
+        (required_true _ none_yet, environment, env_is, layout, layout_is, bytes, bytes_are,
+         sym (ap (λ (it : Pointer × Memory). it.1) (after_allocate program.declarations.target new layout.align memory made makes) ∙ same_done r5))
+      where
+        required_true : (b : Bool) {u : Unit} → require b ≡ done u → b ≡ true
+        required_true true _ = refl
+        required_true false never = absurd (cc only never)
+
+  -- A function with a static's terms: what is proved of a function's context holds of a static's.
+  abbrev with_terms : List Term → Function
+  with_terms terms = record { generics = record { parameter_count = 0; terms = terms }; parameters = []; variables = []; result = R.unit; body = skip }
+
+  -- A table's block, once its static is added.
+  table_added : (item : Static) (table : List ℕ) (memory later : Memory) → add_static program placement its_contents item memory ≡ done later
+      → table_of types item ≡ some table → Found item.id (placement.of_static item.id) (table_size types item) table item.writable later
+  table_added item table memory later is at =
+      let (none_yet, environment, env_is, layout, layout_is, bytes, bytes_are, later_is) = added its_contents item memory later is in
+      let context : Context = record { declarations = program.declarations; environment = environment } in
+      let (v, v_is, encoded) = bind_found (value_of_constant program placement item.id context item.initial) _ bytes_are in
+      let ctx_is = ap (λ found. bind found λ environment. some (record { declarations = program.declarations; environment = environment })) env_is in
+      let (long, each) = table_is program narrow little aligned placement item context refl
+        (context_resolves program.declarations (with_terms item.terms) context ctx_is) types
+        (context_lines program.declarations types (with_terms item.terms) context defs_ok narrow aligned ctx_is)
+        table layout v (placement.of_nans item.id) bytes at layout_is v_is encoded in
+      let start : ℕ = placement.of_static item.id in
+      let addresses = range start layout.size in
+      let new : Block = record (new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit)) { writable = item.writable } in
+      (0 + length memory, new,
+       ap (find_block (holds_static item.id) 0) later_is ∙ found_last (holds_static item.id) 0 memory new none_yet ((eqb-eq-true_iff item.id item.id).1 refl),
+       (refl, refl, refl, long, λ h k two lt.
+         let (w, x, p, w_is, byte_at, is_byte) = each h k two (omega (lt, long)) in
+         (w, x, p, w_is, overwrite_in start layout.size (start + (2 * h + k)) bytes (λ _. uninit) omega (omega (lt, long)) ∙ (ap bytes omega ∙ byte_at), is_byte)))
+
+  -- Later statics leave it.
+  still_found : (contents : Static → Context → Layout → Option Bytes) (items : List Static) (memory later : Memory) → add_statics program placement contents items memory ≡ done later
+      → (id address size : ℕ) (table : List ℕ) (can : Bool) → Found id address size table can memory → Found id address size table can later
+  still_found contents [] memory later is id address size table can found = subst (Found id address size table can) (same_done is) found
+  still_found contents (item ∷ rest) memory later is id address size table can (k, b, found, at) =
+      let (larger, adds, more) = done_first (add_static program placement contents item memory) _ is in
+      let (_, _, _, _, _, _, _, larger_is) = added contents item memory larger adds in
+      still_found contents rest larger later more id address size table can
+        (k, b, ap (find_block (holds_static id) 0) larger_is ∙ found_before (holds_static id) 0 memory _ k b found, at)
+
+  tables_added : (items : List Static) (memory later : Memory) → add_statics program placement its_contents items memory ≡ done later
+      → (i : ℕ) (item : Static) (table : List ℕ) → get_elem? items i ≡ some item → table_of types item ≡ some table
+      → Found item.id (placement.of_static item.id) (table_size types item) table item.writable later
+  tables_added [] memory later _ i item table never _ = absurd (none-ne-some item never)
+  tables_added (first ∷ rest) memory later is zero item table has at =
+      let (larger, adds, more) = done_first (add_static program placement its_contents first memory) _ is in
+      let first_is : first ≡ item = some-injective _ _ has in
+      still_found its_contents rest larger later more item.id (placement.of_static item.id) (table_size types item) table item.writable
+        (table_added item table memory larger (subst (λ it. add_static program placement its_contents it memory ≡ done larger) first_is adds) at)
+  tables_added (first ∷ rest) memory later is (suc i) item table has at =
+      let (larger, _, more) = done_first (add_static program placement its_contents first memory) _ is in
+      tables_added rest larger later more i item table has at
+
+  -- Each static of the program that is a table is in the memory that the program starts with.
+  pub table_loaded : (memory : Memory) → initial_memory program placement ≡ done memory → (i : ℕ) (item : Static) (table : List ℕ)
+      → get_elem? program.statics i ≡ some item → table_of types item ≡ some table → Found item.id (placement.of_static item.id) (table_size types item) table item.writable memory
+  table_loaded memory is i item table has at =
+      let (_, _, second) = done_first (add_statics program placement (λ _ _ _. some λ _. uninit) program.statics []) _ is in
+      tables_added program.statics [] memory second i item table has at
+
+  -- The premise of the translation about tables (`StaticSpots.StaticsAt`) for the memory that the program starts with: the program has a static for each
+  -- table that the twin knows, and the map gives the twin's address for its block.
+  pub loaded_at : (memory : Memory) → initial_memory program placement ≡ done memory → (tables : StaticId → Option ℕ) (bm : Map)
+      → ((id w : ℕ) → tables id ≡ some w → (i : ℕ) × (item : Static) × (table : List ℕ) × (get_elem? program.statics i ≡ some item) × (item.id ≡ id)
+          × (table_of types item ≡ some table)
+          × ((k : ℕ) (b : Block) → find_block (holds_static id) 0 memory ≡ some (k, b)
+            → (rs tb te : ℕ) × (bm k ≡ some (rs, tb, te)) × (w + rs ≡ placement.of_static id + tb)))
+      → StaticsAt tables bm memory
+  loaded_at memory is tables bm each id w at =
+      let (i, item, table, has, id_is, tabled, mapped) = each id w at in
+      let (k, b, found, (_, start, _, _, _)) = table_loaded memory is i item table has tabled in
+      let found' : find_block (holds_static id) 0 memory ≡ some (k, b) = subst (λ id. find_block (holds_static id) 0 memory ≡ some (k, b)) id_is found in
+      let (rs, tb, te, bm_is, there) = mapped k b found' in
+      (k, b, rs, tb, te, found', bm_is, there ∙ ap (λ a. a + tb) (ap placement.of_static (sym id_is) ∙ sym start))

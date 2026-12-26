@@ -10,7 +10,7 @@
 mod tests;
 
 use base::ItemId;
-use layout::{Item, Items, Layouts};
+use layout::{Item, Items, Layouts, Word};
 use limits::CompilationConfig;
 use mir::{Declaration, Generics, Impl, List, Repr, Term, TermBuf, Ty, TypeDefinition, VariantBuf};
 
@@ -98,6 +98,7 @@ impl Draft {
 #[derive(Drop)]
 pub struct Program {
     limits: CompilationConfig,
+    word: Word,
     items: Vec<Item>,
 }
 
@@ -112,6 +113,11 @@ impl<'a> Items<'a> for &'a Program {
     fn limits(&self) -> CompilationConfig {
         self.limits
     }
+
+    #[total]
+    fn word(&self) -> Word {
+        self.word
+    }
 }
 
 impl Program {
@@ -121,8 +127,14 @@ impl Program {
 
     /// Has the items above.
     pub fn with_limits(limits: CompilationConfig) -> Self {
+        Program::for_word(limits, Word::Bits64)
+    }
+
+    /// Has the items above, for a target with words of this width.
+    pub fn for_word(limits: CompilationConfig, word: Word) -> Self {
         let mut program = Program {
             limits,
+            word,
             items: Vec::new(),
         };
         program.add_type(&two_variants(1, &[], &[Ty::Term(0)]));

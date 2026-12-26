@@ -1,0 +1,25 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+unfoldable pub dot_conj_sum : (p k lines : ℕ) (a b : List ℕ) → ℕ
+dot_conj_sum p k lines a b =
+    cond (eqb p 0) (F.folded 0 (λ l l_sum. K.cmad_lane (K.unh (K.half a (2 * (32 * l + k + 16)))) (K.unh (K.half b (2 * (32 * l + k + 16)))) (K.unh (K.half a (2 * (32 * l + k + 16) + 1))) (K.unh (K.half b (2 * (32 * l + k + 16) + 1))) (K.cmad_lane (K.unh (K.half a (2 * (32 * l + k)))) (K.unh (K.half b (2 * (32 * l + k)))) (K.unh (K.half a (2 * (32 * l + k) + 1))) (K.unh (K.half b (2 * (32 * l + k) + 1))) l_sum)) lines) (F.folded 0 (λ l l_sum. K.cmad_lane (O.fneg (K.unh (K.half a (2 * (32 * l + k + 16) + 1)))) (K.unh (K.half b (2 * (32 * l + k + 16)))) (K.unh (K.half a (2 * (32 * l + k + 16)))) (K.unh (K.half b (2 * (32 * l + k + 16) + 1))) (K.cmad_lane (O.fneg (K.unh (K.half a (2 * (32 * l + k) + 1)))) (K.unh (K.half b (2 * (32 * l + k)))) (K.unh (K.half a (2 * (32 * l + k)))) (K.unh (K.half b (2 * (32 * l + k) + 1))) l_sum)) lines)
+
+-- Word `g` of the output.
+unfoldable pub dot_conj_word : (n : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+dot_conj_word n a b g =
+    F.folded 0 (λ k k_sum. cond (eqb (g % 2) 0) (K.cmad_lane (dot_conj_sum 0 k (2 * n) a b) O.f32_one (O.fneg (dot_conj_sum 1 k (2 * n) a b)) 0 k_sum) (K.cmad_lane (dot_conj_sum 1 k (2 * n) a b) O.f32_one (dot_conj_sum 0 k (2 * n) a b) 0 k_sum)) 16
+
+abbrev pub dot_conj : (n : ℕ) (a b : List ℕ) → List ℕ
+dot_conj n a b = F.words (dot_conj_word n a b) (32 * 1)
+
+pub dot_conj_long : (n : ℕ) (a b : List ℕ) → length (dot_conj n a b) ≡ 32 * 1
+dot_conj_long n a b = F.words_long _ _

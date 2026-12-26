@@ -1,0 +1,28 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/compiler/backend/build/specializing/lemmas/Fitting.antt, changed.
+
+-- What is checked before the versions of a whole program are given out as MIR.
+
+from Rattle.apply.specs.Internal.Lookup use Lists
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Internal.Index use Every, declarations_of, functions_of
+from Rattle.specialized.specs.Internal.Shares use Share, Version
+from Rattle.specialized.specs.Internal.Verdict use shown_in, versions_of
+from Rattle.specializing.specs.Internal.Checks use SuitsShare
+from Rattle.specializing.specs.Internal.Kinds use AreOwned
+from Rattle.specializing.types use verdict-items-Items as Items
+from std.Bool use false
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub IsPacked : Version → Type 0
+IsPacked it = it.is_direct ≡ false
+
+pub record AreChecked (crates : List Crate) (shares : List Share) : Type 0 where
+  pub items : Items
+  pub functions : Lists items.functions (functions_of crates)
+  pub declarations : Lists items.declarations (declarations_of crates)
+  pub changed : Lists items.changed (shown_in (versions_of shares))
+  pub suit : Every (SuitsShare items) shares
+  pub are_owned : Every (AreOwned shares) shares

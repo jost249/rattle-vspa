@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- NXP's VSPA2 without an operating system, as the logic sees it.
+
+mod Host {𝓁} where
+from RattleDescriptions.Use {𝓁} use Host
+from RattleLanguage.Limits use CompilationConfig
+from RattleVspaHost.Inputs use vspa2_calls
+from RattleVspaHost.Target use vspa2
+
+abbrev pub vspa2_host : CompilationConfig → Host
+vspa2_host limits = record { target = vspa2; limits = limits; system_calls = vspa2_calls }

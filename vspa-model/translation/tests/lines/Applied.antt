@@ -1,0 +1,197 @@
+-- `verdict_lines_meets`, applied to the verdict that `rattle verdict` gives rattle/@CRATE@. tests/lines/applied.sh checks this module in the verdict's own project, so
+-- `theorem` is the term that the verdict rests on, and `written` the MIR that the verdict quotes. tests/lines/applied.py has written it, from tests/lines/Applied.antt: between
+-- two programs only the names differ, and which lines the kernel loads.
+--
+-- Its premises are those of tests/message/applied/Applied.antt, of a program with kernels: `is_main`, `is_callee` and `no_mir` name the functions of the MIR folder
+-- tests/agree/fixtures/@NAME@. tests/premises.py lists them.
+
+@KEPT@
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from package.Program use Axioms, theorem
+use Quoted.core as core
+@QUOTED@
+use Quoted.kernel_words as kernel_words
+use Quoted.line_kernels as line_kernels
+use Quoted.@CRATE@ as @CRATE@
+use Quoted.vspa_host as vspa_host
+@KEEPING@
+from Rattle.@CRATE@.contracts use main-always, main-at_exit
+from Rattle.@CRATE@.specs use InOrder, Own, Serves
+from RattleBare.Calls use vspa2_calls_ignore_ids
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Platform use Exchange
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleDescriptions.Io.Sessions use Log, Throughout, all_calls, no_calls, own_calls, then_call
+from RattleDescriptions.Program use EndsInSessions
+from RattleForeign.Verified {0} use ForeignCode
+from RattleGuarantees.Calls use calls_of
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Verified use loaded
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use TypeDefinition
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLinux.Proofs use call_table
+from RattleMachine.Machine use Starts, State
+from RattleMirOptimizer.Foreign use IsTame, all_seen, no_code_is_tame, provenances, run
+from RattleMirOptimizer.Inlined use Functions
+from RattleOwnership.Model use nil
+from RattleSpecializer.Specialized use AreSpecialized
+from RattleSpecs.ThisTarget use targeting
+from RattleVspaHost.Inputs use bare_loader, vspa2_calls
+from RattleVspaHost.Target use vspa2
+from VspaCode.Kernels use @CODE@
+from VspaTame use @TAME@
+from VspaTranslation.ImagesThere use zeros, zeros_come
+from VspaTranslation.@MODULE@ use callee_id, checks, @NAME@, fitting, @IDS@, line_id, main_id, room_id, shows, sizes, translated, works
+@PROOFS@
+@MORE@use VspaTranslation.LinesProgram as L
+from VspaTranslation.LinesRuns use done_status
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.MainWalk use Message as IsBytes, answered, received_log
+from VspaTranslation.MessageIds use pair_id, slice_id, uninit_id
+use VspaTranslation.Mir as V
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Told use Kernels
+from VspaVerdict.Lines use Shown, its_program, safe, verdict_lines_meets, verdict_lines_twin
+from VspaVerdict.Verdict use given_out
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inr, ∥∥₁_map
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What each function with no MIR does: only the kernels are such.
+abbrev pub kernel_code : ForeignCode
+kernel_code id = @CODES@
+
+-- It keeps the contract that the verdict assumes of each kernel. The kernel's crate proves so for any kernel over lines with these numbers of lines and these words.
+@ARE_KERNELS@
+pub kept : Axioms {0} kernel_code
+unfolding call_table
+kept = record { @ALL_KEPT@ }
+
+-- The MIR of the program's crates, as the verdict quotes it.
+abbrev pub crates : List CrateCode
+crates = @CRATE@.code ∷ vspa_host.code ∷ @KERNEL_CRATES@ ∷ line_kernels.code ∷ kernel_words.code ∷ core.code ∷ []
+
+abbrev pub written : Program
+written = record (link vspa2 (record { max_type_depth = 128 }) vspa2_calls crates) { foreign = kernel_code }
+
+-- What the theorems ask of the program beside its data.
+pub shown : Shown @NAME@
+shown = record { works = works; translated = translated; sizes = sizes; checks = checks; shows = shows }
+
+-- The types of the program are the verdict's.
+pub its_types : TypesOK (L.defs @NAME@) written.declarations
+its_types id d is = by_first (eqb id room_id) refl
+  where
+    its : ℕ → Option TypeDefinition
+    its = written.declarations.types
+
+    there : (one : ℕ) → ((L.defs @NAME@) one ≡ some d → its one ≡ some d) → eqb id one ≡ true → its id ≡ some d
+    there one same test = subst (λ (at : ℕ). (L.defs @NAME@) at ≡ some d → its at ≡ some d) (sym ((eqb-eq-true_iff id one).0 test)) same is
+
+    by_fifth : (test : Bool) → eqb id pair_id ≡ test → eqb id room_id ≡ false → eqb id uninit_id ≡ false → eqb id line_id ≡ false → eqb id slice_id ≡ false → its id ≡ some d
+    by_fifth true test _ _ _ _ = there pair_id (λ found. found) test
+    by_fifth false test a b c e = absurd (none-ne-some _ (rw (a, b, c, e, test) at is))
+
+    by_fourth : (test : Bool) → eqb id slice_id ≡ test → eqb id room_id ≡ false → eqb id uninit_id ≡ false → eqb id line_id ≡ false → its id ≡ some d
+    by_fourth true test _ _ _ = there slice_id (λ found. found) test
+    by_fourth false test a b c = by_fifth (eqb id pair_id) refl a b c test
+
+    by_third : (test : Bool) → eqb id line_id ≡ test → eqb id room_id ≡ false → eqb id uninit_id ≡ false → its id ≡ some d
+    by_third true test _ _ = there line_id (λ found. found) test
+    by_third false test a b = by_fourth (eqb id slice_id) refl a b test
+
+    by_second : (test : Bool) → eqb id uninit_id ≡ test → eqb id room_id ≡ false → its id ≡ some d
+    by_second true test _ = there uninit_id (λ found. found) test
+    by_second false test a = by_third (eqb id line_id) refl a test
+
+    by_first : (test : Bool) → eqb id room_id ≡ test → its id ≡ some d
+    by_first true test = there room_id (λ found. found) test
+    by_first false test = by_second (eqb id uninit_id) refl test
+
+-- Both functions are the program's own, and the kernels have no MIR there. With other ids, no `functions` would be as the premises below want them, and the theorems would
+-- say nothing.
+pub functions_there : (is_some (written.functions main_id) ≡ true) × (is_some (written.functions callee_id) ≡ true) × @NO_MIR_THERE@
+functions_there = (refl, refl, @REFLS@)
+
+-- The kernels' code is a script, as `specialized` asks of all code that the program calls: it loads and stores through its arguments, and tells nobody an address.
+pub tame : IsTame kernel_code
+tame = record {
+  script = λ id. @SCRIPTS@;
+  follows = λ id. either id @TESTS@;
+}
+  where
+@EITHER@
+-- `specialized` below can be met: it holds of the crates' own functions. So it asks nothing of the program that this one hasn't, above all that the code of the
+-- functions without MIR is a script (`IsTame`). That it holds of the functions that `is_main` and `is_callee` name is what `pack` ensures.
+pub as_written : AreSpecialized (loaded bare_loader written main_id tt) written.functions
+as_written = record {
+  instances = λ _. none;
+  are_instances = record {
+    are_new = λ _ _ never. absurd (none-ne-some _ never);
+    are_unused = λ _ _ never. absurd (none-ne-some _ never);
+    of_the_source = λ _ _ never. absurd (none-ne-some _ never);
+    is_tame = tame;
+  };
+  changed = [];
+  others = λ _. inr (refl, refl);
+  versions = λ _ never. absurd never;
+}
+
+-- `main`'s calls are all its own.
+all_own : (log : Log) → Throughout (Own InOrder) log → own_calls log ≡ all_calls log
+all_own no_calls _ = refl
+all_own (then_call earlier session call) (before, now) =
+    subst (λ (s : ℕ). own_calls (then_call earlier s call) ≡ all_calls (then_call earlier s call)) now.is_own (ap (λ calls. calls ++ [ call ]) (all_own earlier before))
+
+-- `functions` is what `pack` returns, in the place of the crates' own.
+mod _ (config : RuntimeConfig) (functions : Functions) (is_main : functions main_id ≡ some (L.main_mir @NAME@))
+    (is_callee : functions callee_id ≡ some (L.callee_mir @NAME@)) @NO_MIRS@
+    (specialized : AreSpecialized (loaded bare_loader written main_id tt) functions) where
+  abbrev pub is_it : L.IsLines @NAME@ (given_out config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids)
+  is_it = record { target = refl; limits = refl; types = its_types; main = is_main; callee = is_callee; there = @THERE@; tables = tt }
+
+  abbrev pub out : Program
+  out = given_out config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids
+
+  abbrev pub fits : L.Fits @NAME@ out
+  fits = omega
+
+  -- There is such a start.
+  pub can_start : (first : State) × Starts (its_program @NAME@ shown config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids is_it) (L.main_call @NAME@) first
+  can_start = (_, ((theorem {0} kernel_code kept).loads.0, refl))
+
+  mod _ (first : State) (starts : Starts (its_program @NAME@ shown config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids is_it) (L.main_call @NAME@) first)
+      (words : List ℕ) (its_message : IsBytes (L.size @NAME@) words) (at reply : ℕ) (c : V.Foreign) (kernels : Kernels) (G : ℕ → Bool)
+      (top : ℕ) (m : V.Mem) (its : T.ImageHas @NAME@ words at reply c kernels G top m) (e : V.Locals) where
+    -- The twin's run of `main`: `ends` says that it ends with 0, and `sent` is what it answers with.
+    abbrev pub twin : T.Answers @NAME@ shown.sizes shown.works shown.translated out (shown.checks out) (shown.shows out) fits refl refl first starts (record { among = tt; near = tt })
+        (safe @NAME@ shown config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids is_it first starts) words its_message at reply c kernels G top m its e
+    twin = verdict_lines_twin @NAME@ shown config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids is_it fits refl refl first starts tt words its_message
+      at reply c kernels G top m its e
+
+    -- The two calls of its run: it gets the message, and it answers.
+    abbrev pub calls : List Exchange
+    calls = calls_of (received_log (L.size @NAME@) words ++ answered (L.size @NAME@) (V.load_value m V.bits32 at) done_status twin.sent)
+
+    -- What the verdict claims of `main` holds of the twin's answer.
+    pub applied_meets : ∥ EndsInSessions (main-always {0} ⦃this_target = targeting vspa2⦄ nil) (main-at_exit {0} ⦃this_target = targeting vspa2⦄ nil) 0 calls ∥₁
+    applied_meets = verdict_lines_meets @NAME@ shown config (theorem {0} kernel_code kept).correct tt refl functions specialized vspa2_calls_ignore_ids is_it fits refl refl first starts tt words
+      its_message at reply c kernels G top m its e
+
+    -- In the contract's words: the twin serves the message. It answers with the request's number and the status 1, and the values are as `specs.Filtered` wants
+    -- them of the message.
+    pub applied_serves : ∥ Serves calls ∥₁
+    applied_serves = ∥∥₁_map applied_meets λ (log, (throughout, ends), same). subst Serves (all_own log throughout ∙ same) ends.io
+
+  -- The other premises can be met together, for every message: the program starts, and here is an image, so no premise is left but those on `functions`. And there is a message.
+  pub applied_there : (words : List ℕ) (its : IsBytes (L.size @NAME@) words) → ∥ Serves (calls can_start.0 can_start.1 words its 3840 @REPLY@ (T.quiet @NAME@) (T.both_known @NAME@) (T.in_message @NAME@) V.stack_top0 (T.there @NAME@ words) (T.quiet_there @NAME@ fitting words its) (λ _. 0)) ∥₁
+  applied_there words its = applied_serves can_start.0 can_start.1 words its 3840 @REPLY@ (T.quiet @NAME@) (T.both_known @NAME@) (T.in_message @NAME@) V.stack_top0 (T.there @NAME@ words) (T.quiet_there @NAME@ fitting words its) (λ _. 0)
+
+  a_message : IsBytes (L.size @NAME@) (zeros (L.size @NAME@))
+  a_message = zeros_come (L.size @NAME@)

@@ -1,0 +1,360 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/compiler/backend/passes/quick-specialize/executable/lemmas/Items/Specializing.antt, changed.
+
+-- The versions that were checked are a specialization of any program that the crates make up.
+
+from Prim.Native.Nat use ℕ
+from Rattle.apply.specs.Lemmas.Listing use is_declared, is_defined, is_listed, is_undefined
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Internal.Index use AreDistinct, Every, IsDeclaredBy
+from Rattle.codegen.specs.Lemmas.Closed.Lookups use found_is_in, in_is_found
+from Rattle.codegen.specs.Lemmas.Lists use
+    from_mapped, in_mapped, lookup_of, not_some, not_true, same_key, same_value
+from Rattle.codegen.specs.Program use code_of, function_entry, program_of
+from Rattle.codegen.types use unit-Named as Named
+from Rattle.layout.specs.Sources use Declares
+from Rattle.mir.specs.Items use function_of
+from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
+from Rattle.mir.specs.Types.Items.ItemFunction use Function as Written-Function
+from Rattle.mir.types use item-Declaration as Kinds
+from Rattle.object.specs.Code use Code
+from Rattle.specialized.specs.Internal.Shares use
+    Body, Entry, HasCalled, HasOrigin, Share, Suits, Version
+from Rattle.specialized.specs.Internal.Verdict use shown_in, versions_of
+from Rattle.specialized.specs.Lemmas.Items.Picking use IsMissing, find_version
+from Rattle.specializing.specs.Internal.Checks use SuitsVersion
+from Rattle.specializing.specs.Internal.Packing use AreChecked, IsPacked
+from Rattle.specializing.specs.Internal.Placing use AreSettled, version_in
+from Rattle.specializing.specs.Internal.Working use AreWorkedOut
+from Rattle.specializing.specs.Packed use ArePacked, IsMadeOf, linked, or_else, replacing
+from Rattle.specializing.specs.Types.DirectSettled use Settled
+from Rattle.specializing.types use worker-Made as Made
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use with_id
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Callee
+from RattleLists.Members use gathered_from
+from RattleMirOptimizer.Copying use Instances
+from RattleMirOptimizer.Inlined use Functions, origin
+from RattleSpecializer.Specialized use AreInstances, AreSpecialized, IsVersion
+from RattleTables.Table use IsIn
+from std.Bool use false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, Option as Maybe, none, none as None, some, some as Some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev program_in : CompilationConfig → List Crate → Program
+program_in limits crates = program_of limits (map code_of crates)
+
+apart : (all : List Version)
+    → AreDistinct (λ (it : Body). it.id) (shown_in all)
+    → AreDistinct (λ (it : Version). it.shown.id) all
+apart [] _ = tt
+apart (_ ∷ rest) (differs, others) =
+    (λ other listed. differs other.shown (in_mapped (λ (it : Version). it.shown) other rest listed),
+      apart rest others)
+
+abbrev id_of : Version → ℕ
+id_of it = it.shown.id
+
+abbrev shown : Version → Body
+shown it = it.shown
+
+-- With no code, what the worker shows is the function itself.
+no_code : (it : Maybe Code) → is_some it ≡ false → it ≡ None
+no_code None _ = refl
+no_code (Some _) never = absurd (not_true (sym never))
+
+abbrev if_described : Maybe Written-Function → Callee → Option Callee
+if_described (Some _) callee = some callee
+if_described None _ = none
+
+by_description : (it : Maybe Written-Function)
+    → ((description : Written-Function) × (it ≡ Some description)) ⊎ (it ≡ None)
+by_description (Some description) = inl (description, refl)
+by_description None = inr refl
+
+-- No declaration depends on the target.
+declares_too : (target : Target) (limits : CompilationConfig) (crates : List Crate) (id : ℕ)
+      (it : Declaration)
+    → Declares (program_in limits crates).declarations id it
+    → Declares (linked target limits crates).declarations id it
+declares_too _ _ _ _ (Kinds.«Type» _) has = has
+declares_too _ _ _ _ (Kinds.Impl _) has = has
+declares_too _ _ _ _ (Kinds.Static _) _ = tt
+declares_too _ _ _ _ (Kinds.ThreadLocal _) _ = tt
+
+-- What a worker ensures of a version that has its MIR.
+record StandsFor (source : Program) (called : List Entry) (it : Version) : Type 1 where
+  from : HasOrigin source.declarations it.shown.id it.description it.origin
+  is_version : (instances : Instances)
+      → AreInstances source instances
+      → HasCalled source.declarations called instances
+      → IsVersion source instances from.callee (function_of it.shown.item)
+
+mod _ (target : Target) (limits : CompilationConfig) (crates : List Crate) (share : Share)
+    (made : List Made) (checked : AreChecked crates [ share ])
+    (worked : AreWorkedOut target limits share.sources share.declarations made share.called)
+    (are_made : (it : Version) → IsIn it share.versions → (own : Made) × IsIn own made
+      × (it.shown ≡ own.shown) × (it.description ≡ own.description) × (it.origin ≡ own.origin)
+      × (it.is_direct ≡ is_some own.code))
+    (are_packed : Every IsPacked share.versions) where
+  abbrev versions : List Version
+  versions = versions_of [ share ]
+
+  in_share : (it : Version) → IsIn it versions → IsIn it share.versions
+  in_share it listed =
+      let (own, is_own, is_in) = gathered_from (λ (one : Share). one.versions) it [ share ] listed in
+      elim is_own [
+        | inl same ↦ subst (λ (one : Share). IsIn it one.versions) same is_in
+        | inr nowhere ↦ absurd nowhere
+      ]
+
+  mod _ (source : Program)
+      (is_made : IsMadeOf target limits crates (shown_in versions) source) where
+    suits : Suits target limits share.sources share.declarations source
+    suits =
+        let own = checked.suit.each share (inl refl) in
+        record {
+          has_target = ap (λ (it : Declarations). it.target) is_made.declarations;
+          has_limits = ap (λ (it : Declarations). it.limits) is_made.declarations;
+          has_sources = record {
+            each = λ entry found.
+                ap (λ (it : Functions). it entry.0) is_made.same_functions
+                ∙ is_defined limits crates checked.functions entry.0 (own.sources.each entry found);
+          };
+          has_declarations = record {
+            each = λ named found.
+                subst⁻¹ (λ it. IsDeclaredBy it named) is_made.declarations
+                  (declares_too target limits crates named.id named.item
+                    (is_declared limits crates checked.declarations named
+                      (own.declarations.each named found)));
+          };
+          has_statics = λ named found item is_static.
+              is_made.has_statics item
+                (is_listed limits crates checked.declarations named
+                  (own.declarations.each named found) item is_static);
+        }
+
+    stands : (it : Version) → IsIn it versions → StandsFor source share.called it
+    stands it listed =
+        let is_in = in_share it listed in
+        let (own, has_own, same_shown, same_description, same_origin, same_code) =
+          are_made it is_in in
+        let done = (worked.within source suits).each own has_own in
+        let is_none = no_code own.code (sym same_code ∙ are_packed.each it is_in) in
+        rw (same_shown, same_description, same_origin) (record {
+          from = done.from;
+          is_version = λ instances are called.
+              subst (IsVersion source instances done.from.callee) (done.becomes.if_packed is_none)
+                (done.becomes.is_version instances are called);
+        })
+
+    suits_version : (it : Version) → IsIn it versions → SuitsVersion checked.items it
+    suits_version it listed =
+        (checked.suit.each share (inl refl)).versions.each it (in_share it listed)
+
+    same_function : (id : ℕ) → source.functions id ≡ (program_in limits crates).functions id
+    same_function id = ap (λ (it : Functions). it id) is_made.same_functions
+
+    ids_differ : AreDistinct id_of versions
+    ids_differ = apart versions checked.changed.are_distinct
+
+    abbrev Choice : (id : ℕ) → Type 0
+    Choice id = IsMissing versions id ⊎ ((it : Version) × IsIn it versions × (it.shown.id ≡ id))
+
+    abbrev choice : (id : ℕ) → Choice id
+    choice = find_version versions
+
+    abbrev instance_of : (id : ℕ) → Choice id → Option Callee
+    instance_of _ (inl _) = none
+    instance_of _ (inr (it, listed, _)) =
+        if_described it.description (stands it listed).from.callee
+
+    abbrev instances : Instances
+    instances id = instance_of id (choice id)
+
+    -- What is known of an id with an instance.
+    record IsInstance (id : ℕ) (callee : Callee) : Type 0 where
+      own : Version
+      is_listed : IsIn own versions
+      has_id : own.shown.id ≡ id
+      description : Written-Function
+      is_described : own.description ≡ Some description
+      is_origin : callee.id ≡ own.origin
+
+    is_instance : (id : ℕ) (callee : Callee) → instances id ≡ some callee → IsInstance id callee
+    is_instance id callee = of_choice (choice id)
+      where
+        of_choice : (it : Choice id) → instance_of id it ≡ some callee → IsInstance id callee
+        of_choice (inl _) never = absurd (not_some never)
+        of_choice (inr (own, listed, same)) has = elim (by_description own.description) [
+          | inl (description, described) ↦ record {
+            own = own;
+            is_listed = listed;
+            has_id = same;
+            description = description;
+            is_described = described;
+            is_origin =
+                ap (λ (it : Callee). it.id) (sym (same_value (rw described at has)))
+                ∙ (stands own listed).from.has_id;
+          }
+          | inr is_plain ↦ absurd (not_some (rw is_plain at has))
+        ]
+
+    has_instance : (own : Version)
+        → IsIn own versions
+        → (listed : IsIn own versions)
+          × (instances own.shown.id
+            ≡ if_described own.description (stands own listed).from.callee)
+    has_instance own is_in = of_choice (choice own.shown.id)
+      where
+        of_choice : (it : Choice own.shown.id)
+            → (listed : IsIn own versions)
+              × (instance_of own.shown.id it
+                ≡ if_described own.description (stands own listed).from.callee)
+        of_choice (inl missing) = absurd (missing own is_in refl)
+        of_choice (inr (it, listed, same)) =
+            subst
+              (λ other.
+                (there : IsIn other versions)
+                × (if_described it.description (stands it listed).from.callee
+                  ≡ if_described other.description (stands other there).from.callee))
+              (same_key id_of versions ids_differ listed is_in same) (listed, refl)
+
+    -- A version's own description says which callee its id stands for.
+    is_from : (own : Version) (listed : IsIn own versions)
+        → origin (if_described own.description (stands own listed).from.callee) own.shown.id
+          ≡ (stands own listed).from.callee
+    is_from own listed = elim (by_description own.description) [
+      | inl (_, described) ↦ rw described
+      | inr is_plain ↦
+          rw is_plain (same_value (rw is_plain at (stands own listed).from.is_origin))
+    ]
+
+    new_id : (id : ℕ) (callee : Callee) → instances id ≡ some callee → source.functions id ≡ none
+    new_id id callee has =
+        let it = is_instance id callee has in
+        same_function id
+        ∙ is_undefined limits crates checked.functions id
+          (rw (it.has_id, it.is_described) at (suits_version it.own it.is_listed).is_new)
+
+    from_source : (id : ℕ) (callee : Callee)
+        → instances id ≡ some callee
+        → is_some (source.functions callee.id) ≡ true
+    from_source id callee has =
+        let it = is_instance id callee has in
+        ap is_some (
+          same_function callee.id
+          ∙ is_defined limits crates checked.functions callee.id
+            (rw (← it.is_origin) at (suits_version it.own it.is_listed).has_source))
+
+    are_instances : AreInstances source instances
+    are_instances = record {
+      are_new = new_id;
+      of_the_source = λ id callee has. elim (lookup_of (instances callee.id)) [
+        | inl (other, also) ↦
+            absurd (grind_qf only (from_source id callee has, new_id callee.id other also))
+        | inr is_not ↦ is_not
+      ];
+      are_unused = λ id callee has.
+          let it = is_instance id callee has in
+          rw (← it.has_id)
+            (is_made.avoids it.own.shown (in_mapped shown it.own versions it.is_listed));
+      is_tame = is_made.is_tame;
+    }
+
+    has_called : HasCalled source.declarations share.called instances
+    has_called = record {
+      each = λ instance is_called.
+          let owned = (checked.are_owned.each share (inl refl)).each instance is_called in
+          let (listed, is) = has_instance owned.own owned.is_listed in
+          rw (← owned.has_id, is, owned.is_described)
+            (sym (rw owned.is_described at (stands owned.own listed).from.is_origin));
+    }
+
+    abbrev entries : List (ℕ × Function)
+    entries = map function_entry (shown_in versions)
+
+    given : (id : ℕ) (f : Function)
+        → IsIn (id, f) entries
+        → (it : Version) × IsIn it versions × (it.shown.id ≡ id) × (f ≡ function_of it.shown.item)
+    given id f listed =
+        let (body, is_body, same) = from_mapped function_entry (shown_in versions) listed in
+        let (it, is_in, is) = from_mapped shown versions is_body in
+        (it, is_in,
+          sym (ap (λ (own : Body). own.id) is) ∙ sym (ap (λ (own : ℕ × Function). own.0) same),
+          ap (λ (own : ℕ × Function). own.1) same ∙ ap (λ (own : Body). function_of own.item) is)
+
+    is_replaced : (own : Version)
+        → IsIn own versions
+        → with_id entries own.shown.id ≡ some (function_of own.shown.item)
+    is_replaced own listed =
+        let (f, found) =
+          in_is_found own.shown.id (function_of own.shown.item) entries
+            (in_mapped function_entry own.shown (shown_in versions)
+              (in_mapped shown own versions listed)) in
+        let (it, is_in, same, is_f) = given own.shown.id f (found_is_in own.shown.id f entries found) in
+        found
+        ∙ ap some (
+          is_f
+          ∙ ap (λ (one : Version). function_of one.shown.item)
+            (same_key id_of versions ids_differ is_in listed same))
+
+    others : (id : ℕ)
+        → IsIn id (map id_of versions)
+          ⊎ ((instances id ≡ none)
+            × (replacing (shown_in versions) source.functions id ≡ source.functions id))
+    others id = of_choice (choice id)
+      where
+        of_choice : (it : Choice id)
+            → IsIn id (map id_of versions)
+              ⊎ ((instance_of id it ≡ none)
+                × (replacing (shown_in versions) source.functions id ≡ source.functions id))
+        of_choice (inr (it, listed, same)) =
+            inl (subst (λ own. IsIn own (map id_of versions)) same (in_mapped id_of it versions listed))
+        of_choice (inl missing) = inr (refl,
+          elim (lookup_of (with_id entries id)) [
+            | inl (f, found) ↦
+                let (it, is_in, same, _) = given id f (found_is_in id f entries found) in
+                absurd (missing it is_in same)
+            | inr is_none ↦ ap (λ it. or_else it (source.functions id)) is_none
+          ])
+
+    pub are_specialized :
+        AreSpecialized source (replacing (shown_in versions) source.functions)
+    are_specialized = record {
+      instances = instances;
+      are_instances = are_instances;
+      changed = map id_of versions;
+      others = others;
+      versions = λ id is_changed.
+          let (own, is_in, same) = from_mapped id_of versions is_changed in
+          let (listed, is) = has_instance own is_in in
+          rw same
+            (function_of own.shown.item,
+              ap (λ it. or_else it (source.functions own.shown.id)) (is_replaced own is_in),
+              rw (is, is_from own listed)
+                ((stands own listed).is_version instances are_instances has_called));
+    }
+
+  pub are_packed_in : ArePacked target limits crates (shown_in versions)
+  are_packed_in = record { within = are_specialized }
+
+-- What `settle_all` keeps of what the workers made.
+pub settled_made : (made : List Made) (settled : List Settled)
+    → AreSettled made settled
+    → (it : Version) → IsIn it (map version_in settled) → (own : Made) × IsIn own made
+      × (it.shown ≡ own.shown) × (it.description ≡ own.description) × (it.origin ≡ own.origin)
+      × (it.is_direct ≡ is_some own.code)
+settled_made _ settled are_settled it listed =
+    let (one, is_in, same) = from_mapped version_in settled listed in
+    let (own, is_made, is) = are_settled.each one is_in in
+    (own, is_made, rw same is.shown, rw same is.description, rw same is.origin,
+      rw same is.is_direct)

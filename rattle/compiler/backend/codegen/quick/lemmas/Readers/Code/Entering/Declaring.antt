@@ -77,7 +77,7 @@ type_of_variable {source} {now} number term about inside stored =
 pub declares_none : (now : State) → DeclaresVariables now now 0
 declares_none now = record {
   is_kept = kept_as_is now.s;
-  follows = λ _ _ follows. follows;
+  follows = λ _ _ _ follows. follows;
   same_code = refl;
   was_supported = λ is. is;
   claim = λ _ _ _ _ (empty, _). record {
@@ -150,9 +150,9 @@ pub declares_more :
     → DeclaresVariables old (declaring typed l own) (done + 1)
 declares_more old from typed term ty kept l own done early stored (finds, home) declares = record {
   is_kept = kept_twice early.is_kept finds.reads.is_kept;
-  follows = λ program ready follows.
-      finds.reads.follows program (early.is_kept.each program ready).0
-        (early.follows program ready follows);
+  follows = λ program ready x86 follows.
+      finds.reads.follows program (early.is_kept.each program ready).0 x86
+        (early.follows program ready x86 follows);
   same_code = finds.reads.same.0 ∙ early.same_code;
   was_supported = λ is. early.was_supported (finds.reads.was_supported (declares.was_supported is));
   claim = λ source about is fit (empty, few).

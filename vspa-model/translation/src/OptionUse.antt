@@ -1,0 +1,412 @@
+-- The soundness of the translation for the functions with enums (`Options.antt`): `checked_add`,
+-- `half_if_even` and `shape_of` build an enum and return it to the address `out`, `mode_of` returns the number of
+-- its variant; `checked_or`, `opt_use`, `shape_area` and `mode_code` call them and match on what they return. A caller's theorem
+-- asks of Rattle's program only the functions it calls (`Callees.antt`).
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function, FunctionId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from VspaTranslation.Callees use Callee, Each, Has, Right, caller_aborts, caller_sound
+from VspaTranslation.Calls use wrapping_add_fn
+from VspaTranslation.Frames use Clear, NeedAt, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, at_floor, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Mul use wrapping_mul_fn
+from VspaTranslation.Options use
+    checked_add_alone, checked_add_fn, checked_add_mir, checked_or_calls, checked_or_fn, checked_or_mir, checked_or_translates, defs,
+    half_if_even_alone, half_if_even_fn, half_if_even_mir, leaf_names, leaf_types, mode_code_calls, mode_code_fn, mode_code_mir,
+    mode_code_translates, mode_of_alone, mode_of_fn, mode_of_mir, mode_variants, opt_use_calls, opt_use_fn, opt_use_mir, opt_use_translates,
+    option_made, shape_area_calls, shape_area_fn, shape_area_mir, shape_area_translates, shape_made, shape_of_alone, shape_of_fn, shape_of_mir
+from VspaTranslation.PairUse use wrapping_sub_fn
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Results use OutFits, ResultIs, tag_shape, words_shape
+from VspaTranslation.Sound use function_sound
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use Made, made_words, no_foreigns, translate_out, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length
+from std.Bool use false, true
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The stack each takes above its caller's frame.
+abbrev pub enums_need : String → ℕ
+enums_need nm = pick (V.same_name nm "checked_or") (4 * (checked_or_fn.locals + 3) + 4 * (checked_add_fn.locals + 3))
+    (pick (V.same_name nm "opt_use") (4 * (opt_use_fn.locals + 3) + 4 * (half_if_even_fn.locals + 3))
+    (pick (V.same_name nm "shape_area") (4 * (shape_area_fn.locals + 3) + 4 * (shape_of_fn.locals + 3))
+    (pick (V.same_name nm "mode_code") (4 * (mode_code_fn.locals + 3) + 4 * (mode_of_fn.locals + 3))
+    (pick (V.same_name nm "mode_of") (4 * (mode_of_fn.locals + 3))
+    (pick (V.same_name nm "checked_add") (4 * (checked_add_fn.locals + 3))
+    (pick (V.same_name nm "half_if_even") (4 * (half_if_even_fn.locals + 3))
+    (pick (V.same_name nm "shape_of") (4 * (shape_of_fn.locals + 3)) (4 * (wrapping_add_fn.locals + 3)))))))))
+
+-- `checked_add`: `None` where the sum does not fit a word, `Some` of the sum otherwise.
+-- The value is one of the enum, the number of its variant the word at `out`, its fields the words after it.
+pub checked_add_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "checked_add" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 option_made) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top checked_add_fn.locals (length (xs ++ [ out ]) - 6)) checked_add_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations checked_add_mir [] values result)
+        memory (ResultIs (words_shape 2 option_made) bm result (V.val e out) v m' memory)
+checked_add_sound program Returns narrow little aligned defs_ok bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "checked_add" checked_add_mir checked_add_fn checked_add_alone refl (need_at_of enums_need "checked_add" checked_add_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub checked_add_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "checked_add" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 option_made) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top checked_add_fn.locals (length (xs ++ [ out ]) - 6)) checked_add_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations checked_add_mir [] values result)
+        memory (λ _ _. ⊥)
+checked_add_aborts program narrow little aligned defs_ok bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "checked_add" checked_add_mir checked_add_fn checked_add_alone refl (need_at_of enums_need "checked_add" checked_add_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+-- `half_if_even`: `Some` of the half of an even number, `None` for an odd one.
+-- The value is one of the enum, the number of its variant the word at `out`, its fields the words after it.
+pub half_if_even_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "half_if_even" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 option_made) bm lo hi 1 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top half_if_even_fn.locals (length (xs ++ [ out ]) - 6)) half_if_even_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations half_if_even_mir [] values result)
+        memory (ResultIs (words_shape 2 option_made) bm result (V.val e out) v m' memory)
+half_if_even_sound program Returns narrow little aligned defs_ok bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "half_if_even" half_if_even_mir half_if_even_fn half_if_even_alone refl (need_at_of enums_need "half_if_even" half_if_even_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub half_if_even_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "half_if_even" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 option_made) bm lo hi 1 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top half_if_even_fn.locals (length (xs ++ [ out ]) - 6)) half_if_even_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations half_if_even_mir [] values result)
+        memory (λ _ _. ⊥)
+half_if_even_aborts program narrow little aligned defs_ok bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "half_if_even" half_if_even_mir half_if_even_fn half_if_even_alone refl (need_at_of enums_need "half_if_even" half_if_even_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+-- `shape_of`: one of three variants, with no field, one or two.
+-- The value is one of the enum, the number of its variant the word at `out`, its fields the words after it.
+pub shape_of_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "shape_of" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 3 shape_made) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top shape_of_fn.locals (length (xs ++ [ out ]) - 6)) shape_of_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations shape_of_mir [] values result)
+        memory (ResultIs (words_shape 3 shape_made) bm result (V.val e out) v m' memory)
+shape_of_sound program Returns narrow little aligned defs_ok bm prog n values result e xs out top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo (strict Returns)) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "shape_of" shape_of_mir shape_of_fn shape_of_alone refl (need_at_of enums_need "shape_of" shape_of_fn refl)
+      values result e xs out top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h tt
+
+pub shape_of_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "shape_of" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 3 shape_made) bm lo hi 2 (length xs) (V.val e out)
+    → V.exec prog n (V.callee_top top shape_of_fn.locals (length (xs ++ [ out ]) - 6)) shape_of_fn.body
+        (V.entry_locals e (xs ++ [ out ])) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations shape_of_mir [] values result)
+        memory (λ _ _. ⊥)
+shape_of_aborts program narrow little aligned defs_ok bm prog n values result e xs out top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even fits h =
+    function_sound program (at_floor lo any_abort) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "shape_of" shape_of_mir shape_of_fn shape_of_alone refl (need_at_of enums_need "shape_of" shape_of_fn refl)
+      values result e xs out top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even fits h (λ _. tt)
+
+-- `mode_of`: one of three variants without fields. The twin returns the variant's number.
+pub mode_of_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "mode_of" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top mode_of_fn.locals (length xs - 6)) mode_of_fn.body
+        (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations mode_of_mir [] values result)
+        memory (ResultIs (tag_shape mode_variants) bm result 0 v m' memory)
+mode_of_sound program Returns narrow little aligned defs_ok bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    function_sound program (at_floor lo (strict Returns)) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "mode_of" mode_of_mir mode_of_fn mode_of_alone refl (need_at_of enums_need "mode_of" mode_of_fn refl)
+      values result e xs (V.const 0) top m (V.returns v, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even tt h tt
+
+pub mode_of_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "mode_of" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top mode_of_fn.locals (length xs - 6)) mode_of_fn.body
+        (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations mode_of_mir [] values result)
+        memory (λ _ _. ⊥)
+mode_of_aborts program narrow little aligned defs_ok bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    function_sound program (at_floor lo any_abort) prog false leaf_types no_foreigns leaf_names narrow little aligned enums_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo hi "mode_of" mode_of_mir mode_of_fn mode_of_alone refl (need_at_of enums_need "mode_of" mode_of_fn refl)
+      values result e xs (V.const 0) top m (V.aborts, e', m') memory (plain_args args) (kept, no_statics bm memory) mirror clear lo_le up hi_le even tt h (λ _. tt)
+
+-- `checked_or` matches on what `checked_add` returns.
+abbrev pub checked_or_prog : V.Program
+checked_or_prog = checked_or_fn ∷ map (λ (c : Callee). c.fn) checked_or_calls
+
+checked_or_right : Each (Right defs checked_or_calls checked_or_prog enums_need) checked_or_calls
+checked_or_right = ((refl, refl, need_at_of enums_need "checked_add" checked_add_fn refl), tt)
+
+pub checked_or_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) checked_or_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "checked_or" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec checked_or_prog n (V.callee_top top checked_or_fn.locals (length xs - 6)) checked_or_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations checked_or_mir [] values result)
+        memory (Returned bm v m' memory)
+checked_or_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs checked_or_calls checked_or_prog enums_need
+      defs_ok has checked_or_right "checked_or" checked_or_mir checked_or_fn checked_or_translates (need_at_of enums_need "checked_or" checked_or_fn refl)
+
+pub checked_or_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) checked_or_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "checked_or" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec checked_or_prog n (V.callee_top top checked_or_fn.locals (length xs - 6)) checked_or_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations checked_or_mir [] values result)
+        memory (λ _ _. ⊥)
+checked_or_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs checked_or_calls checked_or_prog enums_need
+      defs_ok has checked_or_right "checked_or" checked_or_mir checked_or_fn checked_or_translates (need_at_of enums_need "checked_or" checked_or_fn refl)
+
+-- `opt_use` on what `half_if_even` returns.
+abbrev pub opt_use_prog : V.Program
+opt_use_prog = opt_use_fn ∷ map (λ (c : Callee). c.fn) opt_use_calls
+
+opt_use_right : Each (Right defs opt_use_calls opt_use_prog enums_need) opt_use_calls
+opt_use_right = ((refl, refl, need_at_of enums_need "half_if_even" half_if_even_fn refl), tt)
+
+pub opt_use_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) opt_use_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "opt_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec opt_use_prog n (V.callee_top top opt_use_fn.locals (length xs - 6)) opt_use_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations opt_use_mir [] values result)
+        memory (Returned bm v m' memory)
+opt_use_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs opt_use_calls opt_use_prog enums_need
+      defs_ok has opt_use_right "opt_use" opt_use_mir opt_use_fn opt_use_translates (need_at_of enums_need "opt_use" opt_use_fn refl)
+
+pub opt_use_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) opt_use_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "opt_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec opt_use_prog n (V.callee_top top opt_use_fn.locals (length xs - 6)) opt_use_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations opt_use_mir [] values result)
+        memory (λ _ _. ⊥)
+opt_use_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs opt_use_calls opt_use_prog enums_need
+      defs_ok has opt_use_right "opt_use" opt_use_mir opt_use_fn opt_use_translates (need_at_of enums_need "opt_use" opt_use_fn refl)
+
+-- `shape_area` on what `shape_of` returns, with calls of functions with word results.
+abbrev pub shape_area_prog : V.Program
+shape_area_prog = shape_area_fn ∷ map (λ (c : Callee). c.fn) shape_area_calls
+
+shape_area_right : Each (Right defs shape_area_calls shape_area_prog enums_need) shape_area_calls
+shape_area_right =
+    ((refl, refl, need_at_of enums_need "wrapping_add" wrapping_add_fn refl),
+     ((refl, refl, need_at_of enums_need "wrapping_sub" wrapping_sub_fn refl),
+     ((refl, refl, need_at_of enums_need "wrapping_mul" wrapping_mul_fn refl),
+     ((refl, refl, need_at_of enums_need "shape_of" shape_of_fn refl),
+     tt))))
+
+pub shape_area_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) shape_area_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "shape_area" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec shape_area_prog n (V.callee_top top shape_area_fn.locals (length xs - 6)) shape_area_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations shape_area_mir [] values result)
+        memory (Returned bm v m' memory)
+shape_area_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs shape_area_calls shape_area_prog enums_need
+      defs_ok has shape_area_right "shape_area" shape_area_mir shape_area_fn shape_area_translates (need_at_of enums_need "shape_area" shape_area_fn refl)
+
+pub shape_area_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) shape_area_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "shape_area" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec shape_area_prog n (V.callee_top top shape_area_fn.locals (length xs - 6)) shape_area_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations shape_area_mir [] values result)
+        memory (λ _ _. ⊥)
+shape_area_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs shape_area_calls shape_area_prog enums_need
+      defs_ok has shape_area_right "shape_area" shape_area_mir shape_area_fn shape_area_translates (need_at_of enums_need "shape_area" shape_area_fn refl)
+
+-- `mode_code` on what `mode_of` returns.
+abbrev pub mode_code_prog : V.Program
+mode_code_prog = mode_code_fn ∷ map (λ (c : Callee). c.fn) mode_code_calls
+
+mode_code_right : Each (Right defs mode_code_calls mode_code_prog enums_need) mode_code_calls
+mode_code_right = ((refl, refl, need_at_of enums_need "mode_of" mode_of_fn refl), tt)
+
+pub mode_code_sound : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) mode_code_calls → (Returns : Value → Type 0) (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "mode_code" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec mode_code_prog n (V.callee_top top mode_code_fn.locals (length xs - 6)) mode_code_fn.body (V.entry_locals e xs) m
+        ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations mode_code_mir [] values result)
+        memory (Returned bm v m' memory)
+mode_code_sound program narrow little aligned defs_ok has =
+    caller_sound program narrow little aligned defs mode_code_calls mode_code_prog enums_need
+      defs_ok has mode_code_right "mode_code" mode_code_mir mode_code_fn mode_code_translates (need_at_of enums_need "mode_code" mode_code_fn refl)
+
+pub mode_code_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    → TypesOK defs program.declarations → Each (Has program) mode_code_calls → (bm : Map)
+    → (n : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + enums_need "mode_code" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec mode_code_prog n (V.callee_top top mode_code_fn.locals (length xs - 6)) mode_code_fn.body (V.entry_locals e xs) m
+        ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations mode_code_mir [] values result)
+        memory (λ _ _. ⊥)
+mode_code_aborts program narrow little aligned defs_ok has =
+    caller_aborts program narrow little aligned defs mode_code_calls mode_code_prog enums_need
+      defs_ok has mode_code_right "mode_code" mode_code_mir mode_code_fn mode_code_translates (need_at_of enums_need "mode_code" mode_code_fn refl)

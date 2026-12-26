@@ -118,7 +118,7 @@ has_size : {pass : Lowering} {it : Run} {graph : Graph} (source : Operand) (size
 has_size {it} source size fits has_types (shape, (ty, is_type, has_shape), measures) =
     let (own, is_own, stands) = fits.is_sound.shape ty shape has_shape in
     let (layout, has_layout, measured) = fits.is_sound.layout shape own stands in
-    let is_concrete : concrete it.context (ty_of ty) ≡ some own = rw (is_for_x86 it) is_own in
+    let is_concrete : concrete it.context (ty_of ty) ≡ some own = is_own in
     rw (← has_types, ← is_type, is_concrete, has_layout)
       (ap (λ (found : Extent). found.size) measured ∙ measures)
 

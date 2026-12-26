@@ -1,0 +1,223 @@
+-- Enums whose memory is their words one after the other (`Translate.enum_whole`): the variant's number, the fields of the variant at hand, and padding
+-- up to the size of the longest variant.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Bytes use Bytes, from_offset, in_range, number_bytes, overwrite, range, read_number
+from RattleLanguage.Layout use layout_of, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use Field, Shape, decode_fields, encode_fields, encode_variant, field_range, read_variant, tag_of_variant, with_tag
+from RattleLanguage.Layout.Rules use Arrangement
+from RattleLanguage.Options use bind, only_if, pair_up
+from RattleLanguage.Proofs.Layout use Covered, GoodShape, GoodVariant, same_type_found, shape_is_good
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Usable.Layouts use is_proper_within
+from RattleLanguage.Syntax use Function, Term, Ty
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, concrete_type, instance_of, instantiate
+from RattleLanguage.Value use Value, Values, aggregate, no_provenance, uninit
+from RattleLists.Cases use by_test
+from VspaTranslation.EnumPlaces use enum_shape, tag_word
+from VspaTranslation.Offsets use Placed, env, instance_found
+from VspaTranslation.RefEnums use padding
+from VspaTranslation.StructLayout use TypesOK, WordFields, Written, at_depth, instance_layout, instance_room, made_field, untagged, write_fields
+from VspaTranslation.Translate use
+    TypeDefs, Word, all_numbers, enum_arranged, enum_tagged, enum_whole, is_none, is_number, named_def, number_tags, rows_run, runs_from, widest
+from VspaTranslation.Wholes use number_extent, run_of
+from VspaTranslation.Words use word_layout
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- The fields of the variant `v`: its words, all numbers, from the second word of the enum on.
+abbrev pub Row : Target → List (List Word) → (v : ℕ) → List Word → List Field → Type 0
+Row target vs v ks fs = (get_elem? vs v ≡ some ks) × (all_numbers ks ≡ true) × Placed target fs (run_of 1 ks)
+
+-- What a body's context knows of these enums.
+abbrev pub GrownOK : Context → (Ty → Option (List (List Word))) → Type 0
+GrownOK context grown =
+    (ty : Ty) (vs : List (List Word)) (own : Concrete) (L : Layout) → grown ty ≡ some vs → concrete context ty ≡ some own
+    → layout_of context.declarations own ≡ some L
+    → (L.size ≡ 4 * suc (widest vs)) × (L.align ≡ 4)
+      × ((b : Bytes) (x : Value) → L.decode b ≡ some x
+          → (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own v vals) × Row context.declarations.target vs v ks fs
+            × (read_number context.declarations.target.endianness 4 (from_offset 0 b) ≡ some v) × (decode_fields fs b ≡ some vals))
+      × ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+          → (own' : Concrete) × (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own' v vals)
+            × Row context.declarations.target vs v ks fs × Written context.declarations.target fs ks vals B
+            × ((r : ℕ) → r < 4 → B r ≡ number_bytes context.declarations.target.endianness 4 v no_provenance r)
+            × ((i : ℕ) → 4 * suc (length ks) ≤ i → B i ≡ uninit))
+
+mod _ (target : Target) where
+  row_placed : (i : ℕ) (os : List ℕ) (ks : List Word) → runs_from i os ks ≡ true
+      → (all_numbers ks ≡ true) × Placed target (pair_up made_field os (map (word_layout target) ks)) (run_of i ks)
+  row_placed i [] [] _ = (refl, tt)
+  row_placed i (o ∷ os) (k ∷ ks) is =
+      let (here, later) = both _ _ is in
+      let (at, number) = both _ _ here in
+      let (numbers, put) = row_placed (suc i) os ks later in
+      (rw (number, numbers) refl, (((eqb-eq-true_iff _ _).0 at, refl), put))
+  row_placed i [] (_ ∷ _) never = absurd (cc only never)
+  row_placed i (_ ∷ _) [] never = absurd (cc only never)
+
+  row_at : (oss : List (List ℕ)) (vs : List (List Word)) (v : ℕ) (fs : List Field) → rows_run oss vs ≡ true
+      → get_elem? (pair_up (pair_up made_field) oss (map (map (word_layout target)) vs)) v ≡ some fs → (ks : List Word) × Row target vs v ks fs
+  row_at (os ∷ oss) (ks ∷ vs) zero fs run at =
+      let (numbers, put) = row_placed 1 os ks (both _ _ run).0 in
+      (ks, (refl, numbers, subst (λ f. Placed target f (run_of 1 ks)) (some-injective _ _ at) put))
+  row_at (os ∷ oss) (_ ∷ vs) (suc v) fs run at = row_at oss vs v fs (both _ _ run).1 at
+  row_at [] [] _ _ _ never = absurd (none-ne-some _ never)
+  row_at [] (_ ∷ _) _ _ never _ = absurd (cc only never)
+  row_at (_ ∷ _) [] _ _ never _ = absurd (cc only never)
+
+  words_of : (i : ℕ) (ks : List Word) (fs : List Field) → Placed target fs (run_of i ks) → WordFields target fs ks
+  words_of i [] [] _ = tt
+  words_of i (k ∷ ks) (f ∷ fs) ((_, lay), put) = (lay, words_of (suc i) ks fs put)
+  words_of i [] (_ ∷ _) never = absurd never
+  words_of i (_ ∷ _) [] never = absurd never
+
+  pub tag_at : (i : ℕ) (tags : List (Option ℕ)) (v n : ℕ) → number_tags i tags ≡ true → bind (get_elem? tags v) (λ tag. tag) ≡ some n → n ≡ i + v
+  tag_at i [] v n _ never = absurd (none-ne-some _ never)
+  tag_at i (none ∷ _) v n never _ = absurd (cc only never)
+  tag_at i (some t ∷ rest) zero n numbered at = sym (some-injective _ _ at) ∙ (eqb-eq-true_iff t i).0 (both _ _ numbered).0 ∙ omega
+  tag_at i (some t ∷ rest) (suc v) n numbered at = tag_at (i + 1) rest v n (both _ _ numbered).1 at ∙ omega
+
+  mod _ (narrow : target.pointer_size ≡ bits32) (aligned : 4 ≤ min target.int_max_align target.pointer_align) where
+    covered_below : (i : ℕ) (ks : List Word) (fs : List Field) (x : ℕ) → all_numbers ks ≡ true → Placed target fs (run_of i ks) → Covered target fs x
+        → (4 * i ≤ x) × (x < 4 * (i + length ks))
+    covered_below i (k ∷ ks) (f ∷ fs) x are ((off, lay), put) (inl here) =
+        let size : f.layout.size ≡ 4 = ap (λ (l : Layout). l.size) lay ∙ (number_extent target narrow aligned k (both _ _ are).0).0 in
+        let at : in_range (range f.offset f.layout.size) x ≡ true = here in
+        let at' : in_range (range (4 * i) 4) x ≡ true = subst (λ s. in_range (range (4 * i) s) x ≡ true) size (subst (λ o. in_range (range o f.layout.size) x ≡ true) off at) in
+        let lo : 4 * i ≤ x = grind_qf only at' in
+        let hi : x < 4 * i + 4 = grind_qf only at' in
+        (lo, omega hi)
+    covered_below i (k ∷ ks) (f ∷ fs) x are (_, put) (inr later) =
+        let (lo, hi) = covered_below (suc i) ks fs x (both _ _ are).1 put later in
+        (omega lo, omega hi)
+    covered_below i [] [] x _ _ never = absurd never
+    covered_below i [] (_ ∷ _) x _ never _ = absurd never
+    covered_below i (_ ∷ _) [] x _ never _ = absurd never
+
+mod _ (declarations : Declarations) (terms : List Term) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  no_other : (u : Option ℕ) → is_none u ≡ true → u ≡ none
+  no_other none _ = refl
+  no_other (some _) never = absurd (cc only never)
+
+  grown_in : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (vs : List (List Word)) (own : Concrete) (L : Layout)
+      → enum_whole types terms ty ≡ some vs → concrete_type target (env declarations terms narrow aligned) ty ≡ some own → layout_of declarations own ≡ some L
+      → (L.size ≡ 4 * suc (widest vs)) × (L.align ≡ 4)
+        × ((b : Bytes) (x : Value) → L.decode b ≡ some x
+            → (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own v vals) × Row target vs v ks fs
+              × (read_number target.endianness 4 (from_offset 0 b) ≡ some v) × (decode_fields fs b ≡ some vals))
+        × ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+            → (own' : Concrete) × (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own' v vals)
+              × Row target vs v ks fs × Written target fs ks vals B × ((r : ℕ) → r < 4 → B r ≡ number_bytes target.endianness 4 v no_provenance r)
+              × ((i : ℕ) → 4 * suc (length ks) ≤ i → B i ≡ uninit))
+  grown_in types ok ty vs own L is found lay =
+      let d : ℕ = declarations.limits.max_type_depth in
+      let (a, a_is, r1) = bind_found (enum_arranged types terms ty) _ is in
+      let (test, vs_is) = only_if_found _ _ r1 in
+      let (tagged, t1) = both _ _ test in
+      let (room, runs0) = both _ _ t1 in
+      let (size0, align0) = both _ _ room in
+      let runs : rows_run a.1.offsets vs ≡ true = subst (λ l. rows_run a.1.offsets l ≡ true) vs_is runs0 in
+      let t2 = rw a_is at tagged in
+      let (_, t3) = both _ _ t2 in
+      let (none_is, numbered) = both _ _ t3 in
+      let (da, named, _) = bind_found (named_def types terms ty) _ a_is in
+      let (id, args, own_is, _) = instance_found declarations terms narrow aligned types ok ty da own named found in
+      let lay' : layout_within declarations (suc d) (instance_of id args) ≡ some L = subst (λ o. layout_of declarations o ≡ some L) own_is lay in
+      let (S, S_at, size_is, reads, writes) = instance_layout declarations d id args L lay' in
+      let shaped : shape_of declarations own ≡ some S = subst⁻¹ (λ o. shape_of declarations o ≡ some S) own_is S_at in
+      let (_, align_is) = instance_room declarations d id args L lay' S S_at in
+      let (S_is, _) = enum_shape declarations terms narrow aligned types ok ty a own S a_is found shaped in
+      let (start0, size4, reads_tag) = tag_word declarations terms narrow aligned types ok 4 ty own S tagged found shaped in
+      let good : GoodShape target S =
+        (shape_is_good (λ _. Unit) declarations (at_depth declarations d) (λ _ _ _. tt) (is_proper_within declarations d) (instance_of id args) S S_at).0 in
+      let row : (v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs → (ks : List Word) × Row target vs v ks fs = λ v fs at.
+        row_at target a.1.offsets vs v fs runs
+          (subst⁻¹ (λ l. get_elem? (pair_up (pair_up made_field) a.1.offsets (map (map (word_layout target)) l)) v ≡ some fs) (sym vs_is)
+            (subst⁻¹ (λ (S : Shape). get_elem? S.variants v ≡ some fs) S_is at)) in
+      let no_host : S.untagged ≡ none = ap (λ (s : Shape). s.untagged) (sym S_is) ∙ no_other a.1.untagged none_is in
+      let tags_are : a.1.tags ≡ S.tags = ap (λ (s : Shape). s.tags) S_is in
+      (size_is ∙ ap (λ (s : Shape). s.size) (sym S_is) ∙ (eqb-eq-true_iff _ _).0 size0 ∙ ap (λ l. 4 * suc (widest l)) vs_is,
+       align_is ∙ ap (λ (s : Shape). s.align) (sym S_is) ∙ (eqb-eq-true_iff _ _).0 align0,
+       (λ b x decoded.
+         let (v, v_is, s1) = bind_found (read_variant S target (from_offset S.tag.start b)) _ (reads b x decoded) in
+         let (fs, fs_is, s2) = bind_found (get_elem? S.variants v) _ s1 in
+         let (vals, vals_is, made) = bind_found (decode_fields fs b) _ s2 in
+         let (ks, its) = row v fs fs_is in
+         (v, ks, fs, vals, sym (some-injective _ _ made) ∙ ap (λ o. aggregate o v vals) (sym own_is), its,
+          subst (λ s. read_number target.endianness 4 (from_offset s b) ≡ some v) start0 (reads_tag (from_offset S.tag.start b) v v_is), vals_is)),
+       written S good no_host (subst (λ t. number_tags 0 t ≡ true) tags_are numbered) start0 size4 row id args writes)
+    where
+      written : (S : Shape) → GoodShape target S → S.untagged ≡ none → number_tags 0 S.tags ≡ true → S.tag.start ≡ 0 → S.tag.size ≡ 4
+          → ((v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs → (ks : List Word) × Row target vs v ks fs)
+          → (id : ℕ) (args : RattleLanguage.Types.GenericArgs)
+          → ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+              → (RattleLanguage.Layout.Shapes.aggregate_layout target (instance_of id args) S).encode z x ≡ some B)
+          → (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+          → (own' : Concrete) × (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own' v vals)
+            × Row target vs v ks fs × Written target fs ks vals B × ((r : ℕ) → r < 4 → B r ≡ number_bytes target.endianness 4 v no_provenance r)
+            × ((i : ℕ) → 4 * suc (length ks) ≤ i → B i ≡ uninit)
+      written S good no_host numbered start0 size4 row id args writes z x B enc = by_value x (writes z x B enc)
+        where
+          has_tag : (v : ℕ) (plain : Bytes) (tag : Option ℕ) → tag_of_variant S v ≡ tag → with_tag target (instance_of id args) S v plain tag ≡ some B
+              → (n : ℕ) × (tag_of_variant S v ≡ some n) × (B ≡ overwrite S.tag (number_bytes target.endianness S.tag.size n no_provenance) plain)
+          has_tag v plain (some n) at is = (n, at, sym (some-injective _ _ is))
+          has_tag v plain none at is = absurd (none-ne-some _ (rw no_host at is))
+
+          by_value : (x : Value) → (RattleLanguage.Layout.Shapes.aggregate_layout target (instance_of id args) S).encode z x ≡ some B
+              → (own' : Concrete) × (v : ℕ) × (ks : List Word) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own' v vals)
+                × Row target vs v ks fs × Written target fs ks vals B × ((r : ℕ) → r < 4 → B r ≡ number_bytes target.endianness 4 v no_provenance r)
+                × ((i : ℕ) → 4 * suc (length ks) ≤ i → B i ≡ uninit)
+          by_value (aggregate own' v vals) enc =
+              let (_, of_variant) = same_type_found target own' (instance_of id args) (encode_variant target (instance_of id args) S z v vals) B enc in
+              let (fs, fs_is, r1) = bind_found (get_elem? S.variants v) _ of_variant in
+              let (plain, plain_is, tagged) = bind_found (encode_fields z fs vals) _ r1 in
+              let (ks, its) = row v fs fs_is in
+              let (_, numbers, put) = its in
+              let variant : GoodVariant target S v fs = good.variant v fs fs_is in
+              let fields = write_fields target z fs ks vals plain B variant.apart (words_of target 1 ks fs put) plain_is
+                (untagged target (instance_of id args) v S fs plain B (tag_of_variant S v) variant.recognized tagged) in
+              let (n, n_is, B_is) = has_tag v plain (tag_of_variant S v) refl tagged in
+              let n_v : n ≡ v = tag_at target 0 S.tags v n numbered n_is ∙ omega in
+              let bytes = number_bytes target.endianness S.tag.size n no_provenance in
+              (own', v, ks, fs, vals, refl, its, fields,
+               (λ r r4.
+                 let inside : in_range S.tag r ≡ true = rw (start0, size4) (grind_qf only r4) in
+                 let at0 : r - S.tag.start ≡ r = omega start0 in
+                 ap (λ (b : Bytes). b r) B_is ∙ rw inside refl ∙ ap₂ (λ s k. number_bytes target.endianness s n no_provenance k) size4 at0
+                   ∙ ap (λ n. number_bytes target.endianness 4 n no_provenance r) n_v),
+               (λ i past.
+                 let far : 4 ≤ i = omega past in
+                 let outside : in_range S.tag i ≡ false = rw (start0, size4) (grind_qf only far) in
+                 ap (λ (b : Bytes). b i) B_is ∙ rw outside refl
+                   ∙ padding target z fs vals plain plain_is i (λ covered.
+                       let (_, below) = covered_below target narrow aligned 1 ks fs i numbers put covered in omega (below, past))))
+          by_value _ never = absurd (none-ne-some _ never)
+
+pub context_grown : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → GrownOK ctx (enum_whole types fd.generics.terms)
+context_grown declarations types fd ctx ok narrow aligned found =
+    let (en, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = en }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). GrownOK it (enum_whole types fd.generics.terms)) same
+      (subst (λ e. GrownOK (record { declarations = declarations; environment = e }) (enum_whole types fd.generics.terms)) env_is
+        (grown_in declarations fd.generics.terms narrow aligned types ok))

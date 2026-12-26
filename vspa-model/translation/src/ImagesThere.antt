@@ -1,0 +1,49 @@
+-- What the end statements ask for before the image comes in, and one image that can't be. A message of zeros is one that the platform may give (`zeros_come`). For each message
+-- `TwinMain.quiet_there` and `LinesTwin.quiet_there` have an image with all of `ImageHas`. That asks something of the kernel and of the routine that answers, in one table, so
+-- the two have to be told apart: `taken_name` says that no image has it if the routine is a kernel that reads something.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.Options use all
+from VspaTranslation.LineRoutines use Routine
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.MainRuns use Message as RunMessage
+from VspaTranslation.MainWalk use Message, letter
+use VspaTranslation.Mir as V
+from VspaTranslation.Told use Kernels
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 0 ∷ zeros n
+
+long : (n : ℕ) → length (zeros n) ≡ n
+long zero = refl
+long (suc n) = ap suc (long n)
+
+long_letters : (n : ℕ) → length (map letter (zeros n)) ≡ n
+long_letters zero = refl
+long_letters (suc n) = ap suc (long_letters n)
+
+all_bytes : (n : ℕ) → all is_byte (map letter (zeros n)) ≡ true
+all_bytes zero = refl
+all_bytes (suc n) = all_bytes n
+
+pub zeros_come : (n : ℕ) → Message n (zeros n)
+zeros_come n = record { sized = long_letters n; count = long n; bytes = all_bytes n }
+
+pub zeros_come_there : RunMessage (zeros 8320)
+zeros_come_there = record { size = long_letters 8320; count = long 8320; bytes = all_bytes 8320 }
+
+-- `known` asks that the routine reads nothing.
+pub taken_name : (p : LineProgram) (message : List ℕ) (at reply : ℕ) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : V.Mem)
+    → (k : Routine) → kernels k.twin ≡ some k.reads → (k.reads (reply ∷ 0 ∷ 0 ∷ 0 ∷ []) ≡ [] → ⊥) → T.ImageHas p message at reply k.twin kernels G top m → ⊥
+taken_name p message at reply kernels G top m k in_table reads_some its =
+    let (reads, there, nothing) = its.known in
+    let same : k.reads ≡ reads = some-injective _ _ (sym in_table ∙ there) in
+    reads_some ((λ i. same i (reply ∷ 0 ∷ 0 ∷ 0 ∷ [])) ∙ nothing 0 0)

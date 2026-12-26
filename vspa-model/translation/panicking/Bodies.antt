@@ -1,0 +1,121 @@
+-- **A function's tree in Rattle's own semantics (`Plain.antt`) and in the changed one are alike** (`Alike.antt`): they differ only where Rattle's comes to
+-- a fault, an assignment that `panics` or a store that `place_panics`, and there the other one aborts with `user_abort`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Context use Context
+use RattleDenotation.Denotation as Named
+from RattleDenotation.Denotation use Flow, aborting, and_then, can_enter, exiting, goes_on, normally, reserving, returning, total_size, with_terms
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use Call, Invocation, Op, Room, abort, call, for_frame, for_scope, for_tables, reserve
+use RattleDenotation.Program as NamedProgram
+from RattleDenotation.Program use Program
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Options use find, is_some
+use RattleLanguage.Syntax as R
+from RattleLanguage.Syntax use Arms, Body, Function, Statement, Ty, local_types, user_abort
+from RattleLanguage.Types use Concrete, Declarations
+from RattleLanguage.Value use Value
+from RattleLists.Cases use by_test
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, root, ◌>>=◌
+from VspaTranslation.Alike use Alike, Doomed, alike_bind, alike_iterate, alike_less, alike_nodes, alike_same, both_do, now, stops
+from VspaTranslation.Faults use assign_faults, store_faults
+from VspaTranslation.Panics use panics, place_panics
+use VspaTranslation.Plain as Own
+from VspaTranslation.Rule use aborts_there, same_elsewhere, store_aborts_there, store_same_elsewhere
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌++◌
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+-- The one operation by which the second tree may leave the first.
+abbrev pub Stops : (Op ⊕ Call).Operation → Type 0
+Stops o = o ≡ inl (abort user_abort)
+
+abbrev pub Like : {A : Type 0} → ℕ → Tree (Op ⊕ Call) A → Tree (Op ⊕ Call) A → Type 0
+Like n t u = Alike Stops n t u
+
+pub same : {A : Type 0} (n : ℕ) (t : Tree (Op ⊕ Call) A) → Like n t t
+same n t = alike_same Stops n t
+
+stopped_like : {A : Type 0} (n : ℕ) (t : Tree (Op ⊕ Call) A) → Doomed (root t) → Like n t (aborting user_abort)
+stopped_like zero _ _ = tt
+stopped_like (suc n) t doomed = subst⁻¹ (λ y. VspaTranslation.Alike.Nodes Stops (Like n) (root t) y) (root-node _) (stops (root t) _ _ refl doomed)
+
+reserving_like : {A : Type 0} (n : ℕ) (needed : Bool) (room : Room) (t u : Tree (Op ⊕ Call) A) → Like n t u → Like n (reserving needed room t) (reserving needed room u)
+reserving_like _ false _ _ _ it = it
+reserving_like zero true _ _ _ _ = tt
+reserving_like (suc n) true room t u it = alike_nodes Stops n (both_do (inl (reserve room)) (λ _. t) (λ _. u) λ _. alike_less Stops n t u it)
+
+after_same : {A B : Type 0} (n : ℕ) (t : Tree (Op ⊕ Call) A) {f g : A → Tree (Op ⊕ Call) B} → ((a : A) → Like n (f a) (g a)) → Like n (t >>= f) (t >>= g)
+after_same n t {f} {g} next = alike_bind Stops n t t f g (same n t) next
+
+pub before_same : {A B : Type 0} (n : ℕ) {t u : Tree (Op ⊕ Call) A} (f : A → Tree (Op ⊕ Call) B) → Like n t u → Like n (t >>= f) (u >>= f)
+before_same n {t} {u} f it = alike_bind Stops n t u f f it λ a. same n (f a)
+
+cond_like : {A : Type 0} (n : ℕ) (b : Bool) {t t' u u' : Tree (Op ⊕ Call) A} → Like n t t' → Like n u u' → Like n (cond b t u) (cond b t' u')
+cond_like _ true on_true _ = on_true
+cond_like _ false _ on_false = on_false
+
+then_like : (n : ℕ) {f g : Locals → Tree (Op ⊕ Call) Flow} → ((locals : Locals) → Like n (f locals) (g locals)) → (flow : Flow) → Like n (and_then f flow) (and_then g flow)
+then_like n next (normally locals) = next locals
+then_like n _ (exiting depth locals) = same n _
+then_like n _ (returning value) = same n _
+
+mutual
+  statement_like : (context : Context) (types : List Ty) (s : Statement) (n : ℕ) (locals : Locals)
+      → Like n (Own.run_statement context types s locals) (Named.run_statement context types s locals)
+  statement_like context types (R.assign target rvalue) n locals = by_test (panics context locals rvalue)
+      (λ it. subst⁻¹ (λ u. Like n (Own.run_statement context types (R.assign target rvalue) locals) u) (aborts_there context types target rvalue locals it)
+        (stopped_like n _ (subst⁻¹ (λ (t : Tree (Op ⊕ Call) Flow). Doomed (root t)) (assign_faults context locals types target rvalue it) (subst⁻¹ (λ x. Doomed x) (root-node _) now))))
+      (λ no. subst⁻¹ (λ u. Like n (Own.run_statement context types (R.assign target rvalue) locals) u) (same_elsewhere context types target rvalue locals no) (same n _))
+  statement_like context types (R.store place source) n locals = by_test (place_panics context locals place)
+      (λ it. subst⁻¹ (λ u. Like n (Own.run_statement context types (R.store place source) locals) u) (store_aborts_there context types place source locals it)
+        (stopped_like n _ (store_faults context locals types place source it)))
+      (λ no. subst⁻¹ (λ u. Like n (Own.run_statement context types (R.store place source) locals) u) (store_same_elsewhere context types place source locals no) (same n _))
+  statement_like context types (R.with_storage target ty body) n locals =
+      after_same n _ λ pointer. after_same n _ λ inner. before_same n _ (body_like context types body n inner)
+  statement_like context types (R.with_witness table trait terms variables body) n locals = after_same n _ λ witness.
+      let inner = with_terms context witness terms in
+      reserving_like n true for_tables _ _ (cond_like n (can_enter inner (types ++ variables))
+        (reserving_like n true (for_scope (total_size inner variables)) _ _ (before_same n _ (body_like inner (types ++ variables) body n locals)))
+        (same n _))
+  statement_like context types (Statement.cond condition on_true on_false) n locals = after_same n _ λ holds.
+      cond_like n holds (body_like context types on_true n locals) (body_like context types on_false n locals)
+  statement_like context types (R.switch source arms) n locals = after_same n _ λ bits. arms_like context types arms n bits locals
+  statement_like context types (R.block body) n locals = before_same n _ (body_like context types body n locals)
+  statement_like context types (R.loop body) n locals = alike_iterate Stops _ _ (λ m current. before_same m _ (body_like context types body m current)) n locals
+  statement_like _ _ _ n _ = same n _
+
+  body_like : (context : Context) (types : List Ty) (body : Body) (n : ℕ) (locals : Locals)
+      → Like n (Own.run_body context types body locals) (Named.run_body context types body locals)
+  body_like _ _ R.skip n _ = same n _
+  body_like context types (R.◌⨾◌ first rest) n locals =
+      alike_bind Stops n _ _ _ _ (reserving_like n (is_some (late_method first)) for_tables _ _ (statement_like context types first n locals))
+        (then_like n λ later. body_like context types rest n later)
+
+  arms_like : (context : Context) (types : List Ty) (arms : Arms) (n bits : ℕ) (locals : Locals)
+      → Like n (Own.run_arms context types arms bits locals) (Named.run_arms context types arms bits locals)
+  arms_like context types (R.arm keys body rest) n bits locals =
+      cond_like n (is_some (find (eqb bits) keys)) (body_like context types body n locals) (arms_like context types rest n bits locals)
+  arms_like context types (R.otherwise body) n bits locals = body_like context types body n locals
+
+function_like : (context : Context) (f : Function) (arguments : List Value) (n : ℕ) → Like n (Own.run_function context f arguments) (Named.run_function context f arguments)
+function_like context f arguments n = after_same n _ λ locals. before_same n _ (body_like context (local_types f) f.body n locals)
+
+pub denotation_like : (declarations : Declarations) (f : Function) (generic_args : List Concrete) (arguments : List Value) (result : Concrete) (n : ℕ)
+    → Like n (Own.denotation declarations f generic_args arguments result) (Named.denotation declarations f generic_args arguments result)
+denotation_like declarations f generic_args arguments result n =
+    reserving_like n true for_frame _ _ (reserving_like n (builds_tables f) for_tables _ _ (after_same n _ λ context.
+      cond_like n (goes_on context f arguments result) (after_same n _ λ _. function_like context f arguments n) (same n _)))
+
+-- The callee's tree, for every call.
+pub enter_like : (program : Program) (invocation : Invocation) (n : ℕ) → Like n (Own.enter program invocation) (NamedProgram.enter program invocation)
+enter_like program (call callee arguments result) n = by_function (program.functions callee.id)
+  where
+    by_function : (f : Option Function) → Like n (Own.tree_for program f (call callee arguments result)) (NamedProgram.tree_for program f (call callee arguments result))
+    by_function (some f) = denotation_like program.declarations f callee.generic_args arguments result n
+    by_function none = same n _

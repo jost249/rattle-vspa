@@ -1,0 +1,40 @@
+-- A site of `fuseTemps` (tests/agree/fixtures/sites, written for the test): `fill_site` takes a
+-- pointer `q` to four words and `x : u32`, and does, as the frontend writes `*q = [x; 4]`,
+-- `with_storage T: [u32; 4] { k := x; v := [k; 4]; *T := v; { { w := *T; *q := w; exit 1 }; unreachable } }`;
+-- it returns 0. `translate` takes the site (`site_of`) and gives the twin `k := x` and the fill of
+-- `*q`. Its MIR, and FromRattle's `Fn` for it with `fuseTemps` on, as tests/agree/PrintFn.lean
+-- prints it.
+--
+-- `fill_site_refused` is the same with one more statement before the fill, `p := T`, which
+-- mentions `T`: that is no site (`temp_site` wants the statements before the fill to be
+-- assignments that do not mention `T`), and `translate` refuses the function.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub fill_site_mir : Function
+fill_site_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.generic 2 ∷ M.non_null ∷ M.generic 2 ∷ []; body = M.seq (M.with_storage 4 (M.generic 2) (M.seq (M.assign 2 (M.operand (M.copy 1))) (M.seq (M.assign 3 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 2 ∷ []))) (M.seq (M.store (M.deref (M.copy 4) (M.generic 2)) (M.copy 3)) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 5 (M.load (M.deref (M.copy 4) (M.generic 2)))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 2)) (M.copy 5)) (M.seq (M.exit 1) M.skip)))) (M.seq M.unreachable M.skip))) M.skip))))) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)}
+
+abbrev pub fill_site_fn : V.Fn
+fill_site_fn = record { name = "fill_site"; params = 2; locals = 13; body = (V.scons (V.assign 2 (V.copy (V.loc 1))) (V.scons (V.assign 11 (V.copy (V.loc 0))) (V.scons (V.assign 10 (V.copy (V.loc 2))) (V.scons (V.assign 6 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 7 (V.binary V.is_below (V.loc 6) (V.const 4))) (V.scons (V.cond (V.loc 7) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 8 (V.binary V.shift_left (V.loc 6) (V.const 2))) (V.scons (V.assign 9 (V.binary V.add (V.loc 11) (V.loc 8))) (V.scons (V.store V.bits32 (V.loc 9) (V.loc 10)) (V.scons (V.assign 6 (V.binary V.add (V.loc 6) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil)))))) }
+
+abbrev pub fill_site_refused_mir : Function
+fill_site_refused_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ []}; parameters = M.raw_pointer ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.int M.u32 ∷ M.generic 2 ∷ M.non_null ∷ M.generic 2 ∷ M.non_null ∷ []; body = M.seq (M.with_storage 4 (M.generic 2) (M.seq (M.assign 2 (M.operand (M.copy 1))) (M.seq (M.assign 6 (M.operand (M.copy 4))) (M.seq (M.assign 3 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 2 ∷ []))) (M.seq (M.store (M.deref (M.copy 4) (M.generic 2)) (M.copy 3)) (M.seq (M.block (M.seq (M.block (M.seq (M.assign 5 (M.load (M.deref (M.copy 4) (M.generic 2)))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 2)) (M.copy 5)) (M.seq (M.exit 1) M.skip)))) (M.seq M.unreachable M.skip))) M.skip)))))) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)}
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub fill_site_translates : translate names "fill_site" fill_site_mir ≡ some fill_site_fn
+fill_site_translates = refl
+
+-- A statement before the fill that mentions `T`: `translate` refuses.
+pub fill_site_refused : translate names "fill_site_refused" fill_site_refused_mir ≡ none
+fill_site_refused = refl

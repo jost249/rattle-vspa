@@ -4,6 +4,7 @@
 -- A session stays ready for the program that its library stands for.
 
 from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.layout.specs.Word use target_of
 from Rattle.specializer.specs.Internal.Aside use AreAside, AreKept
 from Rattle.specializer.specs.Internal.Codes use IsWalked
 from Rattle.specializer.specs.Internal.Core use
@@ -173,8 +174,12 @@ mod _ (old new : Specializer) {bought : List Exposed} {given : Option Exposed} w
       let (bodies, _, read) =
         with_own_bodies (ready (own_program late) before (has_lent_own late)) in
       record {
-        every = λ program is_x86 lent.
-            ready program (served.every program is_x86 (more.had_lent _ lent)) lent;
+        every = λ program on_target lent.
+            ready program
+              (served.every program
+                (on_target ∙ ap (λ library. target_of library.word) more.same_library)
+                (more.had_lent _ lent))
+              lent;
         code =
             meant (with_bodies (own_program late) bodies) (holds_with bodies before)
               (has_lent_own late) read;
@@ -233,8 +238,12 @@ mod _ (it : Session) (new : Specializer) (served : Shown it) where
       → LendsMore (lender_of it) late
       → WritesRun late (core_of (specializer_of it)) (core_of new) kept
       → AreKept late (core_of new) kept
-  keeps_run _ more writes program is_x86 lent =
-      (writes.at program ((shown it served).every program is_x86 (more.had_lent _ lent)) lent).2
+  keeps_run _ more writes program on_target lent =
+      (writes.at program
+          ((shown it served).every program
+            (on_target ∙ ap (λ library. target_of library.word) more.same_library)
+            (more.had_lent _ lent))
+          lent).2
 
   pub keeps_aside :
       ⦃valid-lender : IsValidLender (lender_of it)⦄ {late : Lender}

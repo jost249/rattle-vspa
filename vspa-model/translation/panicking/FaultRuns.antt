@@ -1,0 +1,105 @@
+-- **Where Rattle's own run comes to a fault, the twin's result is a panic** (`faults_too`), if no run of the changed semantics faults: then each fault of
+-- Rattle's is an operator, a cast or an index without a value. If its fair runs halt too, some fuel gives that panic (`faults_at_last`). `faulted_there` says the same of the semantics alone, for any function and world.
+
+from VspaTranslation.Walk use NeverFaults
+from VspaTranslation.Touches use Owns
+from VspaTranslation.Told use Kernels, exec_told
+from VspaTranslation.NotStuck use Covers, clean_program
+from VspaTranslation.Fuel use all_steady
+from VspaTranslation.Endless use Halts
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use FunctionId, user_abort
+use RattleLanguage.Syntax as R
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use Steps, aborted, halted, running
+from RattleMachine.Thread use at_node
+from RattleMachine.World use World
+from RattleDenotation.Platform use Event
+from RattleTrees.Tree use pure, root, ◌>>=◌
+from VspaTranslation.Frames use Clear, NeedAt
+from VspaTranslation.Kept use NoOwn, Outcomes, strict
+use VspaTranslation.Mir as V
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use ForeignOK, NeedOK, ProgOK, WritesOK, mode
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Translate use Decls, translate_with, no_foreigns
+from native.List use length
+from RattleMachine.Machine use Outcome, State, faulted
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use subst, ◌≡◌
+from VspaTranslation.Bodies use before_same, denotation_like
+use VspaTranslation.Plain as Own
+from VspaTranslation.Ending use AllLie, Sought, any_run, by_fours
+from VspaTranslation.Reading use Ends, OwnAllLie, run_there
+from VspaTranslation.WholeRun use panics_at_last, panics_too
+
+abbrev values_only : Outcomes
+values_only = strict (λ _. Unit)
+
+abbrev Reached : Program → (seeks : Sought) (from : State) → List Event → Type 0
+Reached program seeks from trace = ((steps : Steps program from (halted faulted trace)) × AllLie seeks steps) ⊎ ((steps : Steps program from (halted (aborted user_abort) trace)) × AllLie seeks steps)
+
+-- A function's run that faults in Rattle faults in the changed semantics with the same trace, or aborts there with `user_abort`. Its stack blocks
+-- lie where they do in Rattle's run (`seeks`).
+pub faulted_there : (program : Program) (seeks : Sought) (fd : R.Function) (values : List Value) (result : Concrete) (world : World) (trace : List Event)
+    → (run : Own.Steps program (running [ at_node (root (Own.denotation program.declarations fd [] values result >>= pure)) [] ] world) (halted faulted trace)) → OwnAllLie seeks run
+    → Reached program seeks (running [ at_node (root (denotation program.declarations fd [] values result >>= pure)) [] ] world) trace
+faulted_there program seeks fd values result world trace run lies =
+    by_end (run_there program seeks (Own.denotation program.declarations fd [] values result >>= pure) (denotation program.declarations fd [] values result >>= pure)
+      (λ n. before_same n pure (denotation_like program.declarations fd [] values result n)) [] world faulted trace run lies)
+  where
+    by_end : {from : State} → (o : Outcome) × (steps : Steps program from (halted o trace)) × AllLie seeks steps × Ends faulted o → Reached program seeks from trace
+    by_end {from} (o, steps, so, inl is) = inl (subst (λ o. (steps : Steps program from (halted o trace)) × AllLie seeks steps) is (steps, so))
+    by_end {from} (o, steps, so, inr (_, is)) = inr (subst (λ o. (steps : Steps program from (halted o trace)) × AllLie seeks steps) is (steps, so))
+
+mod _ (program : Program) (prog : V.Program) (types : Decls) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ RattleLanguage.Target.bits32)
+    (little : program.declarations.target.endianness ≡ RattleLanguage.Target.little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) where
+  pub faults_too : (chk : Bool) (foreigns : FunctionId → Option V.Foreign) (footprint : FunctionId → List ℕ → List (ℕ × ℕ))
+      → ProgOK program values_only prog chk types foreigns names narrow little aligned need → NeedOK program values_only prog chk types foreigns names narrow little aligned need
+      → WritesOK program values_only prog chk types foreigns names narrow little aligned need footprint
+      → ForeignOK program values_only prog chk types foreigns names narrow little aligned need footprint
+      → (n : ℕ) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn) → translate_with types foreigns names name fd ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → world.sleepers ≡ [] → world.trace ≡ []
+      → ((trace : List Event) → Steps program (running [ at_node (root (denotation program.declarations fd [] values result >>= pure)) [] ] world) (halted faulted trace) → ⊥)
+      → (trace : List Event) (run : Own.Steps program (running [ at_node (root (Own.denotation program.declarations fd [] values result >>= pure)) [] ] world) (halted faulted trace)) → OwnAllLie (by_fours types.small_arrays any_run) run
+      → (o : V.Out) → V.exec_with (mode chk) prog n (V.callee_top top g.locals (length xs - 6)) g.body (V.entry_locals e xs) m ≡ some o → o.0 ≡ V.aborts
+  faults_too chk foreigns footprint ok needs_ok writes runs n bm lo hi name fd g tr needs values result e xs top m world args own mirror clear lo_le up hi_le even awake silent fine trace run lies =
+      elim (faulted_there program (by_fours types.small_arrays any_run) fd values result world trace run lies) [
+        | inl faults ↦ absurd (fine trace faults.0)
+        | inr stops ↦ panics_too program prog types names narrow little aligned need chk foreigns footprint ok needs_ok writes runs n bm lo hi name fd g tr needs values result e xs top m world args own mirror clear lo_le up hi_le even awake silent trace stops.0 stops.1
+      ]
+
+  -- And if every fair run of the changed semantics halts, some fuel gives the twin's guarded run that panic.
+  pub faults_at_last : (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+      → ProgOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need → NeedOK program (strict (λ _. ⊥)) prog false types no_foreigns names narrow little aligned need
+      → Owns own prog → clean_program prog ≡ true → all_steady prog ≡ true
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (name : String) (fd : R.Function) (g : V.Fn)
+      → translate_with types no_foreigns names name fd ≡ some g → V.find_fn prog name ≡ some g → NeedAt need name g
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ) (m : V.Mem) (world : World)
+      → ArgWords bm world.memory e values xs → NoOwn world.memory × StaticsAt types.tables bm world.memory → Mirror bm m world.memory → Covers G bm
+      → Clear bm lo hi → lo ≤ top + 8 → top + need name ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → world.sleepers ≡ [] → world.trace ≡ []
+      → let start = running [ at_node (root (denotation program.declarations fd [] values result >>= pure)) [] ] world in
+        NeverFaults program start → Halts program start
+      → (trace : List Event) (run : Own.Steps program (running [ at_node (root (Own.denotation program.declarations fd [] values result >>= pure)) [] ] world) (halted faulted trace)) → OwnAllLie (by_fours types.small_arrays any_run) run
+      → let its : ℕ = V.callee_top top g.locals (length xs - 6) in
+        ((n : ℕ) (e' : V.Locals) (m' : V.Mem) → exec_told kernels own prog (λ h. G h || own name its h) n its g.body (V.entry_locals e xs) m ≡ inr (V.aborts, e', m') → ⊥) → ⊥
+  faults_at_last kernels own ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs top m world args kept mirror covers clear lo_le up hi_le even awake silent fine halts trace run lies no_panic =
+      elim (faulted_there program (by_fours types.small_arrays any_run) fd values result world trace run lies) [
+        | inl faults ↦ absurd (fine.0 faulted trace faults.0)
+        | inr stops ↦ panics_at_last program prog types names narrow little aligned need kernels own ok needs_ok owns clean_all steady_all G bm lo hi name fd g tr found needs values result e xs top m world args kept mirror covers clear lo_le up hi_le even awake silent fine halts trace stops.0 stops.1 no_panic
+      ]

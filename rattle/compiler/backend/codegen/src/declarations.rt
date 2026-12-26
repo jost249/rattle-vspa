@@ -166,6 +166,10 @@ impl<'a> Items<'a> for &'a Declarations {
     fn limits(&self) -> CompilationConfig {
         self.limits
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 #[never_panics]

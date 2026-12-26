@@ -16,6 +16,8 @@ from Rattle.layout.specs.Lemmas.Lists use bind_fails, get_elem?-slice_get, get_i
 from Rattle.layout.specs.Lemmas.Meanings use has_meaning
 from Rattle.layout.specs.Lemmas.Ranges use knows_value_at
 from Rattle.layout.specs.Soundness use HasAllValues
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.types use
     concrete-Concrete as Concrete, concrete-Node as Node, error-Error as Error
 from Rattle.mir.specs.Items use generics_of, impl_of
@@ -30,7 +32,6 @@ use RattleLanguage.Options
 from RattleLanguage.Options use bind, only_if, traverse
 from RattleLanguage.Proofs.Usable.Lists use all_at, map_at, split_option
 use RattleLanguage.Syntax
-from RattleLanguage.Target use x86_64
 use RattleLanguage.Types
 from RattleLanguage.Types use
     Declarations, a_const, apply_witness, environment_by, from_args, instantiate, lookup, part_of,
@@ -114,24 +115,19 @@ from_args-to_args (_ ∷ rest) = rw (from_args-to_args rest)
 mod _ (m : Meaning) (depth : ℕ) (generics : Generics) (arguments : List Types.Concrete) where
   pub right_count :
       length arguments ≡ generics.parameter_count
-      → environment_by x86_64 (part_of m.program depth) (generics_of generics) arguments
+      → environment_by m.program.target (part_of m.program depth) (generics_of generics) arguments
         ≡ some (with_terms m depth generics.terms (map some arguments))
   right_count same = rw (eqb_of_eq _ _ same)
 
   pub wrong_count :
       length arguments ≢ generics.parameter_count
-      → environment_by x86_64 (part_of m.program depth) (generics_of generics) arguments ≡ none
+      → environment_by m.program.target (part_of m.program depth) (generics_of generics) arguments ≡ none
   wrong_count other = rw (not-eqb_of_ne _ _ other)
 
 pub instantiate_is : (m : Meaning) (generics : Syntax.Generics) (arguments : List Types.Concrete)
     → instantiate m.program generics arguments
-      ≡ environment_by x86_64 (part_of m.program m.program.limits.max_type_depth) generics arguments
-instantiate_is m generics arguments =
-    ap
-      (λ target.
-        environment_by target (part_of m.program m.program.limits.max_type_depth) generics
-          arguments)
-      m.is_x86_64
+      ≡ environment_by m.program.target (part_of m.program m.program.limits.max_type_depth) generics arguments
+instantiate_is _ _ _ = refl
 
 pub no_apply : (more : List Types.Concrete) (value : Types.Concrete)
     → as_witness value ≡ none
@@ -161,17 +157,17 @@ mod _ (m : Meaning) (value : Types.Concrete) (id : ℕ) (arguments : List Types.
       → depth ≢ 0
       → part_of m.program depth value index
         ≡ bind
-            (environment_by x86_64 (part_of m.program (depth - 1)) impl.generics arguments)
+            (environment_by m.program.target (part_of m.program (depth - 1)) impl.generics arguments)
             λ environment. bind (get_elem? impl.parts index) (lookup environment)
   part_is zero _ deep = absurd (deep refl)
   part_is (suc depth) _ _ =
       let less : suc depth - 1 ≡ depth = omega in
-      rw (less, is, found, from_args-to_args, m.is_x86_64)
+      rw (less, is, found, from_args-to_args)
 
   pub method_is : (trait index : ℕ)
       → method_of m.program value trait index []
         ≡ bind
-            (environment_by x86_64
+            (environment_by m.program.target
               (part_of m.program m.program.limits.max_type_depth)
               impl.generics arguments)
             (method_in impl trait index)
@@ -377,7 +373,7 @@ pub meaning_for_call :
     (nodes : List Node) (program : Declarations) (generics : Generics)
     (parameters values : List (Result Concrete Error)) (are_known : Bool)
     → IsAcyclic nodes
-    → program.target ≡ x86_64
+    → (word : Word) → program.target ≡ target_of word
     → ((m : Meaning)
         → m.program ≡ program
         → Explains m nodes
@@ -389,10 +385,10 @@ pub meaning_for_call :
       × Explains m nodes
       × (IsTrue are_known → HasAllValues environment)
       × (HasAllValues environment → Agrees m values environment)
-meaning_for_call nodes program generics parameters values are_known acyclic is_x86_64 loaded
+meaning_for_call nodes program generics parameters values are_known acyclic word is_target loaded
       arguments environment found =
-    let (m, same, explains, unknowns) =
-      has_meaning nodes acyclic program is_x86_64 (value_or_zero environment) in
+    let (m, same, explains, unknowns, _) =
+      has_meaning nodes acyclic program word is_target (value_or_zero environment) in
     let (starts, adds) = loaded m same explains in
     let evaluated =
       sym (instantiate_is m (generics_of generics) arguments)

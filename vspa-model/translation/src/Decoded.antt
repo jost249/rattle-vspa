@@ -1,0 +1,308 @@
+-- The lines a Rattle value of `[[u32; 32]; n]` holds, read from the twin's words (docs/TRANSLATION.md
+-- §8.7, open item "the reading of the contracts on Rattle's values"): a clause on the value Rattle's
+-- memory holds at a pointer (`x.now`, decoded with the type's layout from the bytes loaded there)
+-- is a clause on the twin's `lines_at`, where `Mirror` holds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, from_offset, read_number
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Shape, aggregate_layout, array_shape, decode_fields, elements
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Target use Target, little_endian
+from RattleLanguage.Types use Concrete, Declarations, array_of, scalar
+from RattleLanguage.Value use Pointer, Value, Values, aggregate, int, next_value, no_values, ptr
+from RattleMemory.Memory use Memory, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Copies use array_decode, loaded_words
+from VspaTranslation.Kernels use copy_k, line_at, sum_lo2_k
+from VspaTranslation.KernelWrites use copy_k_lines, lines_at, map_upto_ext
+from VspaTranslation.Relation use Low, Map, Mirror, Reach
+from VspaTranslation.Values use u32_round
+from vspa.Vspa.Kernels use copy_lines, sum_lo2, upto
+use VspaTranslation.Mir as V
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## A value's numbers, as the contracts' lists
+
+abbrev pub values_list : {A : Type 0} → (Value → A) → Values → List A
+values_list f no_values = []
+values_list f (next_value v vs) = f v ∷ values_list f vs
+
+-- A `u32`'s number.
+abbrev pub value_word : Value → ℕ
+value_word (int _ (pos n)) = n
+value_word _ = 0
+
+-- An array's elements, as numbers (`[u32; 32]`), and as lines (`[[u32; 32]; n]`).
+abbrev pub value_words : Value → List ℕ
+value_words (aggregate _ _ vs) = values_list value_word vs
+value_words _ = []
+
+-- The value in a struct whose one field is an array or a struct (`Line { words }`); any other value is itself.
+abbrev pub unwrapped : Value → Value
+unwrapped (aggregate _ _ (next_value (aggregate own v vs) no_values)) = aggregate own v vs
+unwrapped x = x
+
+-- The numbers of an array, or of a struct whose one field is that array: what a block's frame words hold (`Held`).
+abbrev pub held_words : Value → List ℕ
+held_words x = value_words (unwrapped x)
+
+abbrev pub value_lines : Value → List (List ℕ)
+value_lines (aggregate _ _ vs) = values_list value_words vs
+value_lines _ = []
+
+-- ## Decoding
+
+-- `u32`'s layout reads the number in its 4 bytes.
+pub u32_decodes : (target : Target) → target.endianness ≡ little_endian → (sl : Bytes) (v : Value)
+    → (Layout.decode (RattleLanguage.Layout.Scalars.int_layout target u32)) sl ≡ some v
+    → (x : ℕ) × (read_number little_endian 4 sl ≡ some x) × (x < 4294967296 → v ≡ int u32 (pos x))
+u32_decodes target little sl v dec =
+    let (x, rd, made) = bind_found (read_number target.endianness 4 sl) _ dec in
+    (x, rw little at rd, λ small. sym (some-injective _ _ made) ∙ ap (int u32) (u32_round x small))
+
+pub assoc3 : (b a i : ℕ) → b + (a + i) ≡ b + a + i
+assoc3 b a i = omega refl
+
+pub from_from : (a b : ℕ) (bytes : Bytes) → from_offset a (from_offset b bytes) ≡ from_offset (b + a) bytes
+from_from a b bytes = λ t i. ap bytes (assoc3 b a i) t
+
+
+-- The fields of an array, element `k` at `off k`, one after the other.
+pub fields_map : {A : Type 0} (L : Layout) (g : Value → A) (G : ℕ → A) (off : ℕ → ℕ)
+    → ((k : ℕ) → off (suc k) ≡ off k + L.size)
+    → (cnt s : ℕ) (bytes : Bytes) (vals : Values)
+    → ((k : ℕ) → s ≤ k → k < s + cnt → (v : Value) → L.decode (from_offset (off k) bytes) ≡ some v → g v ≡ G k)
+    → decode_fields (elements L (off s) cnt) bytes ≡ some vals
+    → values_list g vals ≡ map G (upto s cnt)
+unfolding upto
+fields_map L g G off step zero s bytes vals each dec = ap (values_list g) (sym (some-injective _ _ dec))
+fields_map L g G off step (suc cnt) s bytes vals each dec =
+    let (v0, v0_is, r1) = bind_found (L.decode (from_offset (off s) bytes)) _ dec in
+    let (rest, r_is, r2) = bind_found (decode_fields (elements L (off s + L.size) cnt) bytes) _ r1 in
+    let vals_is : next_value v0 rest ≡ vals = some-injective _ _ r2 in
+    let first : g v0 ≡ G s = each s (omega refl) (omega refl) v0 v0_is in
+    let r_is' : decode_fields (elements L (off (suc s)) cnt) bytes ≡ some rest =
+      subst⁻¹ (λ o. decode_fields (elements L o cnt) bytes ≡ some rest) (step s) r_is in
+    let later : values_list g rest ≡ map G (upto (suc s) cnt) =
+      fields_map L g G off step cnt (suc s) bytes rest (λ k lo hi. each k (omega lo) (omega hi)) r_is' in
+    subst (λ vs. values_list g vs ≡ map G (upto s (suc cnt))) vals_is (ap₂ (λ x xs. x ∷ xs) first later)
+
+-- An array's layout: its element's, and its size.
+pub array_size : (declarations : Declarations) (d : ℕ) (T : Concrete) (cnt : ℕ) (L : Layout)
+    → layout_within declarations (suc d) (array_of T cnt) ≡ some L
+    → (LT : Layout) × (layout_within declarations d T ≡ some LT) × (L.size ≡ cnt * LT.size)
+array_size declarations d T cnt L lay =
+    let (shape, shaped, made) = bind_found _ _ lay in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is : aggregate_layout declarations.target (array_of T cnt) shape ≡ L = some-injective _ _ made in
+    let shape_is : array_shape LT cnt ≡ shape = some-injective _ _ arr ∙ sh_is in
+    (LT, lt_is, ap (λ (l : Layout). l.size) (sym L_is) ∙ ap (λ (sh : Shape). sh.size) (sym shape_is))
+
+-- `u32`'s layout, at any depth it has one.
+pub u32_layout : (declarations : Declarations) (d : ℕ) (Lw : Layout)
+    → layout_within declarations d (scalar (Ty.int u32)) ≡ some Lw
+    → Lw ≡ RattleLanguage.Layout.Scalars.int_layout declarations.target u32
+u32_layout declarations zero Lw never = absurd (none-ne-some _ never)
+u32_layout declarations (suc d) Lw lay = sym (some-injective _ _ lay)
+
+pub the_offset : (k i : ℕ) → 128 * k + 4 * i ≡ 4 * (32 * k + i)
+the_offset k i = omega refl
+
+-- `[[u32; 32]; n]` decoded from bytes whose word `j` is `F j`: line `k` is `F (32 k)`, …,
+-- `F (32 k + 31)`.
+abbrev pub u32_lines : ℕ → Concrete
+u32_lines n = array_of (array_of (scalar (Ty.int u32)) 32) n
+
+pub decoded_lines : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (d n : ℕ) (L : Layout) → layout_within declarations d (u32_lines n) ≡ some L
+    → (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v
+    → (F : ℕ → ℕ)
+    → ((j : ℕ) → j < 32 * n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * j) bytes) ≡ some x
+        → (x < 4294967296) × (F j ≡ x))
+    → value_lines v ≡ map (λ k. map (λ i. F (32 * k + i)) (upto 0 32)) (upto 0 n)
+decoded_lines declarations little zero n L lay bytes v dec F words = absurd (none-ne-some _ lay)
+decoded_lines declarations little (suc d1) n L lay bytes v dec F words =
+    let (LT, lt_is, vals, vals_is, v_is, _, _) = array_decode declarations d1 (array_of (scalar (Ty.int u32)) 32) n L lay bytes v dec in
+    lines_of d1 LT lt_is vals vals_is v_is
+  where
+    lines_of : (d1 : ℕ) (LT : Layout) → layout_within declarations d1 (array_of (scalar (Ty.int u32)) 32) ≡ some LT
+        → (vals : Values) → decode_fields (elements LT 0 n) bytes ≡ some vals
+        → v ≡ aggregate (u32_lines n) 0 vals
+        → value_lines v ≡ map (λ k. map (λ i. F (32 * k + i)) (upto 0 32)) (upto 0 n)
+    lines_of zero LT lt_is _ _ _ = absurd (none-ne-some _ lt_is)
+    lines_of (suc d2) LT lt_is vals vals_is v_is =
+        let (Lw, lw_is, lt_size) = array_size declarations d2 (scalar (Ty.int u32)) 32 LT lt_is in
+        let w_size : Lw.size ≡ 4 = ap (λ (l : Layout). l.size) (u32_layout declarations d2 Lw lw_is) in
+        let line_size : LT.size ≡ 128 = lt_size ∙ ap (λ z. 32 * z) w_size in
+        let each : (k : ℕ) → 0 ≤ k → k < 0 + n → (vk : Value) → LT.decode (from_offset (128 * k) bytes) ≡ some vk
+            → value_words vk ≡ map (λ i. F (32 * k + i)) (upto 0 32) =
+          λ k _ k_lt vk dk.
+            let (Lw', lw_is', wv, wv_is, vk_is, _, _) =
+              array_decode declarations d2 (scalar (Ty.int u32)) 32 LT lt_is (from_offset (128 * k) bytes) vk dk in
+            let lw_eq : Lw' ≡ RattleLanguage.Layout.Scalars.int_layout declarations.target u32 =
+              u32_layout declarations d2 Lw' lw_is' in
+            let each_w : (i : ℕ) → 0 ≤ i → i < 0 + 32 → (w : Value)
+                → Lw'.decode (from_offset (4 * i) (from_offset (128 * k) bytes)) ≡ some w
+                → value_word w ≡ F (32 * k + i) =
+              λ i _ i_lt w dw.
+                let dw' = subst (λ (l : Layout). l.decode (from_offset (4 * i) (from_offset (128 * k) bytes)) ≡ some w) lw_eq dw in
+                let (x, rd, is_x) = u32_decodes declarations.target little _ w dw' in
+                let at : from_offset (4 * i) (from_offset (128 * k) bytes) ≡ from_offset (4 * (32 * k + i)) bytes =
+                  from_from (4 * i) (128 * k) bytes ∙ ap (λ o. from_offset o bytes) (the_offset k i) in
+                let rd' : read_number little_endian 4 (from_offset (4 * (32 * k + i)) bytes) ≡ some x =
+                  subst (λ sl. read_number little_endian 4 sl ≡ some x) at rd in
+                let (small, F_is) = words (32 * k + i) (omega (k_lt, i_lt)) x rd' in
+                ap value_word (is_x small) ∙ sym F_is in
+            let step_w : (i : ℕ) → 4 * suc i ≡ 4 * i + Lw'.size =
+              λ i. let s4 : Lw'.size ≡ 4 = ap (λ (l : Layout). l.size) lw_eq in omega s4 in
+            ap value_words vk_is
+              ∙ fields_map Lw' value_word (λ i. F (32 * k + i)) (λ i. 4 * i) step_w 32 0
+                  (from_offset (128 * k) bytes) wv each_w wv_is in
+        let step_l : (k : ℕ) → 128 * suc k ≡ 128 * k + LT.size = λ k. omega line_size in
+        ap value_lines v_is
+          ∙ fields_map LT value_words (λ k. map (λ i. F (32 * k + i)) (upto 0 32)) (λ k. 128 * k) step_l n 0
+              bytes vals each vals_is
+
+
+-- ## The value Rattle's memory holds, and the twin's lines
+
+pub half_word : (w k i : ℕ) → w % 4 ≡ 0 → (w + 4 * (32 * k + i)) / 2 ≡ w / 2 + 64 * k + 2 * i
+half_word w k i aligned = omega aligned
+
+-- Where `Mirror` holds, the `[[u32; 32]; n]` that Rattle's memory holds at `P` (the bytes a load of
+-- it reads, decoded with its layout) has as its lines the twin's `lines_at` at `P`'s word `w`.
+pub held_lines : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 4 * (32 * n) ≤ 4294967296
+    → 0 < n → w % 4 ≡ 0
+    → load_bytes memory P (4 * (32 * n)) 4 ≡ done bytes
+    → (d : ℕ) (L : Layout) → layout_within declarations d (u32_lines n) ≡ some L
+    → (v : Value) → L.decode bytes ≡ some v
+    → value_lines v ≡ lines_at m (w / 2) n
+held_lines declarations little bm m memory P w bytes n mirror low reach room nonempty aligned loaded d L lay v dec =
+    let F : ℕ → ℕ = λ j. V.read_word m ((w + 4 * j) / 2) in
+    let words : (j : ℕ) → j < 32 * n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * j) bytes) ≡ some x
+        → (x < 4294967296) × (F j ≡ x) =
+      λ j lt x rd. loaded_words bm m memory P w bytes (32 * n) mirror low reach room (omega nonempty) loaded j lt x rd in
+    decoded_lines declarations little d n L lay bytes v dec F words
+      ∙ map_upto_ext (λ k. map (λ i. F (32 * k + i)) (upto 0 32)) (λ k. line_at m (w / 2 + 64 * k)) 0 n
+          (λ k _ _. map_upto_ext (λ i. F (32 * k + i)) (λ i. V.read_word m (w / 2 + 64 * k + 2 * i)) 0 32
+            (λ i _ _. ap (V.read_word m) (half_word w k i aligned)))
+
+
+-- The words of `[u32; n]`.
+pub decoded_words : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (n d : ℕ) (L : Layout) → layout_within declarations d (array_of (scalar (Ty.int u32)) n) ≡ some L
+    → (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v
+    → (F : ℕ → ℕ)
+    → ((j : ℕ) → j < n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * j) bytes) ≡ some x
+        → (x < 4294967296) × (F j ≡ x))
+    → value_words v ≡ map F (upto 0 n)
+decoded_words declarations little n zero L lay bytes v dec F words = absurd (none-ne-some _ lay)
+decoded_words declarations little n (suc d) L lay bytes v dec F words =
+    let (Lw, lw_is, wv, wv_is, v_is, _, _) = array_decode declarations d (scalar (Ty.int u32)) n L lay bytes v dec in
+    let lw_eq : Lw ≡ RattleLanguage.Layout.Scalars.int_layout declarations.target u32 = u32_layout declarations d Lw lw_is in
+    let each : (i : ℕ) → 0 ≤ i → i < 0 + n → (w : Value) → Lw.decode (from_offset (4 * i) bytes) ≡ some w
+        → value_word w ≡ F i =
+      λ i _ i_lt w dw.
+        let dw' = subst (λ (l : Layout). l.decode (from_offset (4 * i) bytes) ≡ some w) lw_eq dw in
+        let (x, rd, is_x) = u32_decodes declarations.target little _ w dw' in
+        let (small, F_is) = words i (omega i_lt) x rd in
+        ap value_word (is_x small) ∙ sym F_is in
+    let step : (i : ℕ) → 4 * suc i ≡ 4 * i + Lw.size =
+      λ i. let s4 : Lw.size ≡ 4 = ap (λ (l : Layout). l.size) lw_eq in omega s4 in
+    ap value_words v_is ∙ fields_map Lw value_word F (λ i. 4 * i) step n 0 bytes wv each wv_is
+
+-- An array of `u32` that a layout has read is itself.
+pub decoded_flat : (declarations : Declarations) (n d : ℕ) (L : Layout) → layout_within declarations d (array_of (scalar (Ty.int u32)) n) ≡ some L
+    → (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v → unwrapped v ≡ v
+decoded_flat declarations n zero L lay bytes v dec = absurd (none-ne-some _ lay)
+decoded_flat declarations n (suc d) L lay bytes v dec =
+    let (Lw, lw_is, wv, wv_is, v_is, _, _) = array_decode declarations d (scalar (Ty.int u32)) n L lay bytes v dec in
+    subst⁻¹ (λ y. unwrapped y ≡ y) v_is (by_fields n wv
+      (subst (λ (l : Layout). decode_fields (elements l 0 n) bytes ≡ some wv) (u32_layout declarations d Lw lw_is) wv_is))
+  where
+    by_fields : (c : ℕ) (vals : Values)
+        → decode_fields (elements (RattleLanguage.Layout.Scalars.int_layout declarations.target u32) 0 c) bytes ≡ some vals
+        → unwrapped (aggregate (array_of (scalar (Ty.int u32)) n) 0 vals) ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 vals
+    by_fields zero vals is = subst (λ vs. unwrapped (aggregate (array_of (scalar (Ty.int u32)) n) 0 vs) ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 vs)
+      (some-injective _ _ is) refl
+    by_fields (suc c) vals is =
+        let (v0, v0_is, r1) = bind_found (Layout.decode (RattleLanguage.Layout.Scalars.int_layout declarations.target u32) (from_offset 0 bytes)) _ is in
+        let (rest, _, made) = bind_found _ (λ vs. some (next_value v0 vs)) r1 in
+        let (x, _, int_is) = bind_found (read_number declarations.target.endianness 4 (from_offset 0 bytes)) _ v0_is in
+        subst (λ vs. unwrapped (aggregate (array_of (scalar (Ty.int u32)) n) 0 vs) ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 vs) (some-injective _ _ made)
+          (subst (λ w. unwrapped (aggregate (array_of (scalar (Ty.int u32)) n) 0 (next_value w rest)) ≡ aggregate (array_of (scalar (Ty.int u32)) n) 0 (next_value w rest))
+            (some-injective _ _ int_is) refl)
+
+-- The same for one line, `[u32; 32]`.
+pub decoded_line : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (d : ℕ) (L : Layout) → layout_within declarations d (array_of (scalar (Ty.int u32)) 32) ≡ some L
+    → (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v
+    → (F : ℕ → ℕ)
+    → ((j : ℕ) → j < 32 → (x : ℕ) → read_number little_endian 4 (from_offset (4 * j) bytes) ≡ some x
+        → (x < 4294967296) × (F j ≡ x))
+    → value_words v ≡ map F (upto 0 32)
+decoded_line declarations little d = decoded_words declarations little 32 d
+
+pub held_line : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 128 ≤ 4294967296 → w % 4 ≡ 0
+    → load_bytes memory P (4 * 32) 4 ≡ done bytes
+    → (d : ℕ) (L : Layout) → layout_within declarations d (array_of (scalar (Ty.int u32)) 32) ≡ some L
+    → (v : Value) → L.decode bytes ≡ some v
+    → value_words v ≡ line_at m (w / 2)
+held_line declarations little bm m memory P w bytes mirror low reach room aligned loaded d L lay v dec =
+    let F : ℕ → ℕ = λ j. V.read_word m ((w + 4 * j) / 2) in
+    decoded_line declarations little d L lay bytes v dec F
+      (λ j lt x rd. loaded_words bm m memory P w bytes 32 mirror low reach (omega room) (omega refl) loaded j lt x rd)
+      ∙ map_upto_ext F (λ i. V.read_word m (w / 2 + 2 * i)) 0 32
+          (λ i _ _. let e : (w + 4 * i) / 2 ≡ w / 2 + 2 * i = omega aligned in ap (V.read_word m) e)
+
+-- ## The clauses of `pf_copy_sx` and `pf_sum_lo2_sx`, on the twin
+
+-- `y.new ≡ copy_lines n x.now y.old` on the values Rattle's memory holds, before the call at X and
+-- Y and after it at Y, where `Mirror` holds before (twin memory `m`) and after (`m'`): the twin's
+-- lines of Y after the call are those `copy_k` writes.
+pub copy_clause : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (bm : Map) (m m' : V.Mem) (memory memory' : Memory) (X Y : Pointer) (wx wy n : ℕ) (bx by by' : Bytes)
+    → Mirror bm m memory → Low bm (ptr X) wx → Reach bm memory (ptr X) → Low bm (ptr Y) wy → Reach bm memory (ptr Y)
+    → Mirror bm m' memory' → Reach bm memory' (ptr Y)
+    → wx + 4 * (32 * 37) ≤ 4294967296 → wy + 4 * (32 * 32) ≤ 4294967296 → wx % 4 ≡ 0 → wy % 4 ≡ 0 → n ≤ 32
+    → load_bytes memory X (4 * (32 * 37)) 4 ≡ done bx
+    → load_bytes memory Y (4 * (32 * 32)) 4 ≡ done by
+    → load_bytes memory' Y (4 * (32 * 32)) 4 ≡ done by'
+    → (dx dy : ℕ) (LX LY : Layout) → layout_within declarations dx (u32_lines 37) ≡ some LX
+    → layout_within declarations dy (u32_lines 32) ≡ some LY
+    → (x_now y_old y_new : Value) → LX.decode bx ≡ some x_now → LY.decode by ≡ some y_old → LY.decode by' ≡ some y_new
+    → value_lines y_new ≡ copy_lines n (value_lines x_now) (value_lines y_old)
+    → lines_at m' (wy / 2) 32 ≡ lines_at (V.apply_writes m (copy_k.sem (wy ∷ wx ∷ n ∷ []) m).1) (wy / 2) 32
+copy_clause declarations little bm m m' memory memory' X Y wx wy n bx by by' mirror lowx reachx lowy reachy
+    mirror' reachy' roomx roomy alx aly le lx ly ly' dx dy LX LY layx layy x_now y_old y_new decx decy decy' clause =
+    sym (held_lines declarations little bm m' memory' Y wy by' 32 mirror' lowy reachy' roomy (omega refl) aly ly' dy LY layy y_new decy')
+      ∙ clause
+      ∙ ap₂ (copy_lines n)
+          (held_lines declarations little bm m memory X wx bx 37 mirror lowx reachx roomx (omega refl) alx lx dx LX layx x_now decx)
+          (held_lines declarations little bm m memory Y wy by 32 mirror lowy reachy roomy (omega refl) aly ly dy LY layy y_old decy)
+      ∙ sym (copy_k_lines m wy wx n aly le)
+
+-- `result ≡ sum_lo2 line.now` on the value Rattle's memory holds at the line: the result is
+-- `sum_lo2_k`'s.
+pub sum_lo2_clause : (declarations : Declarations) → declarations.target.endianness ≡ little_endian
+    → (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 128 ≤ 4294967296 → w % 4 ≡ 0
+    → load_bytes memory P (4 * 32) 4 ≡ done bytes
+    → (d : ℕ) (L : Layout) → layout_within declarations d (array_of (scalar (Ty.int u32)) 32) ≡ some L
+    → (line_now : Value) → L.decode bytes ≡ some line_now
+    → (r : ℕ) → r ≡ sum_lo2 (value_words line_now)
+    → r ≡ (sum_lo2_k.sem (w ∷ []) m).0
+sum_lo2_clause declarations little bm m memory P w bytes mirror low reach room aligned loaded d L lay line_now dec r clause =
+    clause ∙ ap sum_lo2 (held_line declarations little bm m memory P w bytes mirror low reach room aligned loaded d L lay line_now dec)

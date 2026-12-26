@@ -61,12 +61,14 @@ counts_none :
 counts_none _ (pos _) it = (grind only it, tt)
 counts_none _ (negsuc _) never = let clash : false ≡ true = never in absurd (cc only clash)
 
--- The host's fact that `core` asks for.
-pub reports_silently :
-    (target : Target) → HasCallAs true target bare_calls "report" report_signature
-reports_silently target = record {
+-- For a table that has this row among others.
+pub reports_silently_in :
+    (target : Target) (table : (name : String) → Option SystemCall)
+    → table "report" ≡ some silent_report
+    → HasCallAs true target table "report" report_signature
+reports_silently_in target _ listed = record {
   row = silent_report;
-  listed = refl;
+  listed = listed;
   kind = refl;
   loads = λ _ _. (refl, refl);
   has_footprint = λ arguments fits _ _ _ _. has_its_text target arguments fits;
@@ -74,3 +76,8 @@ reports_silently target = record {
   stops = refl;
   answers = λ _ call. counts_none call call.result;
 }
+
+-- The host's fact that `core` asks for.
+pub reports_silently :
+    (target : Target) → HasCallAs true target bare_calls "report" report_signature
+reports_silently target = reports_silently_in target bare_calls refl

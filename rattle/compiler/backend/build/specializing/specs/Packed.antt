@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `pack` ensures of a whole program's specialized MIR.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from Rattle.codegen.specs.Crate use Crate
+from Rattle.codegen.specs.Program use code_of, function_entry
+from Rattle.codegen.types use unit-Named as Named
+from Rattle.mir.specs.Types.Items.ItemFunction use Function
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleGuarantees.Crates use link, with_id
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use Static
+from RattleLanguage.Target use Target
+from RattleMirOptimizer.Foreign use IsTame
+from RattleMirOptimizer.Inlined use Functions
+from RattleSpecializer.Specialized use AreSpecialized
+from RattleTables.Table use IsIn
+from std.List use List, map
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev no_calls : (name : String) → Option SystemCall
+no_calls _ = none
+
+-- Neither what it declares nor its functions depend on the system calls.
+abbrev pub linked : Target → CompilationConfig → List Crate → Program
+linked target limits crates = link target limits no_calls (map code_of crates)
+
+-- A program that these crates make up, with any system calls. It may have more statics, such as
+-- those of a loader, and foreign code with none of these functions' ids.
+pub record IsMadeOf (target : Target) (limits : CompilationConfig) (crates : List Crate)
+    (functions : List (Named Function)) (program : Program) : Type 0 where
+  pub declarations : program.declarations ≡ (linked target limits crates).declarations
+  pub same_functions : program.functions ≡ (linked target limits crates).functions
+  pub has_statics :
+      (it : Static) → IsIn it (linked target limits crates).statics → IsIn it program.statics
+  pub is_tame : IsTame program.foreign
+  pub avoids : (it : Named Function)
+      → IsIn it functions
+      → program.foreign it.id ≡ no_foreign_code it.id
+
+abbrev pub or_else : {A : Type 0} → Option A → Option A → Option A
+or_else (some it) _ = some it
+or_else none other = other
+
+-- These functions take the place of those with the same ids, and the others stay as they are.
+abbrev pub replacing : List (Named Function) → Functions → Functions
+replacing new old id = or_else (with_id (map function_entry new) id) (old id)
+
+pub record ArePacked (target : Target) (limits : CompilationConfig) (crates : List Crate)
+    (functions : List (Named Function)) : Type 1 where
+  pub within : (program : Program)
+      → IsMadeOf target limits crates functions program
+      → AreSpecialized program (replacing functions program.functions)

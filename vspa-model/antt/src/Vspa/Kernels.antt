@@ -1,0 +1,237 @@
+-- Mirror of the kernel specs of VspaModel/Proofs (the `post` of each `KernelSpec` in
+-- Proofs/Kernel.lean), for Rattle crates that implement those kernels. A DMEM line of 32-bit
+-- words is a list of native ℕ (Rattle: `[u32; N]` is `List ℕ`).
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use bit_and-eq-zero, bit_and-two-pow-sub-one, bit_and_comm, bit_or-eq-add, two-pow-pos
+from native.Bool use eq_of_all_below, eqb, ltb, ltb-eq-true_iff, of_all_below
+from std.Bool use Bool, cond, xor
+from vspa.Vspa.Ops use
+    add_aligned, add_exact, f32_one, fneg, ld_hfx_bits, mul_exact, sadd, smad, smul, st_hfx_bits, st_hfx_mag,
+    sum_or_zero
+from vspa.Vspa.F32 use
+    F32, Half, decode, exp_field, f32_mk, f32_neg, frac_field, round_enc, round_enc_nz, scale_trunc
+from native.List use drop, get_or, length, take
+from native.Nat use mod-eq_of_lt, mod-lt
+from std.List use List, map, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## `pf_sum_lo2_sx` (Proofs/SumLo2.lean)
+
+-- Σ (w &&& 0x7FFF) over the words of a line, in ℕ (no wrap).
+unfoldable pub lo_sum : List ℕ → ℕ
+lo_sum [] = 0
+lo_sum (w ∷ rest) = w % 2 ^ 15 + lo_sum rest
+
+-- Lean `sumLo2Spec w`: acc = Σ_{i<32} (w i &&& 0x7FFF) on 32-bit words, result acc + acc. For the
+-- 32 words of a line neither sum wraps (`lo_sum_le`), so this is the Word value as a ℕ.
+unfoldable pub sum_lo2 : List ℕ → ℕ
+sum_lo2 line = (lo_sum line + lo_sum line) % 2 ^ 32
+
+pub lo_sum_le : (line : List ℕ) → lo_sum line ≤ 32767 * length line
+unfolding lo_sum
+lo_sum_le [] = omega
+lo_sum_le (w ∷ rest) = omega (mod-lt w (two-pow-pos 15), lo_sum_le rest)
+
+-- On a line of 32 words, `sum_lo2` is twice the sum: the result fits 21 bits.
+pub sum_lo2-no_wrap : (line : List ℕ) → length line ≤ 32 → sum_lo2 line ≡ lo_sum line + lo_sum line
+unfolding sum_lo2
+sum_lo2-no_wrap line h = mod-eq_of_lt (omega (lo_sum_le line))
+
+-- ## `pf_bitrev_sx` (Proofs/BitrevArith.lean, BitrevIter.lean)
+
+-- `rev_go k g acc`: shift the low k bits of g, lowest first, into acc.
+unfoldable pub rev_go : ℕ → ℕ → ℕ → ℕ
+rev_go zero g acc = acc
+rev_go (suc k) g acc = rev_go k (g / 2) (acc * 2 + g % 2)
+
+-- Lean `rev10 g = (List.range 10).foldl (fun acc i => acc * 2 + (g >>> i) % 2) 0`: step i takes
+-- bit i of g, which `rev_go` reads as the lowest bit of g shifted i times.
+unfoldable pub rev10 : ℕ → ℕ
+rev10 g = rev_go 10 g 0
+
+-- Lean `rev10_lt_all`, `rev10_rev10_all`: decided over all 1024 indices.
+pub rev10_lt : (g : ℕ) → g < 1024 → rev10 g < 1024
+unfolding rev10 rev_go
+rev10_lt g h = (ltb-eq-true_iff (rev10 g) 1024).0 (of_all_below 1024 (λ k. ltb (rev10 k) 1024) refl g h)
+
+pub rev10_rev10 : (g : ℕ) → g < 1024 → rev10 (rev10 g) ≡ g
+unfolding rev10 rev_go
+rev10_rev10 g h = eq_of_all_below 1024 (λ k. rev10 (rev10 k)) (λ k. k) refl g h
+
+-- So rev10 is injective below 1024.
+pub rev10_inj : (g h : ℕ) → g < 1024 → h < 1024 → rev10 g ≡ rev10 h → g ≡ h
+rev10_inj g h hg hh e = sym (rev10_rev10 g hg) ∙ ap rev10 e ∙ rev10_rev10 h hh
+
+-- ## `pf_copy_sx` (Proofs/Copy.lean)
+
+-- Lean `cpHalf h = hfx(h · 1 + 0)`: `srcConv .halfFixed` is `ld_hfx`, `rmad s0 s1 s2` is
+-- `smad s0 s1 s2` (= s2 + s0 · s1), `wrConv .halfFixed` is `st_hfx`.
+unfoldable pub cp_half : Half → Half
+cp_half h = st_hfx_bits (smad (ld_hfx_bits h) f32_one 0)
+
+-- Lean `copyWord w = cpHalf lo ||| cpHalf hi <<< 16`; both halves are below 2^16, so `|||` is `+`.
+unfoldable pub copy_word : F32 → F32
+copy_word w = cp_half (w % 2 ^ 16) + cp_half (w / 2 ^ 16 % 2 ^ 16) * 2 ^ 16
+
+-- What the AU does to a half_fixed word: nothing, except that −0 (0x8000) becomes +0.
+-- Decided over all 65536 patterns.
+pub cp_half-flush : (h : Half) → h < 2 ^ 16 → cp_half h ≡ cond (eqb h 0x8000) 0 h
+unfolding cp_half st_hfx_bits st_hfx_mag smad sadd smul ld_hfx_bits decode round_enc round_enc_nz scale_trunc
+  mul_exact add_exact add_aligned sum_or_zero f32_mk exp_field frac_field f32_neg xor
+cp_half-flush h lt = eq_of_all_below 65536 (λ k. cp_half k) (λ k. cond (eqb k 0x8000) 0 k) refl h lt
+
+pub cp_half_lt : (h : Half) → h < 2 ^ 16 → cp_half h < 2 ^ 16
+cp_half_lt h lt = let f : cp_half h ≡ cond (eqb h 0x8000) 0 h = cp_half-flush h lt in grind
+
+-- `copy_half(w & 0xFFFF) | (copy_half(w >> 16) << 16)`, as a clause sees it.
+pub copy_word-impl : (w : F32) → w < 2 ^ 32
+    → bit_or (cp_half (bit_and w 65535)) (cp_half (w / 2 ^ 16) * 2 ^ 16 % 2 ^ 32) ≡ copy_word w
+unfolding copy_word
+copy_word-impl w lt =
+    let lo_e : bit_and w 65535 ≡ w % 2 ^ 16 = bit_and-two-pow-sub-one 16 w in
+    let hi_lt : w / 2 ^ 16 < 2 ^ 16 = omega in
+    let hi_e : w / 2 ^ 16 % 2 ^ 16 ≡ w / 2 ^ 16 = mod-eq_of_lt hi_lt in
+    let hL : cp_half (w % 2 ^ 16) < 2 ^ 16 = cp_half_lt (w % 2 ^ 16) (mod-lt w (two-pow-pos 16)) in
+    let hH : cp_half (w / 2 ^ 16) < 2 ^ 16 = cp_half_lt (w / 2 ^ 16) hi_lt in
+    let m : cp_half (w / 2 ^ 16) * 2 ^ 16 % 2 ^ 32 ≡ cp_half (w / 2 ^ 16) * 2 ^ 16 =
+      mod-eq_of_lt {n = cp_half (w / 2 ^ 16) * 2 ^ 16} {m = 2 ^ 32} omega in
+    let z : bit_and (cp_half (w % 2 ^ 16)) (cp_half (w / 2 ^ 16) * 2 ^ 16) ≡ 0 =
+      bit_and_comm (cp_half (w % 2 ^ 16)) (cp_half (w / 2 ^ 16) * 2 ^ 16)
+      ∙ bit_and-eq-zero 16 (cp_half (w / 2 ^ 16) * 2 ^ 16) (cp_half (w % 2 ^ 16)) omega hL in
+    rw (lo_e, m, hi_e) (bit_or-eq-add (cp_half (w % 2 ^ 16)) (cp_half (w / 2 ^ 16) * 2 ^ 16) z)
+
+-- `pf_copy_sx` on lines, as a Rattle clause sees `y: &mut [[u32; 32]; N]`: the first n lines of y
+-- become the copied lines of x, the others stay (Lean `copyKernel.post`: Y[g] = copyWord X[g] for
+-- g < 32 n, every other word unchanged; a line is 32 words, so word g is word g % 32 of line g / 32).
+unfoldable pub copy_lines : ℕ → List (List ℕ) → List (List ℕ) → List (List ℕ)
+copy_lines zero xs ys = ys
+copy_lines (suc n) xs [] = []
+copy_lines (suc n) [] (y ∷ ys) = y ∷ ys
+copy_lines (suc n) (x ∷ xs) (y ∷ ys) = map copy_word x ∷ copy_lines n xs ys
+
+-- With n lines in y and at least n in x, the n copied lines of x.
+pub copy_lines-all : (n : ℕ) (xs ys : List (List ℕ)) → length ys ≡ n → n ≤ length xs
+    → copy_lines n xs ys ≡ map (map copy_word) (take n xs)
+unfolding copy_lines
+copy_lines-all zero xs [] e h = refl
+copy_lines-all zero xs (y ∷ ys) e h = absurd (omega e)
+copy_lines-all (suc n) xs [] e h = absurd (omega e)
+copy_lines-all (suc n) [] (y ∷ ys) e h = absurd (omega h)
+copy_lines-all (suc n) (x ∷ xs) (y ∷ ys) e h =
+    ap (λ r. map copy_word x ∷ r) (copy_lines-all n xs ys (omega e) (omega h))
+
+-- ## What the specs of the arithmetic kernels share
+--
+-- An `Array` is a `List ℕ`, `xs[i]!` is `get_or xs i 0`, `(List.range n).map f` is `map f (upto 0 n)`, and a `BitVec 16` is a ℕ
+-- below 2^16. The 16-bit values here are all below 2^16 (`st_hfx_bits`, `half`), so `setWidth` changes nothing and `|||` of disjoint
+-- halves is `+`.
+
+-- `(List.range n).map id` from s: s, s + 1, …, s + n − 1.
+unfoldable pub upto : ℕ → ℕ → List ℕ
+upto s zero = []
+upto s (suc n) = s ∷ upto (suc s) n
+
+-- Lean `hfx x = (stHfx Cfg.manual x).bits`, `unh h = ldHfx ⟨h⟩`.
+unfoldable pub hfx : F32 → Half
+hfx x = st_hfx_bits x
+
+unfoldable pub unh : Half → F32
+unh h = ld_hfx_bits h
+
+-- Lean `half ws i`: half-word i of a line (even = low half).
+unfoldable pub half : List ℕ → ℕ → Half
+half ws i = cond (eqb (i % 2) 0) (get_or ws (i / 2) 0 % 2 ^ 16) (get_or ws (i / 2) 0 / 2 ^ 16 % 2 ^ 16)
+
+-- Lean `cmadLane s0i s1i s0j s1j s2i`: s2i + (s0i·s1i + s0j·s1j), every step truncated.
+unfoldable pub cmad_lane : F32 → F32 → F32 → F32 → F32 → F32
+cmad_lane s0i s1i s0j s1j s2i = sadd s2i (sadd (smul s0i s1i) (smul s0j s1j))
+
+-- ## The kernels on blocks of words, as a Rattle clause says it
+
+-- The first `n` lines of `from`. The copy goes through the arithmetic unit.
+abbrev pub copied : (n : ℕ) (from : List ℕ) → List ℕ
+copied n from = map copy_word (take (32 * n) from)
+
+-- Word `rev10 g` is word `g` of `from`.
+unfoldable pub reversed : (from : List ℕ) → List ℕ
+reversed from = map (λ g. get_or from (rev10 g) 0) (upto 0 1024)
+
+-- ## `own_cmul_conj` (kernels/cmul_conj/CmulConj.lean, `cmulWord`)
+
+-- One element, the real part in the low half: (ar br + ai bi, ar bi − ai br). `x ^^^ 0x80000000` is `fneg`.
+unfoldable pub cmul_word : F32 → F32 → F32
+cmul_word a b =
+    let ar = unh (a % 2 ^ 16) in
+    let ai = unh (a / 2 ^ 16 % 2 ^ 16) in
+    let br = unh (b % 2 ^ 16) in
+    let bi = unh (b / 2 ^ 16 % 2 ^ 16) in
+    hfx (cmad_lane ar br ai bi 0) + hfx (cmad_lane (fneg ai) br ar bi 0) * 2 ^ 16
+
+-- The first `count` words of two lists, taken together one by one.
+abbrev pub zipped : (ℕ → ℕ → ℕ) → ℕ → List ℕ → List ℕ → List ℕ
+zipped _ zero _ _ = []
+zipped _ (suc _) [] _ = []
+zipped _ (suc _) (_ ∷ _) [] = []
+zipped f (suc count) (x ∷ xs) (y ∷ ys) = f x y ∷ zipped f count xs ys
+
+-- The words that the kernel writes, from those that it loads of `a` and of `b`.
+abbrev pub cmul_conj : (n : ℕ) (a b : List ℕ) → List ℕ
+cmul_conj n = zipped cmul_word (32 * n)
+
+-- ## `own_fir16` (kernels/fir16/Fir16.lean, `fir`)
+
+-- Part `p` (0 real, 1 imaginary) of the first `k` products of taps and samples, added up as `rmad` does: tap `i` is half-word `i` of `h`, and it goes with word `i` of `x`.
+unfoldable pub fir_sum : (p : ℕ) (x h : List ℕ) (k : ℕ) → F32
+fir_sum _ _ _ zero = 0
+fir_sum p x h (suc k) = smad (unh (half h k)) (unh (half x (2 * k + p))) (fir_sum p x h k)
+
+-- One word of the output, from the sample at its place and the 15 after it.
+unfoldable pub fir16_word : (x h : List ℕ) → ℕ
+fir16_word x h = hfx (fir_sum 0 x h 16) + hfx (fir_sum 1 x h 16) * 2 ^ 16
+
+-- `count` words, each one sample further on.
+abbrev pub fir16_from : (count : ℕ) (x h : List ℕ) → List ℕ
+fir16_from zero _ _ = []
+fir16_from (suc count) x h = fir16_word x h ∷ fir16_from count (drop 1 x) h
+
+-- The words that the kernel writes, from those that it loads of `x` and of the taps `h`.
+abbrev pub fir16 : (n : ℕ) (x h : List ℕ) → List ℕ
+fir16 n = fir16_from (32 * n)
+
+-- ## `own_dot_conj` (kernels/dot_conj/DotConj.lean, `sum`)
+
+-- `addMul`: part `p` (0 real, 1 imaginary) of conj(a) b for word `i` of `a` and of `b`, added to `s`.
+unfoldable pub dot_add : (p : ℕ) (a b : List ℕ) (i : ℕ) (s : F32) → F32
+dot_add p a b i s =
+    let ar = unh (half a (2 * i)) in
+    let ai = unh (half a (2 * i + 1)) in
+    let br = unh (half b (2 * i)) in
+    let bi = unh (half b (2 * i + 1)) in
+    cond (eqb p 0) (cmad_lane ar br ai bi s) (cmad_lane (fneg ai) br ar bi s)
+
+-- `sums`: sum `k` of 16 after `lines` lines, with the words `k` and `k + 16` of each.
+unfoldable pub dot_sum : (p : ℕ) (a b : List ℕ) (k lines : ℕ) → F32
+dot_sum _ _ _ _ zero = 0
+dot_sum p a b k (suc l) = dot_add p a b (32 * l + k + 16) (dot_add p a b (32 * l + k) (dot_sum p a b k l))
+
+-- `total`: the first `count` of the 16 sums, added up. The unit adds z · 1 for a complex z.
+unfoldable pub dot_total : (p : ℕ) (a b : List ℕ) (lines count : ℕ) → F32
+dot_total _ _ _ _ zero = 0
+dot_total p a b lines (suc k) =
+    let re = dot_sum 0 a b k lines in
+    let im = dot_sum 1 a b k lines in
+    let s = dot_total p a b lines k in
+    cond (eqb p 0) (cmad_lane re f32_one (fneg im) 0 s) (cmad_lane im f32_one re 0 s)
+
+-- `count` copies of a complex number.
+unfoldable pub copies : (count : ℕ) (re im : F32) → List ℕ
+copies zero _ _ = []
+copies (suc count) re im = re ∷ im ∷ copies count re im
+
+-- The line that the kernel writes, from the words that it loads of `a` and `b`: `2 n` lines of each are in the sum.
+unfoldable pub dot_conj : (n : ℕ) (a b : List ℕ) → List ℕ
+dot_conj n a b = copies 16 (dot_total 0 a b (2 * n) 16) (dot_total 1 a b (2 * n) 16)
+
+pub dot_conj_long : (n : ℕ) (a b : List ℕ) → length (dot_conj n a b) ≡ 32
+unfolding dot_conj copies
+dot_conj_long _ _ _ = refl

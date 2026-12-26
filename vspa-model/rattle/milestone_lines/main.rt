@@ -1,0 +1,36 @@
+// Buffers for a vector kernel that get their alignment from their type: `Line` is an array on a multiple of
+// 128 bytes, and so is each element of an array of `Line`. The small array in `line_calls` would move them off it otherwise.
+#[repr(C, align(128))]
+#[derive(Clone, Copy)]
+struct Line {
+    words: [u32; 32],
+}
+
+unsafe extern "C" {
+    /// `n` lines from `x` to `y`; the kernel reads five lines of `x` past them.
+    #[link_name = "pf_copy_sx"]
+    fn copy_kernel(y: *mut u32, x: *const u32, n: u32);
+}
+
+fn fill(line: &mut Line, seed: u32) {
+    let mut i: usize = 0;
+    while i < 32 {
+        line.words[i] = seed.wrapping_mul(2654435761).wrapping_add(i as u32) & 0x3fff3fff;
+        i += 1;
+    }
+}
+
+fn line_calls(a: u32, b: u32) -> u32 {
+    let mut odd = [0u32; 3];
+    let mut x = [Line { words: [0; 32] }; 7];
+    let mut y = [Line { words: [0; 32] }; 2];
+    odd[(a & 1) as usize] = b;
+    fill(&mut x[0], a);
+    fill(&mut x[1], b);
+    unsafe { copy_kernel(&raw mut y as *mut u32, &raw const x as *const u32, 2) };
+    y[(a & 1) as usize].words[(b & 31) as usize].wrapping_add(odd[(b & 1) as usize])
+}
+
+fn main() -> u8 {
+    (line_calls(3, 4) & 0xff) as u8
+}

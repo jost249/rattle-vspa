@@ -1,0 +1,1022 @@
+-- Code whose guarded run ends after some fuel, whatever Rattle's run does: each loop tests at its head that a counter is below a bound,
+-- and each round that goes on adds 1 to the counter and leaves the bound alone (`climbs`); calls nest at most `depth` deep (`ends`).
+-- Both are computed, so for one program `settles` needs no claim about termination.
+--
+-- A routine outside Rattle counts as one step, if its result and its writes are words (`GivesWords`).
+--
+-- The words have to be words: a counter below its bound can take one more only if the bound is below 2 ^ 32 (`Small`). Lean has that by
+-- the types of its registers and memory.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLists.Cases use both_true, by_test, none_or_some
+from VspaTranslation.Bounds use apply_lt, apply_unary_lt
+from VspaTranslation.Fuel use Ended, out_ended, stuck_ended, told_le
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use may_call, ◌⸴◌
+from VspaTranslation.Told use
+    Kernels, Told, exec_told, guarded_value, or_stuck, out_of_fuel, stuck, told_block, told_call, told_cond
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, map, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## What is computed of the code
+
+abbrev mutual
+  -- Whether the code writes local `l`.
+  pub writes : (l : ℕ) → V.Stmts → Bool
+  writes l V.snil = false
+  writes l (V.scons s rest) = writes_one l s || writes l rest
+
+  pub writes_one : (l : ℕ) → V.Stmt → Bool
+  writes_one l (V.assign k _) = eqb k l
+  writes_one l (V.call k _ _) = eqb k l
+  writes_one l (V.cond _ a b) = writes l a || writes l b
+  writes_one l (V.block b) = writes l b
+  writes_one l (V.loop b) = writes l b
+  writes_one _ _ = false
+
+abbrev mutual
+  -- Whether it may end in `exits d`.
+  pub skips : (d : ℕ) → V.Stmts → Bool
+  skips d V.snil = false
+  skips d (V.scons s rest) = skips_one d s || skips d rest
+
+  pub skips_one : (d : ℕ) → V.Stmt → Bool
+  skips_one d (V.exit k) = eqb k d
+  skips_one d (V.cond _ a b) = skips d a || skips d b
+  skips_one d (V.block b) = skips (suc d) b
+  skips_one d (V.loop b) = skips (suc d) b
+  skips_one _ _ = false
+
+abbrev pub leaves : V.Stmts → Bool
+leaves (V.scons (V.exit (suc _)) _) = true
+leaves (V.scons (V.ret _) _) = true
+leaves (V.scons V.abort _) = true
+leaves _ = false
+
+abbrev mutual
+  -- Whether every way through that goes on (to the end, or by `exits 0`) adds 1 to `i`, once.
+  pub bumps : (i : ℕ) → V.Stmts → Bool
+  bumps i V.snil = false
+  bumps i (V.scons s rest) = pick (writes_one i s) (adds i s && not (writes i rest)) (not (skips_one 0 s) && bumps i rest)
+
+  pub adds : (i : ℕ) → V.Stmt → Bool
+  adds i (V.assign _ (V.binary V.add (V.loc j) (V.const k))) = eqb j i && eqb k 1
+  adds i (V.cond _ a b) = (bumps i a || leaves a) && (bumps i b || leaves b)
+  adds _ _ = false
+
+abbrev pub is_kept : V.Operand → V.Stmts → Bool
+is_kept (V.const _) _ = true
+is_kept (V.loc j) code = not (writes j code)
+
+-- The body of a loop that counts up to a bound.
+abbrev pub climbs : V.Stmts → Bool
+climbs (V.scons (V.assign t (V.binary V.is_below (V.loc i) k)) (V.scons (V.cond (V.loc t') a (V.scons (V.exit (suc d)) dead)) rest)) =
+    let code = V.scons (V.cond (V.loc t') a (V.scons (V.exit (suc d)) dead)) rest in
+    (eqb t' t && not (eqb t i)) && (is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code) && bumps i code)
+climbs _ = false
+
+abbrev mutual
+  pub ends_with : (callee : String → Bool) → V.Stmts → Bool
+  ends_with callee V.snil = true
+  ends_with callee (V.scons s rest) = ends_one callee s && ends_with callee rest
+
+  pub ends_one : (callee : String → Bool) → V.Stmt → Bool
+  ends_one callee (V.call _ (V.fn name) _) = callee name
+  ends_one callee (V.cond _ a b) = ends_with callee a && ends_with callee b
+  ends_one callee (V.block b) = ends_with callee b
+  ends_one callee (V.loop b) = climbs b && ends_with callee b
+  ends_one callee _ = true
+
+abbrev pub ends_found : (V.Stmts → Bool) → Option V.Fn → Bool
+ends_found its (some g) = its g.body
+ends_found _ none = true
+
+-- Every loop counts up to a bound, and calls nest at most `depth` deep. A routine outside Rattle is one step.
+abbrev pub ends : V.Program → (depth : ℕ) → V.Stmts → Bool
+ends prog zero = ends_with (λ _. false)
+ends prog (suc depth) = ends_with (λ name. ends_found (ends prog depth) (V.find_fn prog name))
+
+abbrev pub plain_op : V.Operand → Bool
+plain_op (V.loc _) = true
+plain_op (V.const v) = ltb v V.word_size
+
+abbrev pub plain_ops : List V.Operand → Bool
+plain_ops [] = true
+plain_ops (x ∷ xs) = plain_op x && plain_ops xs
+
+abbrev pub plain_value : V.Rvalue → Bool
+plain_value (V.copy x) = plain_op x
+plain_value (V.unary _ _) = true
+plain_value (V.binary _ x y) = plain_op x && plain_op y
+plain_value (V.load _ _) = true
+plain_value (V.addr_of _) = true
+plain_value (V.block_at _ _) = true
+
+abbrev mutual
+  -- The constants are words.
+  pub plain : V.Stmts → Bool
+  plain V.snil = true
+  plain (V.scons s rest) = plain_one s && plain rest
+
+  pub plain_one : V.Stmt → Bool
+  plain_one (V.assign _ rv) = plain_value rv
+  plain_one (V.store _ _ _) = true
+  plain_one (V.call _ _ args) = plain_ops args
+  plain_one (V.cond _ a b) = plain a && plain b
+  plain_one (V.block b) = plain b
+  plain_one (V.loop b) = plain b
+  plain_one (V.ret x) = plain_op x
+  plain_one _ = true
+
+-- The writes of a routine are half words.
+abbrev pub AllHalves : List (ℕ × ℕ) → Type 0
+AllHalves [] = Unit
+AllHalves (w ∷ ws) = (w.1 < 65536) × AllHalves ws
+
+-- A routine outside Rattle that gives words, whatever its arguments and the memory are. In Lean its type says that.
+abbrev pub GivesWords : V.Foreign → Type 0
+GivesWords g = (args : List ℕ) (m : V.Mem) → ((g.sem args m).0 < 4294967296) × AllHalves (g.sem args m).1
+
+abbrev mutual
+  -- Every routine that the code calls gives words.
+  pub Trusts : V.Stmts → Type 0
+  Trusts V.snil = Unit
+  Trusts (V.scons s rest) = TrustsOne s × Trusts rest
+
+  pub TrustsOne : V.Stmt → Type 0
+  TrustsOne (V.call _ (V.foreign g) _) = GivesWords g
+  TrustsOne (V.cond _ a b) = Trusts a × Trusts b
+  TrustsOne (V.block b) = Trusts b
+  TrustsOne (V.loop b) = Trusts b
+  TrustsOne _ = Unit
+
+-- What `settles` asks of the code: that its constants are words and that its routines give words.
+abbrev pub Plain : V.Stmts → Type 0
+Plain code = (plain code ≡ true) × Trusts code
+
+abbrev pub AllPlain : V.Program → Type 0
+AllPlain [] = Unit
+AllPlain (g ∷ rest) = Plain g.body × AllPlain rest
+
+abbrev mutual
+  -- The routines that the code calls.
+  pub called : V.Stmts → List V.Foreign
+  called V.snil = []
+  called (V.scons s rest) = called_by s ++ called rest
+
+  pub called_by : V.Stmt → List V.Foreign
+  called_by (V.call _ (V.foreign g) _) = [ g ]
+  called_by (V.cond _ a b) = called a ++ called b
+  called_by (V.block b) = called b
+  called_by (V.loop b) = called b
+  called_by _ = []
+
+abbrev pub AllGive : List V.Foreign → Type 0
+AllGive [] = Unit
+AllGive (g ∷ gs) = GivesWords g × AllGive gs
+
+give_apart : (gs hs : List V.Foreign) → AllGive (gs ++ hs) → AllGive gs × AllGive hs
+give_apart [] _ all = (tt, all)
+give_apart (_ ∷ gs) hs (it, all) = let (here, there) = give_apart gs hs all in ((it, here), there)
+
+mutual
+  -- So `Trusts` of a program's code asks for one proof per call.
+  pub trusts_from : (code : V.Stmts) → AllGive (called code) → Trusts code
+  trusts_from V.snil _ = tt
+  trusts_from (V.scons s rest) all = let (here, there) = give_apart (called_by s) (called rest) all in (trusts_one s here, trusts_from rest there)
+
+  trusts_one : (s : V.Stmt) → AllGive (called_by s) → TrustsOne s
+  trusts_one (V.assign _ _) _ = tt
+  trusts_one (V.store _ _ _) _ = tt
+  trusts_one (V.call _ (V.fn _) _) _ = tt
+  trusts_one (V.call _ (V.foreign _) _) (it, _) = it
+  trusts_one (V.cond _ a b) all = let (here, there) = give_apart (called a) (called b) all in (trusts_from a here, trusts_from b there)
+  trusts_one (V.block b) all = trusts_from b all
+  trusts_one (V.loop b) all = trusts_from b all
+  trusts_one (V.exit _) _ = tt
+  trusts_one (V.ret _) _ = tt
+  trusts_one V.abort _ = tt
+
+both_fine : {A B : Type 0} (a b : Bool) → ((a && b) ≡ true) × (A × B) → ((a ≡ true) × A) × ((b ≡ true) × B)
+both_fine a b (ok, (x, y)) = let (here, there) = both_true a b ok in ((here, x), (there, y))
+
+pub found_plain : (fns : V.Program) (name : String) (g : V.Fn) → AllPlain fns → V.find_fn fns name ≡ some g → Plain g.body
+found_plain [] name g _ never = absurd (none-ne-some _ never)
+found_plain (f ∷ rest) name g ok is =
+    by_test (V.same_name f.name name)
+      (λ yes. subst (λ (it : V.Fn). Plain it.body) (some-injective _ _ (rw yes at is)) ok.0)
+      (λ no. found_plain rest name g ok.1 (rw no at is))
+
+-- ## Words
+
+pub record Small (e : V.Locals) (m : V.Mem) : Type 0 where
+  pub locals : (l : ℕ) → e l < 4294967296
+  pub halves : (h : ℕ) → m h < 65536
+
+small_op : {e : V.Locals} {m : V.Mem} (x : V.Operand) → Small e m → plain_op x ≡ true → V.val e x < 4294967296
+small_op (V.loc l) small _ = small.locals l
+small_op (V.const v) _ ok = grind_qf only ok
+
+pub small_set : {e : V.Locals} {m : V.Mem} (l v : ℕ) → Small e m → v < 4294967296 → Small (V.set_l e l v) m
+small_set l v small lt = record {
+  locals = λ i. by_test (eqb i l) (λ yes. rw yes lt) (λ no. rw no (small.locals i));
+  halves = small.halves;
+}
+
+small_entry : {e : V.Locals} {m : V.Mem} (args : List V.Operand) (i : ℕ) → Small e m → plain_ops args ≡ true → V.entry_locals e args i < 4294967296
+small_entry [] i _ _ = omega
+small_entry (x ∷ _) zero small ok = small_op x small (both_true _ _ ok).0
+small_entry (_ ∷ xs) (suc i) small ok = small_entry xs i small (both_true _ _ ok).1
+
+-- The locals at the entry of a callee.
+pub small_at : {e : V.Locals} {m : V.Mem} (args : List V.Operand) → Small e m → plain_ops args ≡ true → Small (V.entry_locals e args) m
+small_at args small ok = record { locals = λ i. small_entry args i small ok; halves = small.halves }
+
+pub small_load : {e : V.Locals} {m : V.Mem} (w : V.Width) (p : ℕ) → Small e m → V.load_value m w p < 4294967296
+small_load V.bits8 p small = omega
+small_load V.bits16 p small = omega (small.halves (p / 2))
+small_load V.bits32 p small = omega (small.halves (p / 2 - p / 2 % 2 + 1), small.halves (p / 2 - p / 2 % 2))
+
+small_value : (G : ℕ → Bool) (e : V.Locals) (m : V.Mem) (top : ℕ) (rv : V.Rvalue) (v : ℕ) → Small e m → plain_value rv ≡ true
+    → guarded_value G e m top rv ≡ some v → v < 4294967296
+small_value G e m top (V.copy x) v small ok is = subst (λ n. n < 4294967296) (some-injective _ _ is) (small_op x small ok)
+small_value G e m top (V.unary op x) v small _ is = subst (λ n. n < 4294967296) (some-injective _ _ is) (apply_unary_lt op (V.val e x))
+small_value G e m top (V.binary op x y) v small ok is =
+    let (here, there) = both_true _ _ ok in
+    by_test (V.can_apply op (V.val e y))
+      (λ yes. subst (λ n. n < 4294967296) (some-injective _ _ (rw yes at is)) (apply_lt op (V.val e x) (V.val e y) (small_op x small here) (small_op y small there)))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+small_value G e m top (V.load w p) v small _ is =
+    by_test (V.may_touch G w (V.val e p))
+      (λ yes. subst (λ n. n < 4294967296) (some-injective _ _ (rw yes at is)) (small_load w (V.val e p) small))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+small_value G e m top (V.addr_of l) v small _ is = subst (λ n. n < 4294967296) (some-injective _ _ is) omega
+small_value G e m top (V.block_at l _) v small _ is = subst (λ n. n < 4294967296) (some-injective _ _ is) omega
+
+halves_put : (m : V.Mem) (i v : ℕ) → ((h : ℕ) → m h < 65536) → v < 65536 → (h : ℕ) → V.upd_mem m i v h < 65536
+halves_put m i v small lt h = by_test (eqb h i) (λ yes. rw yes lt) (λ no. rw no (small h))
+
+small_writes : (ws : List (ℕ × ℕ)) (m : V.Mem) → AllHalves ws → ((h : ℕ) → m h < 65536) → (h : ℕ) → V.apply_writes m ws h < 65536
+small_writes [] _ _ small = small
+small_writes (w ∷ ws) m (lt, more) small = small_writes ws (V.upd_mem m w.0 w.1) more (halves_put m w.0 w.1 small lt)
+
+-- After a routine that gives words.
+small_put : {e : V.Locals} {m : V.Mem} (g : V.Foreign) (l : ℕ) (args : List ℕ) → GivesWords g → Small e m
+    → Small (V.put g e l (g.sem args m).0) (V.apply_writes m (g.sem args m).1)
+small_put {e} {m} g l args gives small =
+    let (its, all) = gives args m in
+    record { locals = by_result g.result its; halves = small_writes (g.sem args m).1 m all small.halves }
+  where
+    by_result : (has : Bool) → (g.sem args m).0 < 4294967296 → (i : ℕ) → pick has (V.set_l e l (g.sem args m).0) e i < 4294967296
+    by_result true lt i = (small_set l _ small lt).locals i
+    by_result false _ i = small.locals i
+
+small_byte : (h k v : ℕ) → h < 65536 → V.set_byte h k v < 65536
+small_byte h k v lt = by_test (eqb k 0)
+    (λ yes. rw yes (bit_or-lt-two-pow 16 _ _ (omega (bit_and-le_left h 65280, lt)) omega))
+    (λ no. rw no (bit_or-lt-two-pow 16 _ _ (omega (bit_and-le_left h 255, lt)) omega))
+
+small_store : {e : V.Locals} {m : V.Mem} (w : V.Width) (p x : ℕ) → Small e m → Small e (V.store_effect m w p x)
+small_store {m} V.bits8 p x small = record {
+  locals = small.locals; halves = halves_put m (p / 2) _ small.halves (small_byte (m (p / 2)) (p % 2) x (small.halves (p / 2)));
+}
+small_store {m} V.bits16 p x small = record { locals = small.locals; halves = halves_put m (p / 2) _ small.halves omega }
+small_store {m} V.bits32 p x small = record {
+  locals = small.locals; halves = halves_put _ _ _ (halves_put m _ _ small.halves omega) omega;
+}
+
+-- ## How a statement went on
+
+-- The body of a block came to its end.
+abbrev pub Goes : V.Res → Type 0
+Goes V.done = Unit
+Goes (V.exits zero) = Unit
+Goes _ = ⊥
+
+-- How the statement ends then, if the body ended in `r`.
+abbrev Down : V.Res → V.Res → Type 0
+Down (V.exits (suc d)) r = r ≡ V.exits d
+Down (V.returns v) r = r ≡ V.returns v
+Down V.aborts r = r ≡ V.aborts
+Down _ _ = ⊥
+
+abbrev pub Post : Type 1
+Post = V.Res → V.Locals → V.Mem → Type 0
+
+-- If the run has a result, it is one of these.
+abbrev pub OnEnd : Told → Post → Type 0
+OnEnd (inr (r, e, m)) P = P r e m
+OnEnd (inl _) _ = Unit
+
+on_stuck : {A : Type 0} (found : Option A) (k : A → Told) (Q : Post) → ((a : A) → found ≡ some a → OnEnd (k a) Q) → OnEnd (or_stuck found k) Q
+on_stuck none _ _ _ = tt
+on_stuck (some a) _ _ then = then a refl
+
+on_test : (test : Bool) (t : Told) (Q : Post) → (test ≡ true → OnEnd t Q) → OnEnd (pick test t (inl stuck)) Q
+on_test true _ _ then = then refl
+on_test false _ _ _ = tt
+
+on_block : (t : Told) (k : V.Locals → V.Mem → Told) (P Q : Post) → OnEnd t P
+    → ((r : V.Res) (e : V.Locals) (m : V.Mem) → P r e m → Goes r → OnEnd (k e m) Q)
+    → ((r r' : V.Res) (e : V.Locals) (m : V.Mem) → P r e m → Down r r' → Q r' e m)
+    → OnEnd (told_block t k) Q
+on_block (inl _) _ _ _ _ _ _ = tt
+on_block (inr (V.done, e, m)) _ _ _ it on _ = on V.done e m it tt
+on_block (inr (V.exits zero, e, m)) _ _ _ it on _ = on (V.exits zero) e m it tt
+on_block (inr (V.exits (suc d), e, m)) _ _ _ it _ stops = stops (V.exits (suc d)) (V.exits d) e m it refl
+on_block (inr (V.returns v, e, m)) _ _ _ it _ stops = stops (V.returns v) (V.returns v) e m it refl
+on_block (inr (V.aborts, e, m)) _ _ _ it _ stops = stops V.aborts V.aborts e m it refl
+
+abbrev Stops : V.Res → Type 0
+Stops V.done = ⊥
+Stops _ = Unit
+
+on_cond : (t : Told) (k : V.Locals → V.Mem → Told) (P Q : Post) → OnEnd t P
+    → ((e : V.Locals) (m : V.Mem) → P V.done e m → OnEnd (k e m) Q)
+    → ((r : V.Res) (e : V.Locals) (m : V.Mem) → P r e m → Stops r → Q r e m)
+    → OnEnd (told_cond t k) Q
+on_cond (inl _) _ _ _ _ _ _ = tt
+on_cond (inr (V.done, e, m)) _ _ _ it on _ = on e m it
+on_cond (inr (V.exits d, e, m)) _ _ _ it _ stops = stops (V.exits d) e m it tt
+on_cond (inr (V.returns v, e, m)) _ _ _ it _ stops = stops (V.returns v) e m it tt
+on_cond (inr (V.aborts, e, m)) _ _ _ it _ stops = stops V.aborts e m it tt
+
+on_call : (t : Told) (e : V.Locals) (k : ℕ → V.Mem → Told) (P Q : Post) → OnEnd t P
+    → ((v : ℕ) (e' : V.Locals) (m : V.Mem) → P (V.returns v) e' m → OnEnd (k v m) Q)
+    → ((e' : V.Locals) (m : V.Mem) → P V.aborts e' m → Q V.aborts e m)
+    → OnEnd (told_call t e k) Q
+on_call (inl _) _ _ _ _ _ _ _ = tt
+on_call (inr (V.returns v, e', m)) _ _ _ _ it on _ = on v e' m it
+on_call (inr (V.aborts, e', m)) _ _ _ _ it _ stops = stops e' m it
+on_call (inr (V.done, _, _)) _ _ _ _ _ _ _ = tt
+on_call (inr (V.exits _, _, _)) _ _ _ _ _ _ _ = tt
+
+on_weaker : (t : Told) (P Q : Post) → ((r : V.Res) (e : V.Locals) (m : V.Mem) → P r e m → Q r e m) → OnEnd t P → OnEnd t Q
+on_weaker (inl _) _ _ _ _ = tt
+on_weaker (inr (r, e, m)) _ _ weaker it = weaker r e m it
+
+-- ## What a run leaves alone
+
+abbrev SmallRes : V.Res → Type 0
+SmallRes (V.returns v) = v < 4294967296
+SmallRes _ = Unit
+
+no_either : (a b : Bool) → (a || b) ≡ false → (a ≡ false) × (b ≡ false)
+no_either false false _ = (refl, refl)
+no_either true _ never = absurd (cc only never)
+no_either false true never = absurd (cc only never)
+
+alone : (a : Bool) → a ≡ false → (a || false) ≡ false
+alone false _ = refl
+alone true never = absurd (cc only never)
+
+both_alone : (a : Bool) → a ≡ true → (a && true) ≡ true
+both_alone true _ = refl
+both_alone false never = absurd (cc only never)
+
+not_so : (test : Bool) → not test ≡ true → test ≡ false
+not_so false _ = refl
+not_so true never = absurd (cc only never)
+
+lower : (r r' : V.Res) → Down r r' → (d : ℕ) → (r ≡ V.exits (suc d) → ⊥) → r' ≡ V.exits d → ⊥
+lower V.done _ never _ _ _ = absurd never
+lower (V.exits zero) _ never _ _ _ = absurd never
+lower (V.exits (suc k)) r' down d isnt same = isnt (ap (λ (x : V.Res). of_exit x) (sym down ∙ same))
+  where
+    of_exit : V.Res → V.Res
+    of_exit (V.exits j) = V.exits (suc j)
+    of_exit x = x
+lower (V.returns v) r' down d isnt same = absurd (cc only (sym down ∙ same))
+lower V.aborts r' down d isnt same = absurd (cc only (sym down ∙ same))
+
+same_res : (r r' : V.Res) → Down r r' → SmallRes r → SmallRes r'
+same_res V.done _ never _ = absurd never
+same_res (V.exits zero) _ never _ = absurd never
+same_res (V.exits (suc k)) r' down _ = subst⁻¹ SmallRes down tt
+same_res (V.returns v) r' down it = subst⁻¹ SmallRes down it
+same_res V.aborts r' down _ = subst⁻¹ SmallRes down tt
+
+apart : (d k : ℕ) → eqb k d ≡ false → V.exits k ≡ V.exits d → ⊥
+apart d k isnt same = let is : k ≡ d = ap depth_of same in absurd (grind_qf only (isnt, is))
+  where
+    depth_of : V.Res → ℕ
+    depth_of (V.exits j) = j
+    depth_of _ = 0
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : V.Program) where
+  pub record Leaves (code : V.Stmts) (e : V.Locals) (m : V.Mem) (r : V.Res) (e' : V.Locals) (m' : V.Mem) : Type 0 where
+    kept : (l : ℕ) → writes l code ≡ false → e' l ≡ e l
+    ended : (d : ℕ) → skips d code ≡ false → r ≡ V.exits d → ⊥
+    small : AllPlain prog → Plain code → Small e m → Small e' m' × SmallRes r
+
+  abbrev AllLeave : ℕ → Type 0
+  AllLeave n = (G : ℕ → Bool) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → OnEnd (exec_told kernels own prog G n top code e m) (Leaves code e m)
+
+  -- A first statement that writes at most `l`, and what follows.
+  after_write : (s : V.Stmt) (rest : V.Stmts) (l : ℕ) (v : ℕ) (e : V.Locals) (m m1 : V.Mem)
+      → ((k : ℕ) → writes_one k s ≡ false → eqb k l ≡ false)
+      → (AllPlain prog → (plain_one s ≡ true) × TrustsOne s → Small e m → Small (V.set_l e l v) m1)
+      → (r : V.Res) (e' : V.Locals) (m' : V.Mem) → Leaves rest (V.set_l e l v) m1 r e' m' → Leaves (V.scons s rest) e m r e' m'
+  after_write s rest l v e m m1 other fine r e' m' it = record {
+    kept = λ k isnt.
+      let (here, there) = no_either _ _ isnt in
+      it.kept k there ∙ rw (other k here) refl;
+    ended = λ d isnt. it.ended d (no_either _ _ isnt).1;
+    small = λ all ok small.
+      let (here, there) = both_fine _ _ ok in
+      it.small all there (fine all here small);
+  }
+
+  leave_step : (f : ℕ) → AllLeave f → AllLeave (suc f)
+  leave_step f ih G top V.snil e m = record { kept = λ _ _. refl; ended = λ _ _ never. absurd (cc only never); small = λ _ _ small. (small, tt) }
+  leave_step f ih G top (V.assign l rv ⸴ rest) e m =
+      on_stuck (guarded_value G e m top rv) _ (Leaves (V.scons (V.assign l rv) rest) e m) λ v is.
+        on_weaker _ _ (Leaves (V.scons (V.assign l rv) rest) e m) (after_write (V.assign l rv) rest l v e m m (λ k isnt. grind_qf only isnt) (λ _ ok small. small_set l v small (small_value G e m top rv v small ok.0 is)))
+          (ih G top rest (V.set_l e l v) m)
+  leave_step f ih G top (V.store w p v ⸴ rest) e m = on_test _ _ (Leaves (V.scons (V.store w p v) rest) e m) λ _.
+      on_weaker _ (Leaves rest e (V.store_effect m w (V.val e p) (V.val e v))) (Leaves (V.scons (V.store w p v) rest) e m)
+        (λ r e' m' it. record { kept = it.kept; ended = it.ended; small = λ all ok small. it.small all (ok.0, ok.1.1) (small_store w (V.val e p) (V.val e v) small) })
+        (ih G top rest e _)
+  leave_step f ih G top (V.call l (V.fn name) args ⸴ rest) e m =
+      on_stuck (V.find_fn prog name) _ (Leaves (V.scons (V.call l (V.fn name) args) rest) e m) λ g found.
+        on_call _ e _ (Leaves g.body (V.entry_locals e args) m) (Leaves (V.scons (V.call l (V.fn name) args) rest) e m) (ih _ _ g.body (V.entry_locals e args) m)
+          (λ v e1 m1 it. on_weaker _ _ (Leaves (V.scons (V.call l (V.fn name) args) rest) e m)
+            (after_write (V.call l (V.fn name) args) rest l v e m m1 (λ k isnt. grind_qf only isnt)
+              (λ all ok small.
+                let its = it.small all (found_plain prog name g all found) (small_at args small ok.0) in
+                small_set l v (record { locals = small.locals; halves = its.0.halves }) its.1))
+            (ih G top rest (V.set_l e l v) m1))
+          (λ e1 m1 it. record {
+            kept = λ _ _. refl; ended = λ _ _ never. absurd (cc only never);
+            small = λ all ok small.
+              let its = it.small all (found_plain prog name g all found)
+                (small_at args small (both_fine _ _ ok).0.0) in
+              (record { locals = small.locals; halves = its.0.halves }, tt);
+          })
+  leave_step f ih G top (V.call l (V.foreign g) args ⸴ rest) e m = on_test _ _ (Leaves (V.scons (V.call l (V.foreign g) args) rest) e m) λ _.
+      on_weaker _ (Leaves rest (V.put g e l (g.sem (std.List.map (V.val e) args) m).0) (V.apply_writes m (g.sem (std.List.map (V.val e) args) m).1)) (Leaves (V.scons (V.call l (V.foreign g) args) rest) e m)
+        (λ r e' m' it. record {
+          kept = λ k isnt. let (here, there) = no_either _ _ isnt in it.kept k there ∙ put_other g.result k here;
+          ended = it.ended;
+          small = λ all ok small. let ((_, gives), there) = both_fine _ _ ok in it.small all there (small_put g l _ gives small);
+        })
+        (ih G top rest _ _)
+    where
+      put_other : (has : Bool) (k : ℕ) → eqb l k ≡ false → pick has (V.set_l e l (g.sem (std.List.map (V.val e) args) m).0) e k ≡ e k
+      put_other true k isnt = let other : eqb k l ≡ false = grind_qf only isnt in rw other refl
+      put_other false _ _ = refl
+  leave_step f ih G top (V.cond t a b ⸴ rest) e m =
+      on_cond _ _ (Leaves (V.scons (V.cond t a b) V.snil) e m) (Leaves (V.scons (V.cond t a b) rest) e m) (arm (eqb (V.val e t) 0))
+        (λ e1 m1 it. on_weaker _ (Leaves rest e1 m1) (Leaves (V.scons (V.cond t a b) rest) e m) (λ r e' m' next. in_a_row e1 m1 V.done it r e' m' next) (ih G top rest e1 m1))
+        (λ r e1 m1 it _. stopped r e1 m1 it)
+    where
+      in_a_row : (e1 : V.Locals) (m1 : V.Mem) (r1 : V.Res) → Leaves (V.scons (V.cond t a b) V.snil) e m r1 e1 m1
+          → (r : V.Res) (e' : V.Locals) (m' : V.Mem) → Leaves rest e1 m1 r e' m' → Leaves (V.scons (V.cond t a b) rest) e m r e' m'
+      in_a_row e1 m1 r1 it r e' m' next = record {
+        kept = λ k isnt. let (here, there) = no_either _ _ isnt in next.kept k there ∙ it.kept k (alone _ here);
+        ended = λ d isnt. next.ended d (no_either _ _ isnt).1;
+        small = λ all ok small. let (here, there) = both_fine _ _ ok in next.small all there (it.small all (both_alone _ here.0, (here.1, tt)) small).0;
+      }
+
+      stopped : (r : V.Res) (e1 : V.Locals) (m1 : V.Mem) → Leaves (V.scons (V.cond t a b) V.snil) e m r e1 m1 → Leaves (V.scons (V.cond t a b) rest) e m r e1 m1
+      stopped r e1 m1 it = record {
+        kept = λ k isnt. it.kept k (alone _ (no_either _ _ isnt).0);
+        ended = λ d isnt. it.ended d (alone _ (no_either _ _ isnt).0);
+        small = λ all ok small.
+          let (here, _) = both_fine (plain a && plain b) (plain rest) ok in it.small all (both_alone (plain a && plain b) here.0, (here.1, tt)) small;
+      }
+
+      arm : (test : Bool) → OnEnd (exec_told kernels own prog G f top (pick test b a) e m) (Leaves (V.scons (V.cond t a b) V.snil) e m)
+      arm true = on_weaker _ (Leaves b e m) (Leaves (V.scons (V.cond t a b) V.snil) e m)
+        (λ r e' m' it. record {
+          kept = λ k isnt. it.kept k (no_either _ _ (no_either _ _ isnt).0).1;
+          ended = λ d isnt. it.ended d (no_either _ _ (no_either _ _ isnt).0).1;
+          small = λ all ok. it.small all (both_fine _ _ (both_fine _ _ ok).0).1;
+        }) (ih G top b e m)
+      arm false = on_weaker _ (Leaves a e m) (Leaves (V.scons (V.cond t a b) V.snil) e m)
+        (λ r e' m' it. record {
+          kept = λ k isnt. it.kept k (no_either _ _ (no_either _ _ isnt).0).0;
+          ended = λ d isnt. it.ended d (no_either _ _ (no_either _ _ isnt).0).0;
+          small = λ all ok. it.small all (both_fine _ _ (both_fine _ _ ok).0).0;
+        }) (ih G top a e m)
+  leave_step f ih G top (V.block b ⸴ rest) e m =
+      on_block _ _ (Leaves b e m) (Leaves (V.scons (V.block b) rest) e m) (ih G top b e m)
+        (λ r1 e1 m1 it _. on_weaker _ (Leaves rest e1 m1) (Leaves (V.scons (V.block b) rest) e m)
+          (λ r e' m' next. record {
+            kept = λ k isnt. let (here, there) = no_either _ _ isnt in next.kept k there ∙ it.kept k here;
+            ended = λ d isnt. next.ended d (no_either _ _ isnt).1;
+            small = λ all ok small. let (here, there) = both_fine _ _ ok in next.small all there (it.small all here small).0;
+          })
+          (ih G top rest e1 m1))
+        (λ r r' e1 m1 it down. record {
+          kept = λ k isnt. it.kept k (no_either _ _ isnt).0;
+          ended = λ d isnt. lower r r' down d (it.ended (suc d) (no_either _ _ isnt).0);
+          small = λ all ok small. let its = it.small all (both_fine _ _ ok).0 small in (its.0, same_res r r' down its.1);
+        })
+  leave_step f ih G top (V.loop b ⸴ rest) e m =
+      on_block _ _ (Leaves b e m) (Leaves (V.scons (V.loop b) rest) e m) (ih G top b e m)
+        (λ r1 e1 m1 it _. on_weaker _ (Leaves (V.loop b ⸴ rest) e1 m1) (Leaves (V.scons (V.loop b) rest) e m)
+          (λ r e' m' next. record {
+            kept = λ k isnt. next.kept k isnt ∙ it.kept k (no_either _ _ isnt).0;
+            ended = next.ended;
+            small = λ all ok small. next.small all ok (it.small all (both_fine _ _ ok).0 small).0;
+          })
+          (ih G top (V.loop b ⸴ rest) e1 m1))
+        (λ r r' e1 m1 it down. record {
+          kept = λ k isnt. it.kept k (no_either _ _ isnt).0;
+          ended = λ d isnt. lower r r' down d (it.ended (suc d) (no_either _ _ isnt).0);
+          small = λ all ok small. let its = it.small all (both_fine _ _ ok).0 small in (its.0, same_res r r' down its.1);
+        })
+  leave_step f ih G top (V.exit k ⸴ rest) e m = record {
+    kept = λ _ _. refl;
+    ended = λ d isnt same. apart d k (no_either _ _ isnt).0 same;
+    small = λ _ _ small. (small, tt);
+  }
+  leave_step f ih G top (V.ret x ⸴ _) e m = record {
+    kept = λ _ _. refl; ended = λ _ _ never. absurd (cc only never); small = λ _ ok small. (small, small_op x small (both_fine _ _ ok).0.0);
+  }
+  leave_step f ih G top (V.abort ⸴ _) e m = record { kept = λ _ _. refl; ended = λ _ _ never. absurd (cc only never); small = λ _ _ small. (small, tt) }
+
+  pub leave : (n : ℕ) → AllLeave n
+  leave zero = λ _ _ _ _ _. tt
+  leave (suc n) = leave_step n (leave n)
+
+  -- A run from words and half words that gives a word leaves half words.
+  pub words_of_run : AllPlain prog → (n : ℕ) (G : ℕ → Bool) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem)
+      → Plain code → Small e m → exec_told kernels own prog G n top code e m ≡ inr (V.returns v, e', m') → (v < 4294967296) × ((h : ℕ) → m' h < 65536)
+  words_of_run all n G top code e m v e' m' ok small is =
+      let (its, word) = (subst (λ t. OnEnd t (Leaves code e m)) is (leave n G top code e m)).small all ok small in (word, its.halves)
+
+  -- ## A round of a counting loop
+
+  -- A way that goes on added 1 to `i`.
+  abbrev Bumped : (i : ℕ) → V.Locals → Post
+  Bumped i e r e' _ = Goes r → e' i ≡ (e i + 1) % 4294967296
+
+  never_on : (code : V.Stmts) → leaves code ≡ true → (n : ℕ) (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem)
+      → OnEnd (exec_told kernels own prog G n top code e m) (λ r _ _. Goes r → ⊥)
+  never_on _ _ zero _ _ _ _ = tt
+  never_on (V.exit (suc _) ⸴ _) _ (suc _) _ _ _ _ = λ never. never
+  never_on (V.ret _ ⸴ _) _ (suc _) _ _ _ _ = λ never. never
+  never_on (V.abort ⸴ _) _ (suc _) _ _ _ _ = λ never. never
+  never_on V.snil never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.exit zero ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.assign _ _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.store _ _ _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.call _ _ _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.cond _ _ _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.block _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+  never_on (V.loop _ ⸴ _) never (suc _) _ _ _ _ = absurd (cc only never)
+
+  abbrev AllBump : ℕ → Type 0
+  AllBump n = (G : ℕ → Bool) (top : ℕ) (i : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → bumps i code ≡ true
+      → OnEnd (exec_told kernels own prog G n top code e m) (Bumped i e)
+
+  -- What the clauses of `bumps` say of a first statement that writes `i`, and of one that does not.
+  by_write : {Goal : Type 0} (i : ℕ) (s : V.Stmt) (rest : V.Stmts) → bumps i (V.scons s rest) ≡ true
+      → (writes_one i s ≡ true → adds i s ≡ true → writes i rest ≡ false → Goal)
+      → (writes_one i s ≡ false → skips_one 0 s ≡ false → bumps i rest ≡ true → Goal) → Goal
+  by_write i s rest ok wrote other = by_test (writes_one i s)
+      (λ is. let (here, there) = both_true _ _ (rw is at ok) in wrote is here (not_so _ there))
+      (λ isnt. let (here, there) = both_true _ _ (rw isnt at ok) in other isnt (not_so _ here) there)
+
+  -- Later code that leaves `i` alone keeps what was added.
+  still : (i v : ℕ) (n : ℕ) (G : ℕ → Bool) (top : ℕ) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) → writes i rest ≡ false → e i ≡ v
+      → OnEnd (exec_told kernels own prog G n top rest e m) (λ r e' _. Goes r → e' i ≡ v)
+  still i v n G top rest e m isnt is = on_weaker _ (Leaves rest e m) _ (λ _ _ _ it _. it.kept i isnt ∙ is) (leave n G top rest e m)
+
+  -- The rest adds the 1, and `i` was as at the start.
+  later : (f : ℕ) → AllBump f → (G : ℕ → Bool) (top : ℕ) (i : ℕ) (rest : V.Stmts) (e e1 : V.Locals) (m1 : V.Mem) → bumps i rest ≡ true → e1 i ≡ e i
+      → OnEnd (exec_told kernels own prog G f top rest e1 m1) (Bumped i e)
+  later f ih G top i rest e e1 m1 ok same =
+      on_weaker _ (Bumped i e1) (Bumped i e) (λ _ _ _ it goes. it goes ∙ ap (λ n. (n + 1) % 4294967296) same) (ih G top i rest e1 m1 ok)
+
+  goes_at : (r : V.Res) → Goes r → (r ≡ V.done) ⊎ (r ≡ V.exits 0)
+  goes_at V.done _ = inl refl
+  goes_at (V.exits zero) _ = inr refl
+  goes_at (V.exits (suc _)) never = absurd never
+  goes_at (V.returns _) never = absurd never
+  goes_at V.aborts never = absurd never
+
+  -- What ended a block early did not go on, if the block has no such exit.
+  not_down : (r r' : V.Res) → Down r r' → (r ≡ V.exits 1 → ⊥) → Goes r' → ⊥
+  not_down r r' down isnt goes = elim (goes_at r' goes) [
+      | inl is ↦ no_done r r' down is
+      | inr is ↦ lower r r' down 0 isnt is
+    ]
+    where
+      no_done : (r r' : V.Res) → Down r r' → r' ≡ V.done → ⊥
+      no_done V.done _ never _ = never
+      no_done (V.exits zero) _ never _ = never
+      no_done (V.exits (suc _)) _ down is = absurd (cc only (sym down ∙ is))
+      no_done (V.returns _) _ down is = absurd (cc only (sym down ∙ is))
+      no_done V.aborts _ down is = absurd (cc only (sym down ∙ is))
+
+  stopped_at : (r : V.Res) → Stops r → (r ≡ V.exits 0 → ⊥) → Goes r → ⊥
+  stopped_at V.done never _ _ = never
+  stopped_at (V.exits zero) _ isnt _ = isnt refl
+  stopped_at (V.exits (suc _)) _ _ never = never
+  stopped_at (V.returns _) _ _ never = never
+  stopped_at V.aborts _ _ never = never
+
+  added : (G : ℕ → Bool) (e : V.Locals) (m : V.Mem) (top : ℕ) (i l : ℕ) (rv : V.Rvalue) (v : ℕ) → adds i (V.assign l rv) ≡ true
+      → guarded_value G e m top rv ≡ some v → v ≡ (e i + 1) % 4294967296
+  added G e m top i l (V.binary V.add (V.loc j) (V.const k)) v ok is =
+      let (here, there) = both_true (eqb j i) (eqb k 1) ok in
+      let j_is : j ≡ i = grind_qf only here in
+      let k_is : k ≡ 1 = grind_qf only there in
+      sym (some-injective _ _ is) ∙ rw (j_is, k_is) refl
+  added G e m top i l (V.copy _) v never is = absurd (cc only never)
+  added G e m top i l (V.unary _ _) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.add (V.loc j) (V.loc _)) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.add (V.const _) b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.subtract a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.multiply a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.divide a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.remainder a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.land a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.lor a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.lxor a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.shift_left a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.shift_right a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.shift_right_signed a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.is_equal a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.is_below a b) v never is = absurd (cc only never)
+  added G e m top i l (V.binary V.is_less a b) v never is = absurd (cc only never)
+  added G e m top i l (V.load _ _) v never is = absurd (cc only never)
+  added G e m top i l (V.addr_of _) v never is = absurd (cc only never)
+  added G e m top i l (V.block_at _ _) v never is = absurd (cc only never)
+
+  bump_step : (f : ℕ) → AllBump f → AllBump (suc f)
+  bump_step f ih G top i V.snil e m never = absurd (cc only never)
+  bump_step f ih G top i (V.assign l rv ⸴ rest) e m ok = on_stuck (guarded_value G e m top rv) _ (Bumped i e) λ v is.
+      by_write i (V.assign l rv) rest ok
+        (λ yes adds_it isnt. still i _ f G top rest (V.set_l e l v) m isnt
+          (let at : eqb i l ≡ true = grind_qf only yes in rw at (added G e m top i l rv v adds_it is)))
+        (λ other _ next. later f ih G top i rest e (V.set_l e l v) m next (let at : eqb i l ≡ false = grind_qf only other in rw at refl))
+  bump_step f ih G top i (V.store w p v ⸴ rest) e m ok = on_test _ _ (Bumped i e) λ _. ih G top i rest e _ ok
+  bump_step f ih G top i (V.call l (V.fn name) args ⸴ rest) e m ok =
+      by_write i (V.call l (V.fn name) args) rest ok (λ _ never _. absurd (cc only never)) λ other _ next.
+        on_stuck (V.find_fn prog name) _ (Bumped i e) λ g _.
+          on_call _ e _ (λ _ _ _. Unit) (Bumped i e) (on_any _)
+            (λ v _ m1 _. later f ih G top i rest e (V.set_l e l v) m1 next (let at : eqb i l ≡ false = grind_qf only other in rw at refl))
+            (λ _ _ _ never. absurd never)
+    where
+      on_any : (t : Told) → OnEnd t (λ _ _ _. Unit)
+      on_any (inl _) = tt
+      on_any (inr _) = tt
+  bump_step f ih G top i (V.call l (V.foreign g) args ⸴ rest) e m ok =
+      by_write i (V.call l (V.foreign g) args) rest ok (λ _ never _. absurd (cc only never)) λ other _ next.
+        on_test _ _ (Bumped i e) λ _. later f ih G top i rest e _ _ next (put_other g.result other)
+    where
+      put_other : (has : Bool) → eqb l i ≡ false → pick has (V.set_l e l (g.sem (std.List.map (V.val e) args) m).0) e i ≡ e i
+      put_other true isnt = let other : eqb i l ≡ false = grind_qf only isnt in rw other refl
+      put_other false _ = refl
+  bump_step f ih G top i (V.cond t a b ⸴ rest) e m ok = by_write i (V.cond t a b) rest ok
+      (λ _ arms isnt. on_cond _ _ (Bumped i e) (Bumped i e) (arm (eqb (V.val e t) 0) arms)
+        (λ e1 m1 it. still i _ f G top rest e1 m1 isnt (it tt))
+        (λ _ _ _ it _. it))
+      (λ other stays next. on_cond _ _ (Leaves (pick (eqb (V.val e t) 0) b a) e m) (Bumped i e) (leave f G top _ e m)
+        (λ e1 m1 it. later f ih G top i rest e e1 m1 next (it.kept i (quiet (eqb (V.val e t) 0) other)))
+        (λ r _ _ it stop goes. absurd (stopped_at r stop (it.ended 0 (calm (eqb (V.val e t) 0) stays)) goes)))
+    where
+      arm : (test : Bool) → ((bumps i a || leaves a) && (bumps i b || leaves b)) ≡ true → OnEnd (exec_told kernels own prog G f top (pick test b a) e m) (Bumped i e)
+      arm test arms = let (in_a, in_b) = both_true _ _ arms in choose test in_a in_b
+        where
+          one : (x : V.Stmts) → (bumps i x || leaves x) ≡ true → OnEnd (exec_told kernels own prog G f top x e m) (Bumped i e)
+          one x it = by_test (bumps i x) (λ yes. ih G top i x e m yes)
+              (λ other. on_weaker _ (λ r _ _. Goes r → ⊥) (Bumped i e) (λ _ _ _ never goes. absurd (never goes)) (never_on x (rw other at it) f G top e m))
+
+          choose : (test : Bool) → (bumps i a || leaves a) ≡ true → (bumps i b || leaves b) ≡ true
+              → OnEnd (exec_told kernels own prog G f top (pick test b a) e m) (Bumped i e)
+          choose true _ in_b = one b in_b
+          choose false in_a _ = one a in_a
+
+      quiet : (test : Bool) → (writes i a || writes i b) ≡ false → writes i (pick test b a) ≡ false
+      quiet true isnt = (no_either _ _ isnt).1
+      quiet false isnt = (no_either _ _ isnt).0
+
+      calm : (test : Bool) → (skips 0 a || skips 0 b) ≡ false → skips 0 (pick test b a) ≡ false
+      calm true isnt = (no_either _ _ isnt).1
+      calm false isnt = (no_either _ _ isnt).0
+  bump_step f ih G top i (V.block b ⸴ rest) e m ok = by_write i (V.block b) rest ok (λ _ never _. absurd (cc only never))
+      λ other stays next. on_block _ _ (Leaves b e m) (Bumped i e) (leave f G top b e m)
+        (λ _ e1 m1 it _. later f ih G top i rest e e1 m1 next (it.kept i other))
+        (λ r r' _ _ it down goes. absurd (not_down r r' down (it.ended 1 stays) goes))
+  bump_step f ih G top i (V.loop b ⸴ rest) e m ok = by_write i (V.loop b) rest ok (λ _ never _. absurd (cc only never))
+      λ other stays next. on_block _ _ (Leaves b e m) (Bumped i e) (leave f G top b e m)
+        (λ _ e1 m1 it _. later f ih G top i (V.loop b ⸴ rest) e e1 m1 ok (it.kept i other))
+        (λ r r' _ _ it down goes. absurd (not_down r r' down (it.ended 1 stays) goes))
+  bump_step f ih G top i (V.exit zero ⸴ rest) e m never = absurd (cc only never)
+  bump_step f ih G top i (V.exit (suc _) ⸴ rest) e m _ = λ never. absurd never
+  bump_step f ih G top i (V.ret _ ⸴ _) e m _ = λ never. absurd never
+  bump_step f ih G top i (V.abort ⸴ _) e m _ = λ never. absurd never
+
+  pub bump : (n : ℕ) → AllBump n
+  bump zero = λ _ _ _ _ _ _ _. tt
+  bump (suc n) = bump_step n (bump n)
+
+  -- What a round says that goes on: the counter was below the bound, it is one more, and the bound is as it was.
+  abbrev Went : (i : ℕ) (k : V.Operand) → V.Locals → Post
+  Went i k e r e' _ = Goes r → (e i < V.val e k) × (e' i ≡ e i + 1) × (V.val e' k ≡ V.val e k)
+
+  abbrev pub Round : (b : V.Stmts) (i : ℕ) (k : V.Operand) → Type 0
+  Round b i k = (n : ℕ) (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem) → Small e m → OnEnd (exec_told kernels own prog G n top b e m) (Went i k e)
+
+  both_ends : (t : Told) (P Q : Post) → OnEnd t P → OnEnd t Q → OnEnd t (λ r e m. P r e m × Q r e m)
+  both_ends (inl _) _ _ _ _ = tt
+  both_ends (inr _) _ _ it it' = (it, it')
+
+  bound_kept : (k : V.Operand) (code : V.Stmts) (e : V.Locals) (m : V.Mem) (r : V.Res) (e' : V.Locals) (m' : V.Mem) → is_kept k code ≡ true
+      → Leaves code e m r e' m' → V.val e' k ≡ V.val e k
+  bound_kept (V.const _) _ _ _ _ _ _ _ _ = refl
+  bound_kept (V.loc j) code _ _ _ _ _ ok it = it.kept j (not_so (writes j code) ok)
+
+  round_at : (t i : ℕ) (k : V.Operand) (a : V.Stmts) (d : ℕ) (dead rest : V.Stmts)
+      → let code = V.scons (V.cond (V.loc t) a (V.scons (V.exit (suc d)) dead)) rest in
+        eqb t i ≡ false → is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code) ≡ true → bumps i code ≡ true → plain_op k ≡ true
+      → Round (V.scons (V.assign t (V.binary V.is_below (V.loc i) k)) code) i k
+  round_at t i k a d dead rest other kept ok fine zero _ _ _ _ _ = tt
+  round_at t i k a d dead rest other kept ok fine (suc n) G top e m small =
+      on_weaker _ _ (Went i k e)
+        (λ r e' m' (it, (below, same)) goes.
+          let lt : e i < V.val e k = below goes in
+          let bound : V.val e k < 4294967296 = small_op k small fine in
+          (lt, it goes ∙ rw i_same (omega (lt, bound)), same))
+        (both_ends _ (Bumped i e0) (λ r e' m'. (Goes r → e i < V.val e k) × (V.val e' k ≡ V.val e k)) (bump n G top i code e0 m ok)
+          (both_ends _ (λ r _ _. Goes r → e i < V.val e k) (λ _ e' _. V.val e' k ≡ V.val e k) (tested n)
+            (on_weaker _ (Leaves code e0 m) _ (λ r e' m' it. bound_kept k code e0 m r e' m' (kept_code k kept) it ∙ bound_same k kept) (leave n G top code e0 m))))
+    where
+      code : V.Stmts
+      code = V.scons (V.cond (V.loc t) a (V.scons (V.exit (suc d)) dead)) rest
+
+      e0 : V.Locals
+      e0 = V.set_l e t (V.bit (ltb (e i) (V.val e k)))
+
+      i_same : e0 i ≡ e i
+      i_same = let at : eqb i t ≡ false = grind_qf only other in rw at refl
+
+      kept_code : (k : V.Operand) → is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code) ≡ true → is_kept k code ≡ true
+      kept_code (V.const _) _ = refl
+      kept_code (V.loc j) it = ap not (no_either (eqb t j) (writes j code) (not_so _ it)).1
+
+      bound_same : (k : V.Operand) → is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code) ≡ true → V.val e0 k ≡ V.val e k
+      bound_same (V.const _) _ = refl
+      bound_same (V.loc j) it =
+          let isnt = (no_either (eqb t j) (writes j code) (not_so _ it)).0 in
+          let at : eqb j t ≡ false = grind_qf only isnt in rw at refl
+
+      tested_zero : ltb (e i) (V.val e k) ≡ false → e0 t ≡ 0
+      tested_zero isnt = let at : eqb t t ≡ true = (eqb-eq-true_iff t t).1 refl in rw (at, isnt) refl
+
+      tested : (n : ℕ) → OnEnd (exec_told kernels own prog G n top code e0 m) (λ r _ _. Goes r → e i < V.val e k)
+      tested zero = tt
+      tested (suc n) = by_test (ltb (e i) (V.val e k))
+          (λ below. on_all _ {P = λ r _ _. Goes r → e i < V.val e k} λ _ _ _ _. grind_qf only below)
+          (λ isnt. on_cond _ _ (λ r _ _. Goes r → ⊥) (λ r _ _. Goes r → e i < V.val e k)
+            (subst⁻¹ (λ x. OnEnd (exec_told kernels own prog G n top (pick (eqb x 0) (V.scons (V.exit (suc d)) dead) a) e0 m) (λ r _ _. Goes r → ⊥))
+              (tested_zero isnt)
+              (never_on (V.scons (V.exit (suc d)) dead) refl n G top e0 m))
+            (λ _ _ it. absurd (it tt)) (λ _ _ _ it _ goes. absurd (it goes)))
+        where
+          on_all : (t : Told) {P : Post} → ((r : V.Res) (e : V.Locals) (m : V.Mem) → P r e m) → OnEnd t P
+          on_all (inl _) _ = tt
+          on_all (inr (r, e, m)) every = every r e m
+
+  rounds : (b : V.Stmts) → climbs b ≡ true → plain b ≡ true → (i : ℕ) × (k : V.Operand) × Round b i k
+  rounds (V.scons (V.assign t (V.binary V.is_below (V.loc i) k)) (V.scons (V.cond (V.loc t') a (V.scons (V.exit (suc d)) dead)) rest)) ok fine =
+      let code = V.scons (V.cond (V.loc t') a (V.scons (V.exit (suc d)) dead)) rest in
+      let (heads, body) = both_true (eqb t' t && not (eqb t i)) (is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code) && bumps i code) ok in
+      let (same, other) = both_true (eqb t' t) (not (eqb t i)) heads in
+      let (kept, adds_it) = both_true (is_kept k (V.scons (V.assign t (V.copy (V.const 0))) code)) (bumps i code) body in
+      let is : t' ≡ t = grind_qf only same in
+      (i, k, subst (λ s. Round (V.scons (V.assign s (V.binary V.is_below (V.loc i) k)) code) i k) is
+        (round_at t' i k a d dead rest (subst⁻¹ (λ s. eqb s i ≡ false) is (not_so _ other))
+          (subst⁻¹ (λ s. is_kept k (V.scons (V.assign s (V.copy (V.const 0))) code) ≡ true) is kept) adds_it
+          (both_true (plain_op (V.loc i)) (plain_op k) (both_true (plain_value (V.binary V.is_below (V.loc i) k)) (plain code) fine).0).1))
+  rounds V.snil never fine = absurd (cc only never)
+  rounds (V.assign t (V.copy _) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.unary _ _) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.add a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.subtract a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.multiply a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.divide a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.remainder a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.land a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.lor a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.lxor a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.shift_left a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.shift_right a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.shift_right_signed a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_equal a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ V.snil) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.assign _ _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.store _ p v ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.call _ _ _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a V.snil ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.assign _ _ ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.store _ p v ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.call _ _ _ ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.cond _ _ b ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.block _ ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.loop _ ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.exit zero ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.ret _ ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.loc t') a (V.abort ⸴ dead) ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.cond (V.const _) a b ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.block _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.loop _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.exit _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.ret _ ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.loc i) k) ⸴ (V.abort ⸴ rest)) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_below (V.const _) k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.binary V.is_less a k) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.load _ _) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.addr_of _) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.assign t (V.block_at _ _) ⸴ _) never fine = absurd (cc only never)
+  rounds (V.store _ p v ⸴ _) never fine = absurd (cc only never)
+  rounds (V.call _ _ _ ⸴ _) never fine = absurd (cc only never)
+  rounds (V.cond _ a b ⸴ _) never fine = absurd (cc only never)
+  rounds (V.block _ ⸴ _) never fine = absurd (cc only never)
+  rounds (V.loop _ ⸴ _) never fine = absurd (cc only never)
+  rounds (V.exit _ ⸴ _) never fine = absurd (cc only never)
+  rounds (V.ret _ ⸴ _) never fine = absurd (cc only never)
+  rounds (V.abort ⸴ _) never fine = absurd (cc only never)
+
+  -- ## Enough fuel
+
+  abbrev at : (G : ℕ → Bool) (top : ℕ) → V.Stmts → V.Locals → V.Mem → ℕ → Told
+  at G top code e m n = exec_told kernels own prog G n top code e m
+
+  abbrev pub Ends : (ℕ → Told) → Type 0
+  Ends T = (n : ℕ) × Ended (T n)
+
+  abbrev Grow : (ℕ → Told) → Type 0
+  Grow T = (n n' : ℕ) → n ≤ n' → Ended (T n) → T n' ≡ T n
+
+  grow : (G : ℕ → Bool) (top : ℕ) (code : V.Stmts) (e : V.Locals) (m : V.Mem) → Grow (at G top code e m)
+  grow G top code e m n n' le = told_le kernels own prog n n' le G top code e m
+
+  -- One part ends with fuel `n`; if it goes on at `a`, what follows ends with some fuel too.
+  mod _ {A : Type 0} (J : Told → (A → Told) → Told) (T : ℕ → Told) (K : A → ℕ → Told) (grows : Grow T) (grows' : (a : A) → Grow (K a)) where
+    abbrev Splits : ℕ → Type 0
+    Splits n = ((a : A) × ((k : A → Told) → J (T n) k ≡ k a) × Ends (K a)) ⊎ ((k : A → Told) → Ended (J (T n) k))
+
+    two : (n : ℕ) → Ended (T n) → Splits n → Ends (λ n. J (T n) (λ a. K a n))
+    two n _ (inr stops) = (n, stops _)
+    two n ended (inl (a, on, (n2, ended2))) =
+        let both : ℕ = n + n2 in
+        (both, rw (grows n both omega ended, on (λ a. K a both), grows' a n2 both omega ended2) ended2)
+
+  abbrev State : Type 0
+  State = V.Locals × V.Mem
+
+  split_block : (t : Told) (P : Post) → Ended t → OnEnd t P → (K : State → ℕ → Told)
+      → ((r : V.Res) (e : V.Locals) (m : V.Mem) → P r e m → Goes r → Ends (K (e, m)))
+      → ((a : State) × ((k : State → Told) → told_block t (λ e m. k (e, m)) ≡ k a) × Ends (K a)) ⊎ ((k : State → Told) → Ended (told_block t (λ e m. k (e, m))))
+  split_block (inl out_of_fuel) _ ended _ _ _ = absurd (ended refl)
+  split_block (inl stuck) _ _ _ _ _ = inr λ _. stuck_ended
+  split_block (inr (V.done, e, m)) _ _ it _ on = inl ((e, m), (λ _. refl), on V.done e m it tt)
+  split_block (inr (V.exits zero, e, m)) _ _ it _ on = inl ((e, m), (λ _. refl), on (V.exits zero) e m it tt)
+  split_block (inr (V.exits (suc _), _, _)) _ _ _ _ _ = inr λ _. out_ended _
+  split_block (inr (V.returns _, _, _)) _ _ _ _ _ = inr λ _. out_ended _
+  split_block (inr (V.aborts, _, _)) _ _ _ _ _ = inr λ _. out_ended _
+
+  split_cond : (t : Told) (P : Post) → Ended t → OnEnd t P → (K : State → ℕ → Told)
+      → ((e : V.Locals) (m : V.Mem) → P V.done e m → Ends (K (e, m)))
+      → ((a : State) × ((k : State → Told) → told_cond t (λ e m. k (e, m)) ≡ k a) × Ends (K a)) ⊎ ((k : State → Told) → Ended (told_cond t (λ e m. k (e, m))))
+  split_cond (inl out_of_fuel) _ ended _ _ _ = absurd (ended refl)
+  split_cond (inl stuck) _ _ _ _ _ = inr λ _. stuck_ended
+  split_cond (inr (V.done, e, m)) _ _ it _ on = inl ((e, m), (λ _. refl), on e m it)
+  split_cond (inr (V.exits _, _, _)) _ _ _ _ _ = inr λ _. out_ended _
+  split_cond (inr (V.returns _, _, _)) _ _ _ _ _ = inr λ _. out_ended _
+  split_cond (inr (V.aborts, _, _)) _ _ _ _ _ = inr λ _. out_ended _
+
+  abbrev Back : Type 0
+  Back = ℕ × V.Mem
+
+  split_call : (t : Told) (e : V.Locals) (P : Post) → Ended t → OnEnd t P → (K : Back → ℕ → Told)
+      → ((v : ℕ) (e' : V.Locals) (m : V.Mem) → P (V.returns v) e' m → Ends (K (v, m)))
+      → ((a : Back) × ((k : Back → Told) → told_call t e (λ v m. k (v, m)) ≡ k a) × Ends (K a)) ⊎ ((k : Back → Told) → Ended (told_call t e (λ v m. k (v, m))))
+  split_call (inl out_of_fuel) _ _ ended _ _ _ = absurd (ended refl)
+  split_call (inl stuck) _ _ _ _ _ _ = inr λ _. stuck_ended
+  split_call (inr (V.returns v, e', m)) _ _ _ it _ on = inl ((v, m), (λ _. refl), on v e' m it)
+  split_call (inr (V.done, _, _)) _ _ _ _ _ _ = inr λ _. stuck_ended
+  split_call (inr (V.exits _, _, _)) _ _ _ _ _ _ = inr λ _. stuck_ended
+  split_call (inr (V.aborts, _, _)) _ _ _ _ _ _ = inr λ _. out_ended _
+
+  mod _ (all : AllPlain prog) where
+    abbrev Settle : (V.Stmts → Bool) → Type 0
+    Settle its = (code : V.Stmts) → its code ≡ true → Plain code → (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem) → Small e m → Ends (at G top code e m)
+
+    -- A loop whose body ends, if it ends from wherever a round goes on.
+    one_round : (b dead : V.Stmts) (G : ℕ → Bool) (top : ℕ) → Plain b → (i : ℕ) (k : V.Operand) → Round b i k
+        → (e : V.Locals) (m : V.Mem) → Small e m → Ends (at G top b e m)
+        → ((e' : V.Locals) (m' : V.Mem) → Small e' m' → (e i < V.val e k) × (e' i ≡ e i + 1) × (V.val e' k ≡ V.val e k) → Ends (at G top (V.loop b ⸴ dead) e' m'))
+        → Ends (at G top (V.loop b ⸴ dead) e m)
+    one_round b dead G top fine i k round e m small (n, ended) next =
+        let (n', over) = two (λ t k. told_block t (λ e m. k (e, m))) (at G top b e m) (λ (a : State). at G top (V.loop b ⸴ dead) a.0 a.1)
+          (grow G top b e m) (λ a. grow G top (V.loop b ⸴ dead) a.0 a.1) n ended
+          (split_block (at G top b e m n) (λ r e' m'. Leaves b e m r e' m' × Went i k e r e' m') ended
+            (both_ends _ (Leaves b e m) (Went i k e) (leave n G top b e m) (round n G top e m small))
+            (λ (a : State). at G top (V.loop b ⸴ dead) a.0 a.1)
+            (λ r e' m' (it, went) goes. next e' m' (it.small all fine small).0 (went goes))) in
+        (suc n', over)
+
+    -- The counter is at most `left` below its bound.
+    looping : (b dead : V.Stmts) (G : ℕ → Bool) (top : ℕ) → Plain b → (i : ℕ) (k : V.Operand) → Round b i k
+        → ((e : V.Locals) (m : V.Mem) → Small e m → Ends (at G top b e m))
+        → (left : ℕ) (e : V.Locals) (m : V.Mem) → Small e m → V.val e k ≤ e i + left → Ends (at G top (V.loop b ⸴ dead) e m)
+    looping b dead G top fine i k round body zero e m small near =
+        one_round b dead G top fine i k round e m small (body e m small) (λ _ _ _ (lt, _, _). absurd (omega (near, lt)))
+    looping b dead G top fine i k round body (suc left) e m small near =
+        one_round b dead G top fine i k round e m small (body e m small)
+          (λ e' m' small' (_, one, same). looping b dead G top fine i k round body left e' m' small' (omega (near, one, same)))
+
+    settle_with : (callee : String → Bool)
+        → ((name : String) (g : V.Fn) → callee name ≡ true → V.find_fn prog name ≡ some g → (G : ℕ → Bool) (top : ℕ) (e : V.Locals) (m : V.Mem) → Small e m → Ends (at G top g.body e m))
+        → Settle (ends_with callee)
+    settle_with callee low V.snil _ _ G top e m _ = (1, out_ended _)
+    settle_with callee low (V.assign l rv ⸴ rest) ok fine G top e m small =
+        let (here, there) = both_fine (plain_value rv) (plain rest) fine in
+        by_value (guarded_value G e m top rv) refl
+          (λ v is. settle_with callee low rest ok there G top (V.set_l e l v) m (small_set l v small (small_value G e m top rv v small here.0 is)))
+      where
+        by_value : (found : Option ℕ) → guarded_value G e m top rv ≡ found
+            → ((v : ℕ) → guarded_value G e m top rv ≡ some v → Ends (at G top rest (V.set_l e l v) m)) → Ends (at G top (V.assign l rv ⸴ rest) e m)
+        by_value none is _ = (1, rw is stuck_ended)
+        by_value (some v) is more = let (n, ended) = more v is in (suc n, rw is ended)
+    settle_with callee low (V.store w p v ⸴ rest) ok fine G top e m small = by_test (V.may_touch G w (V.val e p))
+        (λ yes. let (n, ended) = settle_with callee low rest ok (fine.0, fine.1.1) G top e _ (small_store w (V.val e p) (V.val e v) small) in (suc n, rw yes ended))
+        (λ isnt. (1, rw isnt stuck_ended))
+    settle_with callee low (V.call l (V.fn name) args ⸴ rest) ok fine G top e m small = elim (none_or_some (V.find_fn prog name)) [
+        | inl none_is ↦ (1, rw none_is stuck_ended)
+        | inr (g, is) ↦
+            let (here, there) = both_true (callee name) (ends_with callee rest) ok in
+            let (fine_args, fine_rest) = both_fine (plain_ops args) (plain rest) fine in
+            let its : ℕ = V.callee_top top g.locals (length args - 6) in
+            let G' : ℕ → Bool = λ h. G h || own name its h in
+            let entry : Small (V.entry_locals e args) m = small_at args small fine_args.0 in
+            let (n, ended) = low name g here is G' its (V.entry_locals e args) m entry in
+            let (n', over) = two (λ t k. told_call t e (λ v m. k (v, m))) (at G' its g.body (V.entry_locals e args) m)
+              (λ (a : Back). at G top rest (V.set_l e l a.0) a.1) (grow G' its g.body (V.entry_locals e args) m) (λ a. grow G top rest (V.set_l e l a.0) a.1) n ended
+              (split_call (at G' its g.body (V.entry_locals e args) m n) e (Leaves g.body (V.entry_locals e args) m) ended (leave n G' its g.body (V.entry_locals e args) m)
+                (λ (a : Back). at G top rest (V.set_l e l a.0) a.1)
+                (λ v e' m' it.
+                  let back = it.small all (found_plain prog name g all is) entry in
+                  settle_with callee low rest there fine_rest G top (V.set_l e l v) m'
+                    (small_set l v (record { locals = small.locals; halves = back.0.halves }) back.1))) in
+            (suc n', rw is over)
+      ]
+    settle_with callee low (V.call l (V.foreign g) args ⸴ rest) ok fine G top e m small = by_test (may_call kernels G g (map (V.val e) args) m)
+        (λ yes.
+          let ((_, gives), there) = both_fine (plain_ops args) (plain rest) fine in
+          let (n, ended) = settle_with callee low rest ok there G top _ _ (small_put g l (map (V.val e) args) gives small) in (suc n, rw yes ended))
+        (λ isnt. (1, rw isnt stuck_ended))
+    settle_with callee low (V.cond t a b ⸴ rest) ok fine G top e m small =
+        let (arms, there) = both_true (ends_with callee a && ends_with callee b) (ends_with callee rest) ok in
+        let (fine_arms, fine_rest) = both_fine (plain a && plain b) (plain rest) fine in
+        let (ok_a, ok_b) = both_true (ends_with callee a) (ends_with callee b) arms in
+        let (fine_a, fine_b) = both_fine (plain a) (plain b) fine_arms in
+        let taken : V.Stmts = pick (eqb (V.val e t) 0) b a in
+        let its : Plain taken × Ends (at G top taken e m) = by_test (eqb (V.val e t) 0)
+          (λ yes. rw yes (fine_b, settle_with callee low b ok_b fine_b G top e m small))
+          (λ isnt. rw isnt (fine_a, settle_with callee low a ok_a fine_a G top e m small)) in
+        let (fine_taken, (n, ended)) = its in
+        let (n', over) = two (λ t k. told_cond t (λ e m. k (e, m))) (at G top taken e m) (λ (at' : State). at G top rest at'.0 at'.1)
+          (grow G top taken e m) (λ at'. grow G top rest at'.0 at'.1) n ended
+          (split_cond (at G top taken e m n) (Leaves taken e m) ended (leave n G top taken e m) (λ (at' : State). at G top rest at'.0 at'.1)
+            (λ e' m' it. settle_with callee low rest there fine_rest G top e' m' (it.small all fine_taken small).0)) in
+        (suc n', over)
+    settle_with callee low (V.block b ⸴ rest) ok fine G top e m small =
+        let (here, there) = both_true (ends_with callee b) (ends_with callee rest) ok in
+        let (fine_b, fine_rest) = both_fine (plain b) (plain rest) fine in
+        let (n, ended) = settle_with callee low b here fine_b G top e m small in
+        let (n', over) = two (λ t k. told_block t (λ e m. k (e, m))) (at G top b e m) (λ (at' : State). at G top rest at'.0 at'.1)
+          (grow G top b e m) (λ at'. grow G top rest at'.0 at'.1) n ended
+          (split_block (at G top b e m n) (Leaves b e m) ended (leave n G top b e m) (λ (at' : State). at G top rest at'.0 at'.1)
+            (λ _ e' m' it _. settle_with callee low rest there fine_rest G top e' m' (it.small all fine_b small).0)) in
+        (suc n', over)
+    settle_with callee low (V.loop b ⸴ rest) ok fine G top e m small =
+        let (its, _) = both_true (climbs b && ends_with callee b) (ends_with callee rest) ok in
+        let (climbing, body) = both_true (climbs b) (ends_with callee b) its in
+        let (fine_b, _) = both_fine (plain b) (plain rest) fine in
+        let (i, k, round) = rounds b climbing fine_b.0 in
+        looping b rest G top fine_b i k round (λ e m small. settle_with callee low b body fine_b G top e m small) (V.val e k) e m small omega
+    settle_with callee low (V.exit _ ⸴ _) _ _ G top e m _ = (1, out_ended _)
+    settle_with callee low (V.ret _ ⸴ _) _ _ G top e m _ = (1, out_ended _)
+    settle_with callee low (V.abort ⸴ _) _ _ G top e m _ = (1, out_ended _)
+
+    -- Code that passes the check ends, from any words.
+    pub settles : (depth : ℕ) → Settle (ends prog depth)
+    settles zero = settle_with (λ _. false) (λ _ _ never _ _ _ _ _ _. absurd (cc only never))
+    settles (suc depth) = settle_with (λ name. ends_found (ends prog depth) (V.find_fn prog name))
+        (λ name g ok is G top e m small. settles depth g.body (rw is at ok) (found_plain prog name g all is) G top e m small)

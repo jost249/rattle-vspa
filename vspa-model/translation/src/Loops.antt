@@ -1,0 +1,312 @@
+-- The twin's counted loops (`for_below`, FromRattle's `forBelow`): `n` rounds of a body, each of
+-- which takes a state of round `i` to one of round `i + 1`, end in a state of round `n`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLists.Cases use by_test
+from VspaTranslation.Written use written_at
+from VspaTranslation.Touches use Known, Spans, ran_at, ran_load_at, stays_known
+from VspaTranslation.Mir use round_with,
+    Locals, Mem, Out, Program, Stmts, add, after_block, after_cond, binary, bit, block, cond, const, copy, done,
+    exec, exec_with, exit, exits, is_below, loc, loop, sappend, set_l, snil, ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.MirFacts use IsEnd, Split, counted_round, exec_append
+from VspaTranslation.Twin use block_out, exec_assign, exec_assign_cons, exec_block, exec_loop
+from VspaTranslation.Translate use bin, for_below
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff, ltb-eq-false_iff
+from std.Bool use Bool, false, true
+from std.Bool use cond as pick
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ {chk : VspaTranslation.Mir.Mode} (prog : Program) where
+  -- `if t != 0 {} else { … }`, then the rest, when `t` is 1.
+  pub exec_pass : (g top t : ℕ) (b rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog g top (cond (loc t) snil b ⸴ rest) e m ≡ some o → e t ≡ 1
+      → (g' : ℕ) × (exec_with chk prog g' top rest e m ≡ some o)
+  exec_pass zero _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_pass (suc zero) _ _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_pass (suc (suc g)) top t b rest e m o h one =
+      let not0 : eqb (e t) 0 ≡ false = rw one refl in
+      (suc g, rw not0 at h)
+
+  -- The same, when `t` is 0 and the other branch is `exit 1`: the `cond` leaves with it.
+  pub exec_leave : (g top t : ℕ) (rest : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_with chk prog g top (cond (loc t) snil (exit 1 ⸴ snil) ⸴ rest) e m ≡ some o → e t ≡ 0
+      → o ≡ (exits 1, e, m)
+  exec_leave zero _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_leave (suc zero) _ _ _ _ _ o h _ = absurd (none-ne-some o h)
+  exec_leave (suc (suc g)) top t rest e m o h zero_t =
+      let is0 : eqb (e t) 0 ≡ true = rw zero_t refl in
+      some-injective _ _ (sym (rw is0 at h))
+
+  -- One round of the loop's body: the test, the body, the step.
+  abbrev pub round_code : (i f n : ℕ) → Stmts → Stmts
+  round_code i f n body =
+      bin f is_below (loc i) (const n) ⸴ cond (loc f) snil (exit 1 ⸴ snil)
+        ⸴ sappend body (bin i add (loc i) (const 1) ⸴ snil)
+
+  mod _ (top I F n : ℕ) (body : Stmts) (P : ℕ → Locals → Mem → Type 0) where
+    -- What the body does in round `i`.
+    abbrev pub Round : Type 0
+    Round = (i : ℕ) → i < n → (g : ℕ) (e : Locals) (m : Mem) (o : Out) → P i e m → e I ≡ i
+        → exec_with chk prog g top body e m ≡ some o
+        → (e' : Locals) × (m' : Mem) × (o ≡ (done, e', m')) × (e' I ≡ i) × P (suc i) (set_l e' I (suc i)) m'
+
+    -- The test's flag is no part of a round's state.
+    abbrev pub Flag : Type 0
+    Flag = (i : ℕ) (e : Locals) (m : Mem) (v : ℕ) → P i e m → P i (set_l e F v) m
+
+    mod _ (apart : eqb I F ≡ false) (small : n < 4294967296) (round : Round) (flag : Flag) where
+      pub loop_rounds : (g i : ℕ) → i ≤ n → (e : Locals) (m : Mem) (o : Out) → P i e m → e I ≡ i
+          → exec_with chk prog g top (loop (round_code I F n body) ⸴ snil) e m ≡ some o
+          → (e' : Locals) × (m' : Mem) × (o ≡ (exits zero, e', m')) × P n e' m'
+      loop_rounds zero _ _ _ _ o _ _ h = absurd (none-ne-some o h)
+      loop_rounds (suc g) i le e m o p atI h =
+          let (r, ran, after) = exec_loop prog g top (round_code I F n body) e m o h in
+          let (g1, v, ev, rest1) = exec_assign_cons prog g top F (binary is_below (loc I) (const n)) _ e m r ran in
+          let v_is : bit (ltb (e I) n) ≡ v = some-injective _ _ ev in
+          let e1 : Locals = set_l e F v in
+          let ff : eqb F F ≡ true = (eqb-eq-true_iff F F).1 refl in
+          let e1F : e1 F ≡ v = rw ff refl in
+          let e1I : e1 I ≡ i = rw apart atI in
+          let p1 : P i e1 m = flag i e m v p in
+          by_test (ltb i n)
+            (λ yes.
+              let lt : i < n = (ltb-eq-true_iff i n).0 yes in
+              let one : e1 F ≡ 1 = e1F ∙ sym v_is ∙ rw (atI, yes) refl in
+              let (g2, rest2) = exec_pass g1 top F (exit 1 ⸴ snil) _ e1 m r rest1 one in
+              elim (exec_append prog g2 top body (bin I add (loc I) (const 1) ⸴ snil) e1 m r rest2) [
+                | inl (e2, m2, ran_b, ran_i) ↦
+                    let (e', m', same, at', p') = round i lt g2 e1 m (done, e2, m2) p1 e1I ran_b in
+                    let e2_is : e2 ≡ e' = ap (λ (x : Out). x.1) same in
+                    let m2_is : m2 ≡ m' = ap (λ (x : Out). x.2) same in
+                    let (w, ev2, r_is) = exec_assign prog g2 top I (binary add (loc I) (const 1)) e2 m2 r ran_i in
+                    let w_is : w ≡ suc i =
+                      sym (some-injective _ _ ev2) ∙ omega (subst (λ y. y I ≡ i) (sym e2_is) at', lt, small) in
+                    let e3 : Locals = set_l e2 I w in
+                    let after' : exec_with chk prog g top (loop (round_code I F n body) ⸴ snil) e3 m2 ≡ some o =
+                      sym (counted_round chk prog g top (round_code I F n body) _ e3 m2 refl) ∙ subst (λ (x : Out). after_block (some x)
+                          (λ e' m'. round_with chk prog g top (round_code I F n body) (loop (round_code I F n body) ⸴ snil) e' m') ≡ some o) r_is after in
+                    let p3 : P (suc i) e3 m2 =
+                      subst⁻¹ (λ y. P (suc i) (set_l e2 I y) m2) w_is
+                        (subst⁻¹ (λ y. P (suc i) (set_l y I (suc i)) m2) e2_is (subst⁻¹ (P (suc i) (set_l e' I (suc i))) m2_is p')) in
+                    let ii : eqb I I ≡ true = (eqb-eq-true_iff I I).1 refl in
+                    let at3 : e3 I ≡ suc i = rw ii w_is in
+                    loop_rounds g (suc i) (omega lt) e3 m2 o p3 at3 after'
+                | inr (ran_b, end) ↦
+                    let (_, _, same, _, _) = round i lt g2 e1 m r p1 e1I ran_b in
+                    absurd (subst (λ (x : Out). IsEnd x.0) same end)
+              ])
+            (λ no.
+              let ge : n ≤ i = (ltb-eq-false_iff i n).0 no in
+              let i_is : i ≡ n = omega (le, ge) in
+              let zero_f : e1 F ≡ 0 = e1F ∙ sym v_is ∙ rw (atI, no) refl in
+              let r_is = exec_leave g1 top F _ e1 m r rest1 zero_f in
+              let out : some (exits zero, e1, m) ≡ some o =
+                subst (λ (x : Out). after_block (some x)
+                    (λ e' m'. round_with chk prog g top (round_code I F n body) (loop (round_code I F n body) ⸴ snil) e' m') ≡ some o) r_is after in
+              (e1, m, some-injective _ _ (sym out), subst (λ j. P j e1 m) i_is p1))
+
+      -- The whole loop: the counter from 0, then the rounds.
+      pub for_runs : (g : ℕ) (e : Locals) (m : Mem) (o : Out) → P 0 (set_l e I 0) m
+          → exec_with chk prog g top (for_below I F n body) e m ≡ some o
+          → (e' : Locals) × (m' : Mem) × (o ≡ (done, e', m')) × P n e' m'
+      for_runs g e m o p h =
+          let (g1, v, ev, h1) = exec_assign_cons prog g top I (copy (const 0)) _ e m o h in
+          let v_is : 0 ≡ v = some-injective _ _ ev in
+          let e0 : Locals = set_l e I v in
+          let ii : eqb I I ≡ true = (eqb-eq-true_iff I I).1 refl in
+          let at0 : e0 I ≡ 0 = rw ii (sym v_is) in
+          let p0 : P 0 e0 m = subst (λ y. P 0 (set_l e I y) m) v_is p in
+          by_fuel g1 e0 m o p0 at0 h1
+        where
+          by_fuel : (g1 : ℕ) (e0 : Locals) (m : Mem) (o : Out) → P 0 e0 m → e0 I ≡ 0
+              → exec_with chk prog g1 top (block (loop (round_code I F n body) ⸴ snil) ⸴ snil) e0 m ≡ some o
+              → (e' : Locals) × (m' : Mem) × (o ≡ (done, e', m')) × P n e' m'
+          by_fuel zero _ _ o _ _ h1 = absurd (none-ne-some o h1)
+          by_fuel (suc g2) e0 m o p0 at0 h1 =
+              let (r, ran, o_is) = exec_block prog g2 top (loop (round_code I F n body) ⸴ snil) e0 m o h1 in
+              let (e', m', r_is, pn) = loop_rounds g2 0 omega e0 m r p0 at0 ran in
+              (e', m', o_is ∙ ap block_out r_is, pn)
+
+pub set_other : (e : Locals) (l v j : ℕ) → (j ≡ l → ⊥) → set_l e l v j ≡ e j
+set_other e l v j ne = rw ((eqb-eq-false_iff j l).1 ne) refl
+
+pub set_same : (e : Locals) (l v : ℕ) → set_l e l v l ≡ v
+set_same e l v = rw ((eqb-eq-true_iff l l).1 refl) refl
+
+-- ## Filling: `n` words from address `a` on, each `x`
+
+abbrev pub fill_mem : Mem → (a x : ℕ) → ℕ → Mem
+fill_mem m a x zero = m
+fill_mem m a x (suc i) = V.write_word (fill_mem m a x i) ((a + 4 * i) / 2) x
+
+-- The body of `fill_loop`, with the counter `t`, the address in `t + 5` and the word in `t + 4`.
+abbrev pub fill_body : ℕ → Stmts
+fill_body t =
+    bin (t + 2) V.shift_left (loc t) (const 2) ⸴ bin (t + 3) add (loc (t + 5)) (loc (t + 2))
+      ⸴ V.store V.bits32 (loc (t + 3)) (loc (t + 4)) ⸴ snil
+
+-- A state of round `i`: the address and the word in place, `i` words written, the locals below `t`
+-- as in `e0`.
+abbrev pub Filled : (t a x : ℕ) (m0 : Mem) (e0 : Locals) → ℕ → Locals → Mem → Type 0
+Filled t a x m0 e0 i e m =
+    (e (t + 5) ≡ a) × (e (t + 4) ≡ x) × (m ≡ fill_mem m0 a x i) × ((j : ℕ) → j < t → e j ≡ e0 j)
+
+mod _ {chk : VspaTranslation.Mir.Mode} (prog : Program) (top t a x n : ℕ) (m0 : Mem) (e0 : Locals) where
+  pub fill_round : Spans chk a n → a + 4 * n ≤ 4294967296 → Round {chk = chk} prog top t (t + 1) n (fill_body t) (Filled t a x m0 e0)
+  fill_round passes room i lt g e m o (at_a, at_x, at_m, keep) at_i h =
+      let (g1, v1, ev1, h1) = exec_assign_cons prog g top (t + 2) (binary V.shift_left (loc t) (const 2)) _ e m o h in
+      let e1 : Locals = set_l e (t + 2) v1 in
+      let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (t + 3) (binary add (loc (t + 5)) (loc (t + 2))) _ e1 m o h1 in
+      let e2 : Locals = set_l e1 (t + 3) v2 in
+      let v1_is : v1 ≡ 4 * i = sym (some-injective _ _ ev1) ∙ omega (at_i, lt, room) in
+      let e1_a : e1 (t + 5) ≡ a = set_other e (t + 2) v1 (t + 5) omega ∙ at_a in
+      let e1_2 : e1 (t + 2) ≡ 4 * i = set_same e (t + 2) v1 ∙ v1_is in
+      let v2_is : v2 ≡ a + 4 * i = sym (some-injective _ _ ev2) ∙ omega (e1_a, e1_2, lt, room) in
+      let e2_3 : e2 (t + 3) ≡ a + 4 * i = set_same e1 (t + 3) v2 ∙ v2_is in
+      let o_is = ran_at chk _ e2_3 (VspaTranslation.Twin.exec_store prog g2 top V.bits32 (loc (t + 3)) (loc (t + 4)) e2 m o h2) (passes i lt) in
+      let e2_4 : e2 (t + 4) ≡ x =
+        set_other e1 (t + 3) v2 (t + 4) omega ∙ set_other e (t + 2) v1 (t + 4) omega ∙ at_x in
+      let e2_at : (j : ℕ) → (j ≡ t + 2 → ⊥) → (j ≡ t + 3 → ⊥) → e2 j ≡ e j =
+        λ j n2 n3. set_other e1 (t + 3) v2 j n3 ∙ set_other e (t + 2) v1 j n2 in
+      let m' : Mem = V.store_effect m V.bits32 (e2 (t + 3)) (e2 (t + 4)) in
+      let m'_is : m' ≡ fill_mem m0 a x (suc i) =
+        rw (e2_3, e2_4, at_m) refl in
+      let e3 : Locals = set_l e2 t (suc i) in
+      (e2, m', o_is, e2_at t omega omega ∙ at_i,
+       (set_other e2 t (suc i) (t + 5) omega ∙ e2_at (t + 5) omega omega ∙ at_a,
+        set_other e2 t (suc i) (t + 4) omega ∙ e2_4,
+        m'_is,
+        λ j below. set_other e2 t (suc i) j omega ∙ e2_at j omega omega ∙ keep j below))
+
+  pub fill_flag : Flag {chk = chk} prog top t (t + 1) n (fill_body t) (Filled t a x m0 e0)
+  fill_flag i e m v (at_a, at_x, at_m, keep) =
+      (set_other e (t + 1) v (t + 5) omega ∙ at_a, set_other e (t + 1) v (t + 4) omega ∙ at_x, at_m,
+       λ j below. set_other e (t + 1) v j omega ∙ keep j below)
+
+-- What `fill_loop` does: `n` words of `x` from the address in `t + 5` on, the locals below `t` kept.
+pub fill_runs : {chk : VspaTranslation.Mir.Mode} (prog : Program) (g top t n : ℕ) (x : V.Operand) (e : Locals) (m : Mem) (o : Out)
+    → Spans chk (e (t + 5)) n → e (t + 5) + 4 * n ≤ 4294967296 → n < 4294967296
+    → exec_with chk prog g top (VspaTranslation.Translate.fill_loop t (t + 5) x n) e m ≡ some o
+    → (e' : Locals) × (o ≡ (done, e', fill_mem m (e (t + 5)) (V.val e x) n))
+      × ((j : ℕ) → j < t → e' j ≡ e j)
+fill_runs {chk = chk} prog g top t n x e m o passes room small h =
+    let a : ℕ = e (t + 5) in
+    let X : ℕ = V.val e x in
+    let (g1, v, ev, h1) = exec_assign_cons prog g top (t + 4) (copy x) _ e m o h in
+    let v_is : X ≡ v = some-injective _ _ ev in
+    let e1 : Locals = set_l e (t + 4) v in
+    let p0 : Filled t a X m e 0 (set_l e1 t 0) m =
+      (set_other e1 t 0 (t + 5) omega ∙ set_other e (t + 4) v (t + 5) omega,
+       set_other e1 t 0 (t + 4) omega ∙ set_same e (t + 4) v ∙ sym v_is,
+       refl,
+       λ j below. set_other e1 t 0 j omega ∙ set_other e (t + 4) v j omega) in
+    let apart : eqb t (t + 1) ≡ false = (eqb-eq-false_iff t (t + 1)).1 omega in
+    let (e', m', o_is, (_, _, m_is, keep)) =
+      for_runs prog top t (t + 1) n (fill_body t) (Filled t a X m e) apart small
+        (fill_round prog top t a X n m e passes room) (fill_flag {chk = chk} prog top t a X n m e) g1 e1 m o p0 h1 in
+    (e', o_is ∙ ap (λ (y : Mem). (done, e', y)) m_is, keep)
+
+-- ## Copying: `n` words from address `s` on to address `d` on, word by word, forward
+
+abbrev pub copy_mem : Mem → (s d : ℕ) → ℕ → Mem
+copy_mem m s d zero = m
+copy_mem m s d (suc i) =
+    V.write_word (copy_mem m s d i) ((d + 4 * i) / 2) (V.read_word (copy_mem m s d i) ((s + 4 * i) / 2))
+
+-- The body of `copy_loop`, with the counter `t`, the target address in `q` (none of
+-- the loop's own locals `t` … `t + 4`), the source's in `t + 6`.
+abbrev pub copy_body : (t q : ℕ) → Stmts
+copy_body t q =
+    bin (t + 2) V.shift_left (loc t) (const 2) ⸴ bin (t + 3) add (loc (t + 6)) (loc (t + 2))
+      ⸴ V.assign (t + 4) (V.load V.bits32 (loc (t + 3))) ⸴ bin (t + 3) add (loc q) (loc (t + 2))
+      ⸴ V.store V.bits32 (loc (t + 3)) (loc (t + 4)) ⸴ snil
+
+-- Copying words takes no word away that was written.
+copied_known : (m0 : Mem) (s d a : ℕ) → V.load_value m0 V.bits32 a < 4294967296 → (i : ℕ) → V.load_value (copy_mem m0 s d i) V.bits32 a < 4294967296
+copied_known _ _ _ _ small zero = small
+copied_known m0 s d a small (suc i) = stays_known (copy_mem m0 s d i) ((d + 4 * i) / 2) (a / 2) _ (copied_known m0 s d a small i)
+
+abbrev pub Copied : (t q s d : ℕ) (m0 : Mem) (e0 : Locals) → ℕ → Locals → Mem → Type 0
+Copied t q s d m0 e0 i e m =
+    (e (t + 6) ≡ s) × (e q ≡ d) × (m ≡ copy_mem m0 s d i) × ((j : ℕ) → j < t → e j ≡ e0 j)
+
+mod _ {chk : VspaTranslation.Mir.Mode} (prog : Program) (top t q s d n : ℕ) (m0 : Mem) (e0 : Locals)
+    (own : (j : ℕ) → t ≤ j → j < t + 5 → q ≡ j → ⊥) where
+  pub copy_round : Known chk m0 s n → Spans chk s n → Spans chk d n → s + 4 * n ≤ 4294967296 → d + 4 * n ≤ 4294967296
+      → Round {chk = chk} prog top t (t + 1) n (copy_body t q) (Copied t q s d m0 e0)
+  copy_round known_s passes_s passes_d room_s room_d i lt g e m o (at_s, at_d, at_m, keep) at_i h =
+      let (g1, v1, ev1, h1) = exec_assign_cons prog g top (t + 2) (binary V.shift_left (loc t) (const 2)) _ e m o h in
+      let e1 : Locals = set_l e (t + 2) v1 in
+      let (g2, v2, ev2, h2) = exec_assign_cons prog g1 top (t + 3) (binary add (loc (t + 6)) (loc (t + 2))) _ e1 m o h1 in
+      let e2 : Locals = set_l e1 (t + 3) v2 in
+      let v1_is : v1 ≡ 4 * i = sym (some-injective _ _ ev1) ∙ omega (at_i, lt, room_s) in
+      let e1_2 : e1 (t + 2) ≡ 4 * i = set_same e (t + 2) v1 ∙ v1_is in
+      let e1_s : e1 (t + 6) ≡ s = set_other e (t + 2) v1 (t + 6) omega ∙ at_s in
+      let v2_is : v2 ≡ s + 4 * i = sym (some-injective _ _ ev2) ∙ omega (e1_s, e1_2, lt, room_s) in
+      let e2_3 : e2 (t + 3) ≡ s + 4 * i = set_same e1 (t + 3) v2 ∙ v2_is in
+      let v3 : ℕ = V.load_value m V.bits32 (e2 (t + 3)) in
+      let e3 : Locals = set_l e2 (t + 4) v3 in
+      let (g3, h3) = ran_load_at chk _ e2_3 (VspaTranslation.Twin.exec_load_cons prog g2 top (t + 4) V.bits32 (loc (t + 3)) _ e2 m o h2) (passes_s i lt)
+        (λ wants. rw at_m (copied_known m0 s d (s + 4 * i) (written_at {m = m0} {a = s} (known_s wants) i lt) i)) in
+      let (g4, v4, ev4, h4) = exec_assign_cons prog g3 top (t + 3) (binary add (loc q) (loc (t + 2))) _ e3 m o h3 in
+      let e4 : Locals = set_l e3 (t + 3) v4 in
+      let v3_is : v3 ≡ V.read_word m ((s + 4 * i) / 2) = rw e2_3 refl in
+      let e3_2 : e3 (t + 2) ≡ 4 * i =
+        set_other e2 (t + 4) v3 (t + 2) omega ∙ set_other e1 (t + 3) v2 (t + 2) omega ∙ e1_2 in
+      let e3_d : e3 q ≡ d =
+        set_other e2 (t + 4) v3 q (λ same. own (t + 4) (omega refl) (omega refl) same)
+          ∙ set_other e1 (t + 3) v2 q (λ same. own (t + 3) (omega refl) (omega refl) same)
+          ∙ set_other e (t + 2) v1 q (λ same. own (t + 2) (omega refl) (omega refl) same) ∙ at_d in
+      let v4_is : v4 ≡ d + 4 * i = sym (some-injective _ _ ev4) ∙ omega (e3_d, e3_2, lt, room_d) in
+      let e4_3 : e4 (t + 3) ≡ d + 4 * i = set_same e3 (t + 3) v4 ∙ v4_is in
+      let o_is = ran_at chk _ e4_3 (VspaTranslation.Twin.exec_store prog g4 top V.bits32 (loc (t + 3)) (loc (t + 4)) e4 m o h4) (passes_d i lt) in
+      let e4_4 : e4 (t + 4) ≡ V.read_word m ((s + 4 * i) / 2) =
+        set_other e3 (t + 3) v4 (t + 4) omega ∙ set_same e2 (t + 4) v3 ∙ v3_is in
+      let e4_at : (j : ℕ) → (j ≡ t + 2 → ⊥) → (j ≡ t + 3 → ⊥) → (j ≡ t + 4 → ⊥) → e4 j ≡ e j =
+        λ j n2 n3 n4. set_other e3 (t + 3) v4 j n3 ∙ set_other e2 (t + 4) v3 j n4
+          ∙ set_other e1 (t + 3) v2 j n3 ∙ set_other e (t + 2) v1 j n2 in
+      let m' : Mem = V.store_effect m V.bits32 (e4 (t + 3)) (e4 (t + 4)) in
+      let m'_is : m' ≡ copy_mem m0 s d (suc i) = rw (e4_3, e4_4, at_m) refl in
+      (e4, m', o_is, e4_at t omega omega omega ∙ at_i,
+       (set_other e4 t (suc i) (t + 6) omega ∙ e4_at (t + 6) omega omega omega ∙ at_s,
+        set_other e4 t (suc i) q (λ same. own t (omega refl) (omega refl) same)
+          ∙ e4_at q (λ same. own (t + 2) (omega refl) (omega refl) same) (λ same. own (t + 3) (omega refl) (omega refl) same)
+              (λ same. own (t + 4) (omega refl) (omega refl) same) ∙ at_d,
+        m'_is,
+        λ j below. set_other e4 t (suc i) j omega ∙ e4_at j omega omega omega ∙ keep j below))
+
+  pub copy_flag : Flag {chk = chk} prog top t (t + 1) n (copy_body t q) (Copied t q s d m0 e0)
+  copy_flag i e m v (at_s, at_d, at_m, keep) =
+      (set_other e (t + 1) v (t + 6) omega ∙ at_s, set_other e (t + 1) v q (λ same. own (t + 1) (omega refl) (omega refl) same) ∙ at_d, at_m,
+       λ j below. set_other e (t + 1) v j omega ∙ keep j below)
+
+-- What `copy_loop` does: `copy_mem` from the address in `t + 6` to the one in `q`.
+pub copy_runs_to : {chk : VspaTranslation.Mir.Mode} (prog : Program) (g top t q n : ℕ) (e : Locals) (m : Mem) (o : Out)
+    → ((j : ℕ) → t ≤ j → j < t + 5 → q ≡ j → ⊥)
+    → Known chk m (e (t + 6)) n → Spans chk (e (t + 6)) n → Spans chk (e q) n → e (t + 6) + 4 * n ≤ 4294967296 → e q + 4 * n ≤ 4294967296 → n < 4294967296
+    → exec_with chk prog g top (VspaTranslation.Translate.copy_loop t q (t + 6) n) e m ≡ some o
+    → (e' : Locals) × (o ≡ (done, e', copy_mem m (e (t + 6)) (e q) n))
+      × ((j : ℕ) → j < t → e' j ≡ e j)
+copy_runs_to {chk = chk} prog g top t q n e m o own known_s passes_s passes_d room_s room_d small h =
+    let s : ℕ = e (t + 6) in
+    let d : ℕ = e q in
+    let p0 : Copied t q s d m e 0 (set_l e t 0) m =
+      (set_other e t 0 (t + 6) omega, set_other e t 0 q (λ same. own t (omega refl) (omega refl) same), refl,
+       λ j below. set_other e t 0 j omega) in
+    let apart : eqb t (t + 1) ≡ false = (eqb-eq-false_iff t (t + 1)).1 omega in
+    let (e', m', o_is, (_, _, m_is, keep)) =
+      for_runs prog top t (t + 1) n (copy_body t q) (Copied t q s d m e) apart small
+        (copy_round prog top t q s d n m e own known_s passes_s passes_d room_s room_d) (copy_flag {chk = chk} prog top t q s d n m e own) g e m o p0 h in
+    (e', o_is ∙ ap (λ (y : Mem). (done, e', y)) m_is, keep)
+
+-- With the target's address in `t + 5`.
+pub copy_runs : {chk : VspaTranslation.Mir.Mode} (prog : Program) (g top t n : ℕ) (e : Locals) (m : Mem) (o : Out)
+    → Known chk m (e (t + 6)) n → Spans chk (e (t + 6)) n → Spans chk (e (t + 5)) n → e (t + 6) + 4 * n ≤ 4294967296 → e (t + 5) + 4 * n ≤ 4294967296 → n < 4294967296
+    → exec_with chk prog g top (VspaTranslation.Translate.copy_loop t (t + 5) (t + 6) n) e m ≡ some o
+    → (e' : Locals) × (o ≡ (done, e', copy_mem m (e (t + 6)) (e (t + 5)) n))
+      × ((j : ℕ) → j < t → e' j ≡ e j)
+copy_runs prog g top t n e m o known_s passes_s passes_d room_s room_d small h =
+    copy_runs_to prog g top t (t + 5) n e m o (λ j _ hi same. omega (hi, same)) known_s passes_s passes_d room_s room_d small h

@@ -1,0 +1,26 @@
+-- The three kernels give words (`Settles.GivesWords`), whatever their arguments and the memory are: each write is a half word by its form
+-- (`Kernels.word_writes`), and the sum of a line is taken modulo 2 ^ 32. So a program that calls them ends by `Settles.settles`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from vspa.Vspa.Kernels use sum_lo2, upto
+from VspaTranslation.Kernels use arg, bitrev_k, copy_k, line_at, sum_lo2_k, word_writes, writes_over
+from VspaTranslation.Settles use AllHalves, GivesWords
+
+-- Writes made of whole words.
+pub halves_over : (gs : List ℕ) (h v : ℕ → ℕ) → AllHalves (writes_over gs (λ g. word_writes (h g) (v g)))
+halves_over [] _ _ = tt
+halves_over (g ∷ gs) h v = (omega, (omega, halves_over gs h v))
+
+pub copy_gives : GivesWords copy_k
+copy_gives _ _ = (omega, halves_over _ _ _)
+
+pub bitrev_gives : GivesWords bitrev_k
+bitrev_gives _ _ = (omega, halves_over _ _ _)
+
+sum_small : (line : List ℕ) → sum_lo2 line < 4294967296
+unfolding sum_lo2
+sum_small _ = omega
+
+pub sum_lo2_gives : GivesWords sum_lo2_k
+sum_lo2_gives _ _ = (sum_small _, tt)

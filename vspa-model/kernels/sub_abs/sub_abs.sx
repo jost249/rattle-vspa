@@ -1,0 +1,32 @@
+// c[i] = b[i] - |a[i]| for each of the 64 half_fixed numbers of a line, over n lines.
+//
+//   void own_sub_abs(cfixed16 *c, const cfixed16 *a, const cfixed16 *b, unsigned n)
+//
+// Three bundles for a line: two loads and one store, and a bundle has one memory access. All buffers start
+// at a line, n >= 1. It loads four lines of a and b beyond the n-th and does not use them.
+//
+// Line i: loads at 3i and 3i+1, `rd` at 3i+5, rmad at 3i+7, written to R2 at 3i+11, stored at 3i+14.
+    .section .text
+    .global _own_sub_abs
+    .type _own_sub_abs, @function
+_own_sub_abs:
+    clr.VRA;
+    ld.laddr [a1]+1; set.VRAptr rS2, 64;
+    ld.laddr [a2]+1; set.VRAptr rV, 128;
+    set.Smode S0chs, S0abs, S1real1, S2straight;
+    ld.laddr [a1]+1; ld.normal R0; set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    ld.laddr [a2]+1; ld.normal R1; set.VRAptr rSt, 2;
+    rd S0; rd S1; rd S2;
+    ld.laddr [a1]+1; ld.normal R0;
+    ld.laddr [a2]+1; ld.normal R1; rmad;
+    rd S0; rd S1; rd S2; set.loop g0, 3;
+    ld.laddr [a1]+1; ld.normal R0;
+    ld.laddr [a2]+1; ld.normal R1; rmad;
+    rd S0; rd S1; rd S2; wr.straight;
+    ld.laddr [a1]+1; ld.normal R0; loop_begin;
+    ld.laddr [a2]+1; ld.normal R1; rmad;
+    st.laddr [a0]+1; rd S0; rd S1; rd S2; wr.straight; loop_end;
+    rts;
+    rmad;
+    nop;
+    .size _own_sub_abs, . - _own_sub_abs

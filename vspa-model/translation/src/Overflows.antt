@@ -1,0 +1,174 @@
+-- Where Rattle's operator has no value, the twin's check fails (`Checks.antt` has the other direction). An overflow is a fault in Rattle, and
+-- of a run that faults the soundness theorem says nothing. So for a program without a verdict this is what says that the twin panics there.
+
+from Prim.Native.Nat use suc, zero, bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bits use bit_and-div-two-pow, bit_xor-div-two-pow
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Syntax use i32, u32
+from RattleLanguage.Value use fits, from_bits
+from RattleLists.Cases use by_test
+use VspaTranslation.Mir as V
+from VspaTranslation.SignedOps use largest, magnitude, magnitude_high, magnitude_low, not_zero, too_large
+from native.Bool use eqb, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A test that gave 0 is false.
+pub bit_false : (b : Bool) → V.bit b ≡ 0 → b ≡ false
+bit_false false _ = refl
+bit_false true never = absurd (cc only never)
+
+-- ## `u32`
+
+pub add_fits : (a b : ℕ) → a < 4294967296 → b < 4294967296 → V.apply V.is_below ((a + b) % 4294967296) a ≡ 0 → fits u32 (pos a +ℤ pos b) ≡ true
+add_fits a b la lb passes =
+    let low : a ≤ (a + b) % 4294967296 = omega ((ltb-eq-false_iff _ a).0 (bit_false _ passes)) in
+    let small : a + b < 4294967296 = omega (low, la, lb) in
+    grind only small
+
+pub sub_fits : (a b : ℕ) → a < 4294967296 → b < 4294967296 → V.apply V.is_below a b ≡ 0 → fits u32 (pos a -ℤ pos b) ≡ true
+sub_fits a b la lb passes = let low : b ≤ a = omega ((ltb-eq-false_iff a b).0 (bit_false _ passes)) in grind only (low, la)
+
+pub mul_fits : (a b : ℕ) → a < 4294967296 → (a ≡ 0 → ⊥) → (a * b) % 4294967296 / a ≡ b → fits u32 (pos a *ℤ pos b) ≡ true
+mul_fits a b la nz back =
+    let up : b * a ≤ (a * b) % 4294967296 = (native.Nat.le-div_iff_mul-le (omega nz)).0 (omega back) in
+    let small : a * b < 4294967296 = omega (up, native.Nat.mul_comm a b) in
+    grind only small
+
+pub mul_zero_fits : (a b : ℕ) → a ≡ 0 → fits u32 (pos a *ℤ pos b) ≡ true
+mul_zero_fits a b is = subst (λ a. fits u32 (pos a *ℤ pos b) ≡ true) (sym is) (let none : 0 * b ≡ 0 = omega in grind only none)
+
+-- ## `add` and `sub` of `i32`
+
+one_apart : (r a b : ℕ) → r ≤ 1 → a ≤ 1 → b ≤ 1 → (r ≡ a → ⊥) → (r ≡ b → ⊥) → bit_and (bit_xor r a) (bit_xor r b) ≡ 1
+one_apart zero zero _ _ _ _ ne _ = absurd (ne refl)
+one_apart zero (suc zero) zero _ _ _ _ ne = absurd (ne refl)
+one_apart zero (suc zero) (suc zero) _ _ _ _ _ = refl
+one_apart (suc zero) zero zero _ _ _ _ _ = refl
+one_apart (suc zero) zero (suc zero) _ _ _ _ ne = absurd (ne refl)
+one_apart (suc zero) (suc zero) _ _ _ _ ne _ = absurd (ne refl)
+one_apart r a b lr la lb ne ne' = absurd (omega (lr, la, lb, ne, ne'))
+
+-- Where the top bit of `r` differs from those of `a` and of `b`, the sign test fails.
+apart_fails : (r a b : ℕ) → r < 4294967296 → a < 4294967296 → b < 4294967296
+    → (r / 2147483648 ≡ a / 2147483648 → ⊥) → (r / 2147483648 ≡ b / 2147483648 → ⊥)
+    → V.apply V.is_less (bit_and (bit_xor r a) (bit_xor r b)) 0 ≡ 0 → ⊥
+apart_fails r a b lr la lb ne ne' passes =
+    let t : ℕ = bit_and (bit_xor r a) (bit_xor r b) in
+    let q : t / 2 ^ 31 ≡ bit_and (bit_xor (r / 2 ^ 31) (a / 2 ^ 31)) (bit_xor (r / 2 ^ 31) (b / 2 ^ 31)) =
+      bit_and-div-two-pow 31 (bit_xor r a) (bit_xor r b)
+        ∙ ap (λ u. bit_and u (bit_xor r b / 2 ^ 31)) (bit_xor-div-two-pow 31 r a)
+        ∙ ap (λ u. bit_and (bit_xor (r / 2 ^ 31) (a / 2 ^ 31)) u) (bit_xor-div-two-pow 31 r b) in
+    let one : t / 2147483648 ≡ 1 = q ∙ one_apart (r / 2147483648) (a / 2147483648) (b / 2147483648) (omega lr) (omega la) (omega lb) ne ne' in
+    let no : 2147483648 ≤ (t + 2147483648) % 4294967296 = omega ((ltb-eq-false_iff _ _).0 (bit_false _ passes)) in
+    omega (one, no)
+
+low_is : (a : ℕ) → a < 2147483648 → from_bits i32 a ≡ pos a
+low_is a low = (magnitude_low a low).2
+
+high_is : (a : ℕ) → 2147483648 ≤ a → a < 4294967296 → from_bits i32 a ≡ negsuc (4294967295 - a)
+high_is a high la = (magnitude_high a high la).2
+
+low_so : {a : ℕ} → ltb a 2147483648 ≡ true → a < 2147483648
+low_so is = (ltb-eq-true_iff _ _).0 is
+
+high_so : {a : ℕ} → ltb a 2147483648 ≡ false → 2147483648 ≤ a
+high_so is = omega ((ltb-eq-false_iff _ _).0 is)
+
+pub add_fits_i32 : (a b : ℕ) → a < 4294967296 → b < 4294967296
+    → V.apply V.is_less (bit_and (bit_xor ((a + b) % 4294967296) a) (bit_xor ((a + b) % 4294967296) b)) 0 ≡ 0
+    → fits i32 (from_bits i32 a +ℤ from_bits i32 b) ≡ true
+add_fits_i32 a b la lb passes =
+    let r : ℕ = (a + b) % 4294967296 in
+    by_test (ltb a 2147483648)
+      (λ is_a. let low_a = low_so is_a in by_test (ltb b 2147483648)
+        (λ is_b. let low_b = low_so is_b in rw (low_is a low_a, low_is b low_b)
+          (by_test (ltb (a + b) 2147483648)
+            (λ small. let lt : a + b < 2147483648 = low_so small in grind only lt)
+            (λ big. let ge : 2147483648 ≤ a + b = high_so big in
+              absurd (apart_fails r a b omega la lb (omega (low_a, low_b, ge)) (omega (low_a, low_b, ge)) passes))))
+        (λ is_b. let high_b = high_so is_b in rw (low_is a low_a, high_is b high_b lb) (grind only (low_a, high_b, lb))))
+      (λ is_a. let high_a = high_so is_a in by_test (ltb b 2147483648)
+        (λ is_b. let low_b = low_so is_b in rw (high_is a high_a la, low_is b low_b) (grind only (high_a, la, low_b)))
+        (λ is_b. let high_b = high_so is_b in rw (high_is a high_a la, high_is b high_b lb)
+          (by_test (ltb (a + b) 6442450944)
+            (λ small. let lt : a + b < 6442450944 = (ltb-eq-true_iff _ _).0 small in
+              absurd (apart_fails r a b omega la lb (omega (high_a, high_b, la, lb, lt)) (omega (high_a, high_b, la, lb, lt)) passes))
+            (λ big. let ge : 6442450944 ≤ a + b = omega ((ltb-eq-false_iff _ _).0 big) in grind only (ge, la, lb)))))
+
+pub sub_fits_i32 : (a b : ℕ) → a < 4294967296 → b < 4294967296
+    → V.apply V.is_less (bit_and (bit_xor a b) (bit_xor a ((a + 4294967296 - b) % 4294967296))) 0 ≡ 0
+    → fits i32 (from_bits i32 a -ℤ from_bits i32 b) ≡ true
+sub_fits_i32 a b la lb passes =
+    let r : ℕ = (a + 4294967296 - b) % 4294967296 in
+    by_test (ltb a 2147483648)
+      (λ is_a. let low_a = low_so is_a in by_test (ltb b 2147483648)
+        (λ is_b. let low_b = low_so is_b in rw (low_is a low_a, low_is b low_b) (grind only (low_a, low_b)))
+        (λ is_b. let high_b = high_so is_b in rw (low_is a low_a, high_is b high_b lb)
+          (by_test (ltb (a + 2147483648) b)
+            (λ small. let lt : a + 2147483648 < b = (ltb-eq-true_iff _ _).0 small in grind only (lt, lb, high_b))
+            (λ big. let ge : b ≤ a + 2147483648 = omega ((ltb-eq-false_iff _ _).0 big) in
+              absurd (apart_fails a b r la lb omega (omega (low_a, high_b, lb)) (omega (low_a, high_b, lb, ge)) passes)))))
+      (λ is_a. let high_a = high_so is_a in by_test (ltb b 2147483648)
+        (λ is_b. let low_b = low_so is_b in rw (high_is a high_a la, low_is b low_b)
+          (by_test (ltb a (b + 2147483648))
+            (λ small. let lt : a < b + 2147483648 = (ltb-eq-true_iff _ _).0 small in
+              absurd (apart_fails a b r la lb omega (omega (high_a, la, low_b)) (omega (high_a, la, low_b, lt)) passes))
+            (λ big. let ge : b + 2147483648 ≤ a = omega ((ltb-eq-false_iff _ _).0 big) in grind only (ge, la))))
+        (λ is_b. let high_b = high_so is_b in rw (high_is a high_a la, high_is b high_b lb) (grind only (high_a, la, high_b, lb))))
+
+-- ## `mul` of `i32`
+
+-- The check passed, so the product of the magnitudes is at most `l`.
+bounded : (x y l : ℕ) → x < 4294967295 → V.apply V.is_below (V.apply V.divide l (not_zero x)) y ≡ 0 → x * y ≤ l
+bounded x y l lx passes =
+    by_test (eqb x 0)
+      (λ zero_x. let is : x ≡ 0 = (native.Bool.eqb-eq-true_iff x 0).0 zero_x in subst (λ x. x * y ≤ l) (sym is) (let none : 0 * y ≡ 0 = omega in omega none))
+      (λ other.
+        let x_not : x ≡ 0 → ⊥ = (native.Bool.eqb-eq-false_iff x 0).0 other in
+        let same : not_zero x ≡ x = rw other (omega lx) in
+        let up : y ≤ l / x = omega ((ltb-eq-false_iff (l / x) y).0 (bit_false _ (rw same at passes))) in
+        let le : y * x ≤ l = (native.Nat.le-div_iff_mul-le (omega x_not)).0 up in
+        subst (λ u. u ≤ l) (native.Nat.mul_comm y x) le)
+
+pub mul_fits_i32 : (a b : ℕ) → a < 4294967296 → b < 4294967296 → too_large a b ≡ 0 → fits i32 (from_bits i32 a *ℤ from_bits i32 b) ≡ true
+mul_fits_i32 a b la lb passes =
+    by_test (ltb a 2147483648)
+      (λ is_a.
+        let low_a = low_so is_a in
+        let (sa, ma, fa) = magnitude_low a low_a in
+        by_test (ltb b 2147483648)
+          (λ is_b.
+            let (sb, mb, fb) = magnitude_low b (low_so is_b) in
+            rw (fa, fb) (both_low a b (bounded a b 2147483647 (omega low_a) (at_l a b a b 2147483647 ma mb (rw (sa, sb) refl) passes))))
+          (λ is_b.
+            let high_b = high_so is_b in
+            let (sb, mb, fb) = magnitude_high b high_b lb in
+            rw (fa, fb) (low_high a b lb (bounded a (4294967296 - b) 2147483648 (omega low_a) (at_l a b a (4294967296 - b) 2147483648 ma mb (rw (sa, sb) refl) passes)))))
+      (λ is_a.
+        let high_a = high_so is_a in
+        let (sa, ma, fa) = magnitude_high a high_a la in
+        by_test (ltb b 2147483648)
+          (λ is_b.
+            let (sb, mb, fb) = magnitude_low b (low_so is_b) in
+            rw (fa, fb) (high_low a b la (bounded (4294967296 - a) b 2147483648 (omega high_a) (at_l a b (4294967296 - a) b 2147483648 ma mb (rw (sa, sb) refl) passes))))
+          (λ is_b.
+            let (sb, mb, fb) = magnitude_high b (high_so is_b) lb in
+            rw (fa, fb) (both_high a b la lb (bounded (4294967296 - a) (4294967296 - b) 2147483647 (omega high_a)
+              (at_l a b (4294967296 - a) (4294967296 - b) 2147483647 ma mb (rw (sa, sb) refl) passes)))))
+  where
+    at_l : (a b x y l : ℕ) → magnitude a ≡ x → magnitude b ≡ y → largest a b ≡ l → too_large a b ≡ 0
+        → V.apply V.is_below (V.apply V.divide l (not_zero x)) y ≡ 0
+    at_l a b x y l ma mb is passes =
+        subst (λ l. V.apply V.is_below (V.apply V.divide l (not_zero x)) y ≡ 0) is
+          (subst (λ y. V.apply V.is_below (V.apply V.divide (largest a b) (not_zero x)) y ≡ 0) mb
+            (subst (λ x. V.apply V.is_below (V.apply V.divide (largest a b) (not_zero x)) (magnitude b) ≡ 0) ma passes))
+    both_low : (a b : ℕ) → a * b ≤ 2147483647 → fits i32 (pos a *ℤ pos b) ≡ true
+    both_low a b le = grind
+    low_high : (a b : ℕ) → b < 4294967296 → a * (4294967296 - b) ≤ 2147483648 → fits i32 (pos a *ℤ negsuc (4294967295 - b)) ≡ true
+    low_high a b lb le = grind
+    high_low : (a b : ℕ) → a < 4294967296 → (4294967296 - a) * b ≤ 2147483648 → fits i32 (negsuc (4294967295 - a) *ℤ pos b) ≡ true
+    high_low a b la le = grind
+    both_high : (a b : ℕ) → a < 4294967296 → b < 4294967296 → (4294967296 - a) * (4294967296 - b) ≤ 2147483647
+        → fits i32 (negsuc (4294967295 - a) *ℤ negsuc (4294967295 - b)) ≡ true
+    both_high a b la lb le = grind

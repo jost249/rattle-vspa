@@ -39,7 +39,8 @@ impl Session {
 
     /// They say what each hidden type stands for. The session has nothing more to give after this.
     pub fn take_definitions(&mut self) -> Definitions {
-        let empty = Scope::empty(self.name.as_str(), self.passes.limits, self.passes.effort);
+        let passes = &self.passes;
+        let empty = Scope::empty(self.name.as_str(), passes.limits, passes.effort, passes.word);
         let definitions = with_made_items(std::mem::replace(&mut self.passes.scope, empty));
         self.edited = None;
         definitions

@@ -1,0 +1,162 @@
+-- The twin's run with a guard that says why it gives no result: `out_of_fuel`, or `stuck`, at a step that Lean's guarded
+-- `execG` refuses.
+--
+-- `G` says which half words of the memory the run may touch. In a call the callee may also touch the words of its own
+-- arrays, `own name top`, where `top` is its frame's.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌
+from Prim.Native.String use String
+from VspaTranslation.Mir use
+    Fn, Foreign, Locals, Mem, Operand, Out, Program, Res, Rvalue, Stmts, Width, Word, abort, aborts, apply_writes, addr_of, block_at, after_block, after_call, after_cond, assign, binary, block, bits32, call, callee_top, checked, cond, copy, done, entry_locals,
+    eval_rvalue, exec_with, exit, exits, find_fn, fn, foreign, load, loop, may_call, may_touch, put, ret, returns, set_l, snil, store, store_effect, unary, val, ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.MirFacts use calm_strays
+from RattleLists.Cases use both_true, by_test, none_or_some, not_none
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, map, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+pub data Stop : Type 0 where
+  out_of_fuel : Stop
+  stuck : Stop
+
+abbrev pub Told : Type 0
+Told = Stop ⊎ Out
+
+abbrev pub guarded_value : (G : ℕ → Bool) → Locals → Mem → (top : ℕ) → Rvalue → Option Word
+guarded_value G e m top (load w p) = pick (may_touch G w (val e p)) (eval_rvalue e m top (load w p)) none
+guarded_value _ e m top rv = eval_rvalue e m top rv
+
+abbrev pub told_block : Told → (Locals → Mem → Told) → Told
+told_block (inr (done, e, m)) k = k e m
+told_block (inr (exits zero, e, m)) k = k e m
+told_block (inr (exits (suc d), e, m)) _ = inr (exits d, e, m)
+told_block r _ = r
+
+abbrev pub told_cond : Told → (Locals → Mem → Told) → Told
+told_cond (inr (done, e, m)) k = k e m
+told_cond r _ = r
+
+-- A callee that runs off its end is stuck, as in Lean.
+abbrev pub told_call : Told → Locals → (Word → Mem → Told) → Told
+told_call (inr (returns v, _, m)) _ k = k v m
+told_call (inr (aborts, _, m)) e _ = inr (aborts, e, m)
+told_call (inr _) _ _ = inl stuck
+told_call (inl why) _ _ = inl why
+
+abbrev pub or_stuck : {A : Type 0} → Option A → (A → Told) → Told
+or_stuck none _ = inl stuck
+or_stuck (some a) k = k a
+
+-- The routines outside Rattle that a run may call (`Mir.Kernels`).
+abbrev pub Kernels : Type 0
+Kernels = V.Kernels
+
+abbrev pub no_kernels : Kernels
+no_kernels _ = none
+
+abbrev pub exec_told : (kernels : Kernels) → (own : String → (top : ℕ) → ℕ → Bool) → Program → (G : ℕ → Bool) → (fuel top : ℕ) → Stmts → Locals → Mem → Told
+exec_told kernels own _ _ zero _ _ _ _ = inl out_of_fuel
+exec_told kernels own _ _ (suc _) _ snil e m = inr (done, e, m)
+exec_told kernels own prog G (suc f) top (assign l rv ⸴ rest) e m =
+    or_stuck (guarded_value G e m top rv) λ v. exec_told kernels own prog G f top rest (set_l e l v) m
+exec_told kernels own prog G (suc f) top (store w p v ⸴ rest) e m =
+    pick (may_touch G w (val e p)) (exec_told kernels own prog G f top rest e (store_effect m w (val e p) (val e v))) (inl stuck)
+exec_told kernels own prog G (suc f) top (call l (fn name) args ⸴ rest) e m = or_stuck (find_fn prog name) λ g.
+    let its : ℕ = callee_top top g.locals (length args - 6) in
+    told_call (exec_told kernels own prog (λ h. G h || own name its h) f its g.body (entry_locals e args) m) e
+      λ v m'. exec_told kernels own prog G f top rest (set_l e l v) m'
+exec_told kernels own prog G (suc f) top (call l (foreign g) args ⸴ rest) e m =
+    let r = g.sem (map (val e) args) m in
+    pick (may_call kernels G g (map (val e) args) m) (exec_told kernels own prog G f top rest (put g e l r.0) (apply_writes m r.1)) (inl stuck)
+exec_told kernels own prog G (suc f) top (cond o a b ⸴ rest) e m =
+    told_cond (exec_told kernels own prog G f top (pick (eqb (val e o) 0) b a) e m) λ e' m'. exec_told kernels own prog G f top rest e' m'
+exec_told kernels own prog G (suc f) top (block b ⸴ rest) e m =
+    told_block (exec_told kernels own prog G f top b e m) λ e' m'. exec_told kernels own prog G f top rest e' m'
+exec_told kernels own prog G (suc f) top (loop b ⸴ rest) e m =
+    told_block (exec_told kernels own prog G f top b e m) λ e' m'. exec_told kernels own prog G f top (loop b ⸴ rest) e' m'
+exec_told _ _ _ _ (suc _) _ (exit d ⸴ _) e m = inr (exits d, e, m)
+exec_told _ _ _ _ (suc _) _ (ret o ⸴ _) e m = inr (returns (val e o), e, m)
+exec_told _ _ _ _ (suc _) _ (abort ⸴ _) e m = inr (aborts, e, m)
+
+-- ## A told run is a run
+
+abbrev gave : Out → Told
+gave o = inr o
+
+told_end : {A : Type 0} {o : Out} {why : Stop} → A → inl why ≡ gave o → ⊥
+told_end _ same = absurd (cc only same)
+
+value_same : (G : ℕ → Bool) (e : Locals) (m : Mem) (top : ℕ) (rv : Rvalue) (v : Word) → guarded_value G e m top rv ≡ some v → eval_rvalue e m top rv ≡ some v
+value_same G e m top (load w p) v is = by_test (may_touch G w (val e p)) (λ yes'. rw yes' at is) (λ no'. absurd (not_none (rw no' at is)))
+value_same G e m top (addr_of _) v is = is
+value_same G e m top (block_at _ _) v is = is
+value_same G e m top (copy _) v is = is
+value_same G e m top (unary _ _) v is = is
+value_same G e m top (binary _ _ _) v is = is
+
+after_told_block : (r : Told) (r' : Option Out) (k : Locals → Mem → Told) (k' : Locals → Mem → Option Out) (o : Out)
+    → ((o' : Out) → r ≡ inr o' → r' ≡ some o') → ((e : Locals) (m : Mem) → k e m ≡ inr o → k' e m ≡ some o)
+    → told_block r k ≡ inr o → after_block r' k' ≡ some o
+after_told_block (inl _) _ _ _ _ _ _ h = absurd (told_end tt h)
+after_told_block (inr (done, e, m)) r' k k' o first rest h = rw (first (done, e, m) refl) (rest e m h)
+after_told_block (inr (exits zero, e, m)) r' k k' o first rest h = rw (first (exits zero, e, m) refl) (rest e m h)
+after_told_block (inr (exits (suc d), e, m)) r' k k' o first rest h = rw (first (exits (suc d), e, m) refl) (ap some (cc only h))
+after_told_block (inr (returns v, e, m)) r' k k' o first rest h = rw (first (returns v, e, m) refl) (ap some (cc only h))
+after_told_block (inr (aborts, e, m)) r' k k' o first rest h = rw (first (aborts, e, m) refl) (ap some (cc only h))
+
+after_told_cond : (r : Told) (r' : Option Out) (k : Locals → Mem → Told) (k' : Locals → Mem → Option Out) (o : Out)
+    → ((o' : Out) → r ≡ inr o' → r' ≡ some o') → ((e : Locals) (m : Mem) → k e m ≡ inr o → k' e m ≡ some o)
+    → told_cond r k ≡ inr o → after_cond r' k' ≡ some o
+after_told_cond (inl _) _ _ _ _ _ _ h = absurd (told_end tt h)
+after_told_cond (inr (done, e, m)) r' k k' o first rest h = rw (first (done, e, m) refl) (rest e m h)
+after_told_cond (inr (exits d, e, m)) r' k k' o first rest h = rw (first (exits d, e, m) refl) (ap some (cc only h))
+after_told_cond (inr (returns v, e, m)) r' k k' o first rest h = rw (first (returns v, e, m) refl) (ap some (cc only h))
+after_told_cond (inr (aborts, e, m)) r' k k' o first rest h = rw (first (aborts, e, m) refl) (ap some (cc only h))
+
+after_told_call : (r : Told) (r' : Option Out) (e : Locals) (k : Word → Mem → Told) (k' : Word → Mem → Option Out) (o : Out)
+    → ((o' : Out) → r ≡ inr o' → r' ≡ some o') → ((v : Word) (m : Mem) → k v m ≡ inr o → k' v m ≡ some o)
+    → told_call r e k ≡ inr o → after_call checked r' e k' ≡ some o
+after_told_call (inl _) _ _ _ _ _ _ _ h = absurd (told_end tt h)
+after_told_call (inr (done, _, _)) _ _ _ _ _ _ _ h = absurd (told_end tt h)
+after_told_call (inr (exits _, _, _)) _ _ _ _ _ _ _ h = absurd (told_end tt h)
+after_told_call (inr (returns v, e', m)) r' e k k' o first rest h = rw (first (returns v, e', m) refl) (rest v m h)
+after_told_call (inr (aborts, e', m)) r' e k k' o first rest h = rw (first (aborts, e', m) refl) (ap some (cc only h))
+
+mod _ (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) (prog : Program) where
+  -- What the guarded run gives, the checked run of the soundness theorems gives.
+  pub told_exec : (G : ℕ → Bool) (n top : ℕ) (code : Stmts) (e : Locals) (m : Mem) (o : Out)
+      → exec_told kernels own prog G n top code e m ≡ inr o → exec_with checked prog n top code e m ≡ some o
+  told_exec G zero _ _ _ _ _ h = absurd (told_end tt h)
+  told_exec G (suc n) _ snil _ _ _ h = ap some (cc only h)
+  told_exec G (suc n) top (assign l rv ⸴ rest) e m o h = elim (none_or_some (guarded_value G e m top rv)) [
+    | inl none_is ↦ absurd (told_end tt (rw none_is at h))
+    | inr (v, some_is) ↦ rw (calm_strays checked e m rv refl, value_same G e m top rv v some_is) (told_exec G n top rest (set_l e l v) m o (rw some_is at h))
+  ]
+  told_exec G (suc n) top (store w p v ⸴ rest) e m o h = by_test (may_touch G w (val e p))
+    (λ yes'. told_exec G n top rest e _ o (rw yes' at h))
+    (λ no'. absurd (told_end tt (rw no' at h)))
+  told_exec G (suc n) top (call l (fn name) args ⸴ rest) e m o h = elim (none_or_some (find_fn prog name)) [
+    | inl none_is ↦ absurd (told_end tt (rw none_is at h))
+    | inr (g, some_is) ↦
+        let its : ℕ = callee_top top g.locals (length args - 6) in
+        rw some_is (after_told_call _ _ e _ _ o (λ o'. told_exec (λ h. G h || own name its h) n its g.body (entry_locals e args) m o')
+          (λ v m'. told_exec G n top rest (set_l e l v) m' o) (rw some_is at h))
+  ]
+  told_exec G (suc n) top (call l (foreign g) args ⸴ rest) e m o h = by_test (may_call kernels G g (map (val e) args) m)
+    (λ yes'. rw (both_true (g.pre (map (val e) args)) _ yes').0 (told_exec G n top rest (put g e l (g.sem (map (val e) args) m).0) _ o (rw yes' at h)))
+    (λ no'. absurd (told_end tt (rw no' at h)))
+  told_exec G (suc n) top (cond t a b ⸴ rest) e m o h =
+      after_told_cond _ _ _ _ o (told_exec G n top (pick (eqb (val e t) 0) b a) e m) (λ e' m'. told_exec G n top rest e' m' o) h
+  told_exec G (suc n) top (block b ⸴ rest) e m o h =
+      after_told_block _ _ _ _ o (told_exec G n top b e m) (λ e' m'. told_exec G n top rest e' m' o) h
+  told_exec G (suc n) top (loop b ⸴ rest) e m o h =
+      after_told_block _ _ _ _ o (told_exec G n top b e m) (λ e' m'. told_exec G n top (loop b ⸴ rest) e' m' o) h
+  told_exec G (suc n) _ (exit _ ⸴ _) _ _ _ h = ap some (cc only h)
+  told_exec G (suc n) _ (ret _ ⸴ _) _ _ _ h = ap some (cc only h)
+  told_exec G (suc n) _ (abort ⸴ _) _ _ _ h = ap some (cc only h)

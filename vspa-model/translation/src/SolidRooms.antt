@@ -1,0 +1,110 @@
+-- Fields of `4 n` bytes, aligned to 4, one after the other: where they lie, and the size and alignment of the struct (`Wholes.arranged_room` has it
+-- for fields of 4 bytes). A struct in a struct is such a field, so `Deep.antt` says with this that a struct of structs of numbers is its words in a row.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleLanguage.Layout.Rules use
+    Extent, Slot, arrangement_of, case_of, fields_end, has_no_values, largest, place_fields, place_in_order, round_up, takes_no_room
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use Field
+from RattleLanguage.Options use all, pair_up
+from RattleLanguage.Syntax use Repr
+from RattleLanguage.Target use Target
+from RattleLists.Cases use by_test
+from VspaTranslation.Offsets use Placed, offsets
+from VspaTranslation.StructLayout use made_field
+from VspaTranslation.Translate use Word
+from VspaTranslation.Wholes use run_of
+from VspaTranslation.Words use word_layout
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Extents of so many words each.
+abbrev pub Rooms : List ℕ → List Extent → Type 0
+Rooms [] [] = Unit
+Rooms (n ∷ ns) (e ∷ es) = ((e.size ≡ 4 * n) × (e.align ≡ 4)) × Rooms ns es
+Rooms _ _ = ⊥
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (n ∷ ns) = n + total ns
+
+-- Where they lie, from word `i` on.
+abbrev pub steps : (i : ℕ) → List ℕ → List ℕ
+steps i [] = []
+steps i (n ∷ ns) = (4 * i) ∷ steps (i + n) ns
+
+pub steps_are : (i : ℕ) (ns : List ℕ) (es : List Extent) → Rooms ns es → offsets (place_fields (4 * i) es) ≡ steps i ns
+steps_are i [] [] _ = refl
+steps_are i (n ∷ ns) (e ∷ es) ((size, align), rest) =
+    let here : round_up (4 * i) e.align ≡ 4 * i = ap (round_up (4 * i)) align ∙ omega in
+    let next : round_up (4 * i) e.align + e.size ≡ 4 * (i + n) = ap₂ (λ a b. a + b) here size ∙ omega in
+    ap₂ (λ (o : ℕ) (os : List ℕ). o ∷ os) here (ap (λ s. offsets (place_fields s es)) next ∙ steps_are (i + n) ns es rest)
+steps_are _ [] (_ ∷ _) never = absurd never
+steps_are _ (_ ∷ _) [] never = absurd never
+
+ends_at : (s : ℕ) (ns : List ℕ) (es : List Extent) → s % 4 ≡ 0 → Rooms ns es → max s (fields_end (place_fields s es)) ≡ s + 4 * total ns
+ends_at s [] [] _ _ = omega
+ends_at s (n ∷ ns) (e ∷ es) even ((size, align), rest) =
+    let here : round_up s e.align ≡ s = ap (round_up s) align ∙ omega even in
+    let next : round_up s e.align + e.size ≡ s + 4 * n = ap₂ (λ a b. a + b) here size in
+    let later : max (s + 4 * n) (fields_end (place_fields (s + 4 * n) es)) ≡ s + 4 * n + 4 * total ns = ends_at (s + 4 * n) ns es (omega even) rest in
+    let later' : max (round_up s e.align + e.size) (fields_end (place_fields (round_up s e.align + e.size) es)) ≡ s + 4 * n + 4 * total ns =
+      subst⁻¹ (λ x. max x (fields_end (place_fields x es)) ≡ s + 4 * n + 4 * total ns) next later in
+    omega (later', next)
+ends_at _ [] (_ ∷ _) _ never = absurd never
+ends_at _ (_ ∷ _) [] _ never = absurd never
+
+at_most : (ns : List ℕ) (es : List Extent) → Rooms ns es → largest (λ (x : Extent). x.align) es ≤ 4
+at_most [] [] _ = omega
+at_most (_ ∷ ns) (e ∷ es) ((_, align), rest) = omega (align, at_most ns es rest)
+at_most [] (_ ∷ _) never = absurd never
+at_most (_ ∷ _) [] never = absurd never
+
+pub rooms_arranged : (target : Target) (repr : Repr) (ns : List ℕ) (es : List Extent) → repr.tag ≡ none → get_or repr.orders 0 [] ≡ [] → repr.align ≤ 4
+    → Rooms ns es → 0 < total ns
+    → ((arrangement_of target repr [ es ]).extent.size ≡ 4 * total ns) × ((arrangement_of target repr [ es ]).extent.align ≡ 4)
+rooms_arranged target repr (n ∷ ns) (e ∷ es) untagged order small rooms _ =
+    let A : ℕ = max (max 1 repr.align) (largest (λ (x : Extent). x.align) (e ∷ es)) in
+    let A_is : A ≡ 4 = omega (rooms.0.1, at_most ns es rooms.1, small) in
+    let E : ℕ = fields_end (place_in_order (get_or repr.orders 0 []) 0 (e ∷ es)) in
+    let E_is : E ≡ 4 * total (n ∷ ns) =
+      ap (λ o. fields_end (place_in_order o 0 (e ∷ es))) order ∙ omega (ends_at 0 (n ∷ ns) (e ∷ es) omega rooms) in
+    let sizes : (arrangement_of target repr [ e ∷ es ]).extent.size ≡ round_up (max (round_up E A) 0) (max 1 (max A 0)) =
+      by_test (has_no_values (case_of repr 0 (e ∷ es)) && all takes_no_room (e ∷ es))
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    let aligns : (arrangement_of target repr [ e ∷ es ]).extent.align ≡ max 1 (max A 0) =
+      by_test (has_no_values (case_of repr 0 (e ∷ es)) && all takes_no_room (e ∷ es))
+        (λ yes. rw (untagged, yes) refl) (λ no. rw (untagged, no) refl) in
+    (sizes ∙ ap₂ (λ a b. round_up (max (round_up a b) 0) (max 1 (max b 0))) E_is A_is ∙ omega, aligns ∙ omega A_is)
+rooms_arranged _ _ [] _ _ _ _ _ never = absurd (omega never)
+rooms_arranged _ _ (_ ∷ _) [] _ _ _ never _ = absurd never
+
+-- ## Fields that lie in a row
+
+pub offsets_back : (os : List ℕ) (ls : List Layout) → length os ≡ length ls → map (λ (f : Field). f.offset) (pair_up made_field os ls) ≡ os
+offsets_back [] _ _ = refl
+offsets_back (o ∷ os) (_ ∷ ls) len = ap (λ (l : List ℕ). o ∷ l) (offsets_back os ls (omega len))
+offsets_back (_ ∷ _) [] len = absurd (omega len)
+
+pub layouts_back : (os : List ℕ) (ls : List Layout) → length os ≡ length ls → map (λ (f : Field). f.layout) (pair_up made_field os ls) ≡ ls
+layouts_back [] [] _ = refl
+layouts_back (_ ∷ os) (l ∷ ls) len = ap (λ (x : List Layout). l ∷ x) (layouts_back os ls (omega len))
+layouts_back [] (_ ∷ _) len = absurd (omega len)
+layouts_back (_ ∷ _) [] len = absurd (omega len)
+
+none_more : (i : ℕ) → i + 0 ≡ i
+none_more i = omega
+
+pub placed_more : (target : Target) (i : ℕ) (fs gs : List Field) (ks js : List Word) → Placed target fs (run_of i ks) → Placed target gs (run_of (i + length ks) js)
+    → Placed target (fs ++ gs) (run_of i (ks ++ js))
+placed_more target i [] gs [] js _ it = subst (λ n. Placed target gs (run_of n js)) (none_more i) it
+placed_more target i (f ∷ fs) gs (k ∷ ks) js (here, rest) it =
+    (here, placed_more target (suc i) fs gs ks js rest (subst (λ n. Placed target gs (run_of n js)) (step i (length ks)) it))
+  where
+    step : (i n : ℕ) → i + suc n ≡ suc i + n
+    step i n = omega
+placed_more _ _ [] _ (_ ∷ _) _ never _ = absurd never
+placed_more _ _ (_ ∷ _) _ [] _ never _ = absurd never

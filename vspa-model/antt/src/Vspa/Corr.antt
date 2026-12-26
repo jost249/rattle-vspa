@@ -1,0 +1,27 @@
+-- The correlations that kernels/corr/gen.py writes, for a sequence of `t` samples, up to 32: which lines of the inputs they use.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use take
+from std.List use List
+from std.Path use ap₂, refl, ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+-- Word `g`: the sum of `conj(b k) * a (g + k)` for `k` below `t`, as the kernel rounds it. Lean's `Corr.formula` prints this for each `t`.
+abbrev pub corr_word : (t : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+corr_word t a b g =
+    K.hfx (F.folded 0 (λ k k_sum. K.cmad_lane (K.unh (K.half b (2 * k))) (K.unh (K.half a (2 * (g + k)))) (K.unh (K.half b (2 * k + 1))) (K.unh (K.half a (2 * (g + k) + 1))) k_sum) t)
+    + K.hfx (F.folded 0 (λ k k_sum. K.cmad_lane (O.fneg (K.unh (K.half b (2 * k + 1)))) (K.unh (K.half a (2 * (g + k)))) (K.unh (K.half b (2 * k))) (K.unh (K.half a (2 * (g + k) + 1))) k_sum) t) * 2 ^ 16
+
+-- `n` lines of the output need `n + 1` lines of the samples and one of the sequence. What the kernel loads behind them makes no difference.
+pub corr_first : (t n : ℕ) → t ≤ 32 → (a b : List ℕ) → F.words (corr_word t a b) (32 * n) ≡ F.words (corr_word t (take (32 * (n + 1)) a) (take 32 b)) (32 * n)
+corr_first t n short a b = F.words_same (corr_word t a b) (corr_word t (take (32 * (n + 1)) a) (take 32 b)) (32 * n) λ g below.
+    let of_a : (i : ℕ) → i < 2 * (32 * (n + 1)) → K.half a i ≡ K.half (take (32 * (n + 1)) a) i = F.half_take (32 * (n + 1)) a in
+    let of_b : (i : ℕ) → i < 2 * 32 → K.half b i ≡ K.half (take 32 b) i = F.half_take 32 b in
+    let in_a : (k : ℕ) → k < t → 2 * (g + k) + 1 < 2 * (32 * (n + 1)) = λ k less. omega only (below, short, less) in
+    let in_b : (k : ℕ) → k < t → 2 * k + 1 < 2 * 32 = λ k less. omega only (short, less) in
+    ap₂ (λ re im. K.hfx re + K.hfx im * 2 ^ 16)
+      (F.folded_same 0 _ _ t (λ k sum less.
+        rw (of_a (2 * (g + k)) (omega only (in_a k less)), of_a (2 * (g + k) + 1) (in_a k less), of_b (2 * k) (omega only (in_b k less)), of_b (2 * k + 1) (in_b k less)) refl))
+      (F.folded_same 0 _ _ t (λ k sum less.
+        rw (of_a (2 * (g + k)) (omega only (in_a k less)), of_a (2 * (g + k) + 1) (in_a k less), of_b (2 * k) (omega only (in_b k less)), of_b (2 * k + 1) (in_b k less)) refl))

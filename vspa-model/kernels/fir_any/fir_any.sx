@@ -1,0 +1,54 @@
+// A filter with t real taps for complex samples, half_fixed, t from 13 to 33 at run time:
+//   y[j] = h[0] * x[j] + h[1] * x[j + 1] + ... + h[t - 1] * x[j + t - 1]     for the 64n samples of y
+//   void own_fir_any(cfixed16 *y, const cfixed16 *x, const fixed16 *h, unsigned n, unsigned t)
+// 2tn + 18 bundles, one for each tap of a line of y. All buffers start at a line, n >= 1. x is loaded for 2n + 3 lines, h for one.
+// The outer loop has the bundles from tap 7 of an even line to tap 6 of the next one. In each line there is a loop of one bundle for t - 12 taps, whose count is in g1.
+    .section .text
+    .global _own_fir_any
+    .type _own_fir_any, @function
+_own_fir_any:
+    add g1, -12;
+    clr.VRA; ld.laddr [a2]+0;
+    set.VRAptr rS0, 448; set.VRAincr rS0, 1;
+    ld.laddr [a1]+1; set.VRAptr rV, 384;
+    ld.laddr [a1]+1; set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    ld.normal R7; set.Smode S0hword, S1straight, S2zeros;
+    ld.normal R0; set.VRAptr rSt, 6;
+    ld.normal R1; set.rot R0R1r2;
+    rd S0; rd S1; ror; rd S2;
+    rd S0; rd S1; ror; set.loop g0, 26;
+    rd S0; rd S1; ror; rmad; ld.laddr [a1]+1;
+    rd S0; rd S1; ror; rmac; ld.normal R2;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; ld.normal R3;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; loop_begin;
+    rd S0; rd S1; ror; rmac; set.loop g1, 1;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; loop_begin; loop_end;
+    rd S0; rd S1; ror; set.VRAincr rS1, 128; rmac;
+    rd S0; rd S1; set.VRAptr rS0, 448; set.rot R2R3r2; rmac;
+    rd S0; rd S1; ror; rmac; set.VRAincr rS1, 0; set.VRAptr rS1, 128;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmad; ld.laddr [a1]+1;
+    rd S0; rd S1; ror; rmac; ld.normal R0;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; ld.normal R1; wr.straight;
+    rd S0; rd S1; ror; rmac; st.laddr [a0]+1;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; set.loop g1, 1;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; loop_begin; loop_end;
+    rd S0; rd S1; ror; set.VRAincr rS1, -128; rmac;
+    rd S0; rd S1; set.VRAptr rS0, 448; set.rot R0R1r2; rmac;
+    rd S0; rd S1; ror; rmac; set.VRAincr rS1, 0; set.VRAptr rS1, 0;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmad; ld.laddr [a1]+1;
+    rd S0; rd S1; ror; rmac; ld.normal R2;
+    rd S0; rd S1; ror; rmac;
+    rd S0; rd S1; ror; rmac; ld.normal R3; wr.straight;
+    rd S0; rd S1; ror; rmac; st.laddr [a0]+1; loop_end;
+    rts;
+    nop;
+    nop;
+    .size _own_fir_any, . - _own_fir_any

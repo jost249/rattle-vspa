@@ -1,0 +1,124 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Parts are from rattle/compiler/backend/build/specializing/src/verdict.rt, changed.
+
+//! A whole program's MIR, specialized as for an executable, for a backend that isn't here.
+
+ghost { from Rattle.codegen.specs.Internal.Index use Every };
+ghost { from Rattle.layout.specs.Word use target_of };
+ghost { from Rattle.specializing.specs.Internal.Packing use AreChecked, IsPacked };
+ghost { from Rattle.specializing.specs.Packed use ArePacked };
+ghost { from RattleLemmas.Results use IfOk };
+
+use crate::direct::{settle_all, versions_in};
+use crate::lending::shelf_of;
+use crate::offers::Offers;
+use crate::order;
+use crate::part::{add_storage, scope_after};
+use crate::share::{Share, Version};
+use crate::threads::{self, Work};
+use crate::verdict::items::Items;
+use crate::verdict::owners::check_owned;
+use crate::verdict::{check_limits, shown_in, table};
+use apply::by_id;
+use base::ItemId;
+use codegen::{BuildError, Named, Unit, Wanted};
+use layout::Word;
+use limits::CompilationConfig;
+use mir::PackedFunction;
+use pool::Pool;
+use specializer::{Hint, Library, Policy};
+use std::collections::HashSet;
+
+#[derive(Drop)]
+pub struct Packed {
+    /// Those of the functions reached that were changed. The others stay as they are.
+    pub functions: Vec<Named<PackedFunction>>,
+    /// All that `main` and the others reach, sorted.
+    pub reached: Vec<ItemId>,
+}
+
+/// It also specializes `others` and what these reach, though `main` may no longer call them.
+/// It fails if any version was compiled directly, as those for x86-64 are: they have no MIR.
+pub fn pack<level l>(
+    crates: &[Unit],
+    hints: &[(ItemId, Hint)],
+    main: ItemId,
+    others: &[ItemId],
+    policy: Policy,
+    limits: CompilationConfig,
+    word: Word,
+    pool: &Pool,
+) -> Result<Packed, BuildError>
+where
+    l >= 1,
+    logic l
+    ensures { IfOk result λ it. ArePacked (target_of word) limits crates.now it.functions }
+{
+    let shelf = shelf_of(crates, hints);
+    let library = Library::for_word(&shelf, Vec::new(), limits, word);
+    if let Some(id) = library.clash() {
+        return Err(BuildError::SameId(id));
+    }
+    let scope = scope_after(&[], main, policy, Offers::none());
+    let mut roots = vec![main];
+    roots.extend_from_slice(others);
+    add_storage(&library, &scope, &mut roots);
+    roots.retain(|id| scope.compiles(&library, *id));
+    let Work {
+        sources,
+        declarations,
+        mut made,
+        called,
+        reached,
+    } = threads::work(&library, &scope, &roots, pool)?;
+    order::arrange(&roots, &mut made);
+
+    let settled = settle_all(made, &Wanted::all(), &HashSet::new());
+    let versions = versions_in(settled);
+    check_packed(&versions)?;
+    let mut shares = Vec::new();
+    shares.push(Share::new(sources, library.limits(), declarations, versions, called));
+    check_limits(&shares, limits)?;
+    check(crates, &shares)?;
+    Ok(Packed {
+        functions: shown_in(&shares),
+        reached: order::sorted(reached),
+    })
+}
+
+fn check_packed(versions: &[Version]) -> Result<(), BuildError>
+    ensures { IfOk result λ _. Every IsPacked versions.now }
+{
+    for version in versions {
+        check_has_mir(version)?;
+    }
+    Ok(())
+}
+
+fn check_has_mir(version: &Version) -> Result<(), BuildError>
+    ensures { IfOk result λ _. IsPacked version.now }
+{
+    if version.is_direct() {
+        return Err(BuildError::OtherTarget);
+    }
+    Ok(())
+}
+
+/// The checks of an executable that aren't about its code.
+fn check(crates: &[Unit], shares: &[Share]) -> Result<(), BuildError>
+    ensures { IfOk result λ _. AreChecked crates.now shares.now }
+{
+    let changed = shown_in(shares);
+    let items = Items {
+        crates,
+        functions: table(by_id::functions(crates))?,
+        declarations: table(by_id::declarations(crates))?,
+        changed: table(by_id::of_items(&changed))?,
+        kept: HashSet::new(),
+        compiled: HashSet::new(),
+    };
+    items.check_shares(shares)?;
+    check_owned(&items, shares)?;
+    Ok(())
+}

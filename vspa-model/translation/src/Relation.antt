@@ -1,0 +1,1638 @@
+-- The simulation relation of docs/TRANSLATION.md: how Rattle's locals and memory, at a point of
+-- a body that T1 translates, stand to the twin's locals there.
+--
+-- A local of a word type holds nothing yet, or a value that the twin's local of the same number
+-- stands for. The pointer `p` of a `with_storage` of a word points into a live-or-freed block of its
+-- own, whose bytes read as nothing or as the value that the twin's slot local stands for. The twin's
+-- locals from `next` on are its temporaries, which the relation leaves free.
+
+from Prim.Native.Nat use min, max, ◌*◌, suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete, has_type, type_layout
+from RattleDenotation.Expressions use Locals, update
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, Range, end_of, from_offset, is_inside, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use bool_layout, int_layout, pointer_layout, unit_layout
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Bytes use Agree, same_number
+from RattleLanguage.Bytes use read_number
+from RattleLanguage.Syntax use FunctionId, Local, Statement, Ty, i32, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Endianness, Target, big_endian, bits32, little_endian, unsigned_word
+from RattleLanguage.Value use BlockId, Pointer, Provenance, Value, Values, aggregate, bool, byte, from_bits, int, next_value, no_values, ptr, uninit, unit
+from RattleMemory.Memory use Block, Memory, block_id, new_block, pointer_into, stack
+from VspaTranslation.Blocks use Changes, IsWritten, Stores, still_stores, stores_before, stores_written
+from RattleLanguage.Proofs.Layout use RoundTrip
+from RattleLanguage.Layout.Shapes use Field, Shape
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Layout.Shapes use read_variant
+from VspaTranslation.EnumLayout use EnumLaid
+from VspaTranslation.StructLayout use Laid, WordFields
+from VspaTranslation.TreeLaid use TreeLaid, TreeTop
+from VspaTranslation.Translate use Tree, flat, flat_wide, words_in
+from VspaTranslation.Translate use is_number, smallw
+from VspaTranslation.Translate use
+    Cx, Word, boolw, fresh_pointer, i32w, is_pointer, kind_of, nnw, raww, u32w, unitw, usizew, with_slot, word_ty, fuses, Slotted, struct_slot, word_slot, slot_words, enum_slot, tree_slot, unread_slot, retyped, widest, Made, blanks, numbered, row_words
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from RattleLists.Cases use by_test, none_or_some
+from Prim.Native.String use String
+from RattleLists.Elements use at_end, at_front, at_other, is_below
+from RattleLists.Cases use same_found
+from native.List use get_elem?, length, length-append, length-set, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use map, List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub from VspaTranslation.Words use layout_of_word, retype, word_layout, word_ty_found, word_type
+
+-- ## The relation
+
+-- Where the twin keeps a block of Rattle's memory: the Rattle address the block starts at, the
+-- twin's byte address of that start, and a twin's address the block ends below (`Mirror` says how
+-- they agree).
+abbrev pub Map : Type 0
+Map = BlockId → Option (ℕ × ℕ × ℕ)
+
+-- What a local of a word type holds, besides its value (`IsWord`): a pointer with no block is its
+-- address; a pointer into a block is the twin's address of it, modulo 2^32, so the block is one
+-- the twin keeps (`bm`).
+abbrev pub Low : Map → Value → ℕ → Type 0
+Low bm (ptr p) w =
+    ((block_id p ≡ none) × (p.address ≡ w))
+    ⊎ ((id rs tb te : ℕ) × (block_id p ≡ some id) × (bm id ≡ some (rs, tb, te))
+       × ((w + rs) % 4294967296 ≡ (p.address + tb) % 4294967296))
+    ⊎ ((id : ℕ) × (block_id p ≡ some id) × (bm id ≡ none))
+Low _ _ _ = Unit
+
+-- A pointer into a block the map does not keep reaches no live block (`Rel.reach`): the map keeps
+-- the live blocks that word locals point into, and drops a stack array when it dies.
+abbrev pub Reach : Map → Memory → Value → Type 0
+Reach bm memory (ptr p) =
+    (id : ℕ) → block_id p ≡ some id → bm id ≡ none
+    → (b : Block) × (get_elem? memory id ≡ some b) × (b.live ≡ false)
+Reach _ _ _ = Unit
+
+-- A number is below 2^32.
+pub number_small : (k : Word) (x : Value) (w : ℕ) → is_number k ≡ true → IsWord k x w → w < 4294967296
+number_small u32w x w _ (_, small) = small
+number_small i32w x w _ (_, small) = small
+number_small usizew x w _ (_, small) = small
+number_small (smallw _) x w _ (_, held) = held.below
+number_small boolw x w never _ = absurd (cc only never)
+number_small unitw x w never _ = absurd (cc only never)
+number_small nnw x w never _ = absurd (cc only never)
+number_small raww x w never _ = absurd (cc only never)
+
+-- A word that is no pointer is low.
+pub low_word : {bm : Map} (k : Word) {x : Value} {w : ℕ} → is_pointer k ≡ false → IsWord k x w
+    → Low bm x w
+low_word {bm} u32w {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} i32w {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} boolw {w = w} _ (_, is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} usizew {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} unitw {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word nnw never _ = absurd (cc only never)
+low_word raww never _ = absurd (cc only never)
+low_word {bm} (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+low_word {bm} (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) {w = w} _ (is, _) = subst⁻¹ (λ y. Low bm y w) is tt
+
+pub reach_word : {bm : Map} {memory : Memory} (k : Word) {x : Value} {w : ℕ} → is_pointer k ≡ false
+    → IsWord k x w → Reach bm memory x
+reach_word {bm} {memory} u32w _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} i32w _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} boolw _ (_, is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} usizew _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} unitw _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word nnw never _ = absurd (cc only never)
+reach_word raww never _ = absurd (cc only never)
+reach_word {bm} {memory} (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+reach_word {bm} {memory} (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ (is, _) = subst⁻¹ (Reach bm memory) is tt
+
+abbrev pub Holds : Map → Word → Option Value → ℕ → Type 0
+Holds _ _ none _ = Unit
+Holds bm k (some x) w = IsWord k x w × Low bm x w
+
+-- ## Struct locals
+
+-- Whether `i` is one of a struct local's word locals.
+abbrev pub Among : ℕ → List (ℕ × Word) → Type 0
+Among i [] = ⊥
+Among i (jk ∷ rest) = (i ≡ jk.0) ⊎ Among i rest
+
+-- No local is there twice.
+abbrev pub Distinct : List (ℕ × Word) → Type 0
+Distinct [] = Unit
+Distinct (jk ∷ rest) = (Among jk.0 rest → ⊥) × Distinct rest
+
+-- What the twin's local of a field holds, for the field's value.
+abbrev pub FieldIs : Map → Memory → Word → Value → ℕ → Type 0
+FieldIs bm memory k x w = IsWord k x w × Low bm x w × Reach bm memory x
+
+-- A struct's fields, each with its word in the twin's local for it.
+abbrev pub Fields : Map → Memory → V.Locals → List (ℕ × Word) → Values → Type 0
+Fields _ _ _ [] no_values = Unit
+Fields bm memory e (jk ∷ rest) (next_value x xs) = FieldIs bm memory jk.1 x (e jk.0) × Fields bm memory e rest xs
+Fields _ _ _ _ _ = ⊥
+
+-- The number of an enum's variant, as Rattle's `variant_at` gives it.
+abbrev pub variant_value : ℕ → Value
+variant_value v = int u32 (pos v)
+
+-- A struct or enum local (`Cx.wide`): nothing while it is unset; then, for a struct, a value of one variant with its fields; for
+-- an enum (`Cx.variants`), a value of one of the variants, whose number and fields its first words are.
+abbrev pub WideIs : Map → Memory → V.Locals → (variants : Option (List (List Word))) → List (ℕ × Word) → Option Value → Type 0
+WideIs _ _ _ _ _ none = Unit
+WideIs bm memory e none ws (some (aggregate _ zero vals)) = Fields bm memory e ws vals
+WideIs bm memory e (some vs) ws (some (aggregate _ v vals)) =
+    (ks : List Word) × (get_elem? vs v ≡ some ks) × (length ks < length ws)
+      × Fields bm memory e (retyped ws (u32w ∷ ks)) (next_value (variant_value v) vals)
+WideIs _ _ _ _ _ _ = ⊥
+
+-- How a local's variants go with its trees (`Cx.trees`): an enum has one for each, with its words; a struct has no variants and one tree.
+abbrev pub Rows : (variants : Option (List (List Word))) → List Tree → Type 0
+Rows (some vs) ts = vs ≡ map words_in ts
+Rows none ts = (t : Tree) × (ts ≡ t ∷ [])
+
+-- What the relation says of a value with structs in it, for an enum of these trees: that of the variant with the inner structs' fields in their
+-- place. A value that does not fit the tree becomes one that `WideIs` holds of no words.
+abbrev pub unpacked : Option (List Tree) → Option Value → Option Value
+unpacked _ none = none
+unpacked none (some x) = some x
+unpacked (some ts) (some (aggregate own v vals)) = elim (bind (get_elem? ts v) λ t. flat t vals) [ | some xs ↦ some (aggregate own v xs) | none ↦ some unit ]
+unpacked (some _) (some _) = some unit
+
+pub unpacked_plain : (x : Option Value) → unpacked none x ≡ x
+unpacked_plain none = refl
+unpacked_plain (some _) = refl
+
+pub flat_at : (c : Cx) (l : Local) {ws : List (ℕ × Word)} → flat_wide c l ≡ some ws → (c.wide l ≡ some ws) × (c.trees l ≡ none)
+flat_at c l at = elim (none_or_some (c.trees l)) [
+  | inl plain ↦ (rw plain at at, plain)
+  | inr (_, deep) ↦ absurd (none-ne-some _ (rw deep at at))
+]
+
+pub flat_of : (c : Cx) (l : Local) {ws : List (ℕ × Word)} → c.wide l ≡ some ws → c.trees l ≡ none → flat_wide c l ≡ some ws
+flat_of c l at plain = rw plain at
+
+pub flat_none : (c : Cx) (l : Local) → c.wide l ≡ none → flat_wide c l ≡ none
+flat_none c l free = elim (none_or_some (c.trees l)) [ | inl plain ↦ rw plain free | inr (_, deep) ↦ rw deep refl ]
+
+pub retyped_in : (ws : List (ℕ × Word)) (ks : List Word) (i : ℕ) → Among i (retyped ws ks) → Among i ws
+retyped_in (jk ∷ ws) (k ∷ ks) i (inl same) = inl same
+retyped_in (jk ∷ ws) (k ∷ ks) i (inr it) = inr (retyped_in ws ks i it)
+retyped_in (_ ∷ _) [] _ never = absurd never
+retyped_in [] _ _ never = absurd never
+
+-- ## What `with_storage` memory holds
+
+-- What a word's bytes read as, if anything, the twin's word stands for.
+abbrev pub Part : Target → Map → Memory → Word → Bytes → ℕ → Type 0
+Part target bm memory k bytes w =
+    (other : Bytes) (x : Value)
+    → Agree (word_layout target k).size other bytes
+    → (word_layout target k).decode other ≡ some x
+    → FieldIs bm memory k x w
+
+-- The same for a struct's fields, each at its offset, and the twin's locals from `i` on.
+abbrev pub Parts : Target → Map → Memory → V.Locals → (i : ℕ) → List Field → List Word → Bytes → Type 0
+Parts _ _ _ _ _ [] [] _ = Unit
+Parts target bm memory e i (f ∷ fs) (k ∷ ks) bytes =
+    Part target bm memory k (from_offset f.offset bytes) (e i) × Parts target bm memory e (suc i) fs ks bytes
+Parts _ _ _ _ _ _ _ _ = ⊥
+
+-- What an enum's bytes hold when they read as variant `v`: the number, then the variant's fields.
+abbrev pub VariantIs : Target → Map → Memory → V.Locals → (i : ℕ) → Shape → List (List Word) → Bytes → (v : ℕ) → Type 0
+VariantIs target bm memory e i S vs bytes v =
+    FieldIs bm memory u32w (variant_value v) (e i)
+      × (fs : List Field) × (ks : List Word) × (get_elem? S.variants v ≡ some fs) × (get_elem? vs v ≡ some ks)
+      × Parts target bm memory e (suc i) fs ks bytes
+
+-- The variant that an enum's bytes read as.
+abbrev pub variant_in : Target → Shape → Bytes → Option ℕ
+variant_in target S bytes = read_variant S target (from_offset S.tag.start bytes)
+
+abbrev pub KnownIs : Target → Shape → Bytes → (known : Option ℕ) → Type 0
+KnownIs _ _ _ none = Unit
+KnownIs target S bytes (some k) = variant_in target S bytes ≡ some k
+
+-- The same for a struct with structs in it, at a layout of its type.
+abbrev pub TreeHolds : Target → Map → Memory → V.Locals → (i size : ℕ) → Bytes → Tree → Layout → Type 0
+TreeHolds target bm memory e i size bytes t L =
+    (deep : TreeLaid target t L) × (size ≡ L.size) × Parts target bm memory e i deep.fs (words_in t) bytes
+
+-- What the `size` bytes of such memory hold, for the twin's locals from `i` on.
+abbrev pub Contents : Context → Map → Memory → V.Locals → (i size : ℕ) → Bytes → Slotted → Type 0
+Contents context bm memory e i size bytes (word_slot w) =
+    (size ≡ (word_layout context.declarations.target w).size) × Part context.declarations.target bm memory w bytes (e i)
+Contents context bm memory e i size bytes (struct_slot j ks) =
+    (own : Concrete) × (L : Layout) × (S : Shape) × (fs : List Field) × Laid context j ks own L S fs × (size ≡ L.size)
+    × Parts context.declarations.target bm memory e i fs ks bytes
+Contents context bm memory e i size bytes (enum_slot j vs kn) =
+    (own : Concrete) × (L : Layout) × (S : Shape) × EnumLaid context j vs own L S × (size ≡ L.size)
+    × ((v : ℕ) → variant_in context.declarations.target S bytes ≡ some v → VariantIs context.declarations.target bm memory e i S vs bytes v)
+    × KnownIs context.declarations.target S bytes kn
+Contents context bm memory e i size bytes (tree_slot j t) =
+    (own : Concrete) × (L : Layout) × (concrete context (Ty.generic j) ≡ some own) × (RattleLanguage.Layout.layout_of context.declarations own ≡ some L)
+    × (holds : TreeHolds context.declarations.target bm memory e i size bytes t L) × TreeTop context.declarations t own holds.0.fs
+Contents _ _ _ _ _ _ _ (unread_slot _) = Unit
+
+pub widest_bounds : (vs : List (List Word)) (v : ℕ) (ks : List Word) → get_elem? vs v ≡ some ks → length ks ≤ widest vs
+widest_bounds (js ∷ vs) zero ks is =
+    subst (λ (l : List Word). length l ≤ max (length js) (widest vs)) (some-injective _ _ is) omega
+widest_bounds (js ∷ vs) (suc v) ks is = omega (widest_bounds vs v ks is)
+widest_bounds [] _ _ never = absurd (none-ne-some _ never)
+
+pub blanks_length : (n : ℕ) → length (blanks n) ≡ n
+blanks_length zero = refl
+blanks_length (suc n) = ap suc (blanks_length n)
+
+-- One variant's words in a run of locals for all.
+pub retyped_numbered : (i : ℕ) (js ks : List Word) → length ks ≤ length js → retyped (numbered i js) ks ≡ numbered i ks
+retyped_numbered i js [] _ = none_kept (numbered i js)
+  where
+    none_kept : (ws : List (ℕ × Word)) → retyped ws [] ≡ []
+    none_kept [] = refl
+    none_kept (_ ∷ _) = refl
+retyped_numbered i (j ∷ js) (k ∷ ks) le = ap (λ ws. (i, k) ∷ ws) (retyped_numbered (suc i) js ks (omega le))
+retyped_numbered i [] (_ ∷ _) never = absurd (omega never)
+
+pub row_numbered : (i : ℕ) (vs : List (List Word)) (v : ℕ) (ks : List Word) → get_elem? vs v ≡ some ks
+    → retyped (numbered i (row_words vs)) (u32w ∷ ks) ≡ numbered i (u32w ∷ ks)
+row_numbered i vs v ks at =
+    retyped_numbered i (row_words vs) (u32w ∷ ks) (omega (widest_bounds vs v ks at, blanks_length (widest vs)))
+
+-- The twin's locals of a slot.
+abbrev pub InSlot : ℕ → ℕ × Slotted → Type 0
+InSlot i s = (s.0 ≤ i) × (i < s.0 + slot_words s.1)
+
+in_slot_or_not : (i : ℕ) (s : ℕ × Slotted) → InSlot i s ⊎ (InSlot i s → ⊥)
+in_slot_or_not i s = by_test (ltb i s.0 || not (ltb i (s.0 + slot_words s.1)))
+    (λ out. inr (λ (lo, hi). grind_qf only (out, lo, hi)))
+    (λ inside. inl (grind_qf only inside))
+
+pub part_at : (target : Target) {bm : Map} {memory : Memory} {e : V.Locals} (i : ℕ) (fs : List Field) (ks : List Word) (bytes : Bytes)
+    (n : ℕ) (f : Field) (k : Word) → Parts target bm memory e i fs ks bytes → get_elem? fs n ≡ some f → get_elem? ks n ≡ some k
+    → Part target bm memory k (from_offset f.offset bytes) (e (i + n))
+part_at target {bm} {memory} {e} i (g ∷ fs) (k0 ∷ ks) bytes zero f k (here, _) f_is k_is =
+    subst (λ (n : ℕ). Part target bm memory k (from_offset f.offset bytes) (e n)) (omega refl)
+     (subst (λ (g : Field). Part target bm memory k (from_offset g.offset bytes) (e i)) (some-injective _ _ f_is)
+      (subst (λ j. Part target bm memory j (from_offset g.offset bytes) (e i)) (some-injective _ _ k_is) here))
+part_at target {bm} {memory} {e} i (g ∷ fs) (k0 ∷ ks) bytes (suc n) f k (_, there) f_is k_is =
+    subst (λ j. Part target bm memory k (from_offset f.offset bytes) (e j)) (omega refl) (part_at target (suc i) fs ks bytes n f k there f_is k_is)
+part_at _ i [] _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+part_at _ i (_ ∷ _) [] _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A struct's memory at the layout that Rattle has for the type.
+pub struct_contents : {context : Context} {bm : Map} {memory : Memory} {e : V.Locals} {i size : ℕ} {bytes : Bytes} {j : ℕ} {ks : List Word}
+    (own : Concrete) (L : Layout) → concrete context (Ty.generic j) ≡ some own → RattleLanguage.Layout.layout_of context.declarations own ≡ some L
+    → Contents context bm memory e i size bytes (struct_slot j ks)
+    → (S : Shape) × (fs : List Field) × Laid context j ks own L S fs × (size ≡ L.size)
+      × Parts context.declarations.target bm memory e i fs ks bytes
+struct_contents {context} {bm} {memory} {e} {i} {size} {bytes} {j} {ks} own L own_is L_is (own', L', S, fs, laid, size_is, parts) =
+    let same_own : own' ≡ own = some-injective _ _ (sym laid.is_own ∙ own_is) in
+    let same_L : L' ≡ L = some-injective _ _
+      (sym (subst (λ o. RattleLanguage.Layout.layout_of context.declarations o ≡ some L') same_own laid.is_layout) ∙ L_is) in
+    (S, fs, subst (λ l. Laid context j ks own l S fs) same_L (subst (λ o. Laid context j ks o L' S fs) same_own laid),
+     subst (λ (l : Layout). size ≡ l.size) same_L size_is, parts)
+
+pub tree_contents : {context : Context} {bm : Map} {memory : Memory} {e : V.Locals} {i size : ℕ} {bytes : Bytes} {j : ℕ} {t : Tree}
+    (own : Concrete) (L : Layout) → concrete context (Ty.generic j) ≡ some own → RattleLanguage.Layout.layout_of context.declarations own ≡ some L
+    → Contents context bm memory e i size bytes (tree_slot j t) 
+    → (holds : TreeHolds context.declarations.target bm memory e i size bytes t L) × TreeTop context.declarations t own holds.0.fs
+tree_contents {context} {bm} {memory} {e} {i} {size} {bytes} {j} {t} own L own_is L_is (own', L', is_own, is_layout, holds, top) =
+    let same_own : own' ≡ own = some-injective _ _ (sym is_own ∙ own_is) in
+    let same_L : L' ≡ L = some-injective _ _
+      (sym (subst (λ o. RattleLanguage.Layout.layout_of context.declarations o ≡ some L') same_own is_layout) ∙ L_is) in
+    subst (λ L. (holds : TreeHolds context.declarations.target bm memory e i size bytes t L) × TreeTop context.declarations t own holds.0.fs) same_L
+      (subst (λ o. (holds : TreeHolds context.declarations.target bm memory e i size bytes t L') × TreeTop context.declarations t o holds.0.fs) same_own (holds, top))
+
+-- The same for an enum's.
+pub enum_contents : {context : Context} {bm : Map} {memory : Memory} {e : V.Locals} {i size : ℕ} {bytes : Bytes} {j : ℕ}
+    {vs : List (List Word)} {kn : Option ℕ}
+    (own : Concrete) (L : Layout) → concrete context (Ty.generic j) ≡ some own → RattleLanguage.Layout.layout_of context.declarations own ≡ some L
+    → Contents context bm memory e i size bytes (enum_slot j vs kn)
+    → (S : Shape) × EnumLaid context j vs own L S × (size ≡ L.size)
+      × ((v : ℕ) → variant_in context.declarations.target S bytes ≡ some v → VariantIs context.declarations.target bm memory e i S vs bytes v)
+      × KnownIs context.declarations.target S bytes kn
+enum_contents {context} {bm} {memory} {e} {i} {size} {bytes} {j} {vs} {kn} own L own_is L_is (own', L', S, laid, size_is, holds, known_is) =
+    let same_own : own' ≡ own = some-injective _ _ (sym laid.is_own ∙ own_is) in
+    let same_L : L' ≡ L = some-injective _ _
+      (sym (subst (λ o. RattleLanguage.Layout.layout_of context.declarations o ≡ some L') same_own laid.is_layout) ∙ L_is) in
+    (S, subst (λ l. EnumLaid context j vs own l S) same_L (subst (λ o. EnumLaid context j vs o L' S) same_own laid),
+     subst (λ (l : Layout). size ≡ l.size) same_L size_is, holds, known_is)
+
+mod _ {bm bm' : Map} {memory later : Memory} {e e' : V.Locals} where
+  pub parts_map : (target : Target) (i : ℕ) (fs : List Field) (ks : List Word) (bytes : Bytes)
+      → ((j : ℕ) (k : Word) (x : Value) → i ≤ j → j < i + length ks → FieldIs bm memory k x (e j) → FieldIs bm' later k x (e' j))
+      → Parts target bm memory e i fs ks bytes → Parts target bm' later e' i fs ks bytes
+  parts_map target i [] [] _ _ _ = tt
+  parts_map target i (f ∷ fs) (k ∷ ks) bytes more (here, there) =
+      (λ other x agree decoded. more i k x omega omega (here other x agree decoded),
+       parts_map target (suc i) fs ks bytes (λ j k' x lo hi. more j k' x (omega lo) (omega hi)) there)
+  parts_map target i [] (_ ∷ _) _ _ never = absurd never
+  parts_map target i (_ ∷ _) [] _ _ never = absurd never
+
+  pub contents_map : (context : Context) (i size : ℕ) (bytes : Bytes) (s : Slotted)
+      → ((j : ℕ) (k : Word) (x : Value) → InSlot j (i, s) → FieldIs bm memory k x (e j) → FieldIs bm' later k x (e' j))
+      → Contents context bm memory e i size bytes s → Contents context bm' later e' i size bytes s
+  contents_map context i size bytes (word_slot w) more (size_is, part) =
+      (size_is, λ other x agree decoded. more i w x (omega, omega) (part other x agree decoded))
+  contents_map context i size bytes (struct_slot j ks) more (own, L, S, fs, laid, size_is, parts) =
+      (own, L, S, fs, laid, size_is, parts_map context.declarations.target i fs ks bytes (λ j k x lo hi. more j k x (lo, hi)) parts)
+  contents_map context i size bytes (enum_slot j vs kn) more (own, L, S, laid, size_is, holds, known_is) =
+      (own, L, S, laid, size_is,
+       (λ v reads.
+         let (number, fs, ks, fs_at, ks_at, parts) = holds v reads in
+         let bound = widest_bounds vs v ks ks_at in
+         (more i u32w (variant_value v) (omega, omega) number, fs, ks, fs_at, ks_at,
+          parts_map context.declarations.target (suc i) fs ks bytes (λ n k x lo hi. more n k x (omega lo, omega (hi, bound))) parts)),
+       known_is)
+  contents_map context i size bytes (tree_slot j t) more (own, L, is_own, is_layout, (deep, size_is, parts), top) =
+      (own, L, is_own, is_layout, (deep, size_is, parts_map context.declarations.target i deep.fs (words_in t) bytes (λ j k x lo hi. more j k x (lo, hi)) parts), top)
+  contents_map _ _ _ _ (unread_slot _) _ _ = tt
+
+  pub fields_map : (ws : List (ℕ × Word)) (vals : Values)
+      → ((i : ℕ) (k : Word) (x : Value) → Among i ws → FieldIs bm memory k x (e i) → FieldIs bm' later k x (e' i))
+      → Fields bm memory e ws vals → Fields bm' later e' ws vals
+  fields_map [] no_values _ _ = tt
+  fields_map (jk ∷ rest) (next_value x xs) more (here, there) =
+      (more jk.0 jk.1 x (inl refl) here, fields_map rest xs (λ i k y it. more i k y (inr it)) there)
+  fields_map [] (next_value _ _) _ never = absurd never
+  fields_map (_ ∷ _) no_values _ never = absurd never
+
+  pub wide_map : {vs : Option (List (List Word))} (ws : List (ℕ × Word)) (v : Option Value)
+      → ((i : ℕ) (k : Word) (x : Value) → Among i ws → FieldIs bm memory k x (e i) → FieldIs bm' later k x (e' i))
+      → WideIs bm memory e vs ws v → WideIs bm' later e' vs ws v
+  wide_map ws none _ _ = tt
+  wide_map {vs = none} ws (some (aggregate _ zero vals)) more it = fields_map ws vals more it
+  wide_map {vs = none} ws (some (aggregate _ (suc _) _)) _ never = absurd never
+  wide_map {vs = some vs} ws (some (aggregate _ v vals)) more (ks, at, fit, fields) =
+      (ks, at, fit, fields_map (retyped ws (u32w ∷ ks)) (next_value (variant_value v) vals)
+        (λ i k x it. more i k x (retyped_in ws (u32w ∷ ks) i it)) fields)
+  wide_map {vs = none} ws (some _) _ never = absurd never
+  wide_map {vs = some _} ws (some _) _ never = absurd never
+
+-- What the translation keeps apart: the slot locals lie between the program's locals and `next`, a
+-- slot's pointer is no local of a word type, and two pointers have two slots.
+pub record Good (c : Cx) (next : ℕ) : Type 0 where
+  pub locals_below : length c.tys ≤ next
+  pub slot_between : (p : Local) (s : ℕ × Slotted) → c.storage p ≡ some s
+      → (length c.tys ≤ s.0) × (s.0 + slot_words s.1 ≤ next)
+  pub slot_no_word : (p : Local) (s : ℕ × Slotted) → c.storage p ≡ some s → kind_of c p ≡ none
+  pub slots_apart : (p q : Local) (s t : ℕ × Slotted) (i : ℕ)
+      → c.storage p ≡ some s → c.storage q ≡ some t → InSlot i s → InSlot i t → p ≡ q
+  pub pinned_kind : (p : Local) → c.pinned p ≡ true → (k : Word) × (kind_of c p ≡ some k)
+  -- A block (an array local kept as frame words, `Held`) is no word local, nor hidden, nor fused; its
+  -- words are frame words of locals below `next` (its first word's local `b`, down to `b + 1 - w`).
+  pub block_kind : (l : Local) (bw : ℕ × ℕ) → c.blocks l ≡ some bw
+      → (kind_of c l ≡ none) × (c.hidden l ≡ false) × (c.fused l ≡ false)
+  pub block_below : (l : Local) (b w : ℕ) → c.blocks l ≡ some (b, w) → (b < next) × (w ≤ b + 1)
+  -- Two blocks share no frame word: one's locals lie below the other's.
+  pub block_apart : (l l' : Local) (b w b' w' : ℕ) → c.blocks l ≡ some (b, w) → c.blocks l' ≡ some (b', w')
+      → (l ≡ l' → ⊥) → (b + w' ≤ b') ⊎ (b' + w ≤ b)
+  -- A struct local (`Cx.wide`) is no word local, slot, hidden or fused local or block; the twin's locals
+  -- of its fields lie below `next`, are no word locals and no slot's, and are no other struct's.
+  pub wide_kind : (l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws
+      → (kind_of c l ≡ none) × (c.storage l ≡ none) × (c.hidden l ≡ false) × (c.fused l ≡ false) × (c.blocks l ≡ none)
+  pub wide_word : (l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws → (i : ℕ) → Among i ws
+      → (i < next) × (kind_of c i ≡ none) × ((p : Local) (s : ℕ × Slotted) → c.storage p ≡ some s → InSlot i s → ⊥)
+  pub wide_apart : (l l' : Local) (ws ws' : List (ℕ × Word)) → c.wide l ≡ some ws → c.wide l' ≡ some ws'
+      → (l ≡ l' → ⊥) → (i : ℕ) → Among i ws → Among i ws' → ⊥
+  pub wide_distinct : (l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws → Distinct ws
+  -- The variants of an enum local with structs in them have the words of their trees; a struct has one tree.
+  pub trees_rows : (l : Local) (ts : List Tree) → c.trees l ≡ some ts → Rows (c.variants l) ts
+  -- The local that holds an array or struct result's address is no temporary.
+  pub out_below : (ow : ℕ × ℕ × Made) → c.out ≡ some ow → ow.0 < next
+  -- Nor does the twin use it for anything else: it is no word local, no slot's and no struct's.
+  pub out_alone : (ow : ℕ × ℕ × Made) → c.out ≡ some ow → (length c.tys ≤ ow.0)
+      × ((p : Local) (s : ℕ × Slotted) → c.storage p ≡ some s → InSlot ow.0 s → ⊥)
+      × ((l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws → Among ow.0 ws → ⊥)
+
+-- What is no block: a word local, a hidden or fused local, any local of a function that calls one of
+-- the program's.
+mod _ {c : Cx} {next : ℕ} (good : Good c next) where
+  not_block : (l : Local) {T : Type 0} → ((bw : ℕ × ℕ) → c.blocks l ≡ some bw → T → ⊥) → T → c.blocks l ≡ none
+  not_block l {T} nope t = elim (none_or_some (c.blocks l)) [
+    | inl it ↦ it
+    | inr (bw, at) ↦ absurd (nope bw at t)
+  ]
+
+  pub kind_not_block : (l : Local) {k : Word} → kind_of c l ≡ some k → c.blocks l ≡ none
+  kind_not_block l {k} kind = not_block l (λ bw at it. none-ne-some _ (sym (good.block_kind l bw at).0 ∙ it)) kind
+
+  pub hidden_not_block : (l : Local) → c.hidden l ≡ true → c.blocks l ≡ none
+  hidden_not_block l hid = not_block l (λ bw at it. cc only (sym it ∙ (good.block_kind l bw at).1)) hid
+
+  pub fused_not_block : (l : Local) → c.fused l ≡ true → c.blocks l ≡ none
+  fused_not_block l fu = not_block l (λ bw at it. cc only (sym it ∙ (good.block_kind l bw at).2)) fu
+
+-- What is no struct local.
+mod _ {c : Cx} {next : ℕ} (good : Good c next) where
+  not_wide : (l : Local) {T : Type 0} → ((ws : List (ℕ × Word)) → c.wide l ≡ some ws → T → ⊥) → T → c.wide l ≡ none
+  not_wide l {T} nope t = elim (none_or_some (c.wide l)) [
+    | inl it ↦ it
+    | inr (ws, at) ↦ absurd (nope ws at t)
+  ]
+
+  pub hidden_not_wide : (l : Local) → c.hidden l ≡ true → c.wide l ≡ none
+  hidden_not_wide l hid = not_wide l (λ ws at it. cc only (sym it ∙ (good.wide_kind l ws at).2)) hid
+
+  pub fused_not_wide : (l : Local) → c.fused l ≡ true → c.wide l ≡ none
+  fused_not_wide l fu = not_wide l (λ ws at it. cc only (sym it ∙ (good.wide_kind l ws at).3)) fu
+
+  pub wide_not_block : (l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws → c.blocks l ≡ none
+  wide_not_block l ws at = (good.wide_kind l ws at).4
+
+  pub block_not_wide : (l : Local) {bw : ℕ × ℕ} → c.blocks l ≡ some bw → c.wide l ≡ none
+  block_not_wide l at' = not_wide l (λ ws at it. none-ne-some _ (sym (good.wide_kind l ws at).4 ∙ it)) at'
+
+  -- A struct local keeps its value when another local gets one.
+  pub wide_other : (a l : Local) (v : Value) (ws : List (ℕ × Word)) (locals : Locals) → c.wide a ≡ none → c.wide l ≡ some ws
+      → locals l ≡ update locals a v l
+  wide_other a l v ws locals none_a at =
+      let differs : eqb l a ≡ false = (eqb-eq-false_iff l a).1 λ same.
+        absurd (none-ne-some _ (sym none_a ∙ subst (λ i. c.wide i ≡ some ws) same at)) in
+      rw differs refl
+
+  -- A word local's twin, or a slot's, is none of a struct's.
+  pub wide_not_word : (l : Local) (ws : List (ℕ × Word)) (d v : ℕ) (k : Word) (e : V.Locals) → c.wide l ≡ some ws → kind_of c d ≡ some k
+      → (i : ℕ) → Among i ws → V.set_l e d v i ≡ e i
+  wide_not_word l ws d v k e at kind i it =
+      let differs : eqb i d ≡ false = (eqb-eq-false_iff i d).1 λ same.
+        absurd (none-ne-some _ (sym (good.wide_word l ws at i it).1 ∙ subst⁻¹ (λ j. kind_of c j ≡ some k) same kind)) in
+      rw differs refl
+
+  pub kind_not_wide : (l : Local) {k : Word} → kind_of c l ≡ some k → c.wide l ≡ none
+  kind_not_wide l kind = not_wide l (λ ws at it. none-ne-some _ (sym (good.wide_kind l ws at).0 ∙ it)) kind
+
+-- An array or hidden local that is neither a block nor a struct local.
+abbrev pub NoBlock : Cx → Local → Type 0
+NoBlock c l = (c.blocks l ≡ none) × (c.wide l ≡ none)
+
+pub fused_plain : {c : Cx} {next : ℕ} → Good c next → (l : Local) → c.fused l ≡ true → NoBlock c l
+fused_plain good l fu = (fused_not_block good l fu, fused_not_wide good l fu)
+
+-- Two pinned array pointers (`Cx.pinned`) never point into one block: each holds the pointer its
+-- `with_storage` made, a block of its own, as the body assigns none of them.
+abbrev pub Pins : Cx → Locals → Type 0
+Pins c locals =
+    (p q : Local) → c.pinned p ≡ true → c.pinned q ≡ true → (a b : Pointer)
+    → locals p ≡ some (ptr a) → locals q ≡ some (ptr b)
+    → (i : BlockId) → block_id a ≡ some i → block_id b ≡ some i → p ≡ q
+
+-- The locals but `l`.
+abbrev pub forget : Local → Locals → Locals
+forget l locals i = cond (eqb i l) none (locals i)
+
+-- A local that is no pinned pointer gets a value.
+pub pins_other : {c : Cx} {locals : Locals} (l : Local) (x : Value) → c.pinned l ≡ false → Pins c locals
+    → Pins c (update locals l x)
+pins_other {c} {locals} l x free pins p q pp pq a b at_p at_q i ha hb =
+    pins p q pp pq a b (sym (keep p pp) ∙ at_p) (sym (keep q pq) ∙ at_q) i ha hb
+  where
+    keep : (r : Local) → c.pinned r ≡ true → update locals l x r ≡ locals r
+    keep r pr =
+      let not_l : eqb r l ≡ false = (eqb-eq-false_iff r l).1 λ same.
+        absurd (cc only (sym pr ∙ subst (λ j. c.pinned j ≡ false) (sym same) free)) in
+      rw not_l refl
+
+-- A local gets a pointer into a block no pinned pointer of another local points into.
+pub pins_fresh : {c : Cx} {locals : Locals} (l : Local) (a : Pointer) → Pins c locals
+    → ((q : Local) → c.pinned q ≡ true → eqb q l ≡ false → (b : Pointer) → locals q ≡ some (ptr b)
+        → (i : BlockId) → block_id a ≡ some i → block_id b ≡ some i → ⊥)
+    → Pins c (update locals l (ptr a))
+pins_fresh {c} {locals} l a pins fresh p q pp pq x y at_p at_q i hx hy = by_test (eqb p l)
+    (λ p_l. by_test (eqb q l)
+      (λ q_l. (eqb-eq-true_iff p l).0 p_l ∙ sym ((eqb-eq-true_iff q l).0 q_l))
+      (λ q_no.
+        let at_l : update locals l (ptr a) p ≡ some (ptr a) = rw p_l refl in
+        let x_is : x ≡ a = cc only (sym at_p ∙ at_l) in
+        let keep_q : update locals l (ptr a) q ≡ locals q = rw q_no refl in
+        absurd (fresh q pq q_no y (sym keep_q ∙ at_q) i (subst (λ z. block_id z ≡ some i) x_is hx) hy)))
+    (λ p_no. by_test (eqb q l)
+      (λ q_l.
+        let at_l : update locals l (ptr a) q ≡ some (ptr a) = rw q_l refl in
+        let y_is : y ≡ a = cc only (sym at_q ∙ at_l) in
+        let keep_p : update locals l (ptr a) p ≡ locals p = rw p_no refl in
+        absurd (fresh p pp p_no x (sym keep_p ∙ at_p) i (subst (λ z. block_id z ≡ some i) y_is hy) hx))
+      (λ q_no.
+        let keep_p : update locals l (ptr a) p ≡ locals p = rw p_no refl in
+        let keep_q : update locals l (ptr a) q ≡ locals q = rw q_no refl in
+        pins p q pp pq x y (sym keep_p ∙ at_p) (sym keep_q ∙ at_q) i hx hy))
+
+-- A local's kind: it is no `with_storage` pointer, and its type's.
+pub kind_typed : (c : Cx) (l : Local) (k : Word) → kind_of c l ≡ some k
+    → (c.hidden l ≡ false) × (bind (get_elem? c.tys l) word_ty ≡ some k)
+kind_typed c l k is = by_test (c.hidden l)
+    (λ yes. absurd (cc only (rw yes at is)))
+    (λ no. (no, rw no at is))
+
+pub below_of_kind : (c : Cx) (l : Local) (k : Word) → kind_of c l ≡ some k → l < length c.tys
+below_of_kind c l k is =
+    let (_, typed) = kind_typed c l k is in by_found (get_elem? c.tys l) refl typed
+  where
+    by_found : (found : Option Ty) → get_elem? c.tys l ≡ found
+        → bind found word_ty ≡ some k → l < length c.tys
+    by_found none _ never = absurd (cc only never)
+    by_found (some ty) has _ = is_below c.tys l has
+
+
+-- ## What a run leaves of the memory below a base
+
+abbrev pub KeepsBelow : ℕ → Memory → Memory → Type 0
+KeepsBelow base memory later =
+    (length memory ≤ length later) × ((id : ℕ) → id < base → get_elem? later id ≡ get_elem? memory id)
+
+pub keeps_refl : (base : ℕ) (memory : Memory) → KeepsBelow base memory memory
+keeps_refl _ _ = (omega, λ _ _. refl)
+
+pub keeps_trans : {base : ℕ} {a b d : Memory} → KeepsBelow base a b → KeepsBelow base b d
+    → KeepsBelow base a d
+keeps_trans (l1, s1) (l2, s2) = (omega (l1, l2), λ id below. s2 id below ∙ s1 id below)
+
+pub keeps_lower : {base base' : ℕ} {a b : Memory} → base ≤ base' → KeepsBelow base' a b
+    → KeepsBelow base a b
+keeps_lower le (l1, s1) = (l1, λ id below. s1 id (omega (le, below)))
+
+pub keeps_appended : (base : ℕ) (memory : Memory) (new : Block) → base ≤ length memory
+    → KeepsBelow base memory (memory ++ [ new ])
+keeps_appended base memory new le =
+    (rw (length-append memory [ new ]) omega,
+     λ id below. at_front memory [ new ] id (omega (below, le)))
+
+pub keeps_changed : {base : ℕ} {memory later : Memory} {pointer : Pointer} {size : ℕ}
+    {New : (old new : Block) → Type 0}
+    → (it : Changes memory pointer size later New) → base ≤ it.id
+    → KeepsBelow base memory later
+keeps_changed {base} {memory} {later} it above =
+    (rw (sym it.is_set) (rw (length-set memory it.id it.new) omega),
+     λ id below.
+       let apart : ¬ (id ≡ it.id) = λ same. omega (same, below, above) in
+       subst (λ mm. get_elem? mm id ≡ get_elem? memory id) it.is_set (at_other memory it.id id it.new apart))
+
+-- A block the twin keeps: it is in memory, starts at the Rattle address of its entry, its addresses
+-- are those of the twin's modulo 4 apart from a shift, the twin's addresses of it lie below `te`,
+-- which is no more than 2^32, and it is live. In the twin's memory it has whole half words: a store
+-- of a byte writes the half word around it.
+abbrev pub Ends : (tb te : ℕ) → Type 0
+Ends tb te = (te ≤ 4294967296) × (tb % 2 ≡ 0) × (te % 2 ≡ 0)
+
+abbrev pub Fits : Map → Memory → Type 0
+Fits bm memory =
+    (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → (b : Block) × (get_elem? memory id ≡ some b) × (b.addresses.start ≡ rs) × (tb % 4 ≡ rs % 4)
+      × (end_of b.addresses + tb ≤ te + rs) × Ends tb te × (b.live ≡ true)
+
+-- Two live blocks the twin keeps never share a byte of the twin's memory: the byte at Rattle
+-- address `x` of a block with entry `(rs, tb)` is the twin's byte `a` with `x + tb = a + rs`.
+abbrev pub Apart : Map → Memory → Type 0
+Apart bm memory =
+    (i i' rs tb te rs' tb' te' : ℕ) → bm i ≡ some (rs, tb, te) → bm i' ≡ some (rs', tb', te')
+    → (a b : Block) → get_elem? memory i ≡ some a → get_elem? memory i' ≡ some b
+    → a.live ≡ true → b.live ≡ true
+    → (h x x' : ℕ) → x + tb ≡ h + rs → x' + tb' ≡ h + rs'
+    → is_inside (range x 1) a.addresses ≡ true → is_inside (range x' 1) b.addresses ≡ true
+    → i ≡ i'
+
+-- Byte `k` of a half word, and that the half word `v` has the byte `x0` there.
+abbrev pub byte_at : (k v : ℕ) → ℕ
+byte_at zero v = v % 256
+byte_at (suc _) v = v / 256
+
+abbrev pub ByteIs : (k v x0 : ℕ) → Type 0
+ByteIs k v x0 = (x0 < 256) × (v < 65536) × (byte_at k v ≡ x0)
+
+-- The live blocks the twin keeps hold its memory `m`: a number inside such a block, at the address of byte
+-- `k` of the twin's half word `h`, is that byte of `m h`, little-endian. (Bytes that are no numbers
+-- say nothing: a load of them faults.)
+abbrev pub Mirror : Map → V.Mem → Memory → Type 0
+Mirror bm m memory =
+    Fits bm memory
+    × Apart bm memory
+    × ((id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? memory id ≡ some b
+      → b.live ≡ true
+      → (h k x x0 : ℕ) (p0 : Provenance) → k < 2 → x + tb ≡ 2 * h + k + rs
+      → is_inside (range x 1) b.addresses ≡ true
+      → b.contents x ≡ byte x0 p0 → ByteIs k (m h) x0)
+
+one_inside : (x i : ℕ) (r : Range) → i < 2 → is_inside (range x 2) r ≡ true → is_inside (range (x + i) 1) r ≡ true
+one_inside x i r lt inside = grind_qf only (inside, lt)
+
+-- A byte pair, as one half word.
+pub pair_at : {bm : Map} {m : V.Mem} {memory : Memory} → Mirror bm m memory
+    → (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? memory id ≡ some b
+    → b.live ≡ true
+    → (h x x0 x1 : ℕ) (p0 p1 : Provenance) → x + tb ≡ 2 * h + rs
+    → is_inside (range x 2) b.addresses ≡ true
+    → b.contents x ≡ byte x0 p0 → b.contents (x + 1) ≡ byte x1 p1
+    → (x0 < 256) × (x1 < 256) × (m h ≡ x0 + 256 * x1)
+pair_at (_, _, mirror) id rs tb te at b found live h x x0 x1 p0 p1 eq ins c0 c1 =
+    let here : x + 0 ≡ x = omega in
+    let (s0, _, is0) = mirror id rs tb te at b found live h 0 x x0 p0 omega (omega eq)
+      (subst (λ y. is_inside (range y 1) b.addresses ≡ true) here (one_inside x 0 b.addresses omega ins)) c0 in
+    let (s1, _, is1) = mirror id rs tb te at b found live h 1 (x + 1) x1 p1 omega (omega eq) (one_inside x 1 b.addresses omega ins) c1 in
+    (s0, s1, omega (is0, is1))
+
+-- Two of them never share a half word either.
+pub apart_pair : {bm : Map} {memory : Memory} → Apart bm memory
+    → (i i' rs tb te rs' tb' te' : ℕ) → bm i ≡ some (rs, tb, te) → bm i' ≡ some (rs', tb', te')
+    → (a b : Block) → get_elem? memory i ≡ some a → get_elem? memory i' ≡ some b
+    → a.live ≡ true → b.live ≡ true
+    → (h x x' : ℕ) → x + tb ≡ 2 * h + rs → x' + tb' ≡ 2 * h + rs'
+    → is_inside (range x 2) a.addresses ≡ true → is_inside (range x' 2) b.addresses ≡ true
+    → i ≡ i'
+apart_pair apart i i' rs tb te rs' tb' te' at at' a b fa fb la lb h x x' e1 e2 ia ib =
+    let zero_in = λ (y : ℕ) (r : Range) (ins : is_inside (range y 2) r ≡ true).
+      let here : y + 0 ≡ y = omega in subst (λ z. is_inside (range z 1) r ≡ true) here (one_inside y 0 r omega ins) in
+    apart i i' rs tb te rs' tb' te' at at' a b fa fb la lb (2 * h) x x' e1 e2 (zero_in x a.addresses ia) (zero_in x' b.addresses ib)
+
+-- A function's frame: the memory when it was entered; and, for slots of the statement at hand, the block that
+-- `with_storage` made (a body that ends in a drop of the slot, `Drops.antt`, needs to know it); and the address at which the caller
+-- wants the result, for a function whose result is in memory (any number for the others).
+abbrev pub Frame : Type 0
+Frame = Memory × (Local → Option BlockId) × ℕ
+
+abbrev pub Base : Type 0
+Base = ℕ × (Local → Option BlockId) × ℕ
+
+abbrev pub base_of : Frame → Base
+base_of frame = (length frame.0, frame.1, frame.2)
+
+abbrev pub plain_frame : Memory → (out : ℕ) → Frame
+plain_frame memory out = (memory, λ _. none, out)
+
+abbrev pub own_slot : (Local → Option BlockId) → Local → BlockId → Local → Option BlockId
+own_slot own p id l = cond (eqb l p) (some id) (own l)
+
+abbrev pub IsAbove : Base → Local → BlockId → Type 0
+IsAbove base p id = (base.0 ≤ id) × ((r : BlockId) → base.1 p ≡ some r → id ≡ r)
+
+-- The blocks below `base` are what they were and where they were, and one that can't be written is the same block still.
+abbrev pub StillThere : ℕ → Memory → Memory → Type 0
+StillThere base memory later = (id : ℕ) (b : Block) → id < base → get_elem? memory id ≡ some b
+    → (b' : Block) × (get_elem? later id ≡ some b') × (b'.kind ≡ b.kind) × (b'.addresses ≡ b.addresses)
+      × (b.writable ≡ false → b' ≡ b)
+
+-- The blocks below `base` that the twin does not keep, as they were (those it keeps may change, as
+-- `Mirror` follows them, but not their kind and place, and only if they can be written).
+abbrev pub KeepsBetween : Map → ℕ → Memory → Memory → Type 0
+KeepsBetween bm base memory later =
+    (length memory ≤ length later)
+    × ((id : ℕ) → bm id ≡ none → id < base → get_elem? later id ≡ get_elem? memory id)
+    × StillThere base memory later
+
+pub between_of : {bm : Map} {base : ℕ} {a b : Memory} → KeepsBelow base a b → KeepsBetween bm base a b
+between_of (l1, s1) = (l1, (λ id _ below. s1 id below), λ id b below has. (b, s1 id below ∙ has, refl, refl, λ _. refl))
+
+pub between_refl : (bm : Map) (base : ℕ) (memory : Memory) → KeepsBetween bm base memory memory
+between_refl _ _ _ = (omega, (λ _ _ _. refl), λ _ b _ has. (b, has, refl, refl, λ _. refl))
+
+pub between_trans : {bm : Map} {base : ℕ} {a b d : Memory} → KeepsBetween bm base a b
+    → KeepsBetween bm base b d → KeepsBetween bm base a d
+between_trans (l1, s1, t1) (l2, s2, t2) = (omega (l1, l2), (λ id up below. s2 id up below ∙ s1 id up below), λ id b below has.
+    let (b', has', kind, place, fixed) = t1 id b below has in
+    let (b'', has'', kind', place', fixed') = t2 id b' below has' in
+    (b'', has'', kind' ∙ kind, place' ∙ place,
+     λ no. fixed' (ap (λ (x : Block). x.writable) (fixed no) ∙ no) ∙ fixed no))
+
+pub between_lower : {bm : Map} {base base' : ℕ} {a b : Memory} → base ≤ base' → KeepsBetween bm base' a b
+    → KeepsBetween bm base a b
+between_lower le (l1, s1, t1) = (l1, (λ id up below. s1 id up (omega (le, below))), λ id b below has. t1 id b (omega (le, below)) has)
+
+-- `Mirror` of a memory whose kept blocks are as they were.
+pub mirror_kept : {bm : Map} {m : V.Mem} {memory later : Memory}
+    → ((id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → get_elem? later id ≡ get_elem? memory id)
+    → Mirror bm m memory → Mirror bm m later
+mirror_kept same (fits, apart, mirror) =
+    (λ id rs tb te at.
+       let (b, found, st, al, en, tp, lv) = fits id rs tb te at in
+       (b, same id rs tb te at ∙ found, st, al, en, tp, lv),
+     λ i i' rs tb te rs' tb' te' at at' a b fa fb.
+       apart i i' rs tb te rs' tb' te' at at' a b (sym (same i rs tb te at) ∙ fa) (sym (same i' rs' tb' te' at') ∙ fb),
+     λ id rs tb te at b found. mirror id rs tb te at b (sym (same id rs tb te at) ∙ found))
+
+-- A kept block is in memory.
+pub fits_below : {bm : Map} {memory : Memory} → Fits bm memory → (id rs tb te : ℕ)
+    → bm id ≡ some (rs, tb, te) → id < length memory
+fits_below {bm} {memory} fits id rs tb te at =
+    let (b, found, _, _, _, _, _) = fits id rs tb te at in is_below memory id found
+
+-- A block not yet in memory is not kept.
+pub fits_fresh : {bm : Map} {memory : Memory} → Fits bm memory → bm (length memory) ≡ none
+fits_fresh {bm} {memory} fits = by_entry (bm (length memory)) refl
+  where
+    by_entry : (it : Option (ℕ × ℕ × ℕ)) → bm (length memory) ≡ it → it ≡ none
+    by_entry none _ = refl
+    by_entry (some (rs, tb, te)) at = absurd (omega (fits_below fits (length memory) rs tb te at))
+
+-- ## Dead blocks stay as they are
+
+abbrev pub DeadKept : Memory → Memory → Type 0
+DeadKept memory later =
+    (id : ℕ) (b : Block) → get_elem? memory id ≡ some b → b.live ≡ false → get_elem? later id ≡ some b
+
+pub dead_kept_refl : (memory : Memory) → DeadKept memory memory
+dead_kept_refl _ _ _ has _ = has
+
+pub dead_kept_trans : {a b d : Memory} → DeadKept a b → DeadKept b d → DeadKept a d
+dead_kept_trans ab bd id x has dead = bd id x (ab id x has dead) dead
+
+pub dead_kept_appended : (memory : Memory) (new : Block) → DeadKept memory (memory ++ [ new ])
+dead_kept_appended memory new id b has _ = at_front memory [ new ] id (is_below memory id has) ∙ has
+
+-- A change of a live block leaves the dead ones.
+pub dead_kept_set : (memory : Memory) (id : ℕ) (old new : Block) → get_elem? memory id ≡ some old
+    → old.live ≡ true → DeadKept memory (set memory id new)
+dead_kept_set memory id old new has live i b at dead = by_test (eqb i id)
+    (λ yes.
+      let same : i ≡ id = (eqb-eq-true_iff i id).0 yes in
+      let b_old : some b ≡ some old = sym at ∙ subst (λ t. get_elem? memory t ≡ some old) (sym same) has in
+      absurd (cc only (sym dead ∙ ap (λ (x : Block). x.live) (some-injective _ _ b_old) ∙ live)))
+    (λ no. at_other memory id i new ((eqb-eq-false_iff i id).0 no) ∙ at)
+
+pub dead_kept_changed : {memory later : Memory} {pointer : Pointer} {size : ℕ}
+    {New : (old new : Block) → Type 0}
+    → (it : Changes memory pointer size later New) → it.old.live ≡ true → DeadKept memory later
+dead_kept_changed {memory} it live =
+    subst (DeadKept memory) it.is_set (dead_kept_set memory it.id it.old it.new it.is_in.1 live)
+
+-- The map keeps live blocks only, so a callee that keeps the blocks it does not keep keeps the dead.
+pub dead_kept_between : {bm : Map} {memory later : Memory} → Fits bm memory
+    → KeepsBetween bm (length memory) memory later → DeadKept memory later
+dead_kept_between {bm} {memory} {later} fits (_, same, _) id b has dead = by_entry (bm id) refl
+  where
+    by_entry : (it : Option (ℕ × ℕ × ℕ)) → bm id ≡ it → get_elem? later id ≡ some b
+    by_entry none free = same id free (is_below memory id has) ∙ has
+    by_entry (some (rs, tb, te)) at =
+        let (b', found, _, _, _, _, live) = fits id rs tb te at in
+        let same_b : b' ≡ b = some-injective _ _ (sym found ∙ has) in
+        absurd (cc only (sym dead ∙ ap (λ (x : Block). x.live) (sym same_b) ∙ live))
+
+pub reach_kept : {bm : Map} {memory later : Memory} (x : Value) → DeadKept memory later
+    → Reach bm memory x → Reach bm later x
+reach_kept (ptr _) kept r = λ id has free.
+    let (b, at, dead) = r id has free in (b, kept id b at dead, dead)
+reach_kept _ _ r = r
+
+-- Uninitialized bytes read as no number.
+pub uninit_read : (order : Endianness) (s : ℕ)
+    → read_number order (suc s) (λ _. RattleLanguage.Value.uninit) ≡ none
+uninit_read little_endian s = refl
+uninit_read big_endian s = refl
+
+-- The twin's locals of the fields unchanged, and what the values reach kept.
+pub wide_kept : {bm : Map} {memory later : Memory} {e e' : V.Locals} {vs : Option (List (List Word))} (ws : List (ℕ × Word)) (v : Option Value)
+    → DeadKept memory later → ((i : ℕ) → Among i ws → e' i ≡ e i)
+    → WideIs bm memory e vs ws v → WideIs bm later e' vs ws v
+wide_kept {bm} {memory} {later} {e} {e'} ws v dead same = wide_map ws v λ i k x it (is, low, reach).
+    subst⁻¹ (FieldIs bm later k x) (same i it) (is, low, reach_kept x dead reach)
+
+mod _ (context : Context) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  -- A slot: its pointer, the block it points into, and what the block holds there.
+  pub record Slot (bm : Map) (locals : Locals) (memory : Memory) (e : V.Locals) (p : Local) (s : ℕ × Slotted) : Type 0 where
+    pub pointer : Pointer
+    pub is_pointer : locals p ≡ some (ptr pointer)
+    pub id : BlockId
+    pub has_id : block_id pointer ≡ some id
+    pub in_memory : id < length memory
+    pub size : ℕ
+    pub bytes : Bytes
+    pub stores : Stores memory pointer size bytes
+    pub holds : Contents context bm memory e s.0 size bytes s.1
+
+  -- `base`: the blocks below it are the caller's, which the slots leave alone (`IsAbove`); and the slots whose
+  -- block is known.
+  pub record Rel (bm : Map) (base : Base) (c : Cx) (locals : Locals) (memory : Memory) (e : V.Locals) : Type 0 where
+    pub words : (l : Local) (k : Word) → kind_of c l ≡ some k → Holds bm k (locals l) (e l)
+    pub reach : (l : Local) (k : Word) → kind_of c l ≡ some k → (x : Value) → locals l ≡ some x
+        → Reach bm memory x
+    pub slots : (p : Local) (s : ℕ × Slotted) → c.storage p ≡ some s → Slot bm locals memory e p s
+    pub blocks_apart : (p q : Local) (sp sq : ℕ × Slotted)
+        → c.storage p ≡ some sp → c.storage q ≡ some sq
+        → (a b : Pointer) → locals p ≡ some (ptr a) → locals q ≡ some (ptr b)
+        → block_id a ≡ block_id b
+        → p ≡ q
+    pub above : (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp
+        → (a : Pointer) → locals p ≡ some (ptr a)
+        → (id : BlockId) → block_id a ≡ some id → IsAbove base p id
+    pub unmapped : (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp
+        → (a : Pointer) → locals p ≡ some (ptr a)
+        → (id : BlockId) → block_id a ≡ some id → bm id ≡ none
+    pub wides : (l : Local) (ws : List (ℕ × Word)) → c.wide l ≡ some ws → WideIs bm memory e (c.variants l) ws (unpacked (c.trees l) (locals l))
+    pub pins : Pins c locals
+    pub base_in : base.0 ≤ length memory
+    pub narrow : target.pointer_size ≡ bits32
+    pub little : target.endianness ≡ little_endian
+    pub aligned : 4 ≤ min target.int_max_align target.pointer_align
+    pub out_same : (ow : ℕ × ℕ × Made) → c.out ≡ some ow → e ow.0 ≡ base.2
+
+  -- A struct or enum local without structs in it.
+  pub flat_wides : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals} → Rel bm base c locals memory e
+      → (l : Local) (ws : List (ℕ × Word)) → flat_wide c l ≡ some ws → WideIs bm memory e (c.variants l) ws (locals l)
+  flat_wides {bm} {base} {c} {locals} {memory} {e} rel l ws at =
+      let (there, plain) = flat_at c l at in
+      subst (WideIs bm memory e (c.variants l) ws) (ap (λ t. unpacked t (locals l)) plain ∙ unpacked_plain (locals l)) (rel.wides l ws there)
+
+  -- ## The relation under changes of the twin's locals
+
+  -- A slot after a change of the map, the locals, memory and the twin's locals that keeps what it says.
+  pub slot_map : {bm bm' : Map} {locals locals' : Locals} {memory later : Memory} {e e' : V.Locals} {p : Local} {s : ℕ × Slotted}
+      (it : Slot bm locals memory e p s) → locals' p ≡ locals p → it.id < length later → Stores later it.pointer it.size it.bytes
+      → ((i : ℕ) (k : Word) (x : Value) → InSlot i s → FieldIs bm memory k x (e i) → FieldIs bm' later k x (e' i))
+      → Slot bm' locals' later e' p s
+  slot_map {s = s} it same_p there stores more = record {
+    pointer = it.pointer;
+    is_pointer = same_p ∙ it.is_pointer;
+    id = it.id;
+    has_id = it.has_id;
+    in_memory = there;
+    size = it.size;
+    bytes = it.bytes;
+    stores = stores;
+    holds = contents_map context s.0 it.size it.bytes s.1 more it.holds;
+  }
+
+  -- What a field's value says while the twin's local stays.
+  pub field_kept : {bm : Map} {memory later : Memory} {k : Word} {x : Value} {w w' : ℕ} → DeadKept memory later → w' ≡ w
+      → FieldIs bm memory k x w → FieldIs bm later k x w'
+  field_kept {bm} {memory} {later} {k} {x} dead same (is, low, reach) =
+      subst⁻¹ (FieldIs bm later k x) same (is, low, reach_kept x dead reach)
+
+  -- The temporaries are free.
+  pub framed : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e e' : V.Locals}
+      → Good c next → Rel bm base c locals memory e
+      → ((i : ℕ) → i < next → e' i ≡ e i)
+      → Rel bm base c locals memory e'
+  framed {bm} {base} {c} {next} {locals} {memory} {e} {e'} good rel same = record {
+    words = λ l k is.
+        subst⁻¹ (Holds bm k (locals l)) (same l (omega (below_of_kind c l k is, good.locals_below)))
+          (rel.words l k is);
+    reach = rel.reach;
+    slots = λ p s sp.
+      let it = rel.slots p s sp in
+      slot_map it refl it.in_memory it.stores λ i k x (_, hi).
+        field_kept (dead_kept_refl memory) (same i (omega (hi, (good.slot_between p s sp).1)));
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = rel.unmapped;
+    wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (locals l)) (dead_kept_refl memory) (λ i it. same i (good.wide_word l ws at i it).0) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = λ ow is. same ow.0 (good.out_below ow is) ∙ rel.out_same ow is;
+  }
+
+  -- A local of a word type gets a value, and the twin's local of the same number its word.
+  pub assigned : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (k : Word) (x : Value) (w : ℕ)
+      → Good c next → Rel bm base c locals memory e
+      → kind_of c l ≡ some k → IsWord k x w → Low bm x w → Reach bm memory x → Pins c (update locals l x)
+      → Rel bm base c (update locals l x) memory (V.set_l e l w)
+  assigned {bm} {base} {c} {next} {locals} {memory} {e} l k x w good rel kind is low reach_x pins' = record {
+    words = λ l' k' is'. by_test (eqb l' l)
+      (λ yes.
+        let same : l' ≡ l = (eqb-eq-true_iff l' l).0 yes in
+        let same_kind : k ≡ k' =
+          some-injective _ _ (sym kind ∙ subst (λ i. kind_of c i ≡ some k') same is') in
+        rw yes (subst (λ j. IsWord j x w) same_kind is, low))
+      (λ no. rw no (rel.words l' k' is'));
+    reach = λ l' k' is' y at. by_test (eqb l' l)
+      (λ yes. subst (Reach bm memory) (some-injective _ _ (rw yes at at)) reach_x)
+      (λ no. rel.reach l' k' is' y (rw no at at));
+    slots = λ p s sp.
+      let it = rel.slots p s sp in
+      slot_map it (keeps p s sp) it.in_memory it.stores λ i j y (lo, _).
+        let apart : eqb i l ≡ false =
+          (eqb-eq-false_iff i l).1 λ same. omega (same, below_of_kind c l k kind, (good.slot_between p s sp).0, lo) in
+        field_kept (dead_kept_refl memory) (rw apart refl);
+    blocks_apart = λ p q sp sq is_p is_q a b at_p at_q.
+      rel.blocks_apart p q sp sq is_p is_q a b
+        (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p)
+        (subst (λ it. it ≡ some (ptr b)) (keeps q sq is_q) at_q);
+    above = λ p sp is_p a at_p.
+      rel.above p sp is_p a (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p);
+    unmapped = λ p sp is_p a at_p.
+      rel.unmapped p sp is_p a (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p);
+    wides = λ l' ws at. subst (WideIs bm memory (V.set_l e l w) (c.variants l') ws) (ap (unpacked (c.trees l')) (wide_other good l l' x ws locals (kind_not_wide good l kind) at))
+      (wide_kept ws (unpacked (c.trees l') (locals l')) (dead_kept_refl memory) (wide_not_word good l' ws l w k e at kind) (rel.wides l' ws at));
+    pins = pins';
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = λ ow is. let apart : eqb ow.0 l ≡ false = (eqb-eq-false_iff ow.0 l).1 λ same. omega (same, below_of_kind c l k kind, (good.out_alone ow is).0) in
+      rw apart (rel.out_same ow is);
+  }
+    where
+      keeps : (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp → update locals l x p ≡ locals p
+      keeps p sp is_p =
+        let not_l : eqb p l ≡ false =
+          by_test (eqb p l) (λ yes.
+              let same : p ≡ l = (eqb-eq-true_iff p l).0 yes in
+              absurd (cc only (sym (good.slot_no_word p sp is_p) ∙ subst (λ i. kind_of c i ≡ some k) (sym same) kind)))
+            (λ no. no) in
+        rw not_l refl
+
+  -- A local of a word type holds nothing, and the twin's local of the same number any word.
+  pub forgotten : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (k : Word) (w : ℕ)
+      → Good c next → Rel bm base c locals memory e → kind_of c l ≡ some k
+      → Rel bm base c (forget l locals) memory (V.set_l e l w)
+  forgotten {bm} {base} {c} {next} {locals} {memory} {e} l k w good rel kind = record {
+    words = λ l' k' is'. by_test (eqb l' l)
+      (λ yes. rw yes tt)
+      (λ no. rw no (rel.words l' k' is'));
+    reach = λ l' k' is' y at. by_test (eqb l' l)
+      (λ yes. absurd (none-ne-some _ (rw yes at at)))
+      (λ no. rel.reach l' k' is' y (rw no at at));
+    slots = λ p s sp.
+      let it = rel.slots p s sp in
+      slot_map it (keeps p s sp) it.in_memory it.stores λ i j y (lo, _).
+        let apart : eqb i l ≡ false =
+          (eqb-eq-false_iff i l).1 λ same. omega (same, below_of_kind c l k kind, (good.slot_between p s sp).0, lo) in
+        field_kept (dead_kept_refl memory) (rw apart refl);
+    blocks_apart = λ p q sp sq is_p is_q a b at_p at_q.
+      rel.blocks_apart p q sp sq is_p is_q a b
+        (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p)
+        (subst (λ it. it ≡ some (ptr b)) (keeps q sq is_q) at_q);
+    above = λ p sp is_p a at_p.
+      rel.above p sp is_p a (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p);
+    unmapped = λ p sp is_p a at_p.
+      rel.unmapped p sp is_p a (subst (λ it. it ≡ some (ptr a)) (keeps p sp is_p) at_p);
+    wides = λ l' ws at. subst (WideIs bm memory (V.set_l e l w) (c.variants l') ws) (ap (unpacked (c.trees l')) (wide_stays l' ws at))
+      (wide_kept ws (unpacked (c.trees l') (locals l')) (dead_kept_refl memory) (wide_not_word good l' ws l w k e at kind) (rel.wides l' ws at));
+    pins = λ p q pp pq a b at_p at_q. rel.pins p q pp pq a b (was p a at_p) (was q b at_q);
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = λ ow is. let apart : eqb ow.0 l ≡ false = (eqb-eq-false_iff ow.0 l).1 λ same. omega (same, below_of_kind c l k kind, (good.out_alone ow is).0) in
+      rw apart (rel.out_same ow is);
+  }
+    where
+      was : (p : Local) (a : Pointer) → forget l locals p ≡ some (ptr a) → locals p ≡ some (ptr a)
+      was p a at = by_test (eqb p l)
+        (λ yes. absurd (none-ne-some _ (rw yes at at)))
+        (λ no. rw no at at)
+      wide_stays : (l' : Local) (ws : List (ℕ × Word)) → c.wide l' ≡ some ws → locals l' ≡ forget l locals l'
+      wide_stays l' ws at =
+        let differs : eqb l' l ≡ false = (eqb-eq-false_iff l' l).1 λ same.
+          absurd (none-ne-some _ (sym (kind_not_wide good l kind) ∙ subst (λ i. c.wide i ≡ some ws) same at)) in
+        rw differs refl
+      keeps : (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp → forget l locals p ≡ locals p
+      keeps p sp is_p =
+        let not_l : eqb p l ≡ false =
+          by_test (eqb p l) (λ yes.
+              let same : p ≡ l = (eqb-eq-true_iff p l).0 yes in
+              absurd (cc only (sym (good.slot_no_word p sp is_p) ∙ subst (λ i. kind_of c i ≡ some k) (sym same) kind)))
+            (λ no. no) in
+        rw not_l refl
+
+  -- ## The relation under changes of memory
+
+  pub longer_set : {memory later : Memory} {pointer : Pointer} {size : ℕ}
+      {New : (old new : RattleMemory.Memory.Block) → Type 0}
+      → Changes memory pointer size later New → (id : ℕ) → id < length memory → id < length later
+  longer_set {memory} it id below =
+      subst (λ m. id < length m) it.is_set (rw (length-set memory it.id it.new) below)
+
+  -- A slot whose block the change leaves as it was.
+  pub still_slot : {bm : Map} {locals : Locals} {memory later : Memory} {e : V.Locals} {p : Local} {s : ℕ × Slotted}
+      {pointer : Pointer} {size : ℕ} {New : (old new : RattleMemory.Memory.Block) → Type 0}
+      (it : Changes memory pointer size later New)
+      → (sl : Slot bm locals memory e p s)
+      → (block_id sl.pointer ≡ some it.id → it.new.contents ≡ it.old.contents)
+      → DeadKept memory later
+      → Slot bm locals later e p s
+  still_slot it sl keeps dead =
+      slot_map sl refl (longer_set it sl.id sl.in_memory) (still_stores it sl.pointer sl.size sl.bytes keeps sl.stores)
+        λ i k x _. field_kept dead refl
+
+  pub moved : {bm : Map} {locals : Locals} {memory : Memory} {e : V.Locals} {p q : Local} {s t : ℕ × Slotted}
+      → q ≡ p → t ≡ s → Slot bm locals memory e p s → Slot bm locals memory e q t
+  moved {bm} {locals} {memory} {e} {p} {q} {s} {t} same pair it =
+      subst (λ (r : Local). Slot bm locals memory e r t) (sym same)
+        (subst (λ (u : ℕ × Slotted). Slot bm locals memory e p u) (sym pair) it)
+
+  -- One slot's memory and the twin's locals of it change, and the others' stay.
+  pub slot_set : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory later : Memory} {e e' : V.Locals}
+      (p : Local) (s : ℕ × Slotted)
+      → Good c next → Rel bm base c locals memory e → c.storage p ≡ some s
+      → ((i : ℕ) → i < next → (InSlot i s → ⊥) → e' i ≡ e i)
+      → DeadKept memory later → length memory ≤ length later
+      → ((q : Local) (t : ℕ × Slotted) → c.storage q ≡ some t → (q ≡ p → ⊥) → Slot bm locals memory e q t → Slot bm locals later e q t)
+      → Slot bm locals later e' p s
+      → Rel bm base c locals later e'
+  slot_set {bm} {base} {c} {next} {locals} {memory} {later} {e} {e'} p s good rel sp keep dead longer others mine = record {
+    words = λ l k is.
+      let below = below_of_kind c l k is in
+      subst⁻¹ (Holds bm k (locals l))
+        (keep l (omega (below, good.locals_below)) (λ (lo, _). omega (lo, below, (good.slot_between p s sp).0)))
+        (rel.words l k is);
+    reach = λ l k is y at. reach_kept y dead (rel.reach l k is y at);
+    slots = λ q t sq. by_test (eqb q p)
+      (λ yes.
+        let same : q ≡ p = (eqb-eq-true_iff q p).0 yes in
+        moved same (some-injective _ _ (sym (subst (λ r. c.storage r ≡ some t) same sq) ∙ sp)) mine)
+      (λ no.
+        let differs = (eqb-eq-false_iff q p).0 no in
+        let it = others q t sq differs (rel.slots q t sq) in
+        slot_map it refl it.in_memory it.stores λ i k x at.
+          field_kept (dead_kept_refl later)
+            (keep i (omega (at.1, (good.slot_between q t sq).1)) (λ here. differs (good.slots_apart q p t s i sq sp at here))));
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = rel.unmapped;
+    wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (locals l)) dead
+      (λ i it. let (lt, _, no_slot) = good.wide_word l ws at i it in keep i lt (no_slot p s sp)) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = omega (rel.base_in, longer);
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = λ ow is. keep ow.0 (good.out_below ow is) ((good.out_alone ow is).1 p s sp) ∙ rel.out_same ow is;
+  }
+
+  -- A store into a slot, and the twin's assignments to the slot's locals.
+  pub stored : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory later : Memory} {e e' : V.Locals}
+      (p : Local) (s : ℕ × Slotted) (size : ℕ) (bytes : Bytes) (pointer : Pointer)
+      → Good c next → Rel bm base c locals memory e → c.storage p ≡ some s
+      → ((i : ℕ) → i < next → (InSlot i s → ⊥) → e' i ≡ e i)
+      → locals p ≡ some (ptr pointer)
+      → (it : Changes memory pointer size later (IsWritten memory pointer size bytes))
+      → it.old.live ≡ true
+      → Contents context bm later e' s.0 size bytes s.1
+      → Rel bm base c locals later e'
+  stored {bm} {base} {c} {next} {locals} {memory} {later} {e} {e'} p s size bytes pointer good rel sp keep at_p it live holds =
+      let dead : DeadKept memory later = dead_kept_changed it live in
+      slot_set p s good rel sp keep dead
+        (subst (λ mm. length memory ≤ length mm) it.is_set (rw (length-set memory it.id it.new) omega))
+        (λ q t sq differs sl. still_slot it sl
+          (λ at_it. absurd (differs (rel.blocks_apart q p t s sq sp sl.pointer pointer sl.is_pointer at_p (at_it ∙ sym it.is_in.0)))) dead)
+        (record {
+          pointer = pointer;
+          is_pointer = at_p;
+          id = it.id;
+          has_id = it.is_in.0;
+          in_memory = longer_set it it.id (is_below memory it.id it.is_in.1);
+          size = size;
+          bytes = bytes;
+          stores = stores_written bytes it;
+          holds = holds;
+        })
+
+  -- What a word's encoding holds.
+  pub part_encoded : {bm : Map} {memory : Memory} (w : Word) (x : Value) (n nans : ℕ) (bytes part : Bytes) → FieldIs bm memory w x n
+      → (word_layout target w).encode nans x ≡ some bytes → RoundTrip target (word_layout target w) x
+      → Agree (word_layout target w).size part bytes
+      → Part target bm memory w part n
+  part_encoded {bm} {memory} w x n nans bytes part is encoded round written other x' agree decoded =
+      let back = (round nans bytes other encoded (λ i lt. agree i lt ∙ written i lt)).0 in
+      subst (λ y. FieldIs bm memory w y n) (some-injective _ _ (sym back ∙ decoded)) is
+
+  pub at_slot : (e : V.Locals) (kp n : ℕ) → V.set_l e kp n kp ≡ n
+  at_slot e kp n = rw ((eqb-eq-true_iff kp kp).1 refl) refl
+
+  only_slot : (e : V.Locals) (kp n : ℕ) (w : Word) {next : ℕ} (i : ℕ) → i < next → (InSlot i (kp, word_slot w) → ⊥) → V.set_l e kp n i ≡ e i
+  only_slot e kp n w i _ out =
+      let differs : eqb i kp ≡ false = (eqb-eq-false_iff i kp).1 (λ same. out (omega same, omega same)) in rw differs refl
+
+  -- The same for a word.
+  pub stored_word : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory later : Memory} {e : V.Locals}
+      (p : Local) (kp : ℕ) (w : Word) (x : Value) (n : ℕ) (nans : ℕ) (bytes : Bytes)
+      (pointer : Pointer)
+      → Good c next → Rel bm base c locals memory e
+      → c.storage p ≡ some (kp, word_slot w)
+      → IsWord w x n → Low bm x n → Reach bm memory x
+      → (word_layout target w).encode nans x ≡ some bytes
+      → RoundTrip target (word_layout target w) x
+      → locals p ≡ some (ptr pointer)
+      → (it : Changes memory pointer (word_layout target w).size later
+          (IsWritten memory pointer (word_layout target w).size bytes))
+      → it.old.live ≡ true
+      → Rel bm base c locals later (V.set_l e kp n)
+  stored_word {bm} {later = later} {e} p kp w x n nans bytes pointer good rel sp is_word low reach_x encoded round at_p it live =
+      stored p (kp, word_slot w) (word_layout target w).size bytes pointer good rel sp (only_slot e kp n w) at_p it live
+        (refl, subst⁻¹ (Part target bm later w bytes) (at_slot e kp n)
+          (part_encoded w x n nans bytes bytes (is_word, low, reach_kept x (dead_kept_changed it live) reach_x) encoded round (λ _ _. refl)))
+
+  -- A store of `()` into its slot: no bytes change, and the twin's slot local gets a word.
+  pub stored_unit : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p : Local) (kp : ℕ) (n : ℕ)
+      → Good c next → Rel bm base c locals memory e → c.storage p ≡ some (kp, word_slot unitw)
+      → Rel bm base c locals memory (V.set_l e kp n)
+  stored_unit {bm} {base} {c} {next} {locals} {memory} {e} p kp n good rel sp =
+      let sl = rel.slots p (kp, word_slot unitw) sp in
+      slot_set p (kp, word_slot unitw) good rel sp (only_slot e kp n unitw) (dead_kept_refl memory) omega (λ q t sq _ it. it) (record {
+        pointer = sl.pointer;
+        is_pointer = sl.is_pointer;
+        id = sl.id;
+        has_id = sl.has_id;
+        in_memory = sl.in_memory;
+        size = sl.size;
+        bytes = sl.bytes;
+        stores = sl.stores;
+        holds = (sl.holds.0, λ other x' agree decoded.
+          subst (λ y. FieldIs bm memory unitw y (V.set_l e kp n kp)) (some-injective _ _ decoded) ((refl, tt), tt, tt));
+      })
+
+  -- ## A slot opens and closes
+
+  uninit_same : (k : Word) {other : Bytes}
+      → Agree (word_layout target k).size other (λ _. RattleLanguage.Value.uninit)
+      → read_number target.endianness (word_layout target k).size other
+        ≡ read_number target.endianness (word_layout target k).size (λ _. RattleLanguage.Value.uninit)
+  uninit_same k {other} agree =
+      same_number target.endianness (word_layout target k).size other (λ _. RattleLanguage.Value.uninit) agree
+
+  no_read : (s : ℕ) {other : Bytes}
+      → read_number target.endianness (suc s) other
+        ≡ read_number target.endianness (suc s) (λ _. RattleLanguage.Value.uninit)
+      → read_number target.endianness (suc s) other ≡ none
+  no_read s same = same ∙ uninit_read target.endianness s
+
+  -- Bytes that agree with uninitialized ones read as nothing, but for `()`, which needs none.
+  pub reads_nothing : {bm : Map} {memory : Memory} → target.pointer_size ≡ bits32 → (k : Word) (v : ℕ)
+      → Part target bm memory k (λ _. RattleLanguage.Value.uninit) v
+  reads_nothing {bm} {memory} narrow unitw v other x agree decoded =
+      subst (λ y. FieldIs bm memory unitw y v) (some-injective _ _ decoded) ((refl, tt), tt, tt)
+  reads_nothing narrow u32w v other x agree decoded =
+      cc only (rw (no_read 3 (uninit_same u32w {other = other} agree)) at decoded)
+  reads_nothing narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v other x agree decoded =
+      cc only (rw (no_read 1 (uninit_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) {other = other} agree)) at decoded)
+  reads_nothing narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v other x agree decoded =
+      cc only (rw (no_read 0 (uninit_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) {other = other} agree)) at decoded)
+  reads_nothing narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v other x agree decoded =
+      cc only (rw (no_read 1 (uninit_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) {other = other} agree)) at decoded)
+  reads_nothing narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v other x agree decoded =
+      cc only (rw (no_read 0 (uninit_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) {other = other} agree)) at decoded)
+  reads_nothing narrow i32w v other x agree decoded =
+      cc only (rw (no_read 3 (uninit_same i32w {other = other} agree)) at decoded)
+  reads_nothing narrow boolw v other x agree decoded =
+      cc only (rw (no_read 0 (uninit_same boolw {other = other} agree)) at decoded)
+  reads_nothing narrow usizew v other x agree decoded =
+      cc only (rw (no_read 3 (rw narrow at (uninit_same usizew {other = other} agree))) at (rw narrow at decoded))
+  reads_nothing narrow nnw v other x agree decoded =
+      cc only (rw (no_read 3 (rw narrow at (uninit_same nnw {other = other} agree))) at (rw narrow at decoded))
+  reads_nothing narrow raww v other x agree decoded =
+      cc only (rw (no_read 3 (rw narrow at (uninit_same raww {other = other} agree))) at (rw narrow at decoded))
+
+  pub parts_nothing : {bm : Map} {memory : Memory} {e : V.Locals} → target.pointer_size ≡ bits32 → (i : ℕ) (fs : List Field) (ks : List Word)
+      → WordFields target fs ks → Parts target bm memory e i fs ks (λ _. RattleLanguage.Value.uninit)
+  parts_nothing narrow i [] [] _ = tt
+  parts_nothing {e = e} narrow i (f ∷ fs) (k ∷ ks) (_, words) = (reads_nothing narrow k (e i), parts_nothing narrow (suc i) fs ks words)
+  parts_nothing narrow i [] (_ ∷ _) never = absurd never
+  parts_nothing narrow i (_ ∷ _) [] never = absurd never
+
+pub fresh_hidden : (c : Cx) (p : Local) → fresh_pointer c p ≡ true → c.hidden p ≡ true
+fresh_hidden c p fresh = by_cases (c.storage p) (c.hidden p) refl refl fresh
+  where
+    by_cases : (s : Option (ℕ × Slotted)) (h : Bool) → c.storage p ≡ s → c.hidden p ≡ h
+        → cond (is_some s) false h ≡ true → c.hidden p ≡ true
+    by_cases none true is_s is_h _ = is_h
+    by_cases none false _ _ never = absurd (cc only never)
+    by_cases (some _) _ _ _ never = absurd (cc only never)
+
+pub fresh_facts : (c : Cx) (p : Local) → fresh_pointer c p ≡ true
+    → (c.storage p ≡ none) × (kind_of c p ≡ none)
+fresh_facts c p fresh = by_cases (c.storage p) (c.hidden p) refl refl fresh
+  where
+    by_cases : (s : Option (ℕ × Slotted)) (h : Bool) → c.storage p ≡ s → c.hidden p ≡ h
+        → cond (is_some s) false h ≡ true
+        → (c.storage p ≡ none) × (kind_of c p ≡ none)
+    by_cases none true is_s is_h _ = (is_s, rw is_h refl)
+    by_cases (some _) _ _ _ never = absurd (cc only never)
+    by_cases none false _ _ never = absurd (cc only never)
+
+-- Bytes that agree read as the same variant.
+pub variant_same : (target : Target) (S : Shape) (size : ℕ) (a b : Bytes) → S.tag.start + S.tag.size ≤ size → Agree size a b
+    → variant_in target S a ≡ variant_in target S b
+variant_same target S size a b within agree =
+    ap (λ n. bind n (RattleLanguage.Layout.Shapes.variant_of_tag S))
+      (same_number target.endianness S.tag.size (from_offset S.tag.start a) (from_offset S.tag.start b) λ i lt. agree (S.tag.start + i) (omega (lt, within)))
+
+-- Where a slot of the inner context comes from.
+pub slot_from : (c : Cx) (p : Local) (s : ℕ × Slotted) (q : Local) (t : ℕ × Slotted)
+    → (with_slot c p s).storage q ≡ some t
+    → ((q ≡ p) × (t ≡ s)) ⊎ ((eqb q p ≡ false) × (c.storage q ≡ some t))
+slot_from c p s q t is = by_test (eqb q p)
+  (λ yes. inl ((eqb-eq-true_iff q p).0 yes, some-injective _ _ (sym (rw yes at is))))
+  (λ no. inr (no, rw no at is))
+
+pub good_opened : (c : Cx) (next : ℕ) (p : Local) (s : Slotted)
+    → Good c next → fresh_pointer c p ≡ true → Good (with_slot c p (next, s)) (next + slot_words s)
+good_opened c next p s good fresh = record {
+  locals_below = omega good.locals_below;
+  slot_between = λ q t is. elim (slot_from c p (next, s) q t is) [
+    | inl (_, same) ↦
+        let at : t.0 ≡ next = ap (λ (t : ℕ × Slotted). t.0) same in
+        let words : slot_words t.1 ≡ slot_words s = ap (λ (t : ℕ × Slotted). slot_words t.1) same in
+        (omega (at, good.locals_below), omega (at, words))
+    | inr (_, was) ↦ let (low, high) = good.slot_between q t was in (low, omega high)
+  ];
+  slot_no_word = λ q t is. elim (slot_from c p (next, s) q t is) [
+    | inl (same, _) ↦ subst⁻¹ (λ i. kind_of c i ≡ none) same (fresh_facts c p fresh).1
+    | inr (_, was) ↦ good.slot_no_word q t was
+  ];
+  slots_apart = λ q r t u i sq sr in_t in_u. elim (slot_from c p (next, s) q t sq) [
+    | inl (q_p, at_q) ↦ elim (slot_from c p (next, s) r u sr) [
+        | inl (r_p, _) ↦ q_p ∙ sym r_p
+        | inr (_, was) ↦
+            let at : t.0 ≡ next = ap (λ (t : ℕ × Slotted). t.0) at_q in
+            absurd (omega ((good.slot_between r u was).1, at, in_t.0, in_u.1))
+      ]
+    | inr (_, was_q) ↦ elim (slot_from c p (next, s) r u sr) [
+        | inl (_, at_r) ↦
+            let at : u.0 ≡ next = ap (λ (t : ℕ × Slotted). t.0) at_r in
+            absurd (omega ((good.slot_between q t was_q).1, at, in_u.0, in_t.1))
+        | inr (_, was_r) ↦ good.slots_apart q r t u i was_q was_r in_t in_u
+      ]
+  ];
+  pinned_kind = good.pinned_kind;
+  block_kind = good.block_kind;
+  block_below = λ l b w at. let (lt, le) = good.block_below l b w at in (omega lt, le);
+  block_apart = good.block_apart;
+  wide_kind = λ l ws at.
+    let (kind, free, seen, fu, bl) = good.wide_kind l ws at in
+    let differs : eqb l p ≡ false = (eqb-eq-false_iff l p).1 λ same.
+      absurd (none-ne-some _ (sym (hidden_not_wide good p (fresh_hidden c p fresh)) ∙ subst (λ i. c.wide i ≡ some ws) same at)) in
+    (kind, rw differs free, seen, fu, bl);
+  wide_word = λ l ws at i it.
+    let (lt, kind, apart) = good.wide_word l ws at i it in
+    (omega lt, kind, λ q t sq at_i. elim (slot_from c p (next, s) q t sq) [
+      | inl (_, is) ↦ let k_is : t.0 ≡ next = ap (λ (t : ℕ × Slotted). t.0) is in absurd (omega (at_i.0, k_is, lt))
+      | inr (_, was) ↦ apart q t was at_i
+    ]);
+  wide_apart = good.wide_apart;
+  wide_distinct = good.wide_distinct;
+  trees_rows = good.trees_rows;
+  out_below = λ ow is. omega (good.out_below ow is);
+  out_alone = λ ow is. let (low, slots, wides) = good.out_alone ow is in
+    (low, (λ q t sq here. elim (slot_from c p (next, s) q t sq) [
+      | inl (_, same) ↦ let k_is : t.0 ≡ next = ap (λ (t : ℕ × Slotted). t.0) same in absurd (omega (here.0, k_is, good.out_below ow is))
+      | inr (_, was) ↦ slots q t was here
+    ]), wides);
+}
+
+-- The slot of a match's enum, with its variant known: the same locals, so the context keeps apart what it did.
+pub good_known : (c : Cx) (next : ℕ) (p : Local) (k0 j : ℕ) (vs : List (List Word)) (kn kn' : Option ℕ)
+    → Good c next → c.storage p ≡ some (k0, enum_slot j vs kn) → Good (with_slot c p (k0, enum_slot j vs kn')) next
+good_known c next p k0 j vs kn kn' good sp = record {
+  locals_below = good.locals_below;
+  slot_between = λ q t is. let (t', was, first, words) = back q t is in
+    subst (λ (n : ℕ). (length c.tys ≤ n) × (n + slot_words t.1 ≤ next)) first
+      (subst (λ (n : ℕ). (length c.tys ≤ t'.0) × (t'.0 + n ≤ next)) words (good.slot_between q t' was));
+  slot_no_word = λ q t is. good.slot_no_word q (back q t is).0 (back q t is).1;
+  slots_apart = λ q r t u i sq sr in_t in_u.
+    let (t', was_t, t0, tw) = back q t sq in
+    let (u', was_u, u0, uw) = back r u sr in
+    good.slots_apart q r t' u' i was_t was_u (omega (in_t, t0), omega (in_t, t0, tw)) (omega (in_u, u0), omega (in_u, u0, uw));
+  pinned_kind = good.pinned_kind;
+  block_kind = good.block_kind;
+  block_below = good.block_below;
+  block_apart = good.block_apart;
+  wide_kind = λ l ws at.
+    let (kind, free, seen, fu, bl) = good.wide_kind l ws at in
+    let differs : eqb l p ≡ false = (eqb-eq-false_iff l p).1 λ same.
+      absurd (none-ne-some _ (sym free ∙ subst⁻¹ (λ i. c.storage i ≡ some (k0, enum_slot j vs kn)) same sp)) in
+    (kind, rw differs free, seen, fu, bl);
+  wide_word = λ l ws at i it.
+    let (lt, kind, apart) = good.wide_word l ws at i it in
+    (lt, kind, λ q t sq at_i. let (t', was, t0, tw) = back q t sq in
+      apart q t' was (omega (at_i, t0), omega (at_i, t0, tw)));
+  wide_apart = good.wide_apart;
+  wide_distinct = good.wide_distinct;
+  trees_rows = good.trees_rows;
+  out_below = good.out_below;
+  out_alone = λ ow is. let (low, slots, wides) = good.out_alone ow is in
+    (low, (λ q t sq here. let (t', was, t0, tw) = back q t sq in slots q t' was (omega (here, t0), omega (here, t0, tw))), wides);
+}
+  where
+    back : (q : Local) (t : ℕ × Slotted) → (with_slot c p (k0, enum_slot j vs kn')).storage q ≡ some t
+        → (t' : ℕ × Slotted) × (c.storage q ≡ some t') × (t'.0 ≡ t.0) × (slot_words t'.1 ≡ slot_words t.1)
+    back q t is = elim (slot_from c p (k0, enum_slot j vs kn') q t is) [
+      | inl (same, at) ↦ ((k0, enum_slot j vs kn), subst⁻¹ (λ i. c.storage i ≡ some (k0, enum_slot j vs kn)) same sp,
+          ap (λ (u : ℕ × Slotted). u.0) (sym at), ap (λ (u : ℕ × Slotted). slot_words u.1) (sym at))
+      | inr (_, was) ↦ (t, was, refl, refl)
+    ]
+
+mod _ (context : Context) where
+  -- The relation when what is known of one slot's variant changes, given what its memory then says.
+  pub known_changed : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p : Local) (s s' : ℕ × Slotted) (sp : c.storage p ≡ some s)
+      → (rel : Rel context bm base c locals memory e)
+      → ((sl : Slot context bm locals memory e p s) → rel.slots p s sp ≡ sl → Contents context bm memory e s'.0 sl.size sl.bytes s'.1)
+      → Rel context bm base (with_slot c p s') locals memory e
+  known_changed {bm} {base} {c} {locals} {memory} {e} p s s' sp rel holds = record {
+    words = rel.words;
+    reach = rel.reach;
+    slots = λ q t is. elim (slot_from c p s' q t is) [
+      | inl (same, at) ↦
+          let sl = rel.slots p s sp in
+          moved context same at (record {
+            pointer = sl.pointer; is_pointer = sl.is_pointer; id = sl.id; has_id = sl.has_id; in_memory = sl.in_memory;
+            size = sl.size; bytes = sl.bytes; stores = sl.stores; holds = holds sl refl;
+          })
+      | inr (_, was) ↦ rel.slots q t was
+    ];
+    blocks_apart = λ q r t u is_q is_r. rel.blocks_apart q r (was q t is_q).0 (was r u is_r).0 (was q t is_q).1 (was r u is_r).1;
+    above = λ q t is_q. rel.above q (was q t is_q).0 (was q t is_q).1;
+    unmapped = λ q t is_q. rel.unmapped q (was q t is_q).0 (was q t is_q).1;
+    wides = rel.wides;
+    pins = rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+    where
+      was : (q : Local) (t : ℕ × Slotted) → (with_slot c p s').storage q ≡ some t → (t' : ℕ × Slotted) × (c.storage q ≡ some t')
+      was q t is = elim (slot_from c p s' q t is) [
+        | inl (same, _) ↦ (s, subst⁻¹ (λ i. c.storage i ≡ some s) same sp)
+        | inr (_, at) ↦ (t, at)
+      ]
+
+  -- A match has found the variant ...
+  pub known_found : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p : Local) (k0 j : ℕ) (vs : List (List Word)) (k : ℕ) (sp : c.storage p ≡ some (k0, enum_slot j vs none))
+      → (rel : Rel context bm base c locals memory e)
+      → ((own : Concrete) (L : Layout) (S : Shape) → EnumLaid context j vs own L S → (rel.slots p (k0, enum_slot j vs none) sp).size ≡ L.size
+          → variant_in context.declarations.target S (rel.slots p (k0, enum_slot j vs none) sp).bytes ≡ some k)
+      → Rel context bm base (with_slot c p (k0, enum_slot j vs (some k))) locals memory e
+  known_found p k0 j vs k sp rel reads = known_changed p (k0, enum_slot j vs none) (k0, enum_slot j vs (some k)) sp rel λ sl same.
+        let (own, L, S, laid, size_is, holds, _) = sl.holds in
+        (own, L, S, laid, size_is, holds,
+         subst (λ (it : Slot context _ _ _ _ p (k0, enum_slot j vs none)). it.size ≡ L.size → variant_in context.declarations.target S it.bytes ≡ some k) same
+           (reads own L S laid) size_is)
+
+  -- ... and after the match's arm it is any again.
+  pub known_lost : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p : Local) (k0 j : ℕ) (vs : List (List Word)) (k : ℕ) → c.storage p ≡ some (k0, enum_slot j vs none)
+      → Rel context bm base (with_slot c p (k0, enum_slot j vs (some k))) locals memory e → Rel context bm base c locals memory e
+  known_lost {bm} {base} {c} {locals} {memory} {e} p k0 j vs k sp rel = record {
+    words = rel.words;
+    reach = rel.reach;
+    slots = λ q t is. by_test (eqb q p)
+      (λ yes.
+        let same : q ≡ p = (eqb-eq-true_iff q p).0 yes in
+        let sl = rel.slots p (k0, enum_slot j vs (some k)) at_p in
+        let (own, L, S, laid, size_is, holds, _) = sl.holds in
+        moved context same (some-injective _ _ (sym (subst (λ i. c.storage i ≡ some t) same is) ∙ sp)) (record {
+          pointer = sl.pointer; is_pointer = sl.is_pointer; id = sl.id; has_id = sl.has_id; in_memory = sl.in_memory;
+          size = sl.size; bytes = sl.bytes; stores = sl.stores; holds = (own, L, S, laid, size_is, holds, tt);
+        }))
+      (λ no. rel.slots q t (rw no is));
+    blocks_apart = λ q r t u is_q is_r. rel.blocks_apart q r (inside q t is_q).0 (inside r u is_r).0 (inside q t is_q).1 (inside r u is_r).1;
+    above = λ q t is_q. rel.above q (inside q t is_q).0 (inside q t is_q).1;
+    unmapped = λ q t is_q. rel.unmapped q (inside q t is_q).0 (inside q t is_q).1;
+    wides = rel.wides;
+    pins = rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+    where
+      at_p : (with_slot c p (k0, enum_slot j vs (some k))).storage p ≡ some (k0, enum_slot j vs (some k))
+      at_p = rw ((eqb-eq-true_iff p p).1 refl) refl
+      inside : (q : Local) (t : ℕ × Slotted) → c.storage q ≡ some t
+          → (t' : ℕ × Slotted) × ((with_slot c p (k0, enum_slot j vs (some k))).storage q ≡ some t')
+      inside q t is = by_test (eqb q p)
+        (λ yes. ((k0, enum_slot j vs (some k)), rw yes refl))
+        (λ no. (t, rw no is))
+
+mod _ (context : Context) where
+  abbrev target' : Target
+  target' = context.declarations.target
+
+  -- The block of a slot's pointer is in memory.
+  pub old_id : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      → Rel context bm base c locals memory e
+      → (r : Local) (t : ℕ × Slotted) → c.storage r ≡ some t
+      → (b : Pointer) → locals r ≡ some (ptr b)
+      → (id : ℕ) × (block_id b ≡ some id) × (id < length memory)
+  old_id {bm} {base} rel r t is b at =
+      let s = rel.slots r t is in
+      let same : b ≡ s.pointer = cc only (sym at ∙ s.is_pointer) in
+      (s.id, subst⁻¹ (λ x. block_id x ≡ some s.id) same s.has_id, s.in_memory)
+
+  -- No local of the twin points into the block that comes next.
+  pub not_fresh : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+      → Rel context bm base c locals memory e → bm (length memory) ≡ none
+      → (q : Local) (k : Word) → kind_of c q ≡ some k → (b : Pointer) → locals q ≡ some (ptr b)
+      → block_id b ≡ some (length memory) → ⊥
+  not_fresh {bm} {base} {c} {locals} {memory} {e} rel free q k kind b at has =
+      let holds : Holds bm k (locals q) (e q) = rel.words q k kind in
+      let (_, low) = rw at at holds in
+      elim low [
+        | inl (none_id, _) ↦ absurd (cc only (sym none_id ∙ has))
+        | inr (inl (i, rs, tb, te, has_i, at_bm, _)) ↦
+            let same : length memory ≡ i = some-injective _ _ (sym has ∙ has_i) in
+            absurd (cc only (sym (subst (λ j. bm j ≡ none) same free) ∙ at_bm))
+        | inr (inr (i, has_i, none_i)) ↦
+            let (blk, found, _) = rel.reach q k kind (ptr b) at i has_i none_i in
+            let same : length memory ≡ i = some-injective _ _ (sym has ∙ has_i) in
+            absurd (omega (same, is_below memory i found))
+      ]
+
+  -- `with_storage` of a word: the new block, the pointer to it in `p`, and a slot for it.
+  pub opened : {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (p : Local) (w : Slotted) (address size : ℕ)
+      → Good c next → fresh_pointer c p ≡ true → Rel context bm base c locals memory e
+      → bm (length memory) ≡ none
+      → Contents context bm (memory ++ [ new_block stack (range address size) (λ _. uninit) ]) e next size (λ _. uninit) w
+      → Rel context bm (base.0, own_slot base.1 p (length memory), base.2) (with_slot c p (next, w))
+          (update locals p (ptr (pointer_into (length memory) address)))
+          (memory ++ [ new_block stack (range address size) (λ _. uninit) ])
+          e
+  opened {bm} {base} {c} {next} {locals} {memory} {e} p w address size good fresh rel fresh_id empty = record {
+    words = λ l k is.
+      let not_p : eqb l p ≡ false = (eqb-eq-false_iff l p).1 λ same.
+        absurd (cc only (sym (fresh_facts c p fresh).1 ∙ subst (λ i. kind_of c i ≡ some k) same is)) in
+      rw not_p (rel.words l k is);
+    reach = λ l k is y at.
+      let not_p : eqb l p ≡ false = (eqb-eq-false_iff l p).1 λ same.
+        absurd (cc only (sym (fresh_facts c p fresh).1 ∙ subst (λ i. kind_of c i ≡ some k) same is)) in
+      reach_kept y (dead_kept_appended memory new) (rel.reach l k is y (rw not_p at at));
+    slots = λ q t sq. elim (slot_from c p (next, w) q t sq) [
+      | inl (same, pair) ↦ moved context same pair mine
+      | inr (differs, was) ↦
+          let sl = rel.slots q t was in
+          slot_map context sl (keeps q differs) (rw (length-append memory [ new ]) (omega sl.in_memory))
+            (stores_before memory new sl.pointer sl.id sl.size sl.bytes sl.has_id sl.in_memory sl.stores)
+            λ i k x _. field_kept context (dead_kept_appended memory new) refl
+    ];
+    blocks_apart = λ q r sq sr is_q is_r a b at_q at_r same.
+      elim (slot_from c p (next, w) q sq is_q) [
+        | inl (q_p, _) ↦ elim (slot_from c p (next, w) r sr is_r) [
+            | inl (r_p, _) ↦ q_p ∙ sym r_p
+            | inr (no_r, was_r) ↦
+                let held : some (ptr a) ≡ some (ptr the) =
+                  sym at_q ∙ subst⁻¹ (λ i. update locals p (ptr the) i ≡ some (ptr the)) q_p at_the in
+                let a_is : a ≡ the = cc only held in
+                let (id, has, below) = old_id rel r sr was_r b (sym (keeps r no_r) ∙ at_r) in
+                let ids : some (length memory) ≡ some id =
+                  subst (λ x. block_id x ≡ block_id b) a_is same ∙ has in
+                absurd (omega (some-injective _ _ ids, below))
+          ]
+        | inr (no_q, was_q) ↦ elim (slot_from c p (next, w) r sr is_r) [
+            | inl (r_p, _) ↦
+                let held : some (ptr b) ≡ some (ptr the) =
+                  sym at_r ∙ subst⁻¹ (λ i. update locals p (ptr the) i ≡ some (ptr the)) r_p at_the in
+                let b_is : b ≡ the = cc only held in
+                let (id, has, below) = old_id rel q sq was_q a (sym (keeps q no_q) ∙ at_q) in
+                let ids : some id ≡ some (length memory) =
+                  sym has ∙ subst (λ x. block_id a ≡ block_id x) b_is same in
+                absurd (omega (some-injective _ _ ids, below))
+            | inr (no_r, was_r) ↦
+                rel.blocks_apart q r sq sr was_q was_r a b
+                  (sym (keeps q no_q) ∙ at_q) (sym (keeps r no_r) ∙ at_r) same
+          ]
+      ];
+    above = λ q sq is_q a at_q id has. elim (slot_from c p (next, w) q sq is_q) [
+      | inl (q_p, _) ↦
+          let held : some (ptr a) ≡ some (ptr the) =
+            sym at_q ∙ subst⁻¹ (λ i. update locals p (ptr the) i ≡ some (ptr the)) q_p at_the in
+          let a_is : a ≡ the = cc only held in
+          let ids : some (length memory) ≡ some id = subst (λ x. block_id x ≡ some id) a_is has in
+          (omega (some-injective _ _ ids, rel.base_in),
+           λ r own. sym (some-injective _ _ ids) ∙ some-injective _ _ (rw (ap (λ l. eqb l p) q_p ∙ at_p) at own))
+      | inr (no_q, was_q) ↦
+          let (low, known) = rel.above q sq was_q a (sym (keeps q no_q) ∙ at_q) id has in
+          (low, λ r own. known r (rw no_q at own))
+    ];
+    unmapped = λ q sq is_q a at_q id has. elim (slot_from c p (next, w) q sq is_q) [
+      | inl (q_p, _) ↦
+          let held : some (ptr a) ≡ some (ptr the) =
+            sym at_q ∙ subst⁻¹ (λ i. update locals p (ptr the) i ≡ some (ptr the)) q_p at_the in
+          let a_is : a ≡ the = cc only held in
+          let ids : some (length memory) ≡ some id = subst (λ x. block_id x ≡ some id) a_is has in
+          subst (λ i. bm i ≡ none) (some-injective _ _ ids) fresh_id
+      | inr (no_q, was_q) ↦ rel.unmapped q sq was_q a (sym (keeps q no_q) ∙ at_q) id has
+    ];
+    wides = λ l ws at. subst (WideIs bm (memory ++ [ new ]) e (c.variants l) ws)
+      (ap (unpacked (c.trees l)) (wide_other good p l (ptr the) ws locals (hidden_not_wide good p (fresh_hidden c p fresh)) at))
+      (wide_kept ws (unpacked (c.trees l) (locals l)) (dead_kept_appended memory new) (λ _ _. refl) (rel.wides l ws at));
+    pins = pins_other {c = with_slot c p (next, w)} {locals = locals} p (ptr the) (by_test (c.pinned p)
+      (λ yes. let (k, kind) = good.pinned_kind p yes in absurd (cc only (sym (fresh_facts c p fresh).1 ∙ kind)))
+      (λ no. no)) rel.pins;
+    base_in = rw (length-append memory [ new ]) (omega rel.base_in);
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+    where
+      new : Block
+      new = new_block stack (range address size) (λ _. uninit)
+
+      the : Pointer
+      the = pointer_into (length memory) address
+
+      keeps : (q : Local) → eqb q p ≡ false → update locals p (ptr the) q ≡ locals q
+      keeps q differs = rw differs refl
+
+      at_p : eqb p p ≡ true
+      at_p = (eqb-eq-true_iff p p).1 refl
+
+      at_the : update locals p (ptr the) p ≡ some (ptr the)
+      at_the = rw at_p refl
+
+      mine : Slot context bm (update locals p (ptr the)) (memory ++ [ new ]) e p (next, w)
+      mine = record {
+        pointer = the;
+        is_pointer = rw at_p refl;
+        id = length memory;
+        has_id = refl;
+        in_memory = rw (length-append memory [ new ]) omega;
+        size = size;
+        bytes = λ _. uninit;
+        stores = λ id block (has_id, has_block) i inside.
+          let at_end_id : length memory ≡ id = some-injective _ _ has_id in
+          let is_new : new ≡ block =
+            some-injective _ _ (sym (at_end memory new) ∙ subst (λ j. get_elem? (memory ++ [ new ]) j ≡ some block) (sym at_end_id) has_block) in
+          ap (λ (it : Block). it.contents (address + i)) (sym is_new);
+        holds = empty;
+      }
+
+  -- The slot's block is freed, and the slot leaves the context.
+  pub closed : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory later : Memory} {e : V.Locals}
+      (p : Local) (s : ℕ × Slotted) {pointer : Pointer} {size : ℕ}
+      → fresh_pointer c p ≡ true
+      → {id : BlockId} → Rel context bm (base.0, own_slot base.1 p id, base.2) (with_slot c p s) locals memory e
+      → (it : Changes memory pointer size later (λ old new. new.contents ≡ old.contents))
+      → it.old.live ≡ true
+      → Rel context bm base c locals later e
+  closed {bm} {base} {c} {locals} {memory} {later} {e} p s fresh {id} rel it live = record {
+    words = rel.words;
+    reach = λ l k is y at. reach_kept y (dead_kept_changed it live) (rel.reach l k is y at);
+    slots = λ q t sq.
+      still_slot context it (rel.slots q t (lift q t sq)) (λ _. it.is_new) (dead_kept_changed it live);
+    blocks_apart = λ q r sq sr is_q is_r.
+        rel.blocks_apart q r sq sr (lift q sq is_q) (lift r sr is_r);
+    above = λ q sq is_q a at_q id' has.
+        let (low, known) = rel.above q sq (lift q sq is_q) a at_q id' has in
+        (low, λ r own. known r (rw (differ q sq is_q) own));
+    unmapped = λ q sq is_q. rel.unmapped q sq (lift q sq is_q);
+    wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (locals l)) (dead_kept_changed it live) (λ _ _. refl) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = subst (λ mm. base.0 ≤ length mm) it.is_set (rw (length-set memory it.id it.new) rel.base_in);
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+    where
+      differ : (q : Local) (t : ℕ × Slotted) → c.storage q ≡ some t → eqb q p ≡ false
+      differ q t is = (eqb-eq-false_iff q p).1 λ same.
+        absurd (cc only (sym (fresh_facts c p fresh).0 ∙ subst (λ i. c.storage i ≡ some t) same is))
+
+      lift : (q : Local) (t : ℕ × Slotted) → c.storage q ≡ some t → (with_slot c p s).storage q ≡ some t
+      lift q t is =
+        rw (differ q t is) is
+
+  -- What a callee leaves of its caller's memory: every block that was there.
+  pub called : {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory later : Memory} {e : V.Locals}
+      → Rel context bm base c locals memory e
+      → KeepsBetween bm (length memory) memory later → DeadKept memory later
+      → Rel context bm base c locals later e
+  called {bm} {base} {c} {locals} {memory} {later} {e} rel (longer, same, _) dead = record {
+    words = rel.words;
+    reach = λ l k is y at. reach_kept y dead (rel.reach l k is y at);
+    slots = λ p s sp.
+      let sl = rel.slots p s sp in
+      slot_map context sl refl (omega (sl.in_memory, longer))
+        (λ id block (has_id, has_block).
+          let at : id ≡ sl.id = same_found has_id sl.has_id in
+          let below : id < length memory = omega (at, sl.in_memory) in
+          let free : bm id ≡ none =
+            subst⁻¹ (λ i. bm i ≡ none) at (rel.unmapped p s sp sl.pointer sl.is_pointer sl.id sl.has_id) in
+          sl.stores id block (has_id, sym (same id free below) ∙ has_block))
+        λ i k x _. field_kept context dead refl;
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = rel.unmapped;
+    wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (locals l)) dead (λ _ _. refl) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = omega (rel.base_in, longer);
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+

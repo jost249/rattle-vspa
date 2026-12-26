@@ -52,7 +52,11 @@ from_code-read-returns-clause-reads known = bridge.but known.args.r.new (
             (is_read_in _ (both known.borrow-whole-2.new known.args.s.new)
               ((simp known.end-r at (bridge.beside known.args.r.new known.forget.ensures.value)).0)
               ((simp known.end-r at (bridge.beside known.args.r.new known.whole.ensures.meaning)).0)
-              known.store_is_small.ensures.meaning (known.has_succeeded.ensures.supported succeeded)
+              known.store_is_small.ensures.meaning
+              (rw (← known.layouts.ensures.value)
+                (sym known.word.ensures.value
+                  ∙ known.is.ensures.value (grind_qf only known.if-not-is.is)))
+              (known.has_succeeded.ensures.supported succeeded)
               λ fine. known.has_succeeded.ensures.shaped fine succeeded),
         refl))
 

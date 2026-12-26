@@ -1,0 +1,85 @@
+-- Where an assignment's operator, cast or index, or an index of a store, has no value (`panics`, `place_panics`). In Rattle that is a fault. The compiled code has a check there, and
+-- panics. `docs/TRANSLATION.md`, says how the two meet: `tools/panicking.sh` checks the theorems of this folder once more, against
+-- Rattle's semantics with two lines changed, by which such an assignment or store aborts.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Context use Action, Context, as_usize, concrete, gives, with_layout
+from RattleDenotation.Expressions use Locals, read, read_as, with_place
+from RattleLanguage.Operators use binary_value, cast_value, is_shift, unary_value
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Syntax use BinaryOp, Operand, Place, Rvalue, Ty, add, address_of, binary, cast, div, element_of, field_of, further, load, mul, neg, rem, shl, shr, sub, unaligned, unary, variant_at
+from RattleLanguage.Types use Concrete, array_of, scalar
+from RattleLanguage.Value use Pointer, Value, eqb_IntTy, int, ptr
+from RattleTrees.Node use ret
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+
+-- The operators that can overflow, or have an operand that they do not take: 0 for a divisor, an amount of a shift that is too large.
+abbrev pub checks : BinaryOp → Bool
+checks (add _) = true
+checks (sub _) = true
+checks (mul _) = true
+checks (div _) = true
+checks (rem _) = true
+checks (shl _) = true
+checks (shr _) = true
+checks _ = false
+
+-- Of two integers, of one type but for a shift, an operator that has no value. (With other operands the MIR is ill-typed.)
+abbrev pub binary_panics : BinaryOp → Value → Value → Bool
+binary_panics op (int ty a) (int right_ty b) =
+    checks op && ((is_shift op || eqb_IntTy ty right_ty) && not (is_some (binary_value op (int ty a) (int right_ty b))))
+binary_panics _ _ _ = false
+
+abbrev pub neg_panics : Value → Bool
+neg_panics (int ty a) = not (is_some (unary_value neg (int ty a)))
+neg_panics _ = false
+
+-- A cast from an integer to an integer type that does not have the number.
+abbrev pub cast_panics : Concrete → Value → Bool
+cast_panics (scalar (Ty.int to)) (int ty a) = not (is_some (cast_value (Ty.int to) (int ty a)))
+cast_panics _ _ = false
+
+-- An index at an array's length or beyond it.
+abbrev pub index_panics : Concrete → ℕ → Bool
+index_panics (array_of _ len) index = not (ltb index len)
+index_panics _ _ = false
+
+abbrev pub holds : Option Bool → Bool
+holds (some it) = it
+holds none = false
+
+-- Whether the action has a value already: it is no fault, and it isn't the abort of a type that is too deep.
+abbrev pub returns : Option Action → Bool
+returns (some (ret _)) = true
+returns _ = false
+
+-- An array without a layout, one that is too large or too deep, is no fault: Rattle looks for its layout first and aborts with `type_overflow`.
+abbrev pub past : Context → ℕ → Pointer → Concrete → Option Action
+past context index pointer own = with_layout context own λ _. cond (index_panics own index) (gives (ptr pointer)) none
+
+-- The index has a value, the place is that of an array with a layout, and the index is not below its length.
+abbrev pub beyond : Context → Locals → Place → Operand → Bool
+beyond context locals place index =
+    returns (bind (bind (read context locals index) (as_usize context)) λ i. with_place context locals place (past context i))
+
+-- One of the place's indices.
+abbrev pub place_panics : Context → Locals → Place → Bool
+place_panics context locals (element_of place index) = place_panics context locals place || beyond context locals place index
+place_panics context locals (field_of place _ _) = place_panics context locals place
+place_panics context locals (further place _) = place_panics context locals place
+place_panics context locals (unaligned place) = place_panics context locals place
+place_panics _ _ _ = false
+
+-- The operands have to have values, or the assignment faults for another reason.
+abbrev pub panics : Context → Locals → Rvalue → Bool
+panics context locals (binary op ty left right) =
+    holds (bind (read_as context locals ty left) λ a. bind (read context locals right) λ b. some (binary_panics op a b))
+panics context locals (unary neg ty source) = holds (bind (read_as context locals ty source) λ a. some (neg_panics a))
+panics context locals (cast from to source) =
+    holds (bind (read_as context locals from source) λ a. bind (concrete context to) λ own. some (cast_panics own a))
+panics context locals (load place) = place_panics context locals place
+panics context locals (address_of place) = place_panics context locals place
+panics context locals (variant_at place) = place_panics context locals place
+panics _ _ _ = false

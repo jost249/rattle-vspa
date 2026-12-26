@@ -23,7 +23,7 @@ from Rattle.specializer.specs.Internal.Graph use
     Follows, HasCode, HasTemplate, HasValues, Holds, IsStock, StandsIn, StoreGrows
 from Rattle.specializer.specs.Internal.Results use IsTemplateOf
 from Rattle.specializer.specs.Internal.Tables use code_of, instruction_of, tables_of
-from Rattle.specializer.specs.Internal.Terms.Constants use IsScalarAt, IsWord, held_of
+from Rattle.specializer.specs.Internal.Terms.Constants use FitsWord, IsScalarAt, IsWord, held_of
 use Rattle.specializer.specs.Internal.Terms.Fixing
 from Rattle.specializer.specs.Internal.Terms.Fixing use
     AddsCode, IsHeldFor, IsReturn, IsToDecode, IsValueFor, MayAddStatic
@@ -57,7 +57,6 @@ from RattleLanguage.Options use bind, is_some
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 use RattleLanguage.Syntax as Mir
 from RattleLanguage.Syntax use Static, constant, return, skip, ◌⨾◌
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, Declarations, Environment, concrete_type, part_of
 from RattleLanguage.Value use Callee
 from RattleLemmas.Options use MatchOption
@@ -67,7 +66,7 @@ from RattleMirOptimizer.Constants use Fetches, IsResolved, as_number, as_scalar,
 from RattleMirOptimizer.Copying use Starts
 from RattleMirOptimizer.Proofs.BlockIds.Foreign use tame_ignores_ids
 from RattleMirOptimizer.Proofs.Constants use
-    closed_refines, number_fits, returning_only, starts_closed
+    closed_refines, number_fits_at, returning_only, starts_closed
 from RattleMirOptimizer.Proofs.Copying use setting_of
 from RattleMirOptimizer.Proofs.Hiding.Calls use by_refining
 from RattleMirOptimizer.Proofs.Hiding.Confined use calls_are_confined, function_is_confined
@@ -359,15 +358,15 @@ mod _ {old new : Store} {ty bits : ℕ} {code : Code} (it : IsReturn old new ty 
 fetches :
     {read : List (ℕ × Seen)} (bodies : Bodies) (context : Context) (types : List Mir.Ty)
     (ty : Mir.Ty) (held : Held) (value : Value)
-    → context.declarations.target ≡ x86_64
+    → FitsWord context.declarations.target held
     → ((id : ℕ) (entry : Seen) → IsIn (id, entry) read → HasSeen bodies id entry)
     → IsWord held × IsValueFor read held value
     → concrete context ty ≡ concrete context (ty_of value.ty)
     → Fetches bodies.statics context types 0 ty
         (held_of held)
         (return (constant (ty_of value.ty) value.bits) ⨾ skip)
-fetches _ context _ _ (Held.Number n) _ is_x86 _ (small, (is_word, same_bits)) _ =
-    rw (is_word, same_bits) (as_number n (number_fits context n is_x86 small))
+fetches _ context _ _ (Held.Number n) _ holds _ (_, (is_word, same_bits)) _ =
+    rw (is_word, same_bits) (as_number n (number_fits_at context n holds))
 fetches _ _ _ _ (Held.Static id) value _ has (_, (item, listed, has_id, holds)) same =
     as_scalar id _ value.bits
       (record {
@@ -465,7 +464,7 @@ mod _ {it : Core} {program : Program} {own : Record} {reader : Reader} {value : 
                 (grows reader.witness _ (mapped_at some _ reader.witness has_witness))
               ∙ is_held;
           fetches =
-              fetches bodies context _ _ can.held value held.table.lists.is_for_x86 has
+              fetches bodies context _ _ can.held value (can.is_held.fits declarations callee held.table is) has
                 (can.is_held.is_word, can.has_value)
                 (can.local.within declarations callee terms _ held.table is grows can.is_scalar
                   ∙ anywhere);

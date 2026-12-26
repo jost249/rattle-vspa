@@ -8,7 +8,8 @@ use Rattle.layout.specs.Handles as Meanings
 from Rattle.layout.specs.Handles use Meaning, is_scalar
 from Rattle.layout.specs.Internal.Forming use IsFrom
 from Rattle.layout.specs.Internal.Functions use
-    IsRightIn, StandsFor, StillDenote, StillFind, answers_of
+    IsRightIn, StandsFor, StillDenote, StillFind, answers_of, word_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.specs.Internal.Lookups use handle_for, scalar_index
 from Rattle.layout.specs.Internal.Nodes use Explains
 from Rattle.layout.specs.Lemmas.Functions use handle_for_is, ids_are_sound
@@ -19,6 +20,7 @@ from Rattle.layout.specs.Shape use at_field, offsets_in
 from Rattle.layout.specs.Types.Layouts use Layouts
 from Rattle.layout.specs.Types.LayoutsShapeId use ShapeId
 from Rattle.layout.specs.Types.Shape use Shape as Laid-Shape
+from Rattle.layout.specs.Word use target_of
 from Rattle.layout.types use concrete-Concrete as Handles-Concrete
 from Rattle.mir.specs.Meaning use ty_of
 from Rattle.mir.types use ty-Ty as Ty
@@ -45,7 +47,6 @@ from RattleGenerated.Prelude use Ok
 from RattleLanguage.Options use all, is_some, traverse, ◌>>=◌
 from RattleLanguage.Proofs.Usable.Lists use each_cons
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Concrete, Declarations, concrete_type, to_args, witness_of
 from RattleTables.Table use IsIn
 from RattleUsable.Conditions use Each
@@ -90,11 +91,12 @@ pub with_handles : (declarations : Declarations) (old new : Terms)
     → record (trusted_of new) { layouts = old.layouts; handles = old.handles; laid = old.laid }
       ≡ trusted_of old
     → IsTable declarations old
+    → word_of new.layouts ≡ word_of old.layouts
     → StillDenote old.layouts new.layouts declarations × IsRightIn new.layouts declarations
     → AreHandles declarations (graph_of new) new.layouts new.handles
     → AreLaid declarations (graph_of new) new.layouts new.laid
     → IsTable declarations new × Grows old new
-with_handles declarations old new same table (denote, right) handles laid =
+with_handles declarations old new same table word (denote, right) handles laid =
     let (last, grows) =
       kept_nodes declarations old new table
         (record {
@@ -114,6 +116,7 @@ with_handles declarations old new same table (denote, right) handles laid =
           shapes = λ shape is_in. inl (subst (IsIn shape) (λ i. (same i).shapes.all) is_in);
           denote = denote;
           can_load = λ _. right;
+          same_word = word;
           handles = λ _. handles;
           laid = λ _. laid;
           output = inl λ i. (same i).output;
@@ -217,32 +220,34 @@ pub listed_is_scalar :
     (term : ℕ) (ty : Ty) → get_elem? scalars term ≡ some (ty_of ty) → is_scalar ty ≡ true
 listed_is_scalar term ty = names_scalar scalars term ty refl
 
-plain_handle : (ty : Ty) (handle : Handles-Concrete)
+plain_handle : (word : Word) (ty : Ty) (handle : Handles-Concrete)
     → is_scalar ty ≡ true
-    → handle.index ≡ scalar_index ty
-    → handle_for [] ty ≡ Ok handle
-plain_handle (Ty.Term _) _ never _ = absurd (true≢false (sym never))
-plain_handle _ _ _ same = λ i. Ok (record { index = sym same i })
+    → handle.index ≡ scalar_index word ty
+    → handle_for word [] ty ≡ Ok handle
+plain_handle _ (Ty.Term _) _ never _ = absurd (true≢false (sym never))
+plain_handle _ _ _ _ same = λ i. Ok (record { index = sym same i })
 
 pub scalar_handle :
     {declarations : Declarations} (terms : Terms) (term : ℕ) (ty : Ty) (handle : Handles-Concrete)
     → IsTable declarations terms
     → get_elem? scalars term ≡ some (ty_of ty)
-    → handle.index ≡ scalar_index ty
+    → handle.index ≡ scalar_index terms.noted.library.word ty
     → HasValue terms term
     → IsHandle declarations (graph_of terms) terms.layouts term handle
 scalar_handle terms term ty handle table listed index has =
+    let word = terms.noted.library.word in
     let (value, holds) = is_there (value_of terms term) has in
-    let is = plain_handle ty handle (listed_is_scalar term ty listed) index in
-    let means : concrete_type x86_64 [] (ty_of ty) ≡ some value = rw table.lists.is_for_x86 at (
-      sym (as_valued _)
-      ∙ ap (λ it. it >>= as_value) (sym (scalar_means terms table closed term _ listed).1)
-      ∙ holds) in
+    let is = plain_handle word ty handle (listed_is_scalar term ty listed) index in
+    let means : concrete_type (target_of word) [] (ty_of ty) ≡ some value =
+      rw table.lists.is_for_target at (
+        sym (as_valued _)
+        ∙ ap (λ it. it >>= as_value) (sym (scalar_means terms table closed term _ listed).1)
+        ∙ holds) in
     record {
       value = value;
       has_value = holds;
-      denotes = λ m _ _. same_found (rw is at (handle_for_is m [] [] ty Agrees-empty)) means;
-      is_from = rw is at (knows_handle_for terms.layouts.table.nodes [] ty (knows_none _));
+      denotes = λ m _ _. same_found (rw is at (handle_for_is m word [] [] ty Agrees-empty)) means;
+      is_from = rw is at (knows_handle_for terms.layouts.table.nodes word [] ty (knows_none _));
     }
 
 pub impl_parts : {graph : Graph} (term : ℕ) (head : Head) (value : Concrete)

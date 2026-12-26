@@ -1,0 +1,22 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom demo::copy_kernel, of the symbol `pf_copy_sx`
+    // Its type is `fn(&'0 mut [[u32; 32]; 32], &'1 [[u32; 32]; 37], u32) -> ()`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "pf_copy_sx"]
+    safe fn copy_kernel(y: &mut [[u32; 32]; 32], x: &[[u32; 32]; 37], n: u32)
+        requires { 0 < n }
+        requires { n ≤ 32 }
+        ensures { y.new ≡ specs.copy_lines n x.now y.old };
+
+axiom demo::sum_lo2_kernel, of the symbol `pf_sum_lo2_sx`
+    // Its type is `fn(&'0 [u32; 32]) -> u32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "pf_sum_lo2_sx"]
+    safe fn sum_lo2_kernel(line: &[u32; 32]) -> u32
+        ensures { result ≡ specs.sum_lo2 line.now };
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.

@@ -1,0 +1,322 @@
+-- Loads and stores of a narrow integer: the half word of the twin's memory at the pointer's word is the two bytes there, or has the one byte,
+-- and a store changes that half word only, one of a byte that byte.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, byte_number, digits, end_of, in_range, is_inside, overwrite, range, read_digits, read_number
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Value use Byte, Pointer, Provenance, byte, ptr
+from RattleLists.Cases use by_test
+from RattleLists.Elements use at_other, at_set, is_below, same_or_set
+from RattleMemory.Memory use Block, Memory, block_id, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Held use WritesKept
+from VspaTranslation.Stores use byte_inj, byte_of_half, mirror_changed
+from VspaTranslation.Touches use Touches
+from VspaTranslation.Twin use Off, Unread
+from RattleLanguage.Value use BlockId
+from VspaTranslation.Places use digit_of, one_aligned, sub_inside, twin_at, twin_range, two_aligned
+from VspaTranslation.Relation use ByteIs, Fits, Low, Map, Mirror, Reach, pair_at, word_layout
+from VspaTranslation.SetByte use byte_read, set_beside, set_there
+from VspaTranslation.Translate use Small, Word, i16s, i8s, small_access, small_bytes, smallw, u16s, u8s
+from VspaTranslation.Values use IsWord, i32_round
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use i32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Value use Value, fits, from_bits, int, no_provenance, to_bits
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use get_elem?, set
+from std.Bool use Bool, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub upd_at : (m : V.Mem) (h x : ℕ) → V.upd_mem m h x h ≡ x
+upd_at m h x = rw ((eqb-eq-true_iff h h).1 refl) refl
+
+pub upd_off : (m : V.Mem) (h x a : ℕ) → (a ≡ h → ⊥) → V.upd_mem m h x a ≡ m a
+upd_off m h x a differs = rw ((eqb-eq-false_iff a h).1 differs) refl
+
+-- The two bytes of a number that reads.
+two_digits : (bytes : Bytes) (n : ℕ) → read_digits 2 bytes ≡ some n
+    → (x0 x1 : ℕ) × (p0 p1 : Provenance) × (bytes 0 ≡ byte x0 p0) × (bytes 1 ≡ byte x1 p1) × (n ≡ x0 + 256 * x1)
+two_digits bytes n read =
+    let (x0, d0, r0) = bind_found (byte_number (bytes 0)) _ read in
+    let (h0, rest0, made0) = bind_found (read_digits 1 λ i. bytes (suc i)) _ r0 in
+    let (x1, d1, r1) = bind_found (byte_number (bytes 1)) _ rest0 in
+    let (p0, b0) = digit_of (bytes 0) x0 d0 in
+    let (p1, b1) = digit_of (bytes 1) x1 d1 in
+    let e0 : x0 + 256 * h0 ≡ n = some-injective _ _ made0 in
+    let e1 : x1 + 256 * 0 ≡ h0 = some-injective _ _ r1 in
+    (x0, x1, p0, p1, b0, b1, omega (e0, e1))
+
+-- A load of two bytes, at an even address, from a block the twin keeps.
+pub loaded_half : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → load_bytes memory P 2 2 ≡ done bytes
+    → read_number little_endian 2 bytes ≡ some n
+    → (n < 65536) × (m (w / 2) ≡ n)
+loaded_half bm m memory P w bytes n mirror low reach small loaded read =
+    let (aligned, id, b, (has_id, has_b), at, live, inside) = load_facts memory P 2 2 bytes omega loaded in
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 2 id b mirror.0 low reach small has_id has_b live inside omega in
+    let (x0, x1, p0, p1, b0, b1, n_is) = two_digits bytes n read in
+    let lo_t : P.address + tb ≡ 2 * (w / 2) + rs = omega (twin, aligned, al) in
+    let e0 : P.address ≡ P.address + 0 = omega in
+    let (x0_small, x1_small, m_lo) = pair_at mirror id rs tb te at_bm b has_b live (w / 2) P.address x0 x1 p0 p1 lo_t inside
+      (ap b.contents e0 ∙ sym (at 0 omega) ∙ b0) (sym (at 1 omega) ∙ b1) in
+    (omega (n_is, x0_small, x1_small), m_lo ∙ sym n_is)
+
+-- A load of one byte.
+pub loaded_byte : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → load_bytes memory P 1 1 ≡ done bytes
+    → read_number little_endian 1 bytes ≡ some n
+    → (n < 256) × (V.byte_view m w ≡ n) × (m (w / 2) < 4294967296)
+loaded_byte bm m memory P w bytes n mirror low reach small loaded read =
+    let (aligned, id, b, (has_id, has_b), at, live, inside) = load_facts memory P 1 1 bytes omega loaded in
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 1 id b mirror.0 low reach small has_id has_b live inside omega in
+    let (x0, d0, r0) = bind_found (byte_number (bytes 0)) _ read in
+    let (p0, b0) = digit_of (bytes 0) x0 d0 in
+    let n_is : x0 + 256 * 0 ≡ n = some-injective _ _ r0 in
+    let e0 : P.address ≡ P.address + 0 = omega in
+    let it : ByteIs (w % 2) (m (w / 2)) x0 = mirror.2 id rs tb te at_bm b has_b live (w / 2) (w % 2) P.address x0 p0 omega (omega (twin)) inside
+      (ap b.contents e0 ∙ sym (at 0 omega) ∙ b0) in
+    let small_x = it.0 in
+    let half : m (w / 2) < 65536 = omega it in
+    (omega (n_is, small_x), byte_read (w % 2) (m (w / 2)) x0 omega it ∙ omega n_is, omega half)
+
+-- The word that the twin has of the half word or byte `h`: with the sign for an `i16` or `i8`.
+abbrev pub seen : Small → ℕ → ℕ
+seen u16s h = h
+seen i16s h = V.apply_unary (V.sign_extend_from V.bits16) h
+seen u8s h = h
+seen i8s h = V.apply_unary (V.sign_extend_from V.bits8) h
+
+-- What a load of a narrow integer reads.
+pub load_half_is : (target : Target) → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian
+    → 4 ≤ min target.int_max_align target.pointer_align
+    → (s : Small) (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (value : Value)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → load_bytes memory P (word_layout target (smallw s)).size (word_layout target (smallw s)).align ≡ done bytes
+    → (word_layout target (smallw s)).decode bytes ≡ some value
+    → IsWord (smallw s) value (seen s (V.load_value m (small_access s) w)) × (m (w / 2) < 4294967296)
+load_half_is target narrow little aligned s bm m memory P w bytes value mirror low reach small_w loaded decoded = by_type s loaded decoded
+  where
+    by_type : (s : Small)
+        → load_bytes memory P (word_layout target (smallw s)).size (word_layout target (smallw s)).align ≡ done bytes
+        → (word_layout target (smallw s)).decode bytes ≡ some value
+        → IsWord (smallw s) value (seen s (V.load_value m (small_access s) w)) × (m (w / 2) < 4294967296)
+    by_type u16s loaded decoded =
+        let (n, read, made) = bind_found (read_number target.endianness 2 bytes) _ decoded in
+        let (small, is) = loaded_half bm m memory P w bytes n mirror low reach small_w (rw (two_aligned target aligned) at loaded) (rw little at read) in
+        subst⁻¹ (λ h. IsWord (smallw u16s) value h × (h < 4294967296)) is
+          ((sym (some-injective _ _ made) ∙ ap (int R.u16) (seen_u16 n small), record { below = omega small; fit = grind_qf only small }), omega small)
+      where
+        seen_u16 : (n : ℕ) → n < 65536 → from_bits R.u16 n ≡ pos n
+        seen_u16 n small = grind
+    by_type u8s loaded decoded =
+        let (n, read, made) = bind_found (read_number target.endianness 1 bytes) _ decoded in
+        let (small, is, half) = loaded_byte bm m memory P w bytes n mirror low reach small_w (rw (one_aligned target aligned) at loaded) (rw little at read) in
+        (subst⁻¹ (IsWord (smallw u8s) value) is
+          (sym (some-injective _ _ made) ∙ ap (int R.u8) (seen_u8 n small), record { below = omega small; fit = grind_qf only small }), half)
+      where
+        seen_u8 : (n : ℕ) → n < 256 → from_bits R.u8 n ≡ pos n
+        seen_u8 n small = grind
+    by_type i16s loaded decoded =
+        let (n, read, made) = bind_found (read_number target.endianness 2 bytes) _ decoded in
+        let (small, is) = loaded_half bm m memory P w bytes n mirror low reach small_w (rw (two_aligned target aligned) at loaded) (rw little at read) in
+        subst⁻¹ (λ h. IsWord (smallw i16s) value (seen i16s h) × (h < 4294967296)) is
+          ((sym (some-injective _ _ made) ∙ ap (int R.i16) (signed_seen n small), record { below = seen_below n small; fit = seen_fits n small }), omega small)
+      where
+        plain : (n : ℕ) → n < 65536 → n % 65536 ≡ n
+        plain n small = omega small
+
+        signed_seen : (n : ℕ) → n < 65536 → from_bits R.i16 n ≡ from_bits i32 (seen i16s n)
+        signed_seen n small = rw (plain n small) (by_test (ltb n 32768) (λ lt. rw lt (grind only (lt, small))) (λ ge. rw ge (grind only (ge, small))))
+
+        seen_below : (n : ℕ) → n < 65536 → seen i16s n < 4294967296
+        seen_below n small = rw (plain n small) (by_test (ltb n 32768) (λ lt. rw lt (omega small)) (λ ge. rw ge (omega small)))
+
+        seen_fits : (n : ℕ) → n < 65536 → fits R.i16 (from_bits i32 (seen i16s n)) ≡ true
+        seen_fits n small = rw (plain n small) (by_test (ltb n 32768) (λ lt. rw lt (grind only (lt, small))) (λ ge. rw ge (grind only (ge, small))))
+    by_type i8s loaded decoded =
+        let (n, read, made) = bind_found (read_number target.endianness 1 bytes) _ decoded in
+        let (small, is, half) = loaded_byte bm m memory P w bytes n mirror low reach small_w (rw (one_aligned target aligned) at loaded) (rw little at read) in
+        (subst⁻¹ (λ h. IsWord (smallw i8s) value (seen i8s h)) is
+          (sym (some-injective _ _ made) ∙ ap (int R.i8) (signed_seen n small), record { below = seen_below n small; fit = seen_fits n small }), half)
+      where
+        plain : (n : ℕ) → n < 256 → n % 256 ≡ n
+        plain n small = omega small
+
+        signed_seen : (n : ℕ) → n < 256 → from_bits R.i8 n ≡ from_bits i32 (seen i8s n)
+        signed_seen n small = rw (plain n small) (by_test (ltb n 128) (λ lt. rw lt (grind only (lt, small))) (λ ge. rw ge (grind only (ge, small))))
+
+        seen_below : (n : ℕ) → n < 256 → seen i8s n < 4294967296
+        seen_below n small = rw (plain n small) (by_test (ltb n 128) (λ lt. rw lt (omega small)) (λ ge. rw ge (omega small)))
+
+        seen_fits : (n : ℕ) → n < 256 → fits R.i8 (from_bits i32 (seen i8s n)) ≡ true
+        seen_fits n small = rw (plain n small) (by_test (ltb n 128) (λ lt. rw lt (grind only (lt, small))) (λ ge. rw ge (grind only (ge, small))))
+
+-- What a store of one writes: the low bytes of its word.
+abbrev pub small_limit : Small → ℕ
+small_limit u16s = 65536
+small_limit i16s = 65536
+small_limit u8s = 256
+small_limit i8s = 256
+
+pub stored_half : (target : Target) → target.endianness ≡ little_endian → 4 ≤ min target.int_max_align target.pointer_align
+    → (s : Small) (x : Value) (n : ℕ) (bytes : Bytes)
+    → IsWord (smallw s) x n → (word_layout target (smallw s)).encode 0 x ≡ some bytes
+    → ((i : ℕ) → bytes i ≡ digits (n % small_limit s) no_provenance i)
+stored_half target little aligned u16s x n bytes (is, held) encoded =
+    let fit_n = held.fit in
+    let bits : to_bits R.u16 (pos n) ≡ n % 65536 = grind_qf only fit_n in
+    let made : some (digits (n % 65536) no_provenance) ≡ some bytes = rw (little, fit_n, bits) at (rw is at encoded) in
+    λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made))
+stored_half target little aligned i16s x n bytes (is, held) encoded =
+    let fit_n = held.fit in
+    let below_n = held.below in
+    let bits : to_bits R.i16 (from_bits i32 n) ≡ n % 65536 = grind only (fit_n, below_n) in
+    let made : some (digits (n % 65536) no_provenance) ≡ some bytes = rw (little, fit_n, bits) at (rw is at encoded) in
+    λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made))
+stored_half target little aligned u8s x n bytes (is, held) encoded =
+    let fit_n = held.fit in
+    let bits : to_bits R.u8 (pos n) ≡ n % 256 = grind_qf only fit_n in
+    let made : some (digits (n % 256) no_provenance) ≡ some bytes = rw (little, fit_n, bits) at (rw is at encoded) in
+    λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made))
+stored_half target little aligned i8s x n bytes (is, held) encoded =
+    let fit_n = held.fit in
+    let below_n = held.below in
+    let bits : to_bits R.i8 (from_bits i32 n) ≡ n % 256 = grind only (fit_n, below_n) in
+    let made : some (digits (n % 256) no_provenance) ≡ some bytes = rw (little, fit_n, bits) at (rw is at encoded) in
+    λ i. sym (ap (λ (b : Bytes). b i) (some-injective _ _ made))
+
+-- The twin's write, inside a block that it keeps.
+pub writes_half : (bm : Map) (m : V.Mem) (h v : ℕ) (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → tb ≤ 2 * h → 2 * h + 2 ≤ te → WritesKept bm m (V.upd_mem m h v)
+writes_half bm m h v id rs tb te at lo hi a = by_test (eqb a h)
+    (λ is. inr (id, rs, tb, te, at, omega (lo, (eqb-eq-true_iff a h).0 is), omega (hi, (eqb-eq-true_iff a h).0 is)))
+    (λ no. inl (rw no refl))
+
+-- ## In a hunt
+
+-- The half word around `w` is one of a block that the twin keeps.
+abbrev pub MetHalf : Map → ℕ → Type 0
+MetHalf bm w = (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ 2 * (w / 2)) × (2 * (w / 2) + 2 ≤ te)
+
+pub met_half : (s : Small) (bm : Map) (memory : Memory) (P : Pointer) (w : ℕ) (id : BlockId) (b : Block)
+    → Fits bm memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.live ≡ true
+    → is_inside (range P.address (small_bytes s)) b.addresses ≡ true
+    → MetHalf bm w
+met_half s bm memory P w id b fits low reach small has_id has_b live inside =
+    let some_bytes : 0 < small_bytes s = by_size s in
+    let (rs, tb, te, at, low_end, high_end) = twin_range bm memory P w (small_bytes s) id b fits low reach small has_id has_b live inside some_bytes in
+    let (_, _, _, _, _, (_, t2, e2), _) = fits id rs tb te at in
+    (id, rs, tb, te, at, omega (low_end, t2), omega (high_end, some_bytes, e2))
+  where
+    by_size : (s : Small) → 0 < small_bytes s
+    by_size u16s = omega
+    by_size i16s = omega
+    by_size u8s = omega
+    by_size i8s = omega
+
+refuted : (s : Small) (G : ℕ → Bool) (w : ℕ) → G (w / 2) ≡ true → not (V.may_touch G (small_access s) w) ≡ true → ⊥
+refuted u16s G w on off = absurd (cc only (rw on at off))
+refuted i16s G w on off = absurd (cc only (rw on at off))
+refuted u8s G w on off = absurd (cc only (rw on at off))
+refuted i8s G w on off = absurd (cc only (rw on at off))
+
+half_on : (chk : V.Mode) (s : Small) (bm : Map) (w : ℕ) → Touches chk bm → MetHalf bm w → V.is_off chk (small_access s) w ≡ true → ⊥
+half_on V.as_is u16s _ _ _ _ never = absurd (cc only never)
+half_on V.as_is i16s _ _ _ _ never = absurd (cc only never)
+half_on V.as_is u8s _ _ _ _ never = absurd (cc only never)
+half_on V.as_is i8s _ _ _ _ never = absurd (cc only never)
+half_on V.checked u16s _ _ _ _ never = absurd (cc only never)
+half_on V.checked i16s _ _ _ _ never = absurd (cc only never)
+half_on V.checked u8s _ _ _ _ never = absurd (cc only never)
+half_on V.checked i8s _ _ _ _ never = absurd (cc only never)
+half_on (V.hunting _ _ G _ _) s bm w touches (id, rs, tb, te, at, low_end, high_end) off =
+    let on : G (w / 2) ≡ true = (touches id rs tb te at).1 (w / 2) low_end high_end in
+    refuted s G w on off
+half_on (V.fenced _ _ G) s bm w touches (id, rs, tb, te, at, low_end, high_end) off =
+    let on : G (w / 2) ≡ true = touches id rs tb te at (w / 2) low_end high_end in
+    refuted s G w on off
+
+pub ran_half : {chk : V.Mode} {bm : Map} {w : ℕ} {e : V.Locals} {m : V.Mem} {o : V.Out} {A : Type 0} (s : Small)
+    → Touches chk bm → Off chk (small_access s) w e m o ⊎ A → MetHalf bm w → A
+ran_half {chk} {bm} {w} s touches (inl off) met = absurd (half_on chk s bm w touches met off.0)
+ran_half _ _ (inr it) _ = it
+
+-- A load goes on where the half word was written.
+pub ran_load_half : {chk : V.Mode} {bm : Map} {w : ℕ} {e : V.Locals} {m : V.Mem} {o : V.Out} {A : Type 0} (s : Small)
+    → Touches chk bm → Unread chk (small_access s) w e m o ⊎ A → MetHalf bm w × (m (w / 2) < 4294967296) → A
+ran_load_half {chk} {bm} {w} {m = m} s touches (inl off) (met, small) =
+    let written : ltb (m (w / 2)) 4294967296 ≡ true = (native.Bool.ltb-eq-true_iff (m (w / 2)) 4294967296).1 small in
+    let known : V.is_known (small_access s) m w ≡ true = by_size s written in
+    by_test (V.is_off chk (small_access s) w) (λ yes. absurd (half_on chk s bm w touches met yes))
+      (λ no. by_test (V.wants_known chk) (λ yes. absurd (cc only (rw (no, yes, known) at off.0))) (λ not. absurd (cc only (rw (no, not) at off.0))))
+  where
+    by_size : (s : Small) → ltb (m (w / 2)) 4294967296 ≡ true → V.is_known (small_access s) m w ≡ true
+    by_size u16s it = it
+    by_size i16s it = it
+    by_size u8s it = it
+    by_size i8s it = it
+ran_load_half _ _ (inr it) _ = it
+
+-- A store of the narrow integer `n` through `P`, whose word is `w`, into a live block the twin keeps, keeps `Mirror`.
+pub mirror_half : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w n : ℕ) (prov : Provenance)
+    (bytes : Bytes) (id : BlockId) (old : Block)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+    → P.address % 2 ≡ 0 → is_inside (range P.address 2) old.addresses ≡ true → n < 4294967296
+    → ((i : ℕ) → bytes i ≡ digits n prov i)
+    → Mirror bm (V.upd_mem m (w / 2) (n % 65536))
+        (set memory id (record old { contents = overwrite (range P.address 2) bytes old.contents }))
+mirror_half bm m memory P w n prov bytes id old mirror low reach small has_id has live even inside small_n digit =
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 2 id old mirror.0 low reach small has_id has live inside omega in
+    let h0 : ℕ = w / 2 in
+    let w2 : w % 2 ≡ 0 = omega (even, twin, al) in
+    mirror_changed bm m (V.upd_mem m h0 (n % 65536)) memory P w 2 bytes id old mirror rs tb te at_bm twin has live inside
+      (λ h k i x0 p0 lt lt2 at made.
+        let h_is : h ≡ h0 = omega (at, lt, lt2, w2) in
+        let k_is : i ≡ k = omega (at, lt, lt2, w2) in
+        let x_is = sym made ∙ digit i ∙ ap (digits n prov) k_is in
+        subst⁻¹ (λ v. ByteIs k v x0) (ap (V.upd_mem m h0 (n % 65536)) h_is ∙ upd_at m h0 (n % 65536))
+          (byte_of_half k (n % 65536) x0 lt (omega refl)
+            (λ z. omega (byte_inj (x_is ∙ ap (digits n prov) z))) (λ o. omega (byte_inj (x_is ∙ ap (digits n prov) o)))))
+      (λ h k x0 lt out it. subst⁻¹ (λ v. ByteIs k v x0)
+        (upd_off m h0 (n % 65536) h (λ same. elim out [ inl lo ↦ omega (same, lo, w2) | inr hi ↦ omega (same, hi, lt, w2) ])) it)
+
+-- The same for one byte, which the twin writes with its half word.
+pub mirror_byte : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w v n : ℕ) (prov : Provenance)
+    (bytes : Bytes) (id : BlockId) (old : Block)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+    → is_inside (range P.address 1) old.addresses ≡ true → n % 256 ≡ v % 256
+    → ((i : ℕ) → bytes i ≡ digits n prov i)
+    → Mirror bm (V.store_effect m V.bits8 w v)
+        (set memory id (record old { contents = overwrite (range P.address 1) bytes old.contents }))
+mirror_byte bm m memory P w v n prov bytes id old mirror low reach small has_id has live inside same digit =
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 1 id old mirror.0 low reach small has_id has live inside omega in
+    let h0 : ℕ = w / 2 in
+    let m' = V.store_effect m V.bits8 w v in
+    mirror_changed bm m m' memory P w 1 bytes id old mirror rs tb te at_bm twin has live inside
+      (λ h k i x0 p0 lt lt1 at made.
+        let h_is : h ≡ h0 = omega (at, lt, lt1) in
+        let k_is : w % 2 ≡ k = omega (at, lt, lt1) in
+        let i_is : i ≡ 0 = omega lt1 in
+        let x_is : x0 ≡ n % 256 = byte_inj (sym made ∙ digit i ∙ ap (digits n prov) i_is) in
+        subst⁻¹ (λ v. ByteIs k v x0) (ap m' h_is ∙ upd_at m h0 _ ∙ ap (λ k. V.set_byte (m h0) k v) k_is)
+          (set_there k (m h0) v x0 lt (omega (x_is, same))))
+      (λ h k x0 lt out it. by_test (eqb h h0)
+        (λ yes.
+          let h_is : h ≡ h0 = (eqb-eq-true_iff h h0).0 yes in
+          subst⁻¹ (λ v. ByteIs k v x0) (ap m' h_is ∙ upd_at m h0 _)
+            (set_beside (w % 2) k (m h0) v x0 omega lt
+              (λ same. elim out [ inl lo ↦ omega (same, h_is, lo) | inr hi ↦ omega (same, h_is, hi) ])
+              (subst (λ h. ByteIs k (m h) x0) h_is it)))
+        (λ no. subst⁻¹ (λ v. ByteIs k v x0) (upd_off m h0 _ h ((eqb-eq-false_iff h h0).0 no)) it))

@@ -10,6 +10,7 @@ from Rattle.codegen.specs.Lemmas.Parts.Items.Adding use adds_both, adds_last
 use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
+from Rattle.layout.specs.Word use target_of
 from Rattle.specializer.specs.Lemmas.Sessions.Lending use lends_then
 from Rattle.specializer.specs.Library use IsLibrary
 use Rattle.specializing.crate.needs {𝓁} as goal
@@ -20,7 +21,7 @@ from RattleLemmas.Results use IfOk
 from RattleLists.Members use in_front, last_is_in
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
-from std.Path use refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub direct-all_ok-loop-outcome-preserved : goal.direct-all_ok-loop-outcome-preserved-goal
 direct-all_ok-loop-outcome-preserved known =
@@ -46,7 +47,15 @@ direct-define_pointee-returns-clause-adds known = elim known.match-define_pointe
               layouts = known.borrow-load-2.new;
               are_right = λ program (is_x86, lent). rw (← header) (
                   rw known.in-Ok.is at
-                    (known.load.ensures.sound program is_x86 lent (
+                    (known.load.ensures.sound program
+                      (is_x86 ∙ ap target_of
+                        (sym (known.is.ensures.value (grind_qf only known.if-not-is.is))
+                          ∙ known.word.ensures.value))
+                      (lent,
+                        rw known.load.ensures.precedes.same_library
+                          (is_x86 ∙ ap target_of
+                            (sym (known.is-else-not-is.ensures.value (grind_qf only known.if-not-is-else-not-is.is))
+                              ∙ known.target_word.ensures.value))) (
                       known.requires program
                         (is_x86, known.load.ensures.precedes.had_lent program lent))).1);
               slots = known.new-slots.result;

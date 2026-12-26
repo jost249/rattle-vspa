@@ -13,13 +13,11 @@ ghost { from RattleLemmas.Results use IfOk, OnOk };
 use crate::denotation::context::{Context, Evaluator, or_abort, or_fault};
 use crate::language::casts::constant_value;
 use crate::language::integer::Integer;
-use crate::language::value::{Callee, Pointer, Value};
+use crate::language::value::{Callee, Pointer, Value, isize_ty, usize_ty};
 use crate::outcome::{Fault, Outcome, require};
 use base::ItemId;
 use layout::{Concrete, View};
-use mir::{
-    Declaration, FunctionRef, GenericArg, Impl, IntTy, List, Operand, Place, Projection, Ty,
-};
+use mir::{Declaration, FunctionRef, GenericArg, Impl, List, Operand, Place, Projection, Ty};
 
 /// A place, once it has been evaluated.
 #[derive(Clone, Copy)]
@@ -347,7 +345,7 @@ impl<'a> Evaluator<'a> {
             matches!(self.types.view(place.ty), View::Array(..) | View::Simd(..)),
             Fault::WrongType,
         )?;
-        self.field_of(place, 0, index.as_usize()?)
+        self.field_of(place, 0, index.as_usize(self.world.word)?)
     }
 
     fn further<level l>(
@@ -359,12 +357,16 @@ impl<'a> Evaluator<'a> {
         requires { (Owns {l}) self.old.types place.ty }
         ensures { (Gives {l}) self.old.types self.new.types (λ known it. (Owns {l}) known it.ty) result }
     {
-        let &Value::Int(IntTy::U64 | IntTy::I64, count) = count else {
+        let word = self.world.word;
+        let &Value::Int(ty, count) = count else {
             return Err(Outcome::Faulted(Fault::WrongType));
         };
+        if ty != usize_ty(word) && ty != isize_ty(word) {
+            return Err(Outcome::Faulted(Fault::WrongType));
+        }
         let size = Integer::natural(self.layout(place.ty)?.size());
         Ok(TypedPointer {
-            pointer: place.pointer.moved_by(count.mul(size)),
+            pointer: place.pointer.moved_by(count.mul(size), self.world.word),
             ..place
         })
     }

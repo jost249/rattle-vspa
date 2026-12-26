@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//tests:defs.bzl", "theorem_test")
+
+rattle_library(
+    name = "packed_theory",
+    proves_on_build = False,
+    const_eval = True,
+    logic = "//compiler:bare_logic",
+    deps = [
+        "//compiler/backend/build/specializing",
+        "//compiler/backend/codegen",
+        "//compiler/mir",
+        "//library/std",
+    ],
+)
+
+theorem_test(
+    name = "packed_theory_test",
+    tags = ["manual"],
+    size = "small",
+    crate = ":packed_theory",
+)

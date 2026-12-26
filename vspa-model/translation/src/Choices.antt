@@ -1,0 +1,188 @@
+-- An enum without fields of one byte as a field among the words of a struct (`Translate.chosen`): a word of eight bits, the variant's number. What Rattle's
+-- layout of such an enum reads and writes is what the layout of a `u8` reads and writes for that number (`ChoiceLaid`), at any depth of types (`choice_in`).
+
+from Prim.Native.Nat use ◌+◌, min, suc, zero, ℕ, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, from_offset, number_bytes, read_number
+from RattleLanguage.Layout use arrange, if_small, layout_of, layout_within, shape_by
+from RattleLanguage.Layout.Scalars use Layout, no_niche, restricted
+from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, decode_fields, index_of_tag, read_variant
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use named_term, u8
+from RattleLanguage.Syntax.Ty use generic
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, instance_of, no_args, variants_of
+from RattleLanguage.Value use Value, Values, aggregate, fits, from_bits, to_bits, int, next_value, no_provenance, no_values
+from VspaTranslation.EnumLayout use EnumDeclared, Kinds, enum_declared, enum_laid
+from VspaTranslation.MixedPlaces use ByteEnum, byte_found, byte_in, no_fields_at
+from VspaTranslation.StructLayout use TypesOK, WordFields, Written, at_depth, instance_layout
+from VspaTranslation.Translate use Kind, TypeDefs, Word, a_choice, bare_at, byte_enum, byte_word, chosen_value, few_tags, is_none, enum_kind, enum_words, no_words
+from RattleLists.Cases use by_test
+from VspaTranslation.EnumPlaces use enum_shape
+from VspaTranslation.TreeLaid use ByteTag
+from VspaTranslation.Words use word_layout
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A layout of one byte that reads and writes an enum of the variants `vs` as its variant's number.
+abbrev pub ChoiceLaid : Target → List (List Word) → Layout → Type 0
+ChoiceLaid target vs L =
+    (L.size ≡ 1)
+    × ((b : Bytes) (x : Value) → L.decode b ≡ some x
+        → (own : Concrete) × (v : ℕ) × (x ≡ aggregate own v no_values) × (bare_at vs v ≡ true) × ((word_layout target byte_word).decode b ≡ some (chosen_value v)))
+    × ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+        → (own : Concrete) × (v : ℕ) × (c : Bytes) × (x ≡ aggregate own v no_values) × (bare_at vs v ≡ true)
+          × ((word_layout target byte_word).encode 0 (chosen_value v) ≡ some c) × (B 0 ≡ c 0))
+
+-- What the declarations say of such a type: every layout they give it is one of these.
+abbrev pub ChoiceType : Declarations → List (List Word) → Concrete → Type 0
+ChoiceType declarations vs C = ByteTag declarations C × ((d : ℕ) (L : Layout) → layout_within declarations d C ≡ some L → ChoiceLaid declarations.target vs L)
+
+below_length : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → i < length xs
+below_length (_ ∷ xs) zero x _ = omega
+below_length (_ ∷ xs) (suc i) x is = omega (below_length xs i x is)
+below_length [] _ _ never = absurd (none-ne-some _ never)
+
+empty_at : (vs : List (List Word)) (v : ℕ) (ks : List Word) → no_words vs ≡ true → get_elem? vs v ≡ some ks → ks ≡ []
+empty_at ([] ∷ vs) zero ks _ is = sym (some-injective _ _ is)
+empty_at ([] ∷ vs) (suc v) ks none_in is = empty_at vs v ks none_in is
+empty_at ((_ ∷ _) ∷ _) _ _ never _ = absurd (cc only never)
+empty_at [] _ _ _ never = absurd (none-ne-some _ never)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+bare : (vs : List (List Word)) (v : ℕ) (ks : List Word) → no_words vs ≡ true → length vs < 257 → get_elem? vs v ≡ some ks → (bare_at vs v ≡ true) × (v < 256)
+bare vs v ks none_in few at =
+    let small : v < 256 = omega (below_length vs v ks at, few) in
+    (rw ((ltb-eq-true_iff _ _).1 small, at, empty_at vs v ks none_in at) refl, small)
+
+u8_reads : (v : ℕ) → v < 256 → from_bits u8 v ≡ pos v
+u8_reads v small = grind
+
+u8_fits : (v : ℕ) → v < 256 → fits u8 (pos v) ≡ true
+u8_fits v small = grind
+
+u8_bits : (v : ℕ) → v < 256 → to_bits u8 (pos v) ≡ v
+u8_bits v small = grind
+
+abbrev variant_of : Value → ℕ
+variant_of (aggregate _ v _) = v
+variant_of _ = 0
+
+tag_below : (n i : ℕ) (tags : List (Option ℕ)) (v : ℕ) → index_of_tag n i tags none ≡ some v → v < i + length tags
+tag_below n i [] v never = absurd (none-ne-some _ never)
+tag_below n i (none ∷ rest) v is = omega (tag_below n (i + 1) rest v is)
+tag_below n i (some t ∷ rest) v is = by_test (eqb t n)
+    (λ yes. omega (some-injective _ _ (rw yes at is)))
+    (λ no. omega (tag_below n (i + 1) rest v (rw no at is)))
+
+no_other : (u : Option ℕ) → is_none u ≡ true → u ≡ none
+no_other none _ = refl
+no_other (some _) never = absurd (cc only never)
+
+mod _ (declarations : Declarations) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  -- Without fields the depth plays no part.
+  at_top : (vs : List (List Word)) (own : Concrete) → no_words vs ≡ true → EnumDeclared declarations vs own → (d : ℕ) (L : Layout)
+      → layout_within declarations d own ≡ some L → layout_of declarations own ≡ some L
+  at_top vs own none_in _ zero L never = absurd (none-ne-some _ never)
+  at_top vs own none_in (id, args, own_is, _, typed) (suc d) L lay =
+      let deepest : ℕ = declarations.limits.max_type_depth in
+      let lay' : layout_within declarations (suc d) (instance_of id args) ≡ some L = subst (λ o. layout_within declarations (suc d) o ≡ some L) own_is lay in
+      let (S, S_is, _, _, _) = instance_layout declarations d id args L lay' in
+      let (d0, d_is, s1) = bind_found (declarations.types id) _ S_is in
+      let (Vs, Vs_is, _) = bind_found (variants_of declarations (instance_of id args)) _ s1 in
+      let kinds : Vs ≡ Kinds target vs = typed Vs (subst⁻¹ (λ o. variants_of declarations o ≡ some Vs) own_is Vs_is) in
+      let same : traverse (traverse (at_depth declarations d)) Vs ≡ traverse (traverse (at_depth declarations deepest)) Vs =
+        subst⁻¹ (λ V. traverse (traverse (at_depth declarations d)) V ≡ traverse (traverse (at_depth declarations deepest)) V) kinds
+          (no_fields_at target (at_depth declarations d) (at_depth declarations deepest) vs none_in) in
+      let shapes : shape_by declarations (at_depth declarations d) (instance_of id args) ≡ shape_by declarations (at_depth declarations deepest) (instance_of id args) =
+        ap (λ r. bind r (λ definition. bind (variants_of declarations (instance_of id args)) λ variants.
+              bind (traverse (traverse (at_depth declarations d)) variants) (arrange declarations definition.repr variants))) d_is
+          ∙ ap (λ r. bind r (λ variants. bind (traverse (traverse (at_depth declarations d)) variants) (arrange declarations d0.repr variants))) Vs_is
+          ∙ ap (λ r. bind r (arrange declarations d0.repr Vs)) same
+          ∙ sym (ap (λ r. bind r (λ definition. bind (variants_of declarations (instance_of id args)) λ variants.
+                bind (traverse (traverse (at_depth declarations deepest)) variants) (arrange declarations definition.repr variants))) d_is
+              ∙ ap (λ r. bind r (λ variants. bind (traverse (traverse (at_depth declarations deepest)) variants) (arrange declarations d0.repr variants))) Vs_is) in
+      subst⁻¹ (λ o. layout_of declarations o ≡ some L) own_is
+        (subst (λ s. bind (declarations.types id) (λ definition.
+            bind (bind (bind (bind s (if_small declarations)) λ shape. some (aggregate_layout target (instance_of id args) shape))
+              λ plain. some (restricted target definition.repr.valid plain))
+            λ layout. some (record layout { niche = cond definition.hides_niche no_niche layout.niche })) ≡ some L) shapes lay')
+
+  laid_at_top : (vs : List (List Word)) (own : Concrete) → no_words vs ≡ true → length vs < 257 → EnumDeclared declarations vs own → ByteEnum declarations own
+      → (L : Layout) → layout_of declarations own ≡ some L → ChoiceLaid target vs L
+  laid_at_top vs own none_in few declared byte L L_is =
+      let its : Context = record { declarations = declarations; environment = [ some own ] } in
+      let (S, laid) = enum_laid its 0 vs own L declared refl L_is in
+      let (start0, _, reads) = byte.0 S laid.is_shape in
+      let (size1, _, writes) = byte.1 L L_is in
+      (size1,
+       (λ b x is.
+         let (v, fs, vals, value_is, tag_is, fs_at, vals_is) = laid.decodes b x is in
+         let (ks, ks_at, typed) = laid.words v fs fs_at in
+         let vals_none : vals ≡ no_values = no_fields fs vals b (subst (λ l. WordFields target fs l) (empty_at vs v ks none_in ks_at) typed) vals_is in
+         let at_front : from_offset S.tag.start b ≡ b = ap (λ s. from_offset s b) start0 ∙ fun_ext λ i. ap b (omega refl) in
+         let number : read_number target.endianness 1 b ≡ some v = reads b v (subst (λ b. read_variant S target b ≡ some v) at_front tag_is) in
+         let (is_bare, small) = bare vs v ks none_in few ks_at in
+         (own, v, value_is ∙ ap (aggregate own v) vals_none, is_bare,
+          ap (λ r. bind r (λ bits. some (int u8 (from_bits u8 bits)))) number ∙ ap (λ i. some (int u8 i)) (u8_reads v small))),
+       λ z x B is.
+         let (own', v, vals, fs, ks, value_is, fs_at, ks_at, typed, written, _) = laid.encodes z x B is in
+         let (own2, v2, vals2, value_is2, first) = writes z x B is in
+         let same_v : v2 ≡ v = ap variant_of (sym value_is2 ∙ value_is) in
+         let vals_none : vals ≡ no_values = nothing_written fs vals B (subst (λ l. Written target fs l vals B) (empty_at vs v ks none_in ks_at) written) in
+         let (is_bare, small) = bare vs v ks none_in few ks_at in
+         (own', v, number_bytes target.endianness 1 (to_bits u8 (pos v)) no_provenance, value_is ∙ ap (aggregate own' v) vals_none, is_bare,
+          rw (u8_fits v small) refl,
+          first ∙ ap (λ n. number_bytes target.endianness 1 n no_provenance 0) (same_v ∙ sym (u8_bits v small))))
+    where
+      no_fields : (fs : List Field) (vals : Values) (b : Bytes) → WordFields target fs [] → decode_fields fs b ≡ some vals → vals ≡ no_values
+      no_fields [] vals b _ is = sym (some-injective _ _ is)
+      no_fields (_ ∷ _) _ _ never _ = absurd never
+      nothing_written : (fs : List Field) (vals : Values) (B : Bytes) → Written target fs [] vals B → vals ≡ no_values
+      nothing_written [] no_values B _ = refl
+      nothing_written [] (next_value _ _) _ never = absurd never
+      nothing_written (_ ∷ _) _ _ never = absurd never
+
+  -- What `Translate.enum_kind` finds is such a type.
+  pub choice_in : (types : TypeDefs) → TypesOK types declarations → (id : ℕ) (vs : List (List Word)) → enum_kind types id [] ≡ some (a_choice vs)
+      → ChoiceType declarations vs (instance_of id no_args)
+  choice_in types ok id vs is =
+      let (us, us_is, r) = bind_found (enum_words types [ named_term id [] ] (generic 0)) _ is in
+      let (tests, made) = only_if_found _ _ r in
+      let (byte, more) = both _ _ tests in
+      let (none_in, bounds) = both _ _ more in
+      let (few, few_tags_is) = both _ _ bounds in
+      let same : us ≡ vs = ap rows made in
+      let own : Concrete = instance_of id no_args in
+      let declared = enum_declared declarations [ named_term id [] ] types ok (generic 0) us own us_is refl in
+      let one : ByteEnum declarations own = byte_in declarations [ named_term id [] ] narrow aligned types ok (generic 0) own byte refl in
+      subst (λ vs. ChoiceType declarations vs own) same (tagged byte few_tags_is, λ d L lay.
+        laid_at_top us own none_in ((ltb-eq-true_iff _ _).0 few) declared one L (at_top us own none_in declared d L lay))
+    where
+      tagged : byte_enum types [ named_term id [] ] (generic 0) ≡ true → few_tags types [ named_term id [] ] (generic 0) ≡ true → ByteTag declarations (instance_of id no_args)
+      tagged byte few S shaped =
+          let own : Concrete = instance_of id no_args in
+          let (start0, size1, reads) = (byte_in declarations [ named_term id [] ] narrow aligned types ok (generic 0) own byte refl).0 S shaped in
+          let (a, at, _, _, _, _, none_is, _) = byte_found declarations [ named_term id [] ] narrow aligned types (generic 0) byte in
+          let (S_is, _) = enum_shape declarations [ named_term id [] ] narrow aligned types ok (generic 0) a own S at refl shaped in
+          let short : length S.tags < 257 = subst (λ (S : Shape). length S.tags < 257) S_is ((ltb-eq-true_iff _ _).0 (rw at at few)) in
+          let no_host : S.untagged ≡ none = ap (λ (S : Shape). S.untagged) (sym S_is) ∙ no_other a.1.untagged none_is in
+          (start0, size1, λ b v is.
+            let (n, _, found) = bind_found (read_number target.endianness S.tag.size b) _ is in
+            (omega (tag_below n 0 S.tags v (subst (λ u. index_of_tag n 0 S.tags u ≡ some v) no_host found), short), reads b v is))
+      rows : Kind → List (List Word)
+      rows (a_choice vs) = vs
+      rows _ = []

@@ -1,0 +1,138 @@
+-- The function that `main` of a `LineProgram` calls: if its guarded run returns, Rattle's call returns the same (`callee_sound`), and where Rattle's never faults,
+-- the guarded run ends (`callee_ends`). What the two need of the function is `Translated`: that the driver's code is what `translate_fn` makes of its MIR, and that it
+-- calls nothing but the kernels.
+
+from VspaTranslation.Inked use inks_body
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleMemory.Memory use Memory
+from RattleLanguage.Syntax use Function, FunctionId
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.Frames use Clear, need_at_of, need_check
+from VspaTranslation.KernelAnswers use answered
+from VspaTranslation.KernelsOk use kernels_ok
+from VspaTranslation.Kept use NoOwn, strict, watch_of
+from VspaTranslation.Calm use is_kernel
+from VspaTranslation.KernelList use AllWork, AreThere, InTable, has_code, ids, twin_of, writes_fit, writes_of
+from VspaTranslation.LinesProgram use LineProgram
+use VspaTranslation.LinesProgram as L
+from VspaTranslation.NotStuck use Covers, clean_program
+from VspaTranslation.Own use own_of
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Settles use AllPlain, Small, plain_ops, trusts_from, ends
+from VspaTranslation.Sound use translation_sound
+from VspaTranslation.StaticSpots use StaticsAt
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Touches use Residues
+from VspaTranslation.TableList use AreTables, all_apart, tables_in
+from VspaTranslation.Translate use Decls, TypeDefs, translate_fn
+from VspaTranslation.Told use exec_told
+from VspaTranslation.Trees use Gives
+from VspaTranslation.Walk use NeverFaults
+from VspaTranslation.Marks use takes_addr
+use VspaTranslation.Mir as V
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ◌≡◌
+
+mod _ (p : LineProgram) where
+  abbrev defs : TypeDefs
+  defs = L.defs p
+
+  abbrev callee_mir : Function
+  callee_mir = L.callee_mir p
+
+  abbrev pub types : Decls
+  types = record { defs = defs; outs = λ _. none; drops = λ _ _ _. none; bare = true; loose = false; small_arrays = false; tables = tables_in p.tables }
+
+  abbrev names : FunctionId → Option String
+  names _ = none
+
+  abbrev pub foreigns : FunctionId → Option V.Foreign
+  foreigns = twin_of p.kernels
+
+  abbrev footprint : FunctionId → List ℕ → List (ℕ × ℕ)
+  footprint = writes_of p.kernels
+
+  -- What the driver makes of the function.
+  abbrev pub callee_fn : V.Fn
+  callee_fn = record { name = p.callee; params = 1; locals = p.callee_locals; body = p.callee_stmts }
+
+  abbrev pub line_prog : V.Program
+  line_prog = [ callee_fn ]
+
+  abbrev pub callee_need : String → ℕ
+  callee_need _ = 4 * (callee_fn.locals + 3)
+
+  -- What a given program shows by `refl`: `translate_fn` makes `callee_fn` of the function, which calls nothing but the kernels and ends.
+  pub record Translated : Type 0 where
+    pub translates : translate_fn types foreigns names p.callee callee_mir ≡ some callee_fn
+    pub words : AllPlain line_prog
+    pub clean : clean_program line_prog ≡ true
+    pub found : V.find_fn line_prog p.callee ≡ some callee_fn
+    pub enough : need_check callee_need p.callee callee_fn ≡ true
+    pub inks : inks_body (is_kernel (ids p.kernels)) [] p.callee_body ≡ true
+    pub ending : ends line_prog 0 callee_fn.body ≡ true
+    -- The function keeps nothing in memory of its own frame. Lean's `execG` asks more of a call of one that does (`Settled`), and `exec_told` doesn't say it.
+    pub no_array : takes_addr p.callee_stmts ≡ false
+    -- The tables are what the image is said to have, two different ones apart.
+    pub tables : AreTables defs p.tables
+    pub apart : all_apart p.tables ≡ true
+
+  pub callee_sound : AllWork p.kernels → Translated → (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+      (little : program.declarations.target.endianness ≡ little_endian)
+      (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+      (defs_ok : TypesOK defs program.declarations) {kernels : V.Kernels} → InTable kernels p.kernels
+      → AreThere program p.kernels → (bm : Map) (n : ℕ)
+      → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+        (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+      → Args bm memory e values xs → NoOwn memory → StaticsAt (tables_in p.tables) bm memory → Mirror bm m memory
+      → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + callee_need p.callee ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+      → V.exec_checked line_prog n (V.callee_top top callee_fn.locals (length xs - 6)) callee_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+      → Gives (watch_of program (strict Returns)) (denotation program.declarations callee_mir [] values result) memory (Returned bm v m' memory)
+  callee_sound works shown program Returns narrow little aligned defs_ok {kernels} known kernel bm n values result e xs top m v e' m' memory args kept statics mirror lo hi clear lo_le up hi_le even h =
+      translation_sound program (strict Returns) line_prog true types foreigns names narrow little aligned callee_need
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+        footprint (writes_fit p.kernels works)
+        (kernels_ok program (strict Returns) line_prog types foreigns names narrow little aligned callee_need footprint {kernels = kernels} (has_code program {table = kernels} p.kernels works known kernel)) n
+        bm lo p.callee callee_mir callee_fn shown.translates (need_at_of callee_need p.callee callee_fn shown.enough)
+        values result e xs top m v e' m' memory (plain_args args) (kept, statics) mirror hi clear lo_le up hi_le even h
+
+  pub callee_ends : AllWork p.kernels → Translated → (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+      (little : program.declarations.target.endianness ≡ little_endian)
+      (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+      (defs_ok : TypesOK defs program.declarations) {kernels : V.Kernels} → InTable kernels p.kernels
+      → AreThere program p.kernels
+      → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+        (m : V.Mem) (world : World)
+      → Args bm world.memory e values xs → NoOwn world.memory → StaticsAt (tables_in p.tables) bm world.memory → Mirror bm m world.memory → Covers G bm → Residues bm
+      → Clear bm lo hi → lo ≤ top + 8 → top + callee_need p.callee ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0 → length xs ≤ 1
+      → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+      → NeverFaults program (running [ at_node (root (denotation program.declarations callee_mir [] values result >>= next)) callers ] world)
+      → let its : ℕ = V.callee_top top callee_fn.locals (length xs - 6) in
+        Small e m → plain_ops xs ≡ true
+        → (n : ℕ) × (o : V.Out) × (exec_told kernels (own_of line_prog) line_prog (λ h. G h || own_of line_prog p.callee its h) n its callee_fn.body
+            (V.entry_locals e xs) m ≡ inr o)
+  callee_ends works shown program narrow little aligned defs_ok {kernels} known kernel G bm lo hi values result e xs top m world args kept statics mirror covers residues
+        clear lo_le up hi_le even few next callers awake fine small plain_xs =
+      answered program line_prog types names narrow little aligned callee_need foreigns footprint kernels
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+        (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+        shown.clean (writes_fit p.kernels works) (has_code program {table = kernels} p.kernels works known kernel) shown.words 0
+        G bm lo hi p.callee callee_mir callee_fn shown.translates shown.found (need_at_of callee_need p.callee callee_fn shown.enough) shown.ending
+        values result e xs (V.const 0) top m world (plain_args args) (kept, statics) mirror covers residues tt clear lo_le up hi_le even tt next callers awake fine small plain_xs

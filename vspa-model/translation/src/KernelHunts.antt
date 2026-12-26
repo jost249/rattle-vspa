@@ -1,0 +1,383 @@
+-- What a hunt asks of a kernel (`Touches.Permits`), for the three kernels: a run of the kernel's code (`VspaCode.Kernels`) that gives a value has
+-- read and written in live blocks only, and its arguments passed the code's test. So the twin's arguments meet `pre`, and what the
+-- kernel reads and writes lies in blocks that the twin keeps. Lean's guarded run asks for both at each call.
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use is_inside, range
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Pointer, Value, int, ptr
+from RattleLists.Cases use both_true, by_test, either_true
+from RattleMemory.Memory use Block, Memory, block_id
+from VspaCode.Kernels use Code, LineKernel, LineKernelWith, addresses, bitrev_asks, copy_asks, inputs_ask, line_asks, number_asks, with_number
+from VspaTranslation.Footprint use Valid, ValidAt, args_at
+from VspaTranslation.KernelRuns use BitrevMet, CopyMet, SumMet, count_at, entered
+pub from VspaTranslation.KernelTable use bitrev_reads, copy_reads, halves, line_reads, reads_after, sum_lo2_reads, vspa_kernels, with_reads
+from VspaTranslation.LineKernelRuns use LineMet, Loaded, Named, Pointed, RunMet, WithMet, arguments_at, arguments_with_at, first_input, line_facts
+from VspaTranslation.Kernels use after_first, arg, line_at_number, line_count, line_k, line_number, with_k, bitrev_k, bitrev_pre, copy_k, copy_pre, sum_lo2_k, sum_lo2_pre, word_writes, writes_over
+from VspaTranslation.KernelsOk use HasCode, Met, copies, kernel_gives, lines, lines_with, reverses, sums
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Mir use Kernels, all_known, same_name, written
+from VspaTranslation.Places use twin_at, twin_range
+from VspaTranslation.Relation use Apart, Fits, Low, Map, Mirror, Reach, apart_pair
+from VspaTranslation.Sound use ForeignRuns
+from VspaTranslation.Steps use Args
+from VspaTranslation.Touches use AllWithin, Permits, Residues, Within
+from VspaTranslation.Translate use Decls
+from VspaTranslation.Trees use weaker
+from VspaTranslation.Written use Written
+use VspaTranslation.Mir as V
+from vspa.Vspa.Kernels use rev10, rev10_lt, upto
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, get_or
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond as pick
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Where a kernel's block lies in the twin's memory
+
+-- The `s` bytes at `P` lie in the live block `id`, which the twin keeps, and are its bytes from `w` on.
+abbrev Region : Map → Memory → Pointer → (w s : ℕ) → Type 0
+Region bm memory P w s = (id : ℕ) × (rs : ℕ) × (tb : ℕ) × (te : ℕ) × (b : Block) × (get_elem? memory id ≡ some b) × (b.live ≡ true)
+    × (is_inside (range P.address s) b.addresses ≡ true) × (bm id ≡ some (rs, tb, te))
+    × (w + rs ≡ P.address + tb) × (tb ≤ w) × (w + s ≤ te) × (tb % 4 ≡ rs % 4)
+
+region : (bm : Map) (memory : Memory) (P : Pointer) (w s : ℕ) → Fits bm memory → Low bm (ptr P) w × Reach bm memory (ptr P) × (w < 4294967296)
+    → 0 < s → ValidAt memory (ptr P) s → Region bm memory P w s
+region bm memory P w s fits (low, reach, small) some_bytes (id, b, has_id, has_b, live, inside) =
+    let (rs, tb, te, at, twin, al) = twin_at bm memory P w s id b fits low reach small has_id has_b live inside some_bytes in
+    let (rs', tb', te', at', low_end, high_end) = twin_range bm memory P w s id b fits low reach small has_id has_b live inside some_bytes in
+    let same : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs', tb', te') (rs, tb, te) = some-injective _ _ (sym at' ∙ at) in
+    let tb_is : tb' ≡ tb = ap (λ (x : ℕ × ℕ × ℕ). x.1) same in
+    let te_is : te' ≡ te = ap (λ (x : ℕ × ℕ × ℕ). x.2) same in
+    (id, rs, tb, te, b, has_b, live, inside, at, twin, omega (tb_is, low_end), omega (te_is, high_end), al)
+
+-- The twin's address is Rattle's modulo 4096.
+residue : (bm : Map) (memory : Memory) (P : Pointer) (w s : ℕ) → Residues bm → Region bm memory P w s → w % 4096 ≡ P.address % 4096
+residue bm memory P w s lies (id, rs, tb, te, _, _, _, _, at, twin, _, _, _) = let same = lies id rs tb te at in omega (same, twin)
+
+-- Two blocks that lie apart in Rattle's memory do so in the twin's.
+apart : (bm : Map) (memory : Memory) (P Q : Pointer) (v w s t : ℕ) → Apart bm memory → 0 < s → 0 < t → s % 4 ≡ 0 → t % 4 ≡ 0 → v % 4 ≡ 0 → w % 4 ≡ 0
+    → Region bm memory P v s → Region bm memory Q w t → (P.address + s ≤ Q.address) ⊎ (Q.address + t ≤ P.address)
+    → (v + s ≤ w) ⊎ (w + t ≤ v)
+apart bm memory P Q v w s t separate some_s some_t s4 t4 v4 w4
+    (id, rs, tb, te, b, has_b, live, inside, at, twin, low_end, high_end, _) (id', rs', tb', te', b', has_b', live', inside', at', twin', low_end', high_end', _) order =
+    by_test (eqb id id')
+      (λ yes.
+        let same : id ≡ id' = (eqb-eq-true_iff id id').0 yes in
+        let entry : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs, tb, te) (rs', tb', te') = some-injective _ _ (sym at ∙ ap bm same ∙ at') in
+        let rs_is : rs ≡ rs' = ap (λ (x : ℕ × ℕ × ℕ). x.0) entry in
+        let tb_is : tb ≡ tb' = ap (λ (x : ℕ × ℕ × ℕ). x.1) entry in
+        elim order [
+          | inl before ↦ inl (omega (before, twin, twin', rs_is, tb_is))
+          | inr after ↦ inr (omega (after, twin, twin', rs_is, tb_is))
+        ])
+      (λ no. by_test (leb (v + s) w)
+        (λ yes. inl ((leb-eq-true_iff _ _).0 yes))
+        (λ no1. by_test (leb (w + t) v)
+          (λ yes. inr ((leb-eq-true_iff _ _).0 yes))
+          (λ no2.
+            let differ = (eqb-eq-false_iff id id').0 no in
+            let over1 = (leb-eq-false_iff (v + s) w).0 no1 in
+            let over2 = (leb-eq-false_iff (w + t) v).0 no2 in
+            absurd (differ (by_test (leb v w)
+              (λ first. shared ((leb-eq-true_iff v w).0 first) over1)
+              (λ second. sym_shared (omega ((leb-eq-false_iff v w).0 second)) over2))))))
+  where
+    part : (a s : ℕ) (b : Block) (x : ℕ) → a ≤ x → x + 2 ≤ a + s → is_inside (range a s) b.addresses ≡ true → is_inside (range x 2) b.addresses ≡ true
+    part a s b x lo hi inside = grind_qf only (lo, hi, inside)
+    -- `w` is a half word of both.
+    shared : v ≤ w → w < v + s → id ≡ id'
+    shared first over =
+        let x : ℕ = P.address + (w - v) in
+        apart_pair separate id id' rs tb te rs' tb' te' at at' b b' has_b has_b' live live' (w / 2) x Q.address
+          (omega (first, twin, w4)) (omega (twin', w4))
+          (part P.address s b x (omega first) (omega (first, over, s4, v4, w4)) inside)
+          (part Q.address t b' Q.address (omega refl) (omega (some_t, t4)) inside')
+    sym_shared : w ≤ v → v < w + t → id ≡ id'
+    sym_shared first over =
+        let x : ℕ = Q.address + (v - w) in
+        apart_pair separate id id' rs tb te rs' tb' te' at at' b b' has_b has_b' live live' (v / 2) P.address x
+          (omega (twin, v4)) (omega (first, twin', v4))
+          (part P.address s b P.address (omega refl) (omega (some_s, s4)) inside)
+          (part Q.address t b' x (omega first) (omega (first, over, t4, v4, w4)) inside')
+
+-- ## Half words of a block
+
+-- `h` is in the twin's block of `s` bytes at `w`.
+within : (bm : Map) (memory : Memory) (P : Pointer) (w s h : ℕ) → Region bm memory P w s → w ≤ 2 * h → 2 * h + 2 ≤ w + s → Within bm h
+within bm memory P w s h (id, rs, tb, te, _, _, _, _, at, _, low_end, high_end, _) lo hi = (id, rs, tb, te, at, omega (low_end, lo), omega (high_end, hi))
+
+run_within : (bm : Map) (memory : Memory) (P : Pointer) (w s : ℕ) → Region bm memory P w s → (h count : ℕ) → w ≤ 2 * h → 2 * (h + count) ≤ w + s
+    → AllWithin bm (halves h count)
+run_within bm memory P w s it h zero lo hi = tt
+run_within bm memory P w s it h (suc count) lo hi =
+    (within bm memory P w s h it lo (omega hi), run_within bm memory P w s it (suc h) count (omega lo) (omega hi))
+
+all_append : (bm : Map) (xs ys : List ℕ) → AllWithin bm xs → AllWithin bm ys → AllWithin bm (xs ++ ys)
+all_append bm [] ys _ it = it
+all_append bm (x ∷ xs) ys (first, more) it = (first, all_append bm xs ys more it)
+
+-- Half words of a run of written words.
+known_halves : (m : V.Mem) (a n : ℕ) → a % 4 ≡ 0 → Written m a n → (h count : ℕ) → a ≤ 2 * h → 2 * (h + count) ≤ a + 4 * n
+    → all_known m (halves h count) ≡ true
+known_halves m a n even known h zero _ _ = refl
+known_halves m a n even known h (suc count) lo hi =
+    let w : V.read_word m (a / 2 + 2 * ((h - a / 2) / 2)) < 4294967296 = known ((h - a / 2) / 2) (omega (even, lo, hi)) in
+    let at : a / 2 + 2 * ((h - a / 2) / 2) ≡ h - h % 2 = omega (even, lo) in
+    let w' : V.read_word m (h - h % 2) < 4294967296 = subst (λ k. V.read_word m k < 4294967296) at w in
+    let here : m h < 4294967296 = by_test (eqb (h % 2) 0)
+      (λ yes. let h0 : h - h % 2 - (h - h % 2) % 2 ≡ h = omega ((eqb-eq-true_iff (h % 2) 0).0 yes) in
+        let small : m (h - h % 2 - (h - h % 2) % 2) < 4294967296 = omega w' in subst (λ k. m k < 4294967296) h0 small)
+      (λ no. let h1 : h - h % 2 - (h - h % 2) % 2 + 1 ≡ h = omega ((eqb-eq-false_iff (h % 2) 0).0 no) in
+        let small : m (h - h % 2 - (h - h % 2) % 2 + 1) < 4294967296 = omega w' in subst (λ k. m k < 4294967296) h1 small) in
+    rw ((ltb-eq-true_iff (m h) 4294967296).1 here, known_halves m a n even known (suc h) count (omega lo) (omega hi)) refl
+
+known_append : (m : V.Mem) (xs ys : List ℕ) → all_known m xs ≡ true → all_known m ys ≡ true → all_known m (xs ++ ys) ≡ true
+known_append m [] ys _ it = it
+known_append m (x ∷ xs) ys known it =
+    let (first, more) = both_true (ltb (m x) 4294967296) (all_known m xs) known in rw (first, known_append m xs ys more it) refl
+
+-- The words written at the half words `p g`, for the `G` numbers `g` from `s` on.
+words_within : (bm : Map) (memory : Memory) (P : Pointer) (w n : ℕ) → Region bm memory P w (4 * n) → w % 4 ≡ 0 → (p v : ℕ → ℕ) (G s : ℕ)
+    → ((g : ℕ) → s ≤ g → g < s + G → (j : ℕ) × (p g ≡ w / 2 + 2 * j) × (j < n))
+    → AllWithin bm (written (writes_over (upto s G) λ g. word_writes (p g) (v g)))
+unfolding upto
+words_within bm memory P w n it w4 p v zero s each = tt
+words_within bm memory P w n it w4 p v (suc G) s each =
+    let (j, p_is, lt) = each s (omega refl) (omega refl) in
+    (within bm memory P w (4 * n) (p s - p s % 2) it (omega (p_is, w4)) (omega (p_is, w4, lt)),
+     (within bm memory P w (4 * n) (p s - p s % 2 + 1) it (omega (p_is, w4)) (omega (p_is, w4, lt)),
+     words_within bm memory P w n it w4 p v G (suc s) λ g lo hi. each g (omega lo) (omega hi)))
+
+shorter : (bm : Map) (memory : Memory) (P : Pointer) (w s t : ℕ) → t ≤ s → Region bm memory P w s → Region bm memory P w t
+shorter bm memory P w s t le (id, rs, tb, te, b, has_b, live, inside, at, twin, low_end, high_end, al) =
+    (id, rs, tb, te, b, has_b, live, grind_qf only (le, inside), at, twin, low_end, omega (high_end, le), al)
+
+-- ## The tests
+
+is_zero : {n : ℕ} → n ≡ 0 → eqb n 0 ≡ true
+is_zero {n} = (eqb-eq-true_iff n 0).1
+
+zero_of : {n : ℕ} → eqb n 0 ≡ true → n ≡ 0
+zero_of {n} = (eqb-eq-true_iff n 0).0
+
+is_less : {a b : ℕ} → a < b → ltb a b ≡ true
+is_less {a} {b} = (ltb-eq-true_iff a b).1
+
+is_most : {a b : ℕ} → a ≤ b → leb a b ≡ true
+is_most {a} {b} = (leb-eq-true_iff a b).1
+
+or_right : (a : Bool) {b : Bool} → b ≡ true → a || b ≡ true
+or_right true _ = refl
+or_right false is = is
+
+one_of : {a b c d : ℕ} → (a ≤ b) ⊎ (c ≤ d) → (leb a b || leb c d) ≡ true
+one_of (inl le) = rw (is_most le) refl
+one_of {a} {b} (inr le) = or_right (leb a b) (is_most le)
+
+which_of : (a b c d : ℕ) → (leb a b || leb c d) ≡ true → (a ≤ b) ⊎ (c ≤ d)
+which_of a b c d is = elim (either_true (leb a b) (leb c d) is) [
+  | inl le ↦ inl ((leb-eq-true_iff a b).0 le)
+  | inr le ↦ inr ((leb-eq-true_iff c d).0 le)
+]
+
+copy_facts : (y x n : ℕ) → copy_asks y x n ≡ true
+    → (0 < n) × (n ≤ 65536) × (x % 128 ≡ 0) × (y % 128 ≡ 0) × ((x + 128 * (n + 5) ≤ y) ⊎ (y + 128 * n ≤ x))
+copy_facts y x n is =
+    let order : Bool = leb (x + 128 * (n + 5)) y || leb (y + 128 * n) x in
+    let (s4, away) = both_true (ltb 0 n && leb n 65536 && eqb (x % 128) 0 && eqb (y % 128) 0) order is in
+    let (s3, y0) = both_true (ltb 0 n && leb n 65536 && eqb (x % 128) 0) (eqb (y % 128) 0) s4 in
+    let (s2, x0) = both_true (ltb 0 n && leb n 65536) (eqb (x % 128) 0) s3 in
+    let (some_n, most_n) = both_true (ltb 0 n) (leb n 65536) s2 in
+    ((ltb-eq-true_iff 0 n).0 some_n, (leb-eq-true_iff n 65536).0 most_n, zero_of x0, zero_of y0, which_of _ _ _ _ away)
+
+bitrev_facts : (y x : ℕ) → bitrev_asks y x ≡ true → (y % 4096 ≡ 0) × (x % 128 ≡ 0) × ((x + 4096 ≤ y) ⊎ (y + 4096 ≤ x))
+bitrev_facts y x is =
+    let (s2, away) = both_true (eqb (y % 4096) 0 && eqb (x % 128) 0) (leb (x + 4096) y || leb (y + 4096) x) is in
+    let (y0, x0) = both_true (eqb (y % 4096) 0) (eqb (x % 128) 0) s2 in
+    (zero_of y0, zero_of x0, which_of _ _ _ _ away)
+
+-- ## The kernels
+
+mod _ (kernels : Kernels) (fresh : Bool) (bm : Map) (e : V.Locals) (xs : List V.Operand) (m : V.Mem) (memory : Memory) (mirror : Mirror bm m memory) (lies : Residues bm) where
+  abbrev ws : List ℕ
+  ws = map (V.val e) xs
+
+  copy_permits : kernels copy_k ≡ some copy_reads → (values : List Value) → Args bm memory e values xs → Valid values ((0, 128 * arg ws 2) ∷ []) memory → CopyMet m ws memory values
+      → Permits kernels fresh bm copy_k ws m
+  copy_permits told [ ptr y, ptr x, int t (pos n) ] args (y_valid, _) (asks, x_valid, x_known) =
+      let values : List Value = [ ptr y, ptr x, int t (pos n) ] in
+      let n_is : n ≡ arg ws 2 = count_at values xs args 2 n refl in
+      let (some_n, most_n, x0, y0, away) = copy_facts y.address x.address n asks in
+      let at_y = args_at values xs args 0 y refl in
+      let at_x = args_at values xs args 1 x refl in
+      let Y : Region bm memory y (arg ws 0) (128 * n) =
+        region bm memory y (arg ws 0) (128 * n) mirror.0 at_y (omega some_n) (subst⁻¹ (λ k. ValidAt memory (ptr y) (128 * k)) n_is y_valid) in
+      let X : Region bm memory x (arg ws 1) (128 * (n + 5)) = region bm memory x (arg ws 1) (128 * (n + 5)) mirror.0 at_x (omega some_n) x_valid in
+      let ry = residue bm memory y (arg ws 0) (128 * n) lies Y in
+      let rx = residue bm memory x (arg ws 1) (128 * (n + 5)) lies X in
+      let y1 : arg ws 0 % 128 ≡ 0 = omega (ry, y0) in
+      let x1 : arg ws 1 % 128 ≡ 0 = omega (rx, x0) in
+      let clear = apart bm memory x y (arg ws 1) (arg ws 0) (128 * (n + 5)) (128 * n) mirror.1 (omega some_n) (omega some_n) (omega refl) (omega refl) (omega x1) (omega y1) X Y away in
+      let clear' : (arg ws 1 / 2 / 2 + 32 * (arg ws 2 + 5) ≤ arg ws 0 / 2 / 2) ⊎ (arg ws 0 / 2 / 2 + 32 * arg ws 2 ≤ arg ws 1 / 2 / 2) = elim clear [
+        | inl before ↦ inl (omega (before, n_is, x1, y1))
+        | inr after ↦ inr (omega (after, n_is, x1, y1))
+      ] in
+      let t0 : ltb 0 (arg ws 2) ≡ true = is_less (omega (n_is, some_n)) in
+      let t1 : eqb (arg ws 1 / 2 % 64) 0 ≡ true = is_zero (omega x1) in
+      let t2 : eqb (arg ws 0 / 2 % 64) 0 ≡ true = is_zero (omega y1) in
+      let t3 : ltb (arg ws 1 / 2 + 64 * (arg ws 2 + 6)) 4294967296 ≡ true = is_less (omega (n_is, most_n, at_x.2)) in
+      let t4 : ltb (arg ws 0 / 2 + 64 * (arg ws 2 + 1)) 4294967296 ≡ true = is_less (omega (n_is, most_n, at_y.2)) in
+      let t5 : (leb (arg ws 1 / 2 / 2 + 32 * (arg ws 2 + 5)) (arg ws 0 / 2 / 2) || leb (arg ws 0 / 2 / 2 + 32 * arg ws 2) (arg ws 1 / 2 / 2)) ≡ true = one_of clear' in
+      let t6 : leb (arg ws 2) 65536 ≡ true = is_most (omega (n_is, most_n)) in
+      let t7 : eqb (arg ws 0 % 2) 0 ≡ true = is_zero (omega y1) in
+      let t8 : eqb (arg ws 1 % 2) 0 ≡ true = is_zero (omega x1) in
+      (rw (t0, t1, t2, t3, t4, t5, t6, t7, t8) refl,
+       copy_reads, told,
+       run_within bm memory x (arg ws 1) (128 * (n + 5)) X (arg ws 1 / 2) (64 * arg ws 2) (omega x1) (omega (x1, n_is)),
+       (λ _. known_halves m (arg ws 1) (32 * (n + 5)) (omega x1) x_known (arg ws 1 / 2) (64 * arg ws 2) (omega x1) (omega (x1, n_is))),
+       words_within bm memory y (arg ws 0) (32 * n) (subst (Region bm memory y (arg ws 0)) (omega refl) Y) (omega y1) _ _ (32 * arg ws 2) 0
+         λ g _ hi. (g, refl, omega (hi, n_is)))
+  copy_permits _ _ _ _ never = absurd never
+
+  bitrev_permits : kernels bitrev_k ≡ some bitrev_reads → (values : List Value) → Args bm memory e values xs → Valid values ((0, 4096) ∷ []) memory → BitrevMet m ws memory values
+      → Permits kernels fresh bm bitrev_k ws m
+  bitrev_permits told [ ptr y, ptr x ] args (y_valid, _) (asks, x_valid, x_known) =
+      let values : List Value = [ ptr y, ptr x ] in
+      let (y0, x0, away) = bitrev_facts y.address x.address asks in
+      let at_y = args_at values xs args 0 y refl in
+      let at_x = args_at values xs args 1 x refl in
+      let Y : Region bm memory y (arg ws 0) 4096 = region bm memory y (arg ws 0) 4096 mirror.0 at_y omega y_valid in
+      let X : Region bm memory x (arg ws 1) 4096 = region bm memory x (arg ws 1) 4096 mirror.0 at_x omega x_valid in
+      let ry = residue bm memory y (arg ws 0) 4096 lies Y in
+      let rx = residue bm memory x (arg ws 1) 4096 lies X in
+      let y1 : arg ws 0 % 4096 ≡ 0 = omega (ry, y0) in
+      let x1 : arg ws 1 % 128 ≡ 0 = omega (rx, x0) in
+      let clear = apart bm memory x y (arg ws 1) (arg ws 0) 4096 4096 mirror.1 omega omega refl refl (omega x1) (omega y1) X Y away in
+      let clear' : (arg ws 1 / 2 / 2 + 1024 ≤ arg ws 0 / 2 / 2) ⊎ (arg ws 0 / 2 / 2 + 1024 ≤ arg ws 1 / 2 / 2) = elim clear [
+        | inl before ↦ inl (omega (before, x1, y1))
+        | inr after ↦ inr (omega (after, x1, y1))
+      ] in
+      let t0 : eqb (arg ws 0 / 2 % 2048) 0 ≡ true = is_zero (omega y1) in
+      let t1 : ltb (arg ws 0 / 2 + 2048 + 64) 4294967296 ≡ true = is_less (omega at_y.2) in
+      let t2 : eqb (arg ws 1 / 2 % 64) 0 ≡ true = is_zero (omega x1) in
+      let t3 : ltb (arg ws 1 / 2 + 64 * 33) 4294967296 ≡ true = is_less (omega at_x.2) in
+      let t4 : (leb (arg ws 1 / 2 / 2 + 1024) (arg ws 0 / 2 / 2) || leb (arg ws 0 / 2 / 2 + 1024) (arg ws 1 / 2 / 2)) ≡ true = one_of clear' in
+      let t5 : eqb (arg ws 0 % 2) 0 ≡ true = is_zero (omega y1) in
+      let t6 : eqb (arg ws 1 % 2) 0 ≡ true = is_zero (omega x1) in
+      (rw (t0, t1, t2, t3, t4, t5, t6) refl,
+       bitrev_reads, told,
+       run_within bm memory x (arg ws 1) 4096 X (arg ws 1 / 2) 2048 (omega x1) (omega x1),
+       (λ _. known_halves m (arg ws 1) 1024 (omega x1) x_known (arg ws 1 / 2) 2048 (omega x1) (omega x1)),
+       words_within bm memory y (arg ws 0) 1024 Y (omega y1) _ _ 1024 0 λ g _ hi. (rev10 g, refl, rev10_lt g (omega hi)))
+  bitrev_permits _ _ _ _ never = absurd never
+
+  sum_lo2_permits : kernels sum_lo2_k ≡ some sum_lo2_reads → (values : List Value) → Args bm memory e values xs → SumMet m ws memory values → Permits kernels fresh bm sum_lo2_k ws m
+  sum_lo2_permits told [ ptr x ] args (even, x_valid, x_known) =
+      let at_x = args_at [ ptr x ] xs args 0 x refl in
+      let X : Region bm memory x (arg ws 0) 128 = region bm memory x (arg ws 0) 128 mirror.0 at_x omega x_valid in
+      let x4 : arg ws 0 % 4 ≡ 0 = omega (residue bm memory x (arg ws 0) 128 lies X, even) in
+      let t0 : eqb (arg ws 0 % 4) 0 ≡ true = is_zero x4 in
+      let t1 : leb (arg ws 0 / 2 + 64) 4294967296 ≡ true = is_most (omega at_x.2) in
+      (rw (t0, t1) refl, sum_lo2_reads, told,
+       run_within bm memory x (arg ws 0) 128 X (arg ws 0 / 2) 64 (omega x4) (omega x4),
+       (λ _. known_halves m (arg ws 0) 32 x4 x_known (arg ws 0 / 2) 64 (omega x4) (omega x4)), tt)
+  sum_lo2_permits _ _ _ never = absurd never
+
+  -- What the tests on Rattle's pointers say of the twin's words, input by input; `y` is where the `out` lines are written.
+  inputs_permit : (y : Pointer) (out n : ℕ) → 0 < out → arg ws 0 % 128 ≡ 0 → Region bm memory y (arg ws 0) (128 * out)
+      → (fs : List (ℕ → ℕ)) (ps : List Pointer) (args : List ℕ) → inputs_ask y.address out n fs (addresses ps) ≡ true → Pointed bm memory fs ps args
+      → Loaded m memory n fs ps args
+      → (inputs_ask (arg ws 0) out n fs args ≡ true) × AllWithin bm (reads_after n fs args) × (all_known m (reads_after n fs args) ≡ true)
+  inputs_permit y out n some_out y1 Y [] ps args _ _ _ = (refl, tt, refl)
+  inputs_permit y out n some_out y1 Y (f ∷ fs) (p ∷ ps) (w ∷ args) asks (at, pointed) ((valid, its_words), loaded) =
+      let (line, some_lines, away, more) = first_input y.address out n f fs p.address (addresses ps) asks in
+      let (asked, inside, words) = inputs_permit y out n some_out y1 Y fs ps args more pointed loaded in
+      let X : Region bm memory p w (128 * f n) = region bm memory p w (128 * f n) mirror.0 at (omega some_lines) valid in
+      let w1 : w % 128 ≡ 0 = omega (residue bm memory p w (128 * f n) lies X, line) in
+      let clear = apart bm memory p y w (arg ws 0) (128 * f n) (128 * out) mirror.1 (omega some_lines) (omega some_out) (omega refl) (omega refl) (omega w1) (omega y1) X Y
+        (which_of _ _ _ _ away) in
+      (rw (is_zero w1, is_less some_lines, one_of clear, asked) refl,
+       all_append bm (halves (w / 2) (64 * f n)) (reads_after n fs args)
+         (run_within bm memory p w (128 * f n) X (w / 2) (64 * f n) (omega w1) (omega w1)) inside,
+       known_append m (halves (w / 2) (64 * f n)) (reads_after n fs args)
+         (known_halves m w (32 * f n) (omega w1) its_words (w / 2) (64 * f n) (omega w1) (omega w1)) words)
+  inputs_permit _ _ _ _ _ _ (_ ∷ _) [] _ _ never _ = absurd never
+  inputs_permit _ _ _ _ _ _ (_ ∷ _) (_ ∷ _) [] _ never _ = absurd never
+
+  -- What is asked of a kernel over lines beside its reads in the table: its arguments pass the test, what it reads lies in blocks and was written, and it writes in a block.
+  abbrev Asked : String → LineKernel → Type 0
+  Asked sym kernel = ((line_k sym kernel).pre ws ≡ true) × AllWithin bm (line_reads kernel ws) × (all_known m (line_reads kernel ws) ≡ true)
+      × AllWithin bm (written ((line_k sym kernel).sem ws m).1)
+
+  line_asked : (sym : String) (kernel : LineKernel) (values : List Value) → Valid values ((0, 128 * kernel.lines (line_count kernel ws)) ∷ []) memory
+      → (y : Pointer) (ps : List Pointer) (n : ℕ) → Named bm memory kernel.inputs values ws y ps n → RunMet kernel m ws memory y ps n → Asked sym kernel
+  line_asked sym kernel values (y_valid, _) y ps n (y_is, y_at, pointed, n_is) (asks_n, loaded_n) =
+      let count : ℕ = line_count kernel ws in
+      let out : ℕ = kernel.lines count in
+      let asks : line_asks kernel y.address (addresses ps) count ≡ true = subst (λ n. line_asks kernel y.address (addresses ps) n ≡ true) n_is asks_n in
+      let loaded : Loaded m memory count kernel.inputs ps (after_first ws) = subst (λ n. Loaded m memory n kernel.inputs ps (after_first ws)) n_is loaded_n in
+      let (some_n, most_n, y0, some_out, inputs) = line_facts kernel y.address (addresses ps) count asks in
+      let Y : Region bm memory y (arg ws 0) (128 * out) =
+        region bm memory y (arg ws 0) (128 * out) mirror.0 y_at (omega some_out) (subst (λ (v : Value). ValidAt memory v (128 * out)) y_is y_valid) in
+      let y1 : arg ws 0 % 128 ≡ 0 = omega (residue bm memory y (arg ws 0) (128 * out) lies Y, y0) in
+      let (asked, inside, words) = inputs_permit y out count some_out y1 Y kernel.inputs ps (after_first ws) inputs pointed loaded in
+      (rw (is_less some_n, is_most most_n, is_zero y1, is_less some_out, asked) refl, inside, words,
+       words_within bm memory y (arg ws 0) (32 * out) (subst (Region bm memory y (arg ws 0)) (omega refl) Y) (omega y1) _ _ (32 * out) 0 λ g _ hi. (g, refl, omega hi))
+
+  line_permits : (sym : String) (kernel : LineKernel) → kernels (line_k sym kernel) ≡ some (line_reads kernel) → (values : List Value) → Args bm memory e values xs
+      → Valid values ((0, 128 * kernel.lines (line_count kernel ws)) ∷ []) memory → LineMet kernel m ws memory values → Permits kernels fresh bm (line_k sym kernel) ws m
+  line_permits sym kernel told values args valid (y, ps, n, found, met) =
+      let (asks, inside, words, writes) = line_asked sym kernel values valid y ps n (arguments_at kernel.inputs values xs args y ps n found) met in
+      (asks, line_reads kernel, told, inside, (λ _. words), writes)
+
+  with_permits : (sym : String) (kernel : LineKernelWith) → kernels (with_k sym kernel) ≡ some (with_reads kernel) → (values : List Value) → Args bm memory e values xs
+      → Valid values ((0, 128 * kernel.lines (line_count (line_at_number kernel ws) ws)) ∷ []) memory → WithMet kernel m ws memory values → Permits kernels fresh bm (with_k sym kernel) ws m
+  with_permits sym kernel told values args valid (y, ps, n, t, found, in_range, met) =
+      let (named, t_is) = arguments_with_at kernel.inputs values xs args y ps n t found in
+      let (asks, inside, words, writes) = line_asked sym (line_at_number kernel ws) values valid y ps n named (subst (λ t. RunMet (with_number kernel t) m ws memory y ps n) t_is met) in
+      let its_number : number_asks kernel (line_number kernel ws) ≡ true = subst (λ t. number_asks kernel t ≡ true) t_is in_range in
+      (rw (its_number, asks) refl, with_reads kernel, told, inside, (λ _. words), writes)
+
+-- **What a hunt asks of the kernels.**
+permits : (kernels : Kernels) (fresh : Bool) (g : V.Foreign) (code : List Value → Concrete → Code) (footprint : List ℕ → List (ℕ × ℕ)) → (it : HasCode kernels g code footprint)
+    → (bm : Map) (values : List Value) (e : V.Locals) (xs : List V.Operand) (m : V.Mem) (memory : Memory)
+    → Residues bm → Args bm memory e values xs → Mirror bm m memory → Valid values (footprint (map (V.val e) xs)) memory → Met it m (map (V.val e) xs) memory values
+    → Permits kernels fresh bm g (map (V.val e) xs) m
+permits kernels fresh _ _ _ (copies told) bm values e xs m memory lies args mirror valid met = copy_permits kernels fresh bm e xs m memory mirror lies told values args valid met
+permits kernels fresh _ _ _ (reverses told) bm values e xs m memory lies args mirror valid met = bitrev_permits kernels fresh bm e xs m memory mirror lies told values args valid met
+permits kernels fresh _ _ _ (lines sym kernel _ told) bm values e xs m memory lies args mirror valid met = line_permits kernels fresh bm e xs m memory mirror lies sym kernel told values args valid met
+permits kernels fresh _ _ _ (lines_with sym kernel _ told) bm values e xs m memory lies args mirror valid met =
+    with_permits kernels fresh bm e xs m memory mirror lies sym kernel told values args valid met
+permits kernels fresh _ _ _ (sums told) bm values e xs m memory lies args mirror valid met = sum_lo2_permits kernels fresh bm e xs m memory mirror lies told values args met
+
+-- **`ForeignRuns` in a hunt without bound**, for programs that call only kernels of the table and have their code. So `NotStuck.not_stuck_in` holds of
+-- such a program.
+pub kernels_hunted : (program : Program) (Returns : Outcomes) (prog : V.Program) (types : Decls)
+    (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String)
+    (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (need : String → ℕ) (footprint : FunctionId → List ℕ → List (ℕ × ℕ)) (own : String → (top : ℕ) → ℕ → Bool) (G : ℕ → Bool) (fresh : Bool) {kernels : Kernels}
+    → ((id : FunctionId) (g : V.Foreign) → foreigns id ≡ some g
+        → HasCode kernels g (program.foreign id) (footprint id) × (program.functions id ≡ none))
+    → ForeignRuns program Returns prog (V.hunting own (some kernels) G none fresh) types foreigns names narrow little aligned need footprint
+kernels_hunted program Returns prog types foreigns names narrow little aligned need footprint own G fresh {kernels} has_code id g is =
+    let (it, no_mir) = has_code id g is in
+    (refl, (λ bm values result e xs m memory v args kept mirror _ v_is.
+      entered program Returns (program.foreign id) id values result no_mir refl
+        (weaker (watch_of program Returns)
+          (kernel_gives program Returns g (program.foreign id) (footprint id) it bm values result e xs m memory v args kept mirror v_is)
+          λ _ _ both. both.0)),
+     λ _ bm values result e xs m memory lies args kept mirror.
+      entered program Returns (program.foreign id) id values result no_mir refl
+        (weaker (watch_of program Returns)
+          (kernel_gives program Returns g (program.foreign id) (footprint id) it bm values result e xs m memory (g.sem (map (V.val e) xs) m).0 args kept mirror λ _. refl)
+          λ _ _ (called, met). permits kernels fresh g (program.foreign id) (footprint id) it bm values e xs m memory lies args mirror called.4 met))

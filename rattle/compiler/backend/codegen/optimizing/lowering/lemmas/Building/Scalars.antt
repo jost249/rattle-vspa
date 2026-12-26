@@ -4,7 +4,8 @@
 -- A scalar's layout follows from its type.
 
 from Prim.Native.Nat use ℕ
-from Rattle.layout.specs.Internal.Functions use IsCurrent, answers_of
+from Rattle.layout.specs.Internal.Functions use IsCurrent, answers_of, word_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.specs.Internal.Lookups use is_resolved, resolved, scalar_extent
 from Rattle.layout.specs.Lemmas.Functions use scalar_at_is_resolved
 from Rattle.layout.specs.Lemmas.Ids use current_scalar, scalar_found, shape_is_current
@@ -35,26 +36,48 @@ mod _ (layouts : Layouts) where
   as_scalar : (ty : Ty) (shape : ShapeId)
       → IsScalar ty
       → (answers_of layouts).shape ty ≡ Some shape
-      → ((answers_of layouts).kind shape ≡ Kind.Scalar (resolved ty))
-        × ((answers_of layouts).layout shape ≡ scalar_extent (resolved ty))
+      → ((answers_of layouts).kind shape ≡ Kind.Scalar (resolved (word_of layouts) ty))
+        × ((answers_of layouts).layout shape ≡ scalar_extent (word_of layouts) (resolved (word_of layouts) ty))
   as_scalar ty shape scalar found =
       let own = scalar_found layouts ty scalar in
       let same : shape ≡ own.id = cc only (found, own.found) in rw same (own.kind, own.layout)
 
-  resolved_goes : (ty : Ty)
+  resolved_goes_64 : (ty : Ty)
       → is_resolved ty ≡ true
-      → direct_for (Kind.Scalar ty) (scalar_extent ty).size
+      → direct_for (Kind.Scalar ty) (scalar_extent Word.Bits64 ty).size
         ≡ passing_of (repr_of_known (shapes_of layouts) (ty_of ty))
   unfolding scalar_extent
-  resolved_goes (Ty.Term _) never = absurd (cc only never)
-  resolved_goes Ty.Usize never = absurd (cc only never)
-  resolved_goes Ty.Isize never = absurd (cc only never)
-  resolved_goes (Ty.Int IntTy.U128) _ =
+  resolved_goes_64 (Ty.Term _) never = absurd (cc only never)
+  resolved_goes_64 Ty.Usize never = absurd (cc only never)
+  resolved_goes_64 Ty.Isize never = absurd (cc only never)
+  resolved_goes_64 (Ty.Int IntTy.U128) _ =
       rw (scalar_found layouts (Ty.Int IntTy.U128) λ _ never. cc only never).found
-  resolved_goes (Ty.Int IntTy.I128) _ =
+  resolved_goes_64 (Ty.Int IntTy.I128) _ =
       rw (scalar_found layouts (Ty.Int IntTy.I128) λ _ never. cc only never).found
-  resolved_goes (Ty.Int _) _ = refl
-  resolved_goes _ _ = refl
+  resolved_goes_64 (Ty.Int _) _ = refl
+  resolved_goes_64 _ _ = refl
+
+  resolved_goes_32 : (ty : Ty)
+      → is_resolved ty ≡ true
+      → direct_for (Kind.Scalar ty) (scalar_extent Word.Bits32 ty).size
+        ≡ passing_of (repr_of_known (shapes_of layouts) (ty_of ty))
+  unfolding scalar_extent
+  resolved_goes_32 (Ty.Term _) never = absurd (cc only never)
+  resolved_goes_32 Ty.Usize never = absurd (cc only never)
+  resolved_goes_32 Ty.Isize never = absurd (cc only never)
+  resolved_goes_32 (Ty.Int IntTy.U128) _ =
+      rw (scalar_found layouts (Ty.Int IntTy.U128) λ _ never. cc only never).found
+  resolved_goes_32 (Ty.Int IntTy.I128) _ =
+      rw (scalar_found layouts (Ty.Int IntTy.I128) λ _ never. cc only never).found
+  resolved_goes_32 (Ty.Int _) _ = refl
+  resolved_goes_32 _ _ = refl
+
+  resolved_goes : (word : Word) → (ty : Ty)
+      → is_resolved ty ≡ true
+      → direct_for (Kind.Scalar ty) (scalar_extent word ty).size
+        ≡ passing_of (repr_of_known (shapes_of layouts) (ty_of ty))
+  resolved_goes Word.Bits32 = resolved_goes_32
+  resolved_goes Word.Bits64 = resolved_goes_64
 
   term_goes : (term : ℕ) (shape : ShapeId) (kind : Kind)
       → IsCurrent layouts shape
@@ -62,19 +85,35 @@ mod _ (layouts : Layouts) where
       → direct_at layouts shape ≡ passing_of (repr_of_shape (shapes_of layouts) term (some shape))
   term_goes _ shape (Kind.Scalar ty) current is_kind =
       let (found, extent) = current_scalar layouts shape ty current is_kind in
-      rw (is_kind, extent) (resolved_goes ty (scalar_at_is_resolved _ ty found))
+      rw (is_kind, extent) (resolved_goes (word_of layouts) ty (scalar_at_is_resolved _ ty found))
   term_goes _ shape _ _ is_kind = rw is_kind (
       by_test (leb ((answers_of layouts).layout shape).size largest_fixed) (λ small. rw small)
         λ large. rw large (grind_qf only large))
 
-  scalar_goes : (ty : Ty)
+  scalar_goes_64 : (ty : Ty)
       → IsScalar ty
-      → direct_for (Kind.Scalar (resolved ty)) (scalar_extent (resolved ty)).size
+      → direct_for (Kind.Scalar (resolved Word.Bits64 ty)) (scalar_extent Word.Bits64 (resolved Word.Bits64 ty)).size
         ≡ passing_for (shapes_of layouts) (ty_of ty)
-  scalar_goes (Ty.Term term) other = absurd (other term refl)
-  scalar_goes Ty.Usize _ = resolved_goes (Ty.Int IntTy.U64) refl
-  scalar_goes Ty.Isize _ = resolved_goes (Ty.Int IntTy.I64) refl
-  scalar_goes ty _ = resolved_goes ty refl
+  scalar_goes_64 (Ty.Term term) other = absurd (other term refl)
+  scalar_goes_64 Ty.Usize _ = resolved_goes_64 (Ty.Int IntTy.U64) refl
+  scalar_goes_64 Ty.Isize _ = resolved_goes_64 (Ty.Int IntTy.I64) refl
+  scalar_goes_64 ty _ = resolved_goes_64 ty refl
+
+  scalar_goes_32 : (ty : Ty)
+      → IsScalar ty
+      → direct_for (Kind.Scalar (resolved Word.Bits32 ty)) (scalar_extent Word.Bits32 (resolved Word.Bits32 ty)).size
+        ≡ passing_for (shapes_of layouts) (ty_of ty)
+  scalar_goes_32 (Ty.Term term) other = absurd (other term refl)
+  scalar_goes_32 Ty.Usize _ = resolved_goes_32 (Ty.Int IntTy.U32) refl
+  scalar_goes_32 Ty.Isize _ = resolved_goes_32 (Ty.Int IntTy.I32) refl
+  scalar_goes_32 ty _ = resolved_goes_32 ty refl
+
+  scalar_goes : (word : Word) → (ty : Ty)
+      → IsScalar ty
+      → direct_for (Kind.Scalar (resolved word ty)) (scalar_extent word (resolved word ty)).size
+        ≡ passing_for (shapes_of layouts) (ty_of ty)
+  scalar_goes Word.Bits32 = scalar_goes_32
+  scalar_goes Word.Bits64 = scalar_goes_64
 
   scalar_is_declared : (ty : Ty) (shape : ShapeId)
       → IsScalar ty
@@ -82,27 +121,49 @@ mod _ (layouts : Layouts) where
       → direct_at layouts shape ≡ passing_for (shapes_of layouts) (ty_of ty)
   scalar_is_declared ty shape scalar found =
       let (kind, extent) = as_scalar ty shape scalar found in
-      rw (kind, extent) (scalar_goes ty scalar)
+      rw (kind, extent) (scalar_goes (word_of layouts) ty scalar)
 
   pub is_declared : (ty : Ty) → IsDeclared layouts ty
   is_declared (Ty.Term term) shape found =
       rw found (term_goes term shape _ (shape_is_current layouts _ shape found) refl)
   is_declared ty shape found = scalar_is_declared ty shape (λ _ never. cc only never) found
 
-  resolved_returns : (ty : Ty)
+  resolved_returns_64 : (ty : Ty)
       → is_resolved ty ≡ true
-      → direct_result_for (Kind.Scalar ty) (scalar_extent ty).size
+      → direct_result_for (Kind.Scalar ty) (scalar_extent Word.Bits64 ty).size
         ≡ returning_of (repr_of_known (shapes_of layouts) (ty_of ty))
   unfolding scalar_extent
-  resolved_returns (Ty.Term _) never = absurd (cc only never)
-  resolved_returns Ty.Usize never = absurd (cc only never)
-  resolved_returns Ty.Isize never = absurd (cc only never)
-  resolved_returns (Ty.Int IntTy.U128) _ =
+  resolved_returns_64 (Ty.Term _) never = absurd (cc only never)
+  resolved_returns_64 Ty.Usize never = absurd (cc only never)
+  resolved_returns_64 Ty.Isize never = absurd (cc only never)
+  resolved_returns_64 (Ty.Int IntTy.U128) _ =
       rw (scalar_found layouts (Ty.Int IntTy.U128) λ _ never. cc only never).found
-  resolved_returns (Ty.Int IntTy.I128) _ =
+  resolved_returns_64 (Ty.Int IntTy.I128) _ =
       rw (scalar_found layouts (Ty.Int IntTy.I128) λ _ never. cc only never).found
-  resolved_returns (Ty.Int _) _ = refl
-  resolved_returns _ _ = refl
+  resolved_returns_64 (Ty.Int _) _ = refl
+  resolved_returns_64 _ _ = refl
+
+  resolved_returns_32 : (ty : Ty)
+      → is_resolved ty ≡ true
+      → direct_result_for (Kind.Scalar ty) (scalar_extent Word.Bits32 ty).size
+        ≡ returning_of (repr_of_known (shapes_of layouts) (ty_of ty))
+  unfolding scalar_extent
+  resolved_returns_32 (Ty.Term _) never = absurd (cc only never)
+  resolved_returns_32 Ty.Usize never = absurd (cc only never)
+  resolved_returns_32 Ty.Isize never = absurd (cc only never)
+  resolved_returns_32 (Ty.Int IntTy.U128) _ =
+      rw (scalar_found layouts (Ty.Int IntTy.U128) λ _ never. cc only never).found
+  resolved_returns_32 (Ty.Int IntTy.I128) _ =
+      rw (scalar_found layouts (Ty.Int IntTy.I128) λ _ never. cc only never).found
+  resolved_returns_32 (Ty.Int _) _ = refl
+  resolved_returns_32 _ _ = refl
+
+  resolved_returns : (word : Word) → (ty : Ty)
+      → is_resolved ty ≡ true
+      → direct_result_for (Kind.Scalar ty) (scalar_extent word ty).size
+        ≡ returning_of (repr_of_known (shapes_of layouts) (ty_of ty))
+  resolved_returns Word.Bits32 = resolved_returns_32
+  resolved_returns Word.Bits64 = resolved_returns_64
 
   term_returns : (term : ℕ) (shape : ShapeId) (kind : Kind)
       → IsCurrent layouts shape
@@ -111,19 +172,35 @@ mod _ (layouts : Layouts) where
         ≡ returning_of (repr_of_shape (shapes_of layouts) term (some shape))
   term_returns _ shape (Kind.Scalar ty) current is_kind =
       let (found, extent) = current_scalar layouts shape ty current is_kind in
-      rw (is_kind, extent) (resolved_returns ty (scalar_at_is_resolved _ ty found))
+      rw (is_kind, extent) (resolved_returns (word_of layouts) ty (scalar_at_is_resolved _ ty found))
   term_returns _ shape _ _ is_kind = rw is_kind (
       by_test (leb ((answers_of layouts).layout shape).size largest_fixed) (λ small. rw small)
         λ large. rw large (grind_qf only large))
 
-  scalar_returns : (ty : Ty)
+  scalar_returns_64 : (ty : Ty)
       → IsScalar ty
-      → direct_result_for (Kind.Scalar (resolved ty)) (scalar_extent (resolved ty)).size
+      → direct_result_for (Kind.Scalar (resolved Word.Bits64 ty)) (scalar_extent Word.Bits64 (resolved Word.Bits64 ty)).size
         ≡ returning_of (repr_of (shapes_of layouts) (ty_of ty))
-  scalar_returns (Ty.Term term) other = absurd (other term refl)
-  scalar_returns Ty.Usize _ = resolved_returns (Ty.Int IntTy.U64) refl
-  scalar_returns Ty.Isize _ = resolved_returns (Ty.Int IntTy.I64) refl
-  scalar_returns ty _ = resolved_returns ty refl
+  scalar_returns_64 (Ty.Term term) other = absurd (other term refl)
+  scalar_returns_64 Ty.Usize _ = resolved_returns_64 (Ty.Int IntTy.U64) refl
+  scalar_returns_64 Ty.Isize _ = resolved_returns_64 (Ty.Int IntTy.I64) refl
+  scalar_returns_64 ty _ = resolved_returns_64 ty refl
+
+  scalar_returns_32 : (ty : Ty)
+      → IsScalar ty
+      → direct_result_for (Kind.Scalar (resolved Word.Bits32 ty)) (scalar_extent Word.Bits32 (resolved Word.Bits32 ty)).size
+        ≡ returning_of (repr_of (shapes_of layouts) (ty_of ty))
+  scalar_returns_32 (Ty.Term term) other = absurd (other term refl)
+  scalar_returns_32 Ty.Usize _ = resolved_returns_32 (Ty.Int IntTy.U32) refl
+  scalar_returns_32 Ty.Isize _ = resolved_returns_32 (Ty.Int IntTy.I32) refl
+  scalar_returns_32 ty _ = resolved_returns_32 ty refl
+
+  scalar_returns : (word : Word) → (ty : Ty)
+      → IsScalar ty
+      → direct_result_for (Kind.Scalar (resolved word ty)) (scalar_extent word (resolved word ty)).size
+        ≡ returning_of (repr_of (shapes_of layouts) (ty_of ty))
+  scalar_returns Word.Bits32 = scalar_returns_32
+  scalar_returns Word.Bits64 = scalar_returns_64
 
   scalar_result_is_declared : (ty : Ty) (shape : ShapeId)
       → IsScalar ty
@@ -131,7 +208,7 @@ mod _ (layouts : Layouts) where
       → direct_result_at layouts shape ≡ returning_of (repr_of (shapes_of layouts) (ty_of ty))
   scalar_result_is_declared ty shape scalar found =
       let (kind, extent) = as_scalar ty shape scalar found in
-      rw (kind, extent) (scalar_returns ty scalar)
+      rw (kind, extent) (scalar_returns (word_of layouts) ty scalar)
 
   pub result_is_as_declared : (ty : Ty) → IsDeclaredResult layouts ty
   result_is_as_declared (Ty.Term term) shape found =
@@ -149,22 +226,45 @@ mod _ (layouts : Layouts) where
       × (is_unit_type (ty_of ty) ≡ true
           → (size ≡ 0) × ((leb size 8 && is_number_kind kind) ≡ false))
 
-  scalar_is_sorted : (ty : Ty)
+  scalar_is_sorted_64 : (ty : Ty)
       → IsScalar ty
-      → IsSortedAs ty (Kind.Scalar (resolved ty)) (scalar_extent (resolved ty)).size
+      → IsSortedAs ty (Kind.Scalar (resolved Word.Bits64 ty)) (scalar_extent Word.Bits64 (resolved Word.Bits64 ty)).size
   unfolding scalar_extent
-  scalar_is_sorted (Ty.Term term) other = absurd (other term refl)
-  scalar_is_sorted Ty.Unit _ = (λ never. absurd (cc only never), λ _. (refl, refl))
-  scalar_is_sorted (Ty.Int IntTy.U128) _ =
+  scalar_is_sorted_64 (Ty.Term term) other = absurd (other term refl)
+  scalar_is_sorted_64 Ty.Unit _ = (λ never. absurd (cc only never), λ _. (refl, refl))
+  scalar_is_sorted_64 (Ty.Int IntTy.U128) _ =
       (λ never. absurd (cc only never), λ never. absurd (cc only never))
-  scalar_is_sorted (Ty.Int IntTy.I128) _ =
+  scalar_is_sorted_64 (Ty.Int IntTy.I128) _ =
       (λ never. absurd (cc only never), λ never. absurd (cc only never))
-  scalar_is_sorted (Ty.Int _) _ = (λ _. refl, λ never. absurd (cc only never))
-  scalar_is_sorted (Ty.Float _) _ =
+  scalar_is_sorted_64 (Ty.Int _) _ = (λ _. refl, λ never. absurd (cc only never))
+  scalar_is_sorted_64 (Ty.Float _) _ =
       (λ never. absurd (cc only never), λ never. absurd (cc only never))
-  scalar_is_sorted (Ty.MaybeNan _) _ =
+  scalar_is_sorted_64 (Ty.MaybeNan _) _ =
       (λ never. absurd (cc only never), λ never. absurd (cc only never))
-  scalar_is_sorted _ _ = (λ _. refl, λ never. absurd (cc only never))
+  scalar_is_sorted_64 _ _ = (λ _. refl, λ never. absurd (cc only never))
+
+  scalar_is_sorted_32 : (ty : Ty)
+      → IsScalar ty
+      → IsSortedAs ty (Kind.Scalar (resolved Word.Bits32 ty)) (scalar_extent Word.Bits32 (resolved Word.Bits32 ty)).size
+  unfolding scalar_extent
+  scalar_is_sorted_32 (Ty.Term term) other = absurd (other term refl)
+  scalar_is_sorted_32 Ty.Unit _ = (λ never. absurd (cc only never), λ _. (refl, refl))
+  scalar_is_sorted_32 (Ty.Int IntTy.U128) _ =
+      (λ never. absurd (cc only never), λ never. absurd (cc only never))
+  scalar_is_sorted_32 (Ty.Int IntTy.I128) _ =
+      (λ never. absurd (cc only never), λ never. absurd (cc only never))
+  scalar_is_sorted_32 (Ty.Int _) _ = (λ _. refl, λ never. absurd (cc only never))
+  scalar_is_sorted_32 (Ty.Float _) _ =
+      (λ never. absurd (cc only never), λ never. absurd (cc only never))
+  scalar_is_sorted_32 (Ty.MaybeNan _) _ =
+      (λ never. absurd (cc only never), λ never. absurd (cc only never))
+  scalar_is_sorted_32 _ _ = (λ _. refl, λ never. absurd (cc only never))
+
+  scalar_is_sorted : (word : Word) → (ty : Ty)
+      → IsScalar ty
+      → IsSortedAs ty (Kind.Scalar (resolved word ty)) (scalar_extent word (resolved word ty)).size
+  scalar_is_sorted Word.Bits32 = scalar_is_sorted_32
+  scalar_is_sorted Word.Bits64 = scalar_is_sorted_64
 
   found_is_sorted : (ty : Ty) (shape : ShapeId)
       → IsScalar ty
@@ -172,7 +272,7 @@ mod _ (layouts : Layouts) where
       → IsSorted layouts ty shape
   found_is_sorted ty shape scalar found =
       let (kind, extent) = as_scalar ty shape scalar found in
-      rw (kind, extent) (scalar_is_sorted ty scalar)
+      rw (kind, extent) (scalar_is_sorted (word_of layouts) ty scalar)
 
   pub is_sorted : (ty : Ty) (shape : ShapeId)
       → (answers_of layouts).shape ty ≡ Some shape

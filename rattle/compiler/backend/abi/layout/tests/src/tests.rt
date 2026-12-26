@@ -4,9 +4,10 @@
 //! The proofs say that each answer is right. These check that there is one.
 
 use crate::*;
-use layout::{Concrete, Error, ItemMap, Layouts, Types};
+use base::ItemId;
+use layout::{Concrete, Error, ItemMap, Layouts, Types, Word};
 use limits::{CompilationConfig, MAX_ALIGN, MAX_TYPE_BYTES};
-use mir::{IntTy, List, OrderBuf, Repr, Term, Ty};
+use mir::{Format, IntTy, List, OrderBuf, Repr, Term, Ty};
 
 const U8: Ty = Ty::Int(IntTy::U8);
 
@@ -327,7 +328,7 @@ fn with_depth(depth: u32) -> CompilationConfig {
 fn nests_to(depth: u32) {
     let items = ItemMap::new(with_depth(depth));
     let mut types = Types::new(&items);
-    let mut nested = Concrete::scalar(U8);
+    let mut nested = Concrete::scalar(U8, Word::Bits64);
     for _level in 0..depth {
         nested = array(&mut types, nested, 1);
     }
@@ -343,7 +344,7 @@ fn nests_to(depth: u32) {
 fn tells_a_handle_that_it_lacks() {
     let items = ItemMap::new(with_depth(128));
     let mut first = Types::new(&items);
-    let own = array(&mut first, Concrete::scalar(U8), 2);
+    let own = array(&mut first, Concrete::scalar(U8, Word::Bits64), 2);
 
     let second = Types::new(&items);
     assert!(!second.owns(own));
@@ -358,7 +359,7 @@ fn types_nest_as_deeply_as_the_config_says() {
 
     let items = ItemMap::new(with_depth(u32::MAX));
     let mut types = Types::new(&items);
-    let bytes = array(&mut types, Concrete::scalar(U8), 1);
+    let bytes = array(&mut types, Concrete::scalar(U8, Word::Bits64), 1);
     assert_eq!(error(&mut types, bytes), None);
 }
 
@@ -411,9 +412,9 @@ fn a_size_fits_an_isize() {
     let items = ItemMap::new(CompilationConfig::default());
     let mut types = Types::new(&items);
 
-    let largest = array(&mut types, Concrete::scalar(U8), MAX_TYPE_BYTES);
+    let largest = array(&mut types, Concrete::scalar(U8, Word::Bits64), MAX_TYPE_BYTES);
     assert_eq!(error(&mut types, largest), None);
-    let past = array(&mut types, Concrete::scalar(U8), 1 << 63);
+    let past = array(&mut types, Concrete::scalar(U8, Word::Bits64), 1 << 63);
     assert_eq!(error(&mut types, past), Some(Error::TooLarge));
     let wrapping = array(&mut types, largest, 4);
     assert_eq!(error(&mut types, wrapping), Some(Error::TooLarge));
@@ -461,7 +462,7 @@ fn a_tag_or_padding_may_pass_the_largest_size() {
 fn vector_align(lane: IntTy, count: u64) -> Result<u64, Error> {
     let items = ItemMap::new(CompilationConfig::default());
     let mut types = Types::new(&items);
-    let lane = Concrete::scalar(Ty::Int(lane));
+    let lane = Concrete::scalar(Ty::Int(lane), Word::Bits64);
     assert!(types.owns(lane));
     let vector = types.simd(lane, count);
     Ok(types.layout(vector)?.align())
@@ -474,4 +475,90 @@ fn a_vector_has_a_power_of_two_lanes_up_to_the_largest_size() {
     assert_eq!(vector_align(IntTy::U32, MAX_ALIGN), Err(Error::TooLarge));
     assert_eq!(vector_align(IntTy::U8, 1 << 63), Err(Error::TooLarge));
     assert_eq!(vector_align(IntTy::U8, 513), Err(Error::Malformed));
+}
+
+/// The size and the alignment of a scalar, for a target with words of this width.
+fn scalar_layout(ty: Ty, word: Word) -> Option<(u64, u64)> {
+    let items = ItemMap::for_word(CompilationConfig::default(), word);
+    let mut types = Types::new(&items);
+    let handle = Concrete::scalar(ty, word);
+    assert!(types.owns(handle));
+    let layout = types.layout(handle).ok()?;
+    Some((layout.size(), layout.align()))
+}
+
+#[test]
+fn a_word_is_as_wide_as_the_target_says() {
+    for ty in [Ty::Usize, Ty::Isize, Ty::RawPointer, Ty::NonNull] {
+        assert_eq!(scalar_layout(ty, Word::Bits64), Some((8, 8)));
+        assert_eq!(scalar_layout(ty, Word::Bits32), Some((4, 4)));
+    }
+    let u64 = Ty::Int(IntTy::U64);
+    assert_eq!(scalar_layout(u64, Word::Bits64), Some((8, 8)));
+    assert_eq!(scalar_layout(u64, Word::Bits32), Some((8, 8)));
+    let u128 = Ty::Int(IntTy::U128);
+    assert_eq!(scalar_layout(u128, Word::Bits64), Some((16, 16)));
+    assert_eq!(scalar_layout(u128, Word::Bits32), Some((16, 8)));
+    assert_eq!(scalar_layout(U32, Word::Bits32), Some((4, 4)));
+}
+
+/// Whether an array of this many bytes has a layout, for a target with words of this width.
+fn bytes_fit(length: u64, word: Word) -> Option<Error> {
+    let items = ItemMap::for_word(CompilationConfig::default(), word);
+    let mut types = Types::new(&items);
+    let array = array(&mut types, Concrete::scalar(U8, word), length);
+    error(&mut types, array)
+}
+
+#[test]
+fn a_size_fits_the_target() {
+    assert_eq!(bytes_fit(5_000_000_000, Word::Bits64), None);
+    assert_eq!(bytes_fit(5_000_000_000, Word::Bits32), Some(Error::TooLarge));
+    assert_eq!(bytes_fit((1 << 31) - 1, Word::Bits32), None);
+    assert_eq!(bytes_fit(1 << 31, Word::Bits32), Some(Error::TooLarge));
+}
+
+/// The size and the alignment of a struct of these fields, aligned to at least `align`.
+fn struct_layout(fields: &[Ty], align: u64, word: Word) -> Option<(u64, u64)> {
+    let mut items = ItemMap::for_word(CompilationConfig::default(), word);
+    let fields = one_variant(0, fields);
+    items.insert(ItemId::from_bits(0), &fields.as_type(borrow(&repr(&[], None, align, None))));
+    let mut function = Draft::new(0);
+    let term = function.named(0, &[]);
+    let mut types = Types::new(&items);
+    let environment = types.instantiate(&function.generics(), &[]).ok()?;
+    let handle = environment.resolve(Ty::Term(term), word).ok()?;
+    let layout = types.layout(handle).ok()?;
+    Some((layout.size(), layout.align()))
+}
+
+/// At vspa2 these are fsvspacc's layouts, as measured (`vspa-model/docs/BACKEND.md`), but for
+/// fsvspacc's rule that a struct larger than a half-word is 4-aligned: that needs `align(4)`.
+#[test]
+fn a_struct_is_aligned_for_the_target() {
+    let u16 = Ty::Int(IntTy::U16);
+    let u64 = Ty::Int(IntTy::U64);
+    let f64 = Ty::Float(Format::Binary64);
+    for word in [Word::Bits64, Word::Bits32] {
+        assert_eq!(struct_layout(&[U8, u64], 1, word), Some((16, 8)));
+        assert_eq!(struct_layout(&[u16, f64], 1, word), Some((16, 8)));
+        assert_eq!(struct_layout(&[u64, u16], 1, word), Some((16, 8)));
+        assert_eq!(struct_layout(&[u16, U32], 1, word), Some((8, 4)));
+        assert_eq!(struct_layout(&[u16, u16, u16], 1, word), Some((6, 2)));
+        assert_eq!(struct_layout(&[u16, u16, u16], 4, word), Some((8, 4)));
+    }
+    assert_eq!(struct_layout(&[U32, u64], 1, Word::Bits32), Some((16, 8)));
+    assert_eq!(struct_layout(&[Ty::RawPointer, U32], 1, Word::Bits32), Some((8, 4)));
+    assert_eq!(struct_layout(&[Ty::RawPointer, U32], 1, Word::Bits64), Some((16, 8)));
+}
+
+#[test]
+fn layouts_are_for_x86_64_so_far() {
+    let mut program = Program::for_word(CompilationConfig::default(), Word::Bits32);
+    let pair = one_variant(0, &[U8, Ty::Int(IntTy::U64)]);
+    let id = program.add(&pair.as_type(borrow(&repr(&[], None, 1, None))));
+    let mut function = Draft::new(0);
+    let term = function.named(id, &[]);
+    let layouts = program.layouts(&function);
+    assert_eq!(layouts.shape(Ty::Term(term)), None);
 }

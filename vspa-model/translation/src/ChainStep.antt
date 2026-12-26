@@ -1,0 +1,384 @@
+-- `a₁ := [x; n]; a₂ := [a₁; m]; *q := a₂`, a chain of two fused locals (FromRattle's fill of a nested
+-- array): Rattle stores the nested array value at `q` in one store of `4 n m` bytes; the twin's
+-- `fill_loop` writes `x`'s word `n m` times from `q` on.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, overwrite, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Shapes use elements, encode_fields
+from RattleLanguage.Options use bind, only_if, repeat
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Term, Ty
+from RattleLanguage.Value use Value, to_values
+from RattleLists.Cases use below_or_beyond, both_true
+from VspaTranslation.Touches use Lies
+from VspaTranslation.Stores use overwrite_in, overwrite_out, stored_writable
+from VspaTranslation.Translate use elem_words, nested_words, resolve
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use mul-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_body, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use digits, end_of, is_inside
+from RattleLanguage.Layout use layout_of, layout_within
+from RattleLanguage.MemoryOp use store
+from RattleLanguage.Options use traverse
+from RattleLanguage.Syntax use Body, Local, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target, bits32, little_endian
+from RattleLanguage.Types use Concrete, array_of
+from RattleTrees.Node use ret
+from RattleLanguage.Value use Pointer, aggregate, no_provenance, ptr, unit
+from RattleMemory.Memory use Block, Memory, block_id, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.ArrayValues use
+    array_encode, count_of, elem_words_found, fields_bytes, first_field, num_word_layout, repeat_no_nan
+from VspaTranslation.Arrays use at_fourth
+from VspaTranslation.Blocks use after_store, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Fills use mirror_filled
+from VspaTranslation.FillStep use rel_other, repeat_found
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Held use Keeps, WritesKept, held_update, keeps_set, writes_fill
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use encoded_has_type, local_found, no_nan, operand_reads
+from VspaTranslation.Places use pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use Base, Frame, base_of, NoBlock
+from VspaTranslation.Relation use
+    DeadKept, Good, KeepsBetween, Low, Map, Mirror, Reach, Rel, between_trans, called, dead_kept_set, retype, word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Sane
+from VspaTranslation.Stores use set_between, stored_bytes, stored_writable
+from VspaTranslation.Translate use Cx, Word, kind_of, local_of, num_word, operand_of
+from VspaTranslation.Trees use
+    Acts, Before, Claim, Does, Gives, Run, Runs, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use length, set
+from native.Nat use mul-pos, mul_comm, mul_left_comm
+from std.List use [], ◌∷◌
+
+mul_eq : {a b c d : ℕ} → a ≡ b → c ≡ d → a * c ≡ b * d
+mul_eq p q = rw (p, q) refl
+
+-- What `nested_words` takes: `[[w; n]; m]` of numbers, `0 < m`, `n m < 2^20`.
+pub nested_words_found : (terms : List Term) (ty : Ty) (n m : ℕ) → nested_words terms ty ≡ some (n, m)
+    → (inner : Ty) × (resolve terms 8 ty ≡ Ty.array inner m) × (elem_words terms inner ≡ some n) × (0 < m)
+      × (n * m < 1048576)
+nested_words_found terms ty n m found = by_resolved (resolve terms 8 ty) refl found
+  where
+    by_resolved : (r : Ty) → resolve terms 8 ty ≡ r → nested_words terms ty ≡ some (n, m)
+        → (inner : Ty) × (resolve terms 8 ty ≡ Ty.array inner m) × (elem_words terms inner ≡ some n) × (0 < m)
+          × (n * m < 1048576)
+    by_resolved (Ty.array inner cnt) at found' =
+        let f1 : bind (elem_words terms inner) (λ k. only_if (ltb 0 cnt && ltb (k * cnt) 1048576) (k, cnt)) ≡ some (n, m) =
+          rw at at found' in
+        let (k, k_is, r) = bind_found (elem_words terms inner) _ f1 in
+        let (ok, made) = only_if_found _ _ r in
+        let (pos, small) = both_true (ltb 0 cnt) (ltb (k * cnt) 1048576) ok in
+        let k_n : k ≡ n = ap (λ (p : ℕ × ℕ). p.0) made in
+        let c_m : cnt ≡ m = ap (λ (p : ℕ × ℕ). p.1) made in
+        (inner, at ∙ ap (Ty.array inner) c_m, subst (λ j. elem_words terms inner ≡ some j) k_n k_is,
+         subst (λ j. 0 < j) c_m ((ltb-eq-true_iff 0 cnt).0 pos),
+         subst (λ j. j < 1048576) (mul_eq k_n c_m) ((ltb-eq-true_iff (k * cnt) 1048576).0 small))
+    by_resolved _ at found' = absurd (none-ne-some _ (rw at at found'))
+
+-- The bytes of `[v; cnt]` whose element `v` is `n` words, each with bytes `D` (`E (4 i + j) ≡ D j`):
+-- word `i` of the whole has `D` at `start + 4 i`.
+pub nested_bytes : (LT : Layout) (V1 : Value) (E D : Bytes) → LT.encode 0 V1 ≡ some E → (n : ℕ) → LT.size ≡ 4 * n
+    → ((i j : ℕ) → i < n → j < 4 → E (4 * i + j) ≡ D j)
+    → (cnt start : ℕ) (B : Bytes) → encode_fields 0 (elements LT start cnt) (to_values (repeat cnt V1)) ≡ some B
+    → (i j : ℕ) → i < n * cnt → j < 4 → B (start + 4 * i + j) ≡ D j
+nested_bytes LT V1 E D enc n size inner zero start B made i j never _ =
+    let z : n * 0 ≡ 0 = omega in absurd (omega (never, z))
+nested_bytes LT V1 E D enc n size inner (suc cnt) start B made i j lt lj =
+    let z : 0 / 256 ^ start ≡ 0 = omega in
+    let made' = subst (λ y. bind (LT.encode y V1) (λ first. bind (encode_fields 0 (elements LT (start + LT.size) cnt)
+        (to_values (repeat cnt V1))) λ rest. some (overwrite (range start LT.size) first rest)) ≡ some B) z made in
+    let (first, f_is, r1) = bind_found (LT.encode 0 V1) _ made' in
+    let (rest, r_is, r2) = bind_found (encode_fields 0 (elements LT (start + LT.size) cnt) (to_values (repeat cnt V1))) _ r1 in
+    let B_is : overwrite (range start LT.size) first rest ≡ B = some-injective _ _ r2 in
+    let first_E : first ≡ E = some-injective _ _ (sym f_is ∙ enc) in
+    let step : n * suc cnt ≡ n * cnt + n = mul-suc n cnt in
+    elim (below_or_beyond i n) [
+      | inl i_lt ↦
+        sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+          ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + 4 * i + j) ≡ D j) size
+              (overwrite_in start (4 * n) (start + 4 * i + j) first rest (omega refl) (omega (i_lt, lj))
+                ∙ ap first (omega refl) ∙ ap (λ (b : Bytes). b (4 * i + j)) first_E ∙ inner i j i_lt lj)
+      | inr i_ge ↦
+        let rest_at : rest (start + 4 * n + 4 * (i - n) + j) ≡ D j =
+          nested_bytes LT V1 E D enc n size inner cnt (start + 4 * n) rest
+            (subst (λ s. encode_fields 0 (elements LT (start + s) cnt) (to_values (repeat cnt V1)) ≡ some rest) size r_is)
+            (i - n) j (omega (lt, step, i_ge)) lj in
+        sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+          ∙ subst⁻¹ (λ s. overwrite (range start s) first rest (start + 4 * i + j) ≡ D j) size
+              (overwrite_out start (4 * n) (start + 4 * i + j) first rest (inr (omega i_ge))
+                ∙ ap rest (omega i_ge) ∙ rest_at)
+    ]
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- The inner array `[x; n]` of numbers in its layout: `4 n` bytes, word `i` the bytes of `x`'s word.
+  pub inner_line : (terms : List Term) (el' : Ty) (T : Concrete) (n : ℕ) (El1 : Concrete) (c1 : ℕ) (X : Value)
+      (kz : Word) (w : ℕ)
+      → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian → 4 ≤ min target.int_max_align target.pointer_align
+      → (d : ℕ) (LT : Layout) (E1 : Bytes)
+      → Resolves context terms → num_word (resolve terms 8 el') ≡ true → concrete context el' ≡ some T → 0 < n
+      → layout_within context.declarations d (array_of T n) ≡ some LT
+      → LT.encode 0 (aggregate (array_of El1 c1) 0 (to_values (repeat c1 X))) ≡ some E1
+      → IsWord kz X w
+      → (LT.size ≡ 4 * n) × (LT.align ≡ 4) × (w < 4294967296)
+        × ((i j : ℕ) → i < n → j < 4 → E1 (4 * i + j) ≡ digits w no_provenance j)
+  inner_line terms el' T n El1 c1 X kz w narrow little aligned zero LT E1 resolves nw T_is pos lay enc is_x =
+      absurd (none-ne-some _ lay)
+  inner_line terms el' T n El1 c1 X kz w narrow little aligned (suc d) LT E1 resolves nw T_is pos lay enc is_x =
+      let (LT2, lt2_is, el_is, fields, size_LT, align_LT) =
+        array_encode context.declarations d T n LT lay (array_of El1 c1) (to_values (repeat c1 X)) E1 enc in
+      let c1_is : c1 ≡ n = ap count_of el_is in
+      let fields' = subst (λ k. encode_fields 0 (elements LT2 0 n) (to_values (repeat k X)) ≡ some E1) c1_is fields in
+      let n_suc : n ≡ suc (n - 1) = omega pos in
+      let (E, fE) = first_field LT2 X (n - 1) E1
+        (subst (λ k. encode_fields 0 (elements LT2 0 k) (to_values (repeat k X)) ≡ some E1) n_suc fields') in
+      let (k, which, LT2_is) = num_word_layout context (resolve terms 8 el') nw T (resolves.0 8 el' T T_is) d LT2 lt2_is in
+      let fEw : (word_layout target k).encode 0 X ≡ some E = subst (λ (l : Layout). l.encode 0 X ≡ some E) LT2_is fE in
+      let is_w : IsWord k X w = retype context narrow kz k X w is_x (encoded_has_type context k X E fEw) in
+      let (size4, align4, small_x, digit) = stored_bytes target narrow little aligned k X w E is_w fEw which in
+      let LT2_size : LT2.size ≡ 4 = ap (λ (l : Layout). l.size) LT2_is ∙ size4 in
+      let LT2_align : LT2.align ≡ 4 = ap (λ (l : Layout). l.align) LT2_is ∙ align4 in
+      (size_LT ∙ ap (λ s. n * s) LT2_size ∙ omega, align_LT ∙ LT2_align, small_x,
+       λ i j li lj. ap E1 (omega refl) ∙ fields_bytes LT2 X E fE LT2_size n 0 E1 fields' i j li lj ∙ digit j)
+
+  -- `*q := a` for a value of `n` words that are all `w`: the store of its `4 n` bytes is the twin's `fill_mem` of `n` words.
+  pub fill_store : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty' : Ty) (VAL : Value) (w lq n : ℕ) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory
+      → L1 a ≡ some VAL → RattleLanguage.Value.has_nan VAL ≡ false → local_of c q ≡ some lq → 0 < n
+      → ((own : Concrete) (L : Layout) (bytes : Bytes) → concrete context ty' ≡ some own → layout_of context.declarations own ≡ some L
+          → L.encode 0 VAL ≡ some bytes
+          → (L.size ≡ 4 * n) × (L.align % 4 ≡ 0) × (w < 4294967296) × ((i j : ℕ) → i < n → j < 4 → bytes (4 * i + j) ≡ digits w no_provenance j))
+      → (Lies bm (e lq) n → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (fill_mem m (e lq) w n) later → WritesKept bm m (fill_mem m (e lq) w n)
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty') (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  fill_store {c} {L1} {memory} {e} a q ty' VAL w lq n m rest Post rel kept at_a nanless local_q pos filled more =
+      let place = R.deref (R.copy q) ty' in
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      let Then : Claim Value = λ _ later. Gives W (pure (normally L1)) later (Before W context c.tys rest Post) in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context L1 place (R.copy a) nans) >>= λ _. pure (normally L1) in
+      let no_nans : choose_nans (read context L1 (R.copy a)) ≡ pure 0 = rw (at_a, nanless) refl in
+      in_turn W {first = choose_nans (read context L1 (R.copy a))} {second = K}
+        (subst⁻¹ (λ t. Gives W t memory (λ nans later. Gives W (K nans) later (Before W context c.tys rest Post))) no_nans
+          (at_once W 0 (in_turn W (by_action W
+            (acts_on W (bind (read context L1 (R.copy q)) as_pointer) _ λ P found.
+              let (v, at_q, as_p) = bind_found (L1 q) as_pointer found in
+              let v_is : v ≡ ptr P = pointer_of v P as_p in
+              let (is_v, low) = rw at_q at (rel.words q kq kind_q) in
+              let (_, _, small_q) = pointer_word kq P (e q) (subst (λ y. IsWord kq y (e q)) v_is is_v) in
+              let small : e lq < 4294967296 = subst⁻¹ (λ i. e i < 4294967296) same_q small_q in
+              let low_P : Low bm (ptr P) (e lq) =
+                subst⁻¹ (λ i. Low bm (ptr P) (e i)) same_q (subst (λ y. Low bm y (e q)) v_is low) in
+              let reach_P : Reach bm memory (ptr P) = subst (Reach bm memory) v_is (rel.reach q kq kind_q v at_q) in
+              acts_on W (concrete context ty') _ λ own found_own.
+                acts_with_layout W context own _ λ L found_L.
+                  acts_on W (bind (read context L1 (R.copy a)) (L.encode 0)) _ λ bytes found_b.
+                    let (x, read_x, encoded) = bind_found (read context L1 (R.copy a)) (L.encode 0) found_b in
+                    let x_is : VAL ≡ x = some-injective _ _ (sym at_a ∙ read_x) in
+                    let enc : L.encode 0 VAL ≡ some bytes = subst⁻¹ (λ y. L.encode 0 y ≡ some bytes) x_is encoded in
+                    let (L4, align4, small_x, digits') = filled own L bytes found_own found_L enc in
+                    acting W _ (tt, λ choice answer later performed.
+                      let (changed, stored_now, back) =
+                        done_first (store_bytes memory P L.size L.align bytes)
+                          (λ changed. done (tt, changed)) performed in
+                      let at_later : changed ≡ later =
+                        ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                      let (aligned, id, old, (has_id, has_old), live, inside, set_is) =
+                        stored_at memory P L.size L.align bytes changed (omega (L4, pos)) stored_now in
+                      let even : P.address % 4 ≡ 0 = at_fourth P.address L.align aligned align4 in
+                      let inside4n : is_inside (range P.address (4 * n)) old.addresses ≡ true =
+                        subst (λ z. is_inside (range P.address z) old.addresses ≡ true) L4 inside in
+                      let (rs, tb, te, at_bm, twin, al) =
+                        twin_at bm memory P (e lq) (4 * n) id old kept.2.0 low_P reach_P small has_id has_old live
+                          inside4n (omega pos) in
+                      let (b', found', start', _, end', te_le, _) = kept.2.0 id rs tb te at_bm in
+                      let b_is : b' ≡ old = some-injective _ _ (sym found' ∙ has_old) in
+                      let start_o : old.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+                      let end_o : end_of old.addresses + tb ≤ te + rs =
+                        subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+                      let in_lo : old.addresses.start ≤ P.address = grind_qf only inside4n in
+                      let in_hi : P.address + 4 * n ≤ end_of old.addresses = grind_qf only inside4n in
+                      let room_is : e lq + 4 * n ≤ 4294967296 = omega (start_o, end_o, in_lo, in_hi, twin, te_le) in
+                      let mirror' = mirror_filled bm m memory P (e lq) w no_provenance bytes id old n kept.2 low_P reach_P
+                        room_is has_id has_old live even inside4n rs tb te at_bm small_x digits' n (omega refl) in
+                      let mems : set memory id (record old { contents = overwrite (range P.address (4 * n)) bytes old.contents })
+                          ≡ changed =
+                        ap (λ z. set memory id (record old { contents = overwrite (range P.address z) bytes old.contents }))
+                          (sym L4) ∙ set_is in
+                      let mirror'' : Mirror bm (fill_mem m (e lq) w n) changed = subst (Mirror bm (fill_mem m (e lq) w n)) mems mirror' in
+                      let between : (b : ℕ) → KeepsBetween bm b memory changed = λ b.
+                        subst (KeepsBetween bm b memory) set_is (set_between bm b memory id _ rs tb te at_bm has_old refl refl
+                          (stored_writable memory P L.size L.align bytes changed id old (omega (L4, pos)) stored_now has_id has_old)) in
+                      elim (after_store memory P L.size L.align bytes changed stored_now) [
+                        | inl (empty, _) ↦ absurd (omega (empty, L4, pos))
+                        | inr it ↦
+                            let dead : DeadKept memory changed =
+                              subst (DeadKept memory) set_is (dead_kept_set memory id old _ has_old live) in
+                            let rel' = called context rel (between (length memory)) dead in
+                            let kept' : Sane' (fill_mem m (e lq) w n) changed =
+                              (kept_changed it kept.0, between_trans kept.1 (between base.0), mirror'') in
+                            subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Then value it))
+                              at_later (kept'.0, λ _ _. at_once W _ (more (room_is, id, rs, tb, te, at_bm, omega (twin, start_o, in_lo), omega (twin, end_o, in_hi), omega (twin, al, even)) changed rel' kept'
+                                (writes_fill bm m (e lq) w n id rs tb te at_bm (omega (twin, al, even))
+                                  (omega (twin, start_o, in_lo)) (omega (twin, end_o, in_hi)))))
+                      ]))))))
+
+  -- `*q := a` for the value of `a₁ := [x; n]; a := [a₁; m]`: the store of its `4 n m` bytes, which are
+  -- `n m` times `x`'s four, is the twin's `fill_mem` of `n m` words.
+  pub fill_store_nested : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty' : Ty) (El2 : Concrete) (c2 : ℕ) (El1 : Concrete) (c1 : ℕ) (X : Value) (kz : Word)
+      (w lq n mm : ℕ) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → L1 a ≡ some (aggregate (array_of El2 c2) 0 (to_values (repeat c2 (aggregate (array_of El1 c1) 0 (to_values (repeat c1 X))))))
+      → IsWord kz X w
+      → local_of c q ≡ some lq → nested_words c.terms ty' ≡ some (n, mm)
+      → (Lies bm (e lq) (n * mm) → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (fill_mem m (e lq) w (n * mm)) later → WritesKept bm m (fill_mem m (e lq) w (n * mm))
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty') (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  fill_store_nested {c} {L1} {memory} {e} a q ty' El2 c2 El1 c1 X kz w lq n mm m rest Post rel kept resolves at_a is_x local_q words more =
+      let V1 : Value = aggregate (array_of El1 c1) 0 (to_values (repeat c1 X)) in
+      let VAL : Value = aggregate (array_of El2 c2) 0 (to_values (repeat c2 V1)) in
+      let (inner_ty, resolved, inner_words, m_pos, small_nm) = nested_words_found c.terms ty' n mm words in
+      let (el', res_inner, nw, n_pos, small_n) = elem_words_found c.terms inner_ty n inner_words in
+      let pos : 0 < n * mm = mul-pos n_pos m_pos in
+      let nanless : RattleLanguage.Value.has_nan VAL ≡ false =
+        repeat_no_nan V1 (repeat_no_nan X (no_nan kz X w is_x) c1) c2 in
+      fill_store a q ty' VAL w lq (n * mm) m rest Post rel kept at_a nanless local_q pos (λ own L bytes found_own found_L enc.
+        let own_r : concrete context (Ty.array inner_ty mm) ≡ some own =
+          subst (λ t. concrete context t ≡ some own) resolved (resolves.0 8 ty' own found_own) in
+        let (Tout, Tout_is, own_made) = bind_found (concrete context inner_ty) _ own_r in
+        let own_is : array_of Tout mm ≡ own = some-injective _ _ own_made in
+        let inner_r : concrete context (Ty.array el' n) ≡ some Tout =
+          subst (λ t. concrete context t ≡ some Tout) res_inner (resolves.0 8 inner_ty Tout Tout_is) in
+        let (T, T_is, tout_made) = bind_found (concrete context el') _ inner_r in
+        let tout_is : array_of T n ≡ Tout = some-injective _ _ tout_made in
+        let lay : layout_within context.declarations (suc context.declarations.limits.max_type_depth) (array_of Tout mm)
+            ≡ some L = subst⁻¹ (λ o. layout_of context.declarations o ≡ some L) own_is found_L in
+        let (LT, lt_is, el_is, fields, size_L, align_L) =
+          array_encode context.declarations context.declarations.limits.max_type_depth Tout mm L lay
+            (array_of El2 c2) (to_values (repeat c2 V1)) bytes enc in
+        let count_is : c2 ≡ mm = ap count_of el_is in
+        let fields' = subst (λ k. RattleLanguage.Layout.Shapes.encode_fields 0
+            (RattleLanguage.Layout.Shapes.elements LT 0 mm) (to_values (repeat k V1)) ≡ some bytes) count_is fields in
+        let m_suc : mm ≡ suc (mm - 1) = omega m_pos in
+        let (E1, fE1) = first_field LT V1 (mm - 1) bytes
+          (subst (λ k. RattleLanguage.Layout.Shapes.encode_fields 0 (RattleLanguage.Layout.Shapes.elements LT 0 k)
+            (to_values (repeat k V1)) ≡ some bytes) m_suc fields') in
+        let lt_is' : layout_within context.declarations context.declarations.limits.max_type_depth (array_of T n) ≡ some LT =
+          subst⁻¹ (λ t. layout_within context.declarations context.declarations.limits.max_type_depth t ≡ some LT) tout_is lt_is in
+        let (size_LT, align_LT, small_x, digits1) =
+          inner_line c.terms el' T n El1 c1 X kz w rel.narrow rel.little rel.aligned
+            context.declarations.limits.max_type_depth LT E1 resolves nw T_is n_pos lt_is' fE1 is_x in
+        let L4 : L.size ≡ 4 * (n * mm) =
+          size_L ∙ ap (λ s. mm * s) size_LT ∙ mul_left_comm mm 4 n ∙ ap (λ s. 4 * s) (mul_comm mm n) in
+        let digits' : (i j : ℕ) → i < n * mm → j < 4 → bytes (4 * i + j) ≡ digits w no_provenance j =
+          λ i j li lj. ap bytes (omega refl)
+            ∙ nested_bytes LT V1 E1 (digits w no_provenance) fE1 n size_LT digits1 mm 0 bytes fields' i j li lj in
+        (L4, omega (align_L ∙ align_LT), small_x, digits')) more
+
+  -- What `[v; n]` gives, if anything: an array of `v`.
+  pub does_repeat : (memory : Memory) (ty : Ty) (X : Value) (Q : Claim Value)
+      → ((El : Concrete) (count : ℕ) → Q (aggregate (array_of El count) 0 (to_values (repeat count X))) memory)
+      → (r : Option Action) → intrinsic_action context (R.repeat ty) (X ∷ []) ≡ r → Does W r memory Q
+  does_repeat memory ty X Q post none _ = tt
+  does_repeat memory ty X Q post (some act) is =
+      let (El, count, act_is) = repeat_found program Returns context frame bm ftop ty X act is in
+      subst⁻¹ (λ act'. Does W (some act') memory Q) act_is (post El count)
+
+  -- `a₁ := [x; n]; a₂ := [a₁; m]; *q := a₂`, then the rest.
+  pub fill_chain : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a1 a2 q : Local) (ty1 ty2 ty' : Ty) (x : R.Operand) (xv : V.Operand) (lq n mm : ℕ) (m : V.Mem)
+      (rest : Body) (Post : Claim Flow)
+      → Good c next → Rel context bm base c locals memory e → Sane' m memory → Resolves context c.terms
+      → c.storage a1 ≡ none → kind_of c a1 ≡ none → c.storage a2 ≡ none → kind_of c a2 ≡ none
+      → NoBlock c a1 → NoBlock c a2
+      → operand_of c x ≡ some xv → local_of c q ≡ some lq → nested_words c.terms ty' ≡ some (n, mm)
+      → (Lies bm (e lq) (n * mm) → (L : Locals) (later : Memory) → Rel context bm base c L later e
+          → Sane' (fill_mem m (e lq) (V.val e xv) (n * mm)) later
+          → Keeps c ftop bm locals m L (fill_mem m (e lq) (V.val e xv) (n * mm))
+          → Runs W context c.tys rest L later Post)
+      → Runs W context c.tys
+          (R.assign a1 (R.intrinsic (R.repeat ty1) (x ∷ []))
+            ⨾ (R.assign a2 (R.intrinsic (R.repeat ty2) (R.copy a1 ∷ [])) ⨾ (R.store (R.deref (R.copy q) ty') (R.copy a2) ⨾ rest)))
+          locals memory Post
+  fill_chain {c} {next} {locals} {memory} {e} a1 a2 q ty1 ty2 ty' x xv lq n mm m rest Post good rel kept resolves
+      free1 plain1 free2 plain2 na1 na2 operand local_q words more =
+      let store_s = R.store (R.deref (R.copy q) ty') (R.copy a2) in
+      let rep2 = R.assign a2 (R.intrinsic (R.repeat ty2) (R.copy a1 ∷ [])) in
+      let Post1 : Claim Value = λ v later.
+        Gives W (finish_with context c.tys locals a1 v) later (Before W context c.tys (rep2 ⨾ (store_s ⨾ rest)) Post) in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (traverse (read context locals) (x ∷ [])) (intrinsic_action context (R.repeat ty1)) λ Xs fXs.
+            let (X, rX, r1) = bind_found (read context locals x) _ fXs in
+            let Xs_is : X ∷ [] ≡ Xs = some-injective _ _ r1 in
+            let (kz, is_x, _, _) = operand_reads context target x xv operand rel X rX in
+            let post : (El1 : Concrete) (c1 : ℕ) → Post1 (aggregate (array_of El1 c1) 0 (to_values (repeat c1 X))) memory =
+              λ El1 c1.
+                let V1 : Value = aggregate (array_of El1 c1) 0 (to_values (repeat c1 X)) in
+                finishes W context c.tys locals a1 V1 λ _.
+                  let L1 : Locals = update locals a1 V1 in
+                  let rel1 = rel_other program Returns context frame bm ftop a1 V1 free1 plain1 na1.1 good rel in
+                  let a1a1 : eqb a1 a1 ≡ true = (eqb-eq-true_iff a1 a1).1 refl in
+                  let at_a1 : L1 a1 ≡ some V1 = rw a1a1 refl in
+                  let Post2 : Claim Value = λ v later.
+                    Gives W (finish_with context c.tys L1 a2 v) later (Before W context c.tys (store_s ⨾ rest) Post) in
+                  runs_seq W context c.tys rep2 (store_s ⨾ rest)
+                    (in_turn W (by_action W
+                      (acts_on W (traverse (read context L1) (R.copy a1 ∷ [])) (intrinsic_action context (R.repeat ty2)) λ Ys fYs.
+                        let (Y, rY, r2) = bind_found (read context L1 (R.copy a1)) _ fYs in
+                        let Ys_is : Y ∷ [] ≡ Ys = some-injective _ _ r2 in
+                        let Y_is : V1 ≡ Y = some-injective _ _ (sym at_a1 ∙ rY) in
+                        let post2 : (El2 : Concrete) (c2 : ℕ) → Post2 (aggregate (array_of El2 c2) 0 (to_values (repeat c2 Y))) memory =
+                          λ El2 c2.
+                            let V2 : Value = aggregate (array_of El2 c2) 0 (to_values (repeat c2 Y)) in
+                            finishes W context c.tys L1 a2 V2 λ _.
+                              let a2a2 : eqb a2 a2 ≡ true = (eqb-eq-true_iff a2 a2).1 refl in
+                              let at_a2 : update L1 a2 V2 a2 ≡ some V2 = rw a2a2 refl in
+                              let at_a2' : update L1 a2 V2 a2
+                                  ≡ some (aggregate (array_of El2 c2) 0 (to_values (repeat c2 V1))) =
+                                subst⁻¹ (λ y. update L1 a2 V2 a2 ≡ some (aggregate (array_of El2 c2) 0 (to_values (repeat c2 y)))) Y_is at_a2 in
+                              runs_seq W context c.tys store_s rest
+                                (fill_store_nested a2 q ty' El2 c2 El1 c1 X kz (V.val e xv) lq n mm m rest Post
+                                  (rel_other program Returns context frame bm ftop a2 V2 free2 plain2 na2.1 good rel1) kept resolves at_a2'
+                                  is_x local_q words
+                                  (λ room later rel' kept' writes. more room (update L1 a2 V2) later rel' kept'
+                                    (λ hd. keeps_set c ftop bm L1 m (fill_mem m (e lq) (V.val e xv) (n * mm)) a2 V2 na2.0 writes
+                                      (held_update c ftop bm locals m a1 V1 hd na1.0)))) in
+                        subst (λ ys. Acts W (intrinsic_action context (R.repeat ty2) ys) memory Post2) Ys_is
+                          (acting W _ (does_repeat memory ty2 Y Post2 post2 (intrinsic_action context (R.repeat ty2) (Y ∷ [])) refl))))) in
+            subst (λ ys. Acts W (intrinsic_action context (R.repeat ty1) ys) memory Post1) Xs_is
+              (acting W _ (does_repeat memory ty1 X Post1 post (intrinsic_action context (R.repeat ty1) (X ∷ [])) refl)))))

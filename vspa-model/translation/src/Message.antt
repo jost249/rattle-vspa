@@ -1,0 +1,153 @@
+-- `run` of the message program (its MIR: vspa-model/tests/entry/mir): the program's one function besides `main`. It tests the
+-- request that the first line of the message has, and copies lines within the message. MIR as Rattle specializes it for a program with a
+-- verdict, so without the checks of what Rattle's run faults on (`Decls.bare`), and FromRattle's `Fn` for it (tests/agree/PrintFn.lean).
+
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+from VspaTranslation.Endless use Halts
+from VspaTranslation.MessageIds use pair_id, slice_id, uninit_id
+from VspaTranslation.Total use some_result
+from VspaTranslation.NotStuck use Covers, not_stuck
+from VspaTranslation.Told use Kernels, exec_told, stuck
+from VspaTranslation.Walk use NeverFaults
+from std.Bool use Bool, ◌||◌
+from std.Logic use inl, inr
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMemory.Memory use Memory
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Kept use NoOwn, any_abort, strict, watch_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Own use owns_nothing
+from VspaTranslation.Params use ArgWords
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Sound use translation_aborts, translation_sound
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Translate use Decls, TypeDefs, no_foreigns, translate_with
+from VspaTranslation.Trees use Gives
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, true
+from std.Bool use cond as pick
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use refl, ◌≡◌
+
+-- The array of the message (`MaybeUninit`), a slice, and a pair of slices.
+abbrev pub defs : TypeDefs
+defs id = pick (eqb id uninit_id) (some record {generics = record {parameter_count = 1; terms = M.type_term (M.maybe_uninit (M.generic 0)) ∷ []}; variants = (M.generic 1 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id slice_id) (some record {generics = record {parameter_count = 1; terms = M.type_term M.non_null ∷ []}; variants = (M.non_null ∷ M.usize ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) (pick (eqb id pair_id) (some record {generics = record {parameter_count = 2; terms = []}; variants = (M.generic 0 ∷ M.generic 1 ∷ []) ∷ []; repr = record {orders = []; discriminants = []; tag = none; align = 1; valid = none}; hides_niche = false}) none))
+
+abbrev pub types : Decls
+types = record { defs = defs; outs = λ _. none; drops = λ _ _ _. none; bare = true; loose = false; small_arrays = false; tables = λ _. none }
+
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+abbrev pub message_run_mir : Function
+message_run_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.array (M.int M.u32) 2080) ∷ M.type_term (M.int M.u32) ∷ M.named_term slice_id (1 ∷ []) ∷ M.named_term pair_id (2 ∷ 2 ∷ []) ∷ []}; parameters = M.non_null ∷ []; result = M.int M.u32; variables = M.usize ∷ M.usize ∷ M.int M.u32 ∷ M.usize ∷ M.int M.u32 ∷ M.usize ∷ M.int M.u32 ∷ M.usize ∷ M.bool ∷ M.bool ∷ M.bool ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.raw_pointer ∷ M.usize ∷ M.non_null ∷ M.raw_pointer ∷ M.usize ∷ M.bool ∷ M.int M.u32 ∷ M.usize ∷ M.bool ∷ M.usize ∷ M.raw_pointer ∷ M.usize ∷ M.raw_pointer ∷ M.non_null ∷ M.usize ∷ M.bool ∷ M.int M.u32 ∷ []; body = M.seq (M.assign 3 (M.load (M.element_of (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) (M.seq (M.assign 4 (M.cast (M.int M.u32) M.usize (M.copy 3))) (M.seq (M.assign 5 (M.load (M.element_of (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 2)))) (M.seq (M.assign 6 (M.cast (M.int M.u32) M.usize (M.copy 5))) (M.seq (M.assign 7 (M.load (M.element_of (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 3)))) (M.seq (M.assign 8 (M.cast (M.int M.u32) M.usize (M.copy 7))) (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.block (M.seq (M.assign 9 (M.binary M.gt M.usize (M.copy 8) (M.constant M.usize 65))) (M.seq (M.cond (M.copy 9) M.skip (M.seq (M.exit 0) M.skip)) (M.seq (M.exit 4) M.skip)))) (M.seq (M.assign 10 (M.binary M.eq M.usize (M.copy 4) (M.constant M.usize 0))) (M.seq (M.cond (M.copy 10) M.skip (M.seq (M.exit 0) M.skip)) (M.seq (M.exit 3) M.skip))))) (M.seq (M.assign 11 (M.binary M.eq M.usize (M.copy 6) (M.constant M.usize 0))) (M.seq (M.cond (M.copy 11) M.skip (M.seq (M.exit 0) M.skip)) (M.seq (M.exit 2) M.skip))))) (M.seq (M.assign 12 (M.binary (M.sub M.strict) M.usize (M.constant M.usize 65) (M.copy 8))) (M.seq (M.assign 13 (M.binary M.gt M.usize (M.copy 4) (M.copy 12))) (M.seq (M.cond (M.copy 13) M.skip (M.seq (M.exit 0) M.skip)) (M.seq (M.exit 1) M.skip)))))) (M.seq (M.assign 14 (M.binary (M.sub M.strict) M.usize (M.constant M.usize 65) (M.copy 8))) (M.seq (M.assign 15 (M.binary M.gt M.usize (M.copy 6) (M.copy 14))) (M.seq (M.cond (M.copy 15) M.skip (M.seq (M.exit 1) M.skip)) M.skip))))) (M.seq (M.return (M.constant (M.int M.u32) 2)) M.skip))) (M.seq (M.assign 16 (M.binary (M.add M.strict) M.usize (M.copy 6) (M.copy 8))) (M.seq (M.assign 17 (M.binary M.le M.usize (M.copy 16) (M.copy 4))) (M.seq (M.cond (M.copy 17) (M.seq (M.assign 18 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 4))) (M.seq (M.assign 19 (M.address_of (M.further (M.deref (M.copy 0) (M.int M.u32)) (M.copy 18)))) (M.seq (M.assign 20 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 6))) (M.seq (M.with_storage 21 (M.generic 3) (M.seq (M.assign 22 (M.address_of (M.further (M.deref (M.copy 0) (M.int M.u32)) (M.copy 20)))) M.skip)) (M.seq (M.assign 23 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 8))) (M.seq (M.assign 1 (M.operand (M.constant M.usize 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 24 (M.binary M.lt M.usize (M.copy 1) (M.copy 23))) (M.seq (M.cond (M.copy 24) (M.seq (M.assign 25 (M.load (M.further (M.deref (M.copy 22) (M.int M.u32)) (M.copy 1)))) (M.seq (M.store (M.further (M.deref (M.copy 19) (M.int M.u32)) (M.copy 1)) (M.copy 25)) (M.seq (M.assign 1 (M.binary (M.add M.strict) M.usize (M.copy 1) (M.constant M.usize 1))) M.skip))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) M.skip))))))) (M.seq (M.assign 26 (M.binary (M.add M.strict) M.usize (M.copy 4) (M.copy 8))) (M.seq (M.assign 27 (M.binary M.le M.usize (M.copy 26) (M.copy 6))) (M.seq (M.cond (M.copy 27) (M.seq (M.assign 28 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 6))) (M.seq (M.assign 29 (M.address_of (M.further (M.deref (M.copy 0) (M.int M.u32)) (M.copy 28)))) (M.seq (M.assign 30 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 4))) (M.seq (M.assign 31 (M.address_of (M.further (M.deref (M.copy 0) (M.int M.u32)) (M.copy 30)))) (M.seq (M.with_storage 32 (M.generic 3) M.skip) (M.seq (M.assign 33 (M.binary (M.mul M.strict) M.usize (M.constant M.usize 32) (M.copy 8))) (M.seq (M.assign 2 (M.operand (M.constant M.usize 0))) (M.seq (M.block (M.seq (M.loop (M.seq (M.assign 34 (M.binary M.lt M.usize (M.copy 2) (M.copy 33))) (M.seq (M.cond (M.copy 34) (M.seq (M.assign 35 (M.load (M.further (M.deref (M.copy 29) (M.int M.u32)) (M.copy 2)))) (M.seq (M.store (M.further (M.deref (M.copy 31) (M.int M.u32)) (M.copy 2)) (M.copy 35)) (M.seq (M.assign 2 (M.binary (M.add M.strict) M.usize (M.copy 2) (M.constant M.usize 1))) M.skip))) (M.seq (M.exit 1) M.skip)) M.skip))) M.skip)) M.skip)))))))) (M.seq (M.return (M.constant (M.int M.u32) 2)) M.skip)) M.skip)))) (M.seq (M.return (M.constant (M.int M.u32) 1)) M.skip))))))))))}
+
+abbrev pub message_run_fn : V.Fn
+message_run_fn = record { name = "run"; params = 1; locals = 58; body = (V.scons (V.assign 37 (V.binary V.shift_left (V.const 1) (V.const 2))) (V.scons (V.assign 37 (V.binary V.add (V.loc 0) (V.loc 37))) (V.scons (V.assign 3 (V.load V.bits32 (V.loc 37))) (V.scons (V.assign 4 (V.copy (V.loc 3))) (V.scons (V.assign 39 (V.binary V.shift_left (V.const 2) (V.const 2))) (V.scons (V.assign 39 (V.binary V.add (V.loc 0) (V.loc 39))) (V.scons (V.assign 5 (V.load V.bits32 (V.loc 39))) (V.scons (V.assign 6 (V.copy (V.loc 5))) (V.scons (V.assign 41 (V.binary V.shift_left (V.const 3) (V.const 2))) (V.scons (V.assign 41 (V.binary V.add (V.loc 0) (V.loc 41))) (V.scons (V.assign 7 (V.load V.bits32 (V.loc 41))) (V.scons (V.assign 8 (V.copy (V.loc 7))) (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.block (V.scons (V.assign 9 (V.binary V.is_below (V.const 65) (V.loc 8))) (V.scons (V.cond (V.loc 9) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.exit 4) V.snil)))) (V.scons (V.assign 10 (V.binary V.is_equal (V.loc 4) (V.const 0))) (V.scons (V.cond (V.loc 10) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.exit 3) V.snil))))) (V.scons (V.assign 11 (V.binary V.is_equal (V.loc 6) (V.const 0))) (V.scons (V.cond (V.loc 11) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.exit 2) V.snil))))) (V.scons (V.assign 12 (V.binary V.subtract (V.const 65) (V.loc 8))) (V.scons (V.assign 13 (V.binary V.is_below (V.loc 12) (V.loc 4))) (V.scons (V.cond (V.loc 13) V.snil (V.scons (V.exit 0) V.snil)) (V.scons (V.exit 1) V.snil)))))) (V.scons (V.assign 14 (V.binary V.subtract (V.const 65) (V.loc 8))) (V.scons (V.assign 15 (V.binary V.is_below (V.loc 14) (V.loc 6))) (V.scons (V.cond (V.loc 15) V.snil (V.scons (V.exit 1) V.snil)) V.snil))))) (V.scons (V.ret (V.const 2)) V.snil))) (V.scons (V.assign 16 (V.binary V.add (V.loc 6) (V.loc 8))) (V.scons (V.assign 17 (V.binary V.is_below (V.loc 4) (V.loc 16))) (V.scons (V.assign 17 (V.binary V.lxor (V.loc 17) (V.const 1))) (V.scons (V.cond (V.loc 17) (V.scons (V.assign 18 (V.binary V.multiply (V.const 32) (V.loc 4))) (V.scons (V.assign 42 (V.binary V.shift_left (V.loc 18) (V.const 2))) (V.scons (V.assign 42 (V.binary V.add (V.loc 0) (V.loc 42))) (V.scons (V.assign 19 (V.copy (V.loc 42))) (V.scons (V.assign 20 (V.binary V.multiply (V.const 32) (V.loc 6))) (V.scons (V.assign 47 (V.binary V.shift_left (V.loc 20) (V.const 2))) (V.scons (V.assign 47 (V.binary V.add (V.loc 0) (V.loc 47))) (V.scons (V.assign 22 (V.copy (V.loc 47))) (V.scons (V.assign 23 (V.binary V.multiply (V.const 32) (V.loc 8))) (V.scons (V.assign 1 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 24 (V.binary V.is_below (V.loc 1) (V.loc 23))) (V.scons (V.cond (V.loc 24) (V.scons (V.assign 48 (V.binary V.shift_left (V.loc 1) (V.const 2))) (V.scons (V.assign 48 (V.binary V.add (V.loc 22) (V.loc 48))) (V.scons (V.assign 25 (V.load V.bits32 (V.loc 48))) (V.scons (V.assign 49 (V.binary V.shift_left (V.loc 1) (V.const 2))) (V.scons (V.assign 49 (V.binary V.add (V.loc 19) (V.loc 49))) (V.scons (V.store V.bits32 (V.loc 49) (V.loc 25)) (V.scons (V.assign 1 (V.binary V.add (V.loc 1) (V.const 1))) V.snil))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) V.snil))))))))))) (V.scons (V.assign 26 (V.binary V.add (V.loc 4) (V.loc 8))) (V.scons (V.assign 27 (V.binary V.is_below (V.loc 6) (V.loc 26))) (V.scons (V.assign 27 (V.binary V.lxor (V.loc 27) (V.const 1))) (V.scons (V.cond (V.loc 27) (V.scons (V.assign 28 (V.binary V.multiply (V.const 32) (V.loc 6))) (V.scons (V.assign 50 (V.binary V.shift_left (V.loc 28) (V.const 2))) (V.scons (V.assign 50 (V.binary V.add (V.loc 0) (V.loc 50))) (V.scons (V.assign 29 (V.copy (V.loc 50))) (V.scons (V.assign 30 (V.binary V.multiply (V.const 32) (V.loc 4))) (V.scons (V.assign 51 (V.binary V.shift_left (V.loc 30) (V.const 2))) (V.scons (V.assign 51 (V.binary V.add (V.loc 0) (V.loc 51))) (V.scons (V.assign 31 (V.copy (V.loc 51))) (V.scons (V.assign 33 (V.binary V.multiply (V.const 32) (V.loc 8))) (V.scons (V.assign 2 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 34 (V.binary V.is_below (V.loc 2) (V.loc 33))) (V.scons (V.cond (V.loc 34) (V.scons (V.assign 56 (V.binary V.shift_left (V.loc 2) (V.const 2))) (V.scons (V.assign 56 (V.binary V.add (V.loc 29) (V.loc 56))) (V.scons (V.assign 35 (V.load V.bits32 (V.loc 56))) (V.scons (V.assign 57 (V.binary V.shift_left (V.loc 2) (V.const 2))) (V.scons (V.assign 57 (V.binary V.add (V.loc 31) (V.loc 57))) (V.scons (V.store V.bits32 (V.loc 57) (V.loc 35)) (V.scons (V.assign 2 (V.binary V.add (V.loc 2) (V.const 1))) V.snil))))))) (V.scons (V.exit 1) V.snil)) V.snil))) V.snil)) V.snil))))))))))) (V.scons (V.ret (V.const 2)) V.snil)) V.snil))))) (V.scons (V.ret (V.const 1)) V.snil)))))))))))))))))) }
+
+pub message_run_translates : translate_with types no_foreigns names "run" message_run_mir ≡ some message_run_fn
+message_run_translates = refl
+
+abbrev pub message_run_need : String → ℕ
+message_run_need _ = 4 * (message_run_fn.locals + 3)
+
+abbrev pub message_prog : V.Program
+message_prog = message_run_fn ∷ []
+
+pub message_run_sound : (program : Program) (Returns : Value → Type 0) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (v : ℕ) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + message_run_need "run" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top message_run_fn.locals (length xs - 6)) message_run_fn.body (V.entry_locals e xs) m ≡ some (V.returns v, e', m')
+    → Gives (watch_of program (strict Returns)) (denotation program.declarations message_run_mir [] values result) memory (Returned bm v m' memory)
+message_run_sound program Returns narrow little aligned defs_ok bm prog n values result e xs top m v e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_sound program (strict Returns) prog false types no_foreigns names narrow little aligned message_run_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "run" message_run_mir message_run_fn message_run_translates (need_at_of message_run_need "run" message_run_fn refl)
+      values result e xs top m v e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h
+
+pub message_run_aborts : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (bm : Map) (prog : V.Program) (n : ℕ)
+    → (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (e' : V.Locals) (m' : V.Mem) (memory : Memory)
+    → ArgWords bm memory e values xs → NoOwn memory → Mirror bm m memory
+    → (lo hi : ℕ) → Clear bm lo hi → lo ≤ top + 8 → top + message_run_need "run" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → V.exec prog n (V.callee_top top message_run_fn.locals (length xs - 6)) message_run_fn.body (V.entry_locals e xs) m ≡ some (V.aborts, e', m')
+    → Gives (watch_of program any_abort) (denotation program.declarations message_run_mir [] values result) memory (λ _ _. ⊥)
+message_run_aborts program narrow little aligned defs_ok bm prog n values result e xs top m e' m' memory
+    args kept mirror lo hi clear lo_le up hi_le even h =
+    translation_aborts program any_abort prog false types no_foreigns names narrow little aligned message_run_need
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never),
+        λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _. []) (λ _ g never. absurd (none-ne-some g never)) (λ _ g never. absurd (none-ne-some g never)) n
+      bm lo "run" message_run_mir message_run_fn message_run_translates (need_at_of message_run_need "run" message_run_fn refl)
+      values result e xs top m e' m' memory args (kept, no_statics bm memory) mirror hi clear lo_le up hi_le even h (λ _. tt)
+
+-- And its run is never stuck, where Rattle's never faults.
+pub message_run_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → ArgWords bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + message_run_need "run" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations message_run_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top message_run_fn.locals (length xs - 6) in
+      exec_told kernels own message_prog (λ h. G h || own "run" its h) n its message_run_fn.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+message_run_never_stuck program narrow little aligned defs_ok kernels own n G bm lo hi values result e xs top m world args kept =
+    not_stuck program message_prog types names narrow little aligned message_run_need kernels own
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never)) (owns_nothing own message_prog refl) refl
+      n G bm lo hi "run" message_run_mir message_run_fn message_run_translates refl (need_at_of message_run_need "run" message_run_fn refl)
+      values result e xs top m world args (kept, no_statics bm world.memory)
+
+-- If moreover every fair run of Rattle's `run` halts, some fuel gives the twin's guarded run a result (said as a double negation: Lean's logic is classical).
+pub message_run_ends : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK defs program.declarations) (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+    → (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → ArgWords bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + message_run_need "run" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations message_run_mir [] values result >>= next)) callers ] world)
+    → Halts program (running [ at_node (root (denotation program.declarations message_run_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top message_run_fn.locals (length xs - 6) in
+      ((n : ℕ) (o : V.Out) → exec_told kernels own message_prog (λ h. G h || own "run" its h) n its message_run_fn.body (V.entry_locals e xs) m ≡ inr o → ⊥) → ⊥
+message_run_ends program narrow little aligned defs_ok kernels own G bm lo hi values result e xs top m world args kept =
+    some_result program message_prog types names narrow little aligned message_run_need kernels own
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), defs_ok, λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never)) (owns_nothing own message_prog refl) refl refl
+      G bm lo hi "run" message_run_mir message_run_fn message_run_translates refl (need_at_of message_run_need "run" message_run_fn refl)
+      values result e xs top m world args (kept, no_statics bm world.memory)

@@ -1,0 +1,33 @@
+-- Written by `make -C kernels crate` from the kernel's formula in Lean, which the kernel is proved to compute; `tests/clauses` compares this file.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use cond
+from std.List use List
+from std.Path use ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+
+unfoldable pub fft256_3_sample : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft256_3_sample i k p a b =
+    get_or a (512 * i + 2 * k + p) 0
+
+unfoldable pub fft256_3_stage5 : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft256_3_stage5 i k p a b =
+    cond (eqb (k / 16 % 2) 0) (cond (eqb p 0) (K.cmad_lane (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 0 a b) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 0) 0) (O.fneg (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 1 a b)) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 1) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16) p a b)) (K.cmad_lane (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 1 a b) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 0) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 0 a b) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 1) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16) p a b))) (cond (eqb p 0) (K.cmad_lane (O.fneg (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 0 a b)) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 0) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 1 a b) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 1) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16) p a b)) (K.cmad_lane (O.fneg (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 1 a b)) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 0) 0) (O.fneg (fft256_3_sample i (16 * (k / 16 / 2) + k % 16 + 128) 0 a b)) (get_or b (32 * (4 + (16 * (k / 16 / 2) + k % 16) / 8 % 2) + 16 * p + 2 * ((16 * (k / 16 / 2) + k % 16) % 8) + 1) 0) (fft256_3_sample i (16 * (k / 16 / 2) + k % 16) p a b)))
+
+unfoldable pub fft256_3_stage6 : (i k p : ℕ) (a b : List ℕ) → ℕ
+fft256_3_stage6 i k p a b =
+    cond (eqb (k / 32 % 2) 0) (cond (eqb p 0) (K.cmad_lane (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 0 a b) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 0) 0) (O.fneg (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 1 a b)) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 1) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32) p a b)) (K.cmad_lane (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 1 a b) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 0) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 0 a b) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 1) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32) p a b))) (cond (eqb p 0) (K.cmad_lane (O.fneg (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 0 a b)) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 0) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 1 a b) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 1) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32) p a b)) (K.cmad_lane (O.fneg (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 1 a b)) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 0) 0) (O.fneg (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32 + 128) 0 a b)) (get_or b (32 * (6 + (32 * (k / 32 / 2) + k % 32) / 8 % 4) + 16 * p + 2 * ((32 * (k / 32 / 2) + k % 32) % 8) + 1) 0) (fft256_3_stage5 i (32 * (k / 32 / 2) + k % 32) p a b)))
+
+-- Word `g` of the output.
+unfoldable pub fft256_3_word : (n : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+fft256_3_word n a b g =
+    fft256_3_stage6 (g / 512) (g % 512 / 2) (g % 2) a b
+
+abbrev pub fft256_3 : (n : ℕ) (a b : List ℕ) → List ℕ
+fft256_3 n a b = F.words (fft256_3_word n a b) (32 * (16 * n))
+
+pub fft256_3_long : (n : ℕ) (a b : List ℕ) → length (fft256_3 n a b) ≡ 32 * (16 * n)
+fft256_3_long n a b = F.words_long _ _

@@ -1,0 +1,62 @@
+#![targets("x86_64-linux", "vspa2")]
+//! The first step of a receiver: filters the samples of the processor that sent them, with 16 real taps, and looks for a known sequence of 32 complex values
+//! in the result: how well it fits at each of 512 places.
+//!
+//! The message is lines of 32 words. The first holds the request's number. Then come the samples, a line with the taps, two in a word, a line with the
+//! sequence, room for the filtered samples, and room for the result. The correlation needs one line of filtered samples more than it writes, and loads another.
+#![never_panics]
+
+use core::mem::MaybeUninit;
+use kernel_corr32::Corr32;
+use kernel_fir16::Fir16;
+use line_kernels::{Line, Room, apply2};
+use vspa_host::message;
+
+const RESULT: usize = 16;
+const FILTERED: usize = RESULT + 1;
+const ROOM: usize = FILTERED + 1;
+const SAMPLES: usize = FILTERED + 2;
+const INPUTS: usize = 1 + SAMPLES + 2;
+const LINES: usize = INPUTS + ROOM + RESULT;
+const WORDS: usize = 32 * LINES;
+
+const DONE: u32 = 1;
+
+#[total]
+#[inline(never)]
+fn detect(message: &mut [Line; LINES])
+    ensures { specs.Detected (specs.words_of message.old) (specs.words_of message.new) }
+{
+    let (inputs, rest) = message.split_at_mut(INPUTS);
+    let (filtered, y) = rest.split_at_mut(ROOM);
+    let samples = &inputs[1..1 + SAMPLES];
+    let taps = &inputs[1 + SAMPLES..2 + SAMPLES];
+    let sequence = &inputs[2 + SAMPLES..];
+    apply2::<Fir16>(&mut filtered[..FILTERED], samples, taps, FILTERED as u32);
+    apply2::<Corr32>(y, filtered, sequence, RESULT as u32);
+}
+
+/// The kernels need the message as lines. It gives the request's number.
+#[total]
+fn answer(room: &mut Room<WORDS>) -> u32
+    requires { (words : List ℕ) × (room.old.words ≡ Some words) }
+    ensures { specs.Answers room.old.words result room.new.words }
+{
+    let lines = room.lines::<LINES>();
+    let request = lines[0].words[0];
+    detect(lines);
+    request
+}
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+{
+    let mut room = Room::<WORDS> { words: MaybeUninit::uninit(), lines: [] };
+    if !message::receive(&mut room.words) {
+        return 1;
+    }
+    let request = answer(&mut room);
+    message::complete(request, DONE, 0, unsafe { room.words.assume_init_mut() });
+    0
+}

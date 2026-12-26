@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: BSD-3-Clause
+// timedomain.sx -- line kernels of the VSPA2.
+//
+// One VRA line = 64 halfwords = 32 complex SM16 samples. The kernels that write
+// lines are software-pipelined, process n >= 1 lines (g0), take the output in a0
+// and the inputs in a1, a2. Their loads run up to a few lines past the inputs
+// (reads only).
+//
+// Pipeline rules (measured on the simulator, vspa2_16au):
+//   M1 ld at t puts the line into the single internal data register at t+3;
+//      the next ld's data overwrites it, so its ld.normal must come before.
+//   M2 rd Sn reads the VRA state from before its own instruction.
+//   M3 an AU op uses the newest rd snapshot that is at least 2 instructions old.
+//   M4 wr writes the result of the AU op issued exactly 4 instructions earlier.
+//   M5 fnop is a full no-op: other operations in its instruction are lost.
+
+#define _VR (__AU_COUNT__ * 4)
+
+    .section .text
+
+// ---------------------------------------------------------------------------
+// Y = hfx(X * B), lane by lane.
+// void pf_mul_sx(uint32_t *Y, const uint32_t *X, const uint32_t *B, unsigned n)
+// a0 = Y, a1 = X, a2 = B, g0 = n
+// period 3, 4 prologue iterations
+// ---------------------------------------------------------------------------
+    .global _pf_mul_sx
+    .type _pf_mul_sx, @function
+_pf_mul_sx:
+    clr.VRA;
+    set.VRAptr rS0, 0*_VR;
+    set.VRAptr rS1, 1*_VR;
+    set.VRAptr rS2, 3*_VR;
+    set.VRAptr rV, 2*_VR;
+    set.VRAptr rSt, 2;
+    set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0straight, S1straight, S2zeros;
+    set.loop g0, 3;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight; loop_begin;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    st.laddr [a0]+1; rd S1; rd S2; rmad; loop_end;
+    rts;
+    fnop;
+    fnop;
+    .size _pf_mul_sx, . - _pf_mul_sx
+
+// ---------------------------------------------------------------------------
+// Y = hfx(A + X), lane by lane.
+// void pf_add_sx(uint32_t *Y, const uint32_t *X, const uint32_t *A, unsigned n)
+// a0 = Y, a1 = X, a2 = A, g0 = n
+// period 3, 4 prologue iterations
+// ---------------------------------------------------------------------------
+    .global _pf_add_sx
+    .type _pf_add_sx, @function
+_pf_add_sx:
+    clr.VRA;
+    set.VRAptr rS0, 0*_VR;
+    set.VRAptr rS1, 1*_VR;
+    set.VRAptr rS2, 3*_VR;
+    set.VRAptr rV, 2*_VR;
+    set.VRAptr rSt, 2;
+    set.VRAptr rS2, 1*_VR;
+    set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0straight, S1real1, S2straight;
+    set.loop g0, 3;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    rd S1; rd S2; rmad;
+    ld.laddr [a1]+1; ld.normal R0; wr.straight; loop_begin;
+    ld.laddr [a2]+1; ld.normal R1; rd S0;
+    st.laddr [a0]+1; rd S1; rd S2; rmad; loop_end;
+    rts;
+    fnop;
+    fnop;
+    .size _pf_add_sx, . - _pf_add_sx
+
+// ---------------------------------------------------------------------------
+// Y = hfx(X * 1): copy through the AU.
+// void pf_copy_sx(uint32_t *Y, const uint32_t *X, unsigned n)
+// a0 = Y, a1 = X, g0 = n
+// period 2, 5 prologue iterations
+// ---------------------------------------------------------------------------
+    .global _pf_copy_sx
+    .type _pf_copy_sx, @function
+_pf_copy_sx:
+    clr.VRA;
+    set.VRAptr rS0, 0*_VR;
+    set.VRAptr rS1, 1*_VR;
+    set.VRAptr rS2, 3*_VR;
+    set.VRAptr rV, 2*_VR;
+    set.VRAptr rSt, 2;
+    set.prec half_fixed, half_fixed, half_fixed, single, half_fixed;
+    set.Smode S0straight, S1real1, S2zeros;
+    set.loop g0, 2;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight;
+    ld.normal R0;
+    ld.laddr [a1]+1; rd S0; rd S1; rd S2; rmad; wr.straight; loop_begin;
+    st.laddr [a0]+1; ld.normal R0; loop_end;
+    rts;
+    fnop;
+    fnop;
+    .size _pf_copy_sx, . - _pf_copy_sx
+
+// ---------------------------------------------------------------------------
+// g0 = 2 * sum over the 32 words of (word & 0x7FFF), straight-line code.
+// uint32_t pf_sum_lo2_sx(const uint32_t *line)
+// a0 = line; uses g1, g3, g4, g6
+// ---------------------------------------------------------------------------
+    .global _pf_sum_lo2_sx
+    .type _pf_sum_lo2_sx, @function
+_pf_sum_lo2_sx:
+    mv g1, 0;
+    ldS g3, [a0]+2;
+    fnop;
+    fnop;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    ldS g3, [a0]+2;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    ldS g4, [a0]+2;
+    and g6, g3, 0x7FFF;
+    add g1, g1, g6;
+    fnop;
+    and g6, g4, 0x7FFF;
+    add g1, g1, g6;
+    rts;
+    add g0, g1, g1;
+    fnop;
+    .size _pf_sum_lo2_sx, . - _pf_sum_lo2_sx

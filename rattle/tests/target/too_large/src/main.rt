@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The size of a type that only a 64-bit target has room for.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use core::mem::size_of;
+
+const SIZE: usize = size_of::<[u8; 5_000_000_000]>();
+
+fn main() {
+    println!("{}", SIZE);
+}

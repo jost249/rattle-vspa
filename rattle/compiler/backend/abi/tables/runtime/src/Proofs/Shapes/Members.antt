@@ -174,9 +174,9 @@ mod _ (caller : Caller) {id : TypeId} {recipe : ℕ} (at : TypeAt caller.is_link
         of_each_extent caller.executable.program.declarations id arguments it IsProper
           λ field declared listed. (field_facts field declared listed).0
 
-    pub repr_suits : Suits it.repr extents
-    repr_suits = valid_repr_suits it.repr extents (
-        ap (is_valid_repr it.repr)
+    pub repr_suits : Suits x86_64 it.repr extents
+    repr_suits = valid_repr_suits x86_64 it.repr extents (
+        ap (is_valid_repr x86_64 it.repr)
           (same_field_counts caller.executable.program.declarations id arguments it it.variants)
         ∙ at.is_recipe.repr)
 

@@ -1,0 +1,33 @@
+-- How a kernel's clause says "these numbers, one `u32` after the other", of memory that the caller owns, and of memory that it only reads.
+from Prim.Native.Nat use ℕ, ◌*◌
+from Rattle.core.specs.Unsafe.Memory use shared_bytes, values_at
+pub from RattleAssertions.Shares use Share
+pub from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Bytes use from_offset, read_number
+from RattleLanguage.Syntax use Ty, u32
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Pointer
+from RattleOwnership.Builtin use Scalar
+from RattleOwnership.Formula use Formula
+from RattleOwnership.Formula.Binders use fgiven
+from RattleOwnership.Model use number
+from native.List use length
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+pub mod Lemmas
+
+mod _ ⦃D : Declarations⦄ where
+  abbrev pub words_at {𝓁} : Pointer → List ℕ → Formula {𝓁}
+  words_at p words = values_at (Scalar (Ty.int u32)) p (map number words)
+
+  -- The bytes are these words, in the target's byte order.
+  abbrev pub Spells : Bytes → List ℕ → Type 0
+  Spells _ [] = Unit {0}
+  Spells held (word ∷ rest) =
+      (read_number D.target.endianness 4 held ≡ some word) × Spells (from_offset 4 held) rest
+
+  -- A share of the words' bytes, which is enough to read them.
+  abbrev pub lent_at {𝓁} : Pointer → Share → List ℕ → Bytes → Formula {𝓁}
+  lent_at p share words held = fgiven (Spells held words) (shared_bytes p share (4 * length words) held)

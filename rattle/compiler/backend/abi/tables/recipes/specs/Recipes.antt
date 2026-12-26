@@ -102,7 +102,7 @@ AreWordsOf declarations id words =
 pub record IsRecipeOfPlain (item : TypeDefinition) (words : List ℕ) (it : Written) : Type 0 where
   pub writes : (declarations : Declarations) (id : ℕ)
       → declarations.target ≡ x86_64
-      → (is_valid_repr item.repr (map length item.variants) ≡ true
+      → (is_valid_repr x86_64 item.repr (map length item.variants) ≡ true
           → AreWordsOf declarations id words)
       → WritesType declarations it.code (targets_of it) item id
 

@@ -161,8 +161,8 @@ mod _ (answers : Answers) (program : Program) (environment : Environment)
           sound.shape it id (was_some (answers.shape it) id has_shape) in
         let means : ty ≡ ty_of it = ty_of-written ty ∙ ap (meaning_or ty) is_written in
         let same : concrete_type program.declarations.target environment ty
-            ≡ concrete_type x86_64 environment (ty_of it) =
-          λ i. concrete_type (is_for_x86 i) environment (means i) in
+            ≡ concrete_type program.declarations.target environment (ty_of it) =
+          ap (concrete_type program.declarations.target environment) means in
         (own, same ∙ is_own, describes);
     layout = λ id ty describes.
         let (it, has_layout, has_extent) = sound.layout id ty describes in

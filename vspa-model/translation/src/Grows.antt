@@ -1,0 +1,1676 @@
+-- The translation only hands out new temporaries: `next` never goes down.
+
+from Prim.Native.Nat use ◌-◌, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌, ◌*◌
+from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Proofs.Options use only_if_found, bind_found
+from RattleLanguage.Syntax use Body, Local, Statement, Ty, skip, ◌⨾◌
+from native.List use length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.List use get_elem?
+from native.Bool use ltb-eq-true_iff, eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+use RattleLanguage.Syntax as R
+from VspaTranslation.Relation use Good, flat_of
+from RattleLanguage.Syntax use FunctionId, FunctionRef
+from Prim.Native.String use String
+from native.List use length
+from std.List use ◌++◌
+from VspaTranslation.Drops use drop_code_found, slot_more
+from VspaTranslation.Matches use is_not_some, match_cases, match_code_found, same_rows_eq, set_cases
+from VspaTranslation.Translate use
+    Made, Slotted, enum_code, enum_of, enum_store, made_row, block_load, line_load, put_words, u32_row, is_u32w, made_enum, made_struct, match_at, match_code, result_fits, retyped, row_words, same_rows,
+    shaped_code, shaped_store, u32w, const_code, drop_code, drop_parts, ends_in_drop, slot_body, call_code, free_store, load_fields, numbered, operands_of, out_callee, slot_words, slotted, struct_call, struct_of, wide_store, word_call, tag_call, tag_local, variants_of, wide_call, wide_of,
+    Word, free_code, wide_code, field_operands, other_fields, assign_all, same_kinds, store_fields, struct_return, one, pre_code, site_code, site_of, assign_code, block_code, block_store, put_code, word_store, out_return, return_code, word_return, plain_code, u32_array, elem_words,
+    Cx, Out, storage_gap, block_words, binary_code, body_code, fresh_pointer, local_of, rvalue_code, shift_code,
+    arms_code, stmt_code, storage_code, with_slot, word_ty, pair_code, fused_code, tile_code, tile_loop, tile_words, whole_code, wrap_code, fuses, run_at, run_code, first_fill, builds, line_run, array_at, filling_at, filling_loop, copy_at, chain_body, chain_code, nested_at, fill_loop, kind_of, operand_of, copy_loop, copy_ok, dest_of
+from VspaTranslation.Mir use ◌⸴◌, sappend
+from VspaTranslation.Translate use Tree, flat_wide, inner_part, led, led_consts, row_fits, same_led, same_trees, tree_code, tree_operands, words_in
+from VspaTranslation.Translate use byte_load, field_tags, tag_spot, tag_of, tag_pointer, widest, grown_of, grown_store, ref_load, ref_of, ref_store
+from VspaTranslation.Translate use Kind, chain_address, chain_at, chain_of, chain_word, is_word_part, Spot, element_spot, field_spot, line_spot, line_start, nested_spot, row_of, is_elem, is_pointer, elem_word, elem_width, load_elem, spot_of
+from VspaTranslation.Translate use deep_load, deep_store, tree_load, tree_local, tree_of, tree_store, chain_load, chain_ref, chain_store, far_load, far_store
+use VspaTranslation.Mir as V
+from RattleLists.Cases use both_true, by_test, none_or_some
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from RattleLanguage.Options use is_some
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub cond_found : (b : Bool) (x : Option Out) {y : Out} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+cond_found true x is = (refl, is)
+cond_found false x never = absurd (none-ne-some _ never)
+
+-- What comes out of `some (code, next')`: the new `next`.
+after_of : {code code' : V.Stmts} {a b : ℕ}
+    → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (code, a)) (some (code', b)) → a ≡ b
+after_of same = ap (λ (it : V.Stmts × ℕ). it.1) (some-injective _ _ same)
+
+pub shift_grows : (d next : ℕ) (mode : R.Mode) (op : V.Binary) (a b : V.Operand) (code : V.Stmts)
+    (next' : ℕ) → shift_code d next mode op a b ≡ some (code, next') → next ≤ next'
+shift_grows d next R.wrapping op a b code next' is = omega (after_of is)
+shift_grows d next R.strict op a b code next' is = omega (after_of is)
+shift_grows _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+small_grows : (d next : ℕ) (op : R.BinaryOp) (s : VspaTranslation.Translate.Small) (a b : V.Operand)
+    (code : V.Stmts) (next' : ℕ) → VspaTranslation.Translate.small_code d next op s a b ≡ some (code, next') → next ≤ next'
+small_grows d next (R.add R.strict) s a b code next' is = omega (after_of is)
+small_grows d next (R.add R.wrapping) s a b code next' is = omega (after_of is)
+small_grows d next (R.sub R.strict) s a b code next' is = omega (after_of is)
+small_grows d next (R.sub R.wrapping) s a b code next' is = omega (after_of is)
+small_grows d next (R.mul R.strict) s a b code next' is = omega (after_of is)
+small_grows d next (R.mul R.wrapping) s a b code next' is = omega (after_of is)
+small_grows d next (R.shl R.strict) s a b code next' is = omega (after_of is)
+small_grows d next (R.shr R.strict) s a b code next' is = omega (after_of is)
+small_grows d next R.bit_and s a b code next' is = omega (after_of is)
+small_grows d next R.bit_or s a b code next' is = omega (after_of is)
+small_grows d next R.bit_xor s a b code next' is = omega (after_of is)
+small_grows d next R.eq s a b code next' is = omega (after_of is)
+small_grows d next R.ne s a b code next' is = omega (after_of is)
+small_grows d next R.lt s a b code next' is = omega (after_of is)
+small_grows d next R.gt s a b code next' is = omega (after_of is)
+small_grows d next R.le s a b code next' is = omega (after_of is)
+small_grows d next R.ge s a b code next' is = omega (after_of is)
+small_grows _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub binary_grows : (d next : ℕ) (op : R.BinaryOp) (k : VspaTranslation.Translate.Word) (a b : V.Operand)
+    (code : V.Stmts) (next' : ℕ) → binary_code d next op k a b ≡ some (code, next') → next ≤ next'
+binary_grows d next op (VspaTranslation.Translate.smallw s) a b code next' is = small_grows d next op s a b code next' is
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.shl m) VspaTranslation.Translate.u32w a b code next' is = shift_grows d next m V.shift_left a b code next' is
+binary_grows d next (R.shl m) VspaTranslation.Translate.usizew a b code next' is = shift_grows d next m V.shift_left a b code next' is
+binary_grows d next (R.shr m) VspaTranslation.Translate.u32w a b code next' is = shift_grows d next m V.shift_right a b code next' is
+binary_grows d next (R.shr m) VspaTranslation.Translate.usizew a b code next' is = shift_grows d next m V.shift_right a b code next' is
+binary_grows d next (R.shl m) VspaTranslation.Translate.i32w a b code next' is = shift_grows d next m V.shift_left a b code next' is
+binary_grows d next (R.shr m) VspaTranslation.Translate.i32w a b code next' is = shift_grows d next m V.shift_right_signed a b code next' is
+binary_grows d next R.bit_and VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_and VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.bit_and VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_and VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.bit_or VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_or VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.bit_or VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_or VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.bit_xor VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_xor VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.bit_xor VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.bit_xor VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.eq VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.eq VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.eq VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.eq VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.ne VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.ne VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.ne VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.ne VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.lt VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.lt VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.lt VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.lt VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.gt VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.gt VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.gt VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.gt VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.le VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.le VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.le VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.le VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next R.ge VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next R.ge VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next R.ge VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next R.ge VspaTranslation.Translate.boolw a b code next' is = omega (after_of is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.strict) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.wrapping) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.saturating) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.add R.any_nan) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.strict) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.wrapping) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.saturating) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.sub R.any_nan) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.strict) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.wrapping) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.saturating) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.div R.any_nan) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.strict) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.wrapping) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.saturating) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.rem R.any_nan) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.strict) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.u32w a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.usizew a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.i32w a b code next' is = omega (after_of is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.wrapping) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.saturating) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.u32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.usizew a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.i32w a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.boolw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.unitw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.nnw a b code next' is = absurd (none-ne-some _ is)
+binary_grows d next (R.mul R.any_nan) VspaTranslation.Translate.raww a b code next' is = absurd (none-ne-some _ is)
+binary_grows _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+operator_grows : (bare : Bool) (d next : ℕ) (op : R.BinaryOp) (k : VspaTranslation.Translate.Word) (a b : V.Operand)
+    (code : V.Stmts) (next' : ℕ) → VspaTranslation.Translate.operator_code bare d next op k a b ≡ some (code, next') → next ≤ next'
+operator_grows bare d next op k a b code next' is = elim (none_or_some (VspaTranslation.Translate.when_bare bare (VspaTranslation.Translate.bare_op op k))) [
+    | inl none_is ↦ binary_grows d next op k a b code next' (rw none_is at is)
+    | inr (o, some_is) ↦ omega (after_of (rw some_is at is))
+  ]
+
+field_grows : (c : Cx) (next : ℕ) (q : R.Local) (ty : R.Ty) (v f : ℕ) (s : Spot) → field_spot c next q ty v f ≡ some s → next ≤ s.3
+field_grows c next q ty v f s is =
+    let (_, _, r1) = bind_found (local_of c q) _ is in
+    let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+    let (p, _, r4) = bind_found (VspaTranslation.Translate.field_place c ty v f) _ r2 in
+    by_test (is_pointer kq)
+      (λ yes.
+        let made = ap (λ (t : Spot). t.3) (some-injective _ _ (rw yes at r4)) in
+        by_test (native.Bool.eqb p.0 0) (λ here. omega (rw here at made)) (λ there. omega (rw there at made)))
+      (λ no. absurd (none-ne-some _ (rw no at r4)))
+
+line_grows : (c : Cx) (next : ℕ) (q : R.Local) (i : R.Operand) (ty : R.Ty) (s : Spot) → line_spot c next q i ty ≡ some s → next ≤ s.3
+line_grows c next q i ty s is =
+    let (_, _, r1) = bind_found (c.lines ty) _ is in
+    let (_, _, r2) = bind_found (local_of c q) _ r1 in
+    let (_, _, made) = bind_found (operand_of c i) _ r2 in omega (ap (λ (t : Spot). t.3) (some-injective _ _ made))
+
+-- The array of a struct that is one: the struct's address, without a temporary.
+pub start_found : (c : Cx) (d next : ℕ) (q : R.Local) (ty : R.Ty) (v f : ℕ) (r : Out) → line_start c d next q ty v f ≡ some r
+    → (v ≡ 0) × (f ≡ 0) × (l : ℕ × VspaTranslation.Translate.Word × ℕ) × (lq : ℕ) × (c.lines ty ≡ some l) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign d (V.copy (V.loc lq)) ⸴ V.snil, next))
+start_found c d next q ty zero zero r is =
+    let (l, line, r1) = bind_found (c.lines ty) _ is in
+    let (lq, local, made) = bind_found (local_of c q) _ r1 in
+    (refl, refl, l, lq, line, local, sym (some-injective _ _ made))
+start_found _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+start_grows : (c : Cx) (d next : ℕ) (q : R.Local) (ty : R.Ty) (v f : ℕ) (code : V.Stmts) (next' : ℕ)
+    → line_start c d next q ty v f ≡ some (code, next') → next ≤ next'
+start_grows c d next q ty v f code next' is =
+    let (_, _, _, _, _, _, r_is) = start_found c d next q ty v f (code, next') is in omega (ap (λ (t : Out). t.1) r_is)
+
+nested_grows : (c : Cx) (next : ℕ) (q : R.Local) (i j : R.Operand) (r : R.Ty) (s : Spot) → nested_spot c next q i j r ≡ some s → next ≤ s.3
+nested_grows c next q i j (R.Ty.array el len) s is = by_test (native.Bool.ltb len 4294967296)
+    (λ fits.
+      let (_, _, r0) = bind_found (row_of c el) _ (rw fits at is) in
+      let (_, _, r1) = bind_found (c.lines el) _ r0 in
+      let (_, _, r2) = bind_found (local_of c q) _ r1 in
+      let (_, _, r3) = bind_found (operand_of c i) _ r2 in
+      let (_, _, made) = bind_found (operand_of c j) _ r3 in omega (ap (λ (t : Spot). t.3) (some-injective _ _ made)))
+    (λ no. absurd (none-ne-some _ (rw no at is)))
+nested_grows _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+part_grows : (c : Cx) (next : ℕ) (at : R.Local × ℕ × Kind) (s : Spot) → chain_at c next at ≡ some s → next ≤ s.3
+part_grows c next (q, o, k) s is =
+    let (_, _, r1) = bind_found (local_of c q) _ is in
+    let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+    by_test (is_pointer kq)
+      (λ yes.
+        let made = ap (λ (t : Spot). t.3) (some-injective _ _ (rw yes at r2)) in
+        by_test (native.Bool.eqb (4 * o) 0) (λ here. omega (rw here at made)) (λ there. omega (rw there at made)))
+      (λ no. absurd (none-ne-some _ (rw no at r2)))
+
+word_grows : (c : Cx) (next : ℕ) (place : R.Place) (s : Spot) → chain_word c next place ≡ some s → next ≤ s.3
+word_grows c next place s is =
+    let (at, _, r1) = bind_found (chain_of c.deep place) _ is in
+    by_test (is_word_part at.2)
+      (λ yes. let (_, _, made) = bind_found (chain_at c next at) _ (rw yes at r1) in omega (ap (λ (t : Spot). t.3) (some-injective _ _ made)))
+      (λ no. absurd (none-ne-some _ (rw no at r1)))
+
+address_grows : (c : Cx) (d next : ℕ) (place : R.Place) (code : V.Stmts) (next' : ℕ) → chain_address c d next place ≡ some (code, next') → next ≤ next'
+address_grows c d next place code next' is =
+    let (at, _, r1) = bind_found (chain_of c.deep place) _ is in
+    let (s, spot, made) = bind_found (chain_at c next at) _ r1 in
+    omega (part_grows c next at s spot, ap (λ (t : Out). t.1) (some-injective _ _ made))
+
+pub spot_grows : (c : Cx) (next : ℕ) (place : R.Place) (s : Spot) → spot_of c next place ≡ some s → next ≤ s.3
+spot_grows c next (R.field_of (R.deref (R.copy q) ty) v f) s is =
+    elim (none_or_some (field_spot c next q ty v f)) [
+      | inr (_, spot) ↦ omega (ap (λ (t : Spot). t.3) (some-injective _ _ (rw spot at is)))
+      | inl nowhere ↦ word_grows c next (R.field_of (R.deref (R.copy q) ty) v f) s (rw nowhere at is)
+    ]
+spot_grows c next (R.field_of (R.field_of place zero g) zero f) s is = word_grows c next (R.field_of (R.field_of place zero g) zero f) s is
+spot_grows c next (R.element_of (R.deref (R.copy q) arr) i) s is = by_type (VspaTranslation.Translate.resolve c.terms 8 arr) is
+  where
+    by_type : (r : R.Ty) → element_spot c next q i r ≡ some s → next ≤ s.3
+    by_type (R.Ty.array el len) is = by_test (native.Bool.ltb len 4294967296)
+        (λ fits.
+          let (_, _, r1) = bind_found (elem_word (VspaTranslation.Translate.resolve c.terms 8 el)) _ (rw fits at is) in
+          let (_, _, r2) = bind_found (local_of c q) _ r1 in
+          let (_, _, made) = bind_found (operand_of c i) _ r2 in omega (ap (λ (t : Spot). t.3) (some-injective _ _ made)))
+        (λ no. absurd (none-ne-some _ (rw no at is)))
+    by_type _ never = absurd (none-ne-some _ never)
+spot_grows c next (R.further (R.deref (R.copy q) el) i) s is =
+    let (_, _, r1) = bind_found (elem_word el) _ is in
+    let (_, _, r2) = bind_found (local_of c q) _ r1 in
+    let (_, _, made) = bind_found (operand_of c i) _ r2 in omega (ap (λ (t : Spot). t.3) (some-injective _ _ made))
+spot_grows c next (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i) s is = line_grows c next q i ty s is
+spot_grows c next (R.element_of (R.field_of (R.element_of (R.deref (R.copy q) arr) i) zero zero) j) s is =
+    nested_grows c next q i j (VspaTranslation.Translate.resolve c.terms 8 arr) s is
+spot_grows _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- The code of a load or a store there.
+by_spot : (c : Cx) (next : ℕ) (place : R.Place) (last : Spot → V.Stmts) (code : V.Stmts) (next' : ℕ)
+    → bind {B = Out} (spot_of c next place) (λ s. cond (is_elem s.2) (some (sappend s.0 (last s), s.3)) none) ≡ some (code, next') → next ≤ next'
+by_spot c next place last code next' is =
+    let (s, spot, r1) = bind_found (spot_of c next place) _ is in
+    let more = spot_grows c next place s spot in
+    by_test (is_elem s.2)
+      (λ yes. omega (more, after_of (rw yes at r1)))
+      (λ no. absurd (none-ne-some _ (rw no at r1)))
+
+load_grows : (c : Cx) (d next : ℕ) (slot : Option ℕ) (place : R.Place) (code : V.Stmts) (next' : ℕ)
+    → VspaTranslation.Translate.load_code c d next slot place ≡ some (code, next') → next ≤ next'
+load_grows c d next (some k) place code next' is = omega (after_of is)
+load_grows c d next none (R.deref (R.copy q) ty) code next' is =
+    let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ is in
+    let (kq, _, r2) = bind_found (VspaTranslation.Translate.kind_of c q) _ r1 in
+    let (_, _, r3) = bind_found (VspaTranslation.Translate.place_word ty) _ r2 in
+    by_test (VspaTranslation.Translate.is_pointer kq)
+      (λ yes. omega (after_of (rw yes at r3)))
+      (λ no. absurd (none-ne-some _ (rw no at r3)))
+load_grows c d next none (R.deref (R.constant _ _) _) code next' never = absurd (none-ne-some _ never)
+load_grows c d next none (R.field_of p v f) code next' is =
+    by_spot c next (R.field_of p v f) (λ s. load_elem s.2 d s.1) code next' is
+load_grows c d next none (R.element_of p i) code next' is =
+    by_spot c next (R.element_of p i) (λ s. load_elem s.2 d s.1) code next' is
+load_grows c d next none (R.further p i) code next' is =
+    by_spot c next (R.further p i) (λ s. load_elem s.2 d s.1) code next' is
+load_grows _ _ _ none _ _ _ never = absurd (none-ne-some _ never)
+
+store_grows : (c : Cx) (next : ℕ) (x : V.Operand) (slot : Option ℕ) (place : R.Place) (code : V.Stmts)
+    (next' : ℕ) → VspaTranslation.Translate.store_code c next x slot place ≡ some (code, next') → next ≤ next'
+store_grows c next x (some k) place code next' is = omega (after_of is)
+store_grows c next x none (R.deref (R.copy q) ty) code next' is =
+    let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ is in
+    let (kq, _, r2) = bind_found (VspaTranslation.Translate.kind_of c q) _ r1 in
+    let (_, _, r3) = bind_found (VspaTranslation.Translate.place_word ty) _ r2 in
+    by_test (VspaTranslation.Translate.is_pointer kq)
+      (λ yes. omega (after_of (rw yes at r3)))
+      (λ no. absurd (none-ne-some _ (rw no at r3)))
+store_grows c next x none (R.deref (R.constant _ _) _) code next' never = absurd (none-ne-some _ never)
+store_grows c next x none (R.field_of p v f) code next' is =
+    by_spot c next (R.field_of p v f) (λ s. one (V.store (elem_width s.2) (V.loc s.1) x)) code next' is
+store_grows c next x none (R.element_of p i) code next' is =
+    by_spot c next (R.element_of p i) (λ s. one (V.store (elem_width s.2) (V.loc s.1) x)) code next' is
+store_grows c next x none (R.further p i) code next' is =
+    by_spot c next (R.further p i) (λ s. one (V.store (elem_width s.2) (V.loc s.1) x)) code next' is
+store_grows _ _ _ none _ _ _ never = absurd (none-ne-some _ never)
+
+element_grows : (c : Cx) (d next : ℕ) (q : R.Local) (i : R.Operand) (ty : R.Ty) (code : V.Stmts) (next' : ℕ)
+    → VspaTranslation.Translate.element_code c d next q i ty ≡ some (code, next') → next ≤ next'
+element_grows c d next q i (R.Ty.array el len) code next' is =
+    by_test (native.Bool.ltb len 4294967296)
+      (λ fits. by_test (is_some (VspaTranslation.Translate.half_of (VspaTranslation.Translate.resolve c.terms 8 el))) (λ half.
+          let r0 = rw (fits, half) at is in
+          let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ r0 in
+          let (_, _, r2) = bind_found (VspaTranslation.Translate.operand_of c i) _ r1 in
+          omega (after_of r2)) λ whole. by_test (VspaTranslation.Translate.mem_word (VspaTranslation.Translate.resolve c.terms 8 el))
+        (λ word.
+          let r0 = rw (fits, whole, word) at is in
+          let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ r0 in
+          let (_, _, r2) = bind_found (VspaTranslation.Translate.operand_of c i) _ r1 in
+          omega (after_of r2))
+        (λ no.
+          let r0 = rw (fits, whole, no) at is in
+          let (_, _, r1) = bind_found (VspaTranslation.Translate.row_of c el) _ r0 in
+          let (_, _, r2) = bind_found (VspaTranslation.Translate.local_of c q) _ r1 in
+          let (_, _, r3) = bind_found (VspaTranslation.Translate.operand_of c i) _ r2 in
+          omega (after_of r3)))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+element_grows _ _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+unary_grows : (d next : ℕ) (op : R.UnaryOp) (k : VspaTranslation.Translate.Word) (a : V.Operand)
+    (code : V.Stmts) (next' : ℕ) → VspaTranslation.Translate.unary_code d next op k a ≡ some (code, next') → next ≤ next'
+unary_grows d next R.neg VspaTranslation.Translate.u32w a code next' is = omega (after_of is)
+unary_grows d next R.neg VspaTranslation.Translate.usizew a code next' is = omega (after_of is)
+unary_grows d next R.neg VspaTranslation.Translate.i32w a code next' is = omega (after_of is)
+unary_grows d next R.neg VspaTranslation.Translate.boolw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.neg VspaTranslation.Translate.unitw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.neg VspaTranslation.Translate.nnw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.neg VspaTranslation.Translate.raww a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.neg (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a code next' is = omega (after_of is)
+unary_grows d next R.neg (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a code next' is = omega (after_of is)
+unary_grows d next R.neg (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a code next' is = omega (after_of is)
+unary_grows d next R.neg (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a code next' is = omega (after_of is)
+unary_grows d next R.not VspaTranslation.Translate.u32w a code next' is = omega (after_of is)
+unary_grows d next R.not VspaTranslation.Translate.usizew a code next' is = omega (after_of is)
+unary_grows d next R.not VspaTranslation.Translate.i32w a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.not VspaTranslation.Translate.boolw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.not VspaTranslation.Translate.unitw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.not VspaTranslation.Translate.nnw a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.not VspaTranslation.Translate.raww a code next' is = absurd (none-ne-some _ is)
+unary_grows d next R.not (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a code next' is = omega (after_of is)
+unary_grows d next R.not (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a code next' is = omega (after_of is)
+unary_grows d next R.not (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a code next' is = omega (after_of is)
+unary_grows d next R.not (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a code next' is = omega (after_of is)
+unary_grows _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+sign_grows : (bare : Bool) (d next : ℕ) (op : R.UnaryOp) (k : VspaTranslation.Translate.Word) (a : V.Operand)
+    (code : V.Stmts) (next' : ℕ) → VspaTranslation.Translate.sign_code bare d next op k a ≡ some (code, next') → next ≤ next'
+sign_grows bare d next op k a code next' is = by_test (bare && VspaTranslation.Translate.bare_neg op k)
+    (λ yes. omega (after_of (rw yes at is)))
+    (λ no. unary_grows d next op k a code next' (rw no at is))
+
+pub const_found : (d next : ℕ) (it : Option R.Term) (out : Out) → const_code d next it ≡ some out
+    → (n : ℕ) × ((it ≡ some (R.const_term n)) × (n < 4294967296)) × (out ≡ (V.assign d (V.copy (V.const n)) ⸴ V.snil, next))
+const_found d next (some (R.const_term n)) out is =
+    let (small, made) = only_if_found _ _ is in
+    (n, (refl, (ltb-eq-true_iff n 4294967296).0 small), sym made)
+const_found _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub rvalue_grows : (c : Cx) (d next : ℕ) (rv : R.Rvalue) (code : V.Stmts) (next' : ℕ)
+    → rvalue_code c d next rv ≡ some (code, next') → next ≤ next'
+rvalue_grows c d next (R.operand o) code next' is =
+    let (_, _, made) = bind_found (VspaTranslation.Translate.operand_of c o) _ is in omega (after_of made)
+rvalue_grows c d next (R.load place) code next' is =
+    load_grows c d next (VspaTranslation.Translate.read_slot c place) place code next' is
+rvalue_grows c d next (R.address_of (R.deref (R.copy q) _)) code next' is =
+    let (_, _, made) = bind_found (VspaTranslation.Translate.local_of c q) _ is in omega (after_of made)
+rvalue_grows c d next (R.address_of (R.field_of (R.deref (R.copy q) ty) v f)) code next' is =
+    elim (none_or_some (field_spot c next q ty v f)) [
+      | inl nowhere ↦ elim (none_or_some (chain_address c d next (R.field_of (R.deref (R.copy q) ty) v f))) [
+          | inr ((code0, next0), chained) ↦
+              omega (address_grows c d next (R.field_of (R.deref (R.copy q) ty) v f) code0 next0 chained, after_of (rw (nowhere, chained) at is))
+          | inl unchained ↦ start_grows c d next q ty v f code next' (rw (nowhere, unchained) at is)
+        ]
+      | inr (s, spot) ↦ omega (field_grows c next q ty v f s spot, after_of (rw spot at is))
+    ]
+rvalue_grows c d next (R.address_of (R.field_of (R.field_of place zero g) zero f)) code next' is =
+    address_grows c d next (R.field_of (R.field_of place zero g) zero f) code next' is
+rvalue_grows c d next (R.address_of (R.element_of (R.deref (R.copy q) arr) i)) code next' is =
+    element_grows c d next q i (VspaTranslation.Translate.resolve c.terms 8 arr) code next' is
+rvalue_grows c d next (R.address_of (R.element_of (R.field_of (R.deref (R.copy q) ty) zero zero) i)) code next' is =
+    let (s, spot, made) = bind_found (line_spot c next q i ty) _ is in omega (line_grows c next q i ty s spot, after_of made)
+rvalue_grows c d next (R.address_of (R.further (R.deref (R.copy q) el) i)) code next' is =
+    elim (none_or_some (VspaTranslation.Translate.addr_shift el)) [
+      | inr (sh, shift) ↦
+          let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ (rw shift at is) in
+          let (_, _, r2) = bind_found (VspaTranslation.Translate.operand_of c i) _ r1 in
+          omega (after_of r2)
+      | inl long ↦
+          let (w, _, r0) = bind_found (VspaTranslation.Translate.row_of c el) _ (rw long at is) in
+          let (l, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ r0 in
+          let (x, _, r2) = bind_found (VspaTranslation.Translate.operand_of c i) _ r1 in
+          by_test (VspaTranslation.Translate.no_steps x)
+            (λ yes. omega (after_of (rw yes at r2)))
+            (λ no. by_test (native.Bool.eqb w 1) (λ one. omega (after_of (rw (no, one) at r2))) (λ more. omega (after_of (rw (no, more) at r2))))
+    ]
+rvalue_grows c d next (R.variant_at (R.deref (R.copy q) ty)) code next' is =
+    let (_, _, r1) = bind_found (VspaTranslation.Translate.local_of c q) _ is in
+    let (kq, _, r2) = bind_found (kind_of c q) _ r1 in
+    by_test (is_pointer kq && c.tagged 4 ty) (λ yes. omega (after_of (rw yes at r2))) (λ no.
+      by_test (is_pointer kq && c.tagged 1 ty) (λ yes. omega (after_of (rw (no, yes) at r2))) (λ other. absurd (none-ne-some _ (rw (no, other) at r2))))
+rvalue_grows c d next (R.variant_at (R.field_of (R.deref (R.copy q) ty) v f)) code next' is =
+    let (_, _, r1) = bind_found (VspaTranslation.Translate.tag_spot c next q ty v f) _ is in omega (after_of r1)
+rvalue_grows c d next (R.binary op ty a b) code next' is =
+    let (k, _, r1) = bind_found (word_ty ty) _ is in
+    let (x, _, r2) = bind_found (VspaTranslation.Translate.operand_of c a) _ r1 in
+    let (y, _, r3) = bind_found (VspaTranslation.Translate.operand_of c b) _ r2 in
+    operator_grows c.bare d next op k x y code next' r3
+rvalue_grows c d next (R.unary op ty a) code next' is =
+    let (k, _, r1) = bind_found (word_ty ty) _ is in
+    let (x, _, r2) = bind_found (VspaTranslation.Translate.operand_of c a) _ r1 in
+    sign_grows c.bare d next op k x code next' r2
+rvalue_grows c d next (R.cast from to a) code next' is =
+    let (kf, _, r1) = bind_found (word_ty from) _ is in
+    let (kt, _, r2) = bind_found (word_ty to) _ r1 in
+    by_test (VspaTranslation.Translate.cast_plain c.bare kf kt)
+      (λ yes.
+        let r3 = rw yes at r2 in
+        let (_, _, made) = bind_found (VspaTranslation.Translate.operand_of c a) _ r3 in omega (after_of made))
+      (λ no. by_test (VspaTranslation.Translate.cast_checked kf kt)
+        (λ yes.
+          let r3 = rw (no, yes) at r2 in
+          let (_, _, made) = bind_found (VspaTranslation.Translate.operand_of c a) _ r3 in omega (after_of made))
+        (λ no2.
+          let (_, _, r3) = bind_found (VspaTranslation.Translate.cast_range kf kt) _ (rw (no, no2) at r2) in
+          let (_, _, made) = bind_found (VspaTranslation.Translate.operand_of c a) _ r3 in omega (after_of made)))
+rvalue_grows c d next (R.const_value k) code next' is =
+    let (_, _, made) = const_found d next (get_elem? c.terms k) (code, next') is in
+    omega (ap (λ (t : Out). t.1) made)
+rvalue_grows c d next (R.extract o v f) code next' is =
+    let (_, _, made) = bind_found (VspaTranslation.Translate.field_local c o v f) _ is in omega (after_of made)
+rvalue_grows c d next (R.variant_of (R.copy l)) code next' is =
+    let (_, _, made) = bind_found (VspaTranslation.Translate.tag_word_of c l) _ is in omega (after_of made)
+rvalue_grows _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- `with_storage` of an array, or of other memory in the frame: its code, from the body's.
+abbrev pub ArrayCase : Cx → ℕ → Local → Ty → Body → Out → Type 0
+ArrayCase c next p ty b out =
+    (n : ℕ) × (block_words c p ty ≡ some n) × (pl : ℕ) × (local_of c p ≡ some pl)
+    × (r : Out) × (body_code c (next + n + storage_gap c ty n) b ≡ some r)
+    × (storage_code n (storage_gap c ty n) pl next (some r) ≡ some out)
+
+-- `with_storage` of a word or a struct: memory that becomes locals.
+abbrev pub WordCase : Cx → ℕ → Local → Ty → Body → Out → Type 0
+WordCase c next p ty b out =
+    (block_words c p ty ≡ none)
+    × (bind (slotted c ty) (λ s. cond (fresh_pointer c p) (cond (ends_in_drop p b) (slot_body (with_slot c p (next, s)) (next + slot_words s) p b)
+        (body_code (with_slot c p (next, s)) (next + slot_words s) b)) none)
+        ≡ some out)
+
+pub storage_cases : (c : Cx) (next : ℕ) (p : Local) (ty : Ty) (b : Body) (out : Out)
+    → stmt_code c next (R.with_storage p ty b) ≡ some out
+    → ArrayCase c next p ty b out ⊎ WordCase c next p ty b out
+storage_cases c next p ty b out is = by_array (block_words c p ty) refl
+  where
+    by_array : (it : Option ℕ) → block_words c p ty ≡ it
+        → ArrayCase c next p ty b out ⊎ WordCase c next p ty b out
+    by_array (some n) at =
+        let is1 : bind (local_of c p) (λ pl. storage_code n (storage_gap c ty n) pl next (body_code c (next + n + storage_gap c ty n) b))
+            ≡ some out = rw at at is in
+        let (pl, has_pl, r1) = bind_found (local_of c p) _ is1 in
+        let (r, has_r, r2) = bind_found (body_code c (next + n + storage_gap c ty n) b) _ r1 in
+        inl (n, at, pl, has_pl, r, has_r, r2)
+    by_array none at = inr (at, rw at at is)
+
+-- The array's code: `p := &run` (and its line), then the body's.
+pub storage_out : (n gap pl next : ℕ) (r out : Out) → storage_code n gap pl next (some r) ≡ some out → r.1 ≡ out.1
+storage_out n gap pl next r out is = by_test (eqb gap 0)
+    (λ small. ap (λ (it : Out). it.1) (some-injective _ _ (rw small at is)))
+    (λ large. ap (λ (it : Out). it.1) (some-injective _ _ (rw large at is)))
+
+-- A test that lets its code through.
+-- The fill of `run_at`: the pointer has no slot, and the type's words.
+pub run_at_found : (c : Cx) (next : ℕ) (q : Local) (x : V.Operand) (ty : Ty) (p : Out) → run_at c next q x ty ≡ some p
+    → (n al l : ℕ) × (line_run c 4 ty ≡ some (n, al)) × (local_of c q ≡ some l) × ((0 < n) × (n < 1048576))
+      × (p ≡ (V.assign (next + 5) (V.copy (V.loc l)) ⸴ fill_loop next (next + 5) x n, next + 7))
+run_at_found c next q x ty p is =
+    let (r, run, r1) = bind_found (line_run c 4 ty) _ (allowed _ _ is) in
+    let (l, local, r2) = bind_found (local_of c q) _ r1 in
+    let (tests, made) = only_if_found _ _ r2 in
+    (r.0, r.1, l, run, local, (grind_qf only tests, grind_qf only tests), sym made)
+  where
+    allowed : (b : Bool) (x : Option Out) {y : Out} → cond b none x ≡ some y → x ≡ some y
+    allowed false x is = is
+    allowed true x never = absurd (none-ne-some _ never)
+
+-- A fused pair's code ends at `next + 7`.
+pub pair_grows : (c : Cx) (next : ℕ) (s : Statement) (nxt : Statement) (code : V.Stmts) (next' : ℕ)
+    → pair_code c next s nxt ≡ some (code, next') → next ≤ next'
+pair_grows c next (R.assign a (R.intrinsic (R.repeat _) (x ∷ []))) (R.store dst (R.copy a')) code next' is =
+    by_test (native.Bool.eqb a a' && not (is_some (c.storage a)) && not (is_some (kind_of c a)))
+      (λ yes.
+        let is' : bind (filling_at c (next + 5) dst) (λ to. bind (operand_of c x) λ v.
+            some (V.sappend to.0 (filling_loop next (next + 5) v to.1), next + 7)) ≡ some (code, next') = rw yes at is in
+        let (_, _, r) = bind_found (filling_at c (next + 5) dst) _ is' in
+        let (_, _, made) = bind_found (operand_of c x) _ r in omega (after_of made))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+pair_grows c next (R.assign a (R.load src)) (R.store dst (R.copy a')) code next' is =
+    by_test (native.Bool.eqb a a' && not (is_some (c.storage a)) && not (is_some (kind_of c a)) && copy_ok c dst src)
+      (λ yes.
+        let is' : bind (copy_at c (next + 5) (next + 6) dst src) (λ r.
+            some (V.sappend r.0 (copy_loop next (next + 5) (next + 6) r.1), next + 7)) ≡ some (code, next') = rw yes at is in
+        let (_, _, made) = bind_found (copy_at c (next + 5) (next + 6) dst src) _ is' in omega (after_of made))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+pair_grows _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A chain's code ends at `next + 7`.
+pub chain_grows : (c : Cx) (next : ℕ) (s nxt u : Statement) (code : V.Stmts) (next' : ℕ)
+    → chain_code c next s nxt u ≡ some (code, next') → next ≤ next'
+chain_grows c next (R.assign a1 (R.intrinsic (R.repeat _) (x ∷ []))) (R.assign a2 (R.intrinsic (R.repeat _) (R.copy a1' ∷ [])))
+    (R.store dst (R.copy a2')) code next' is =
+    by_test (native.Bool.eqb a1 a1' && native.Bool.eqb a2 a2' && not (is_some (c.storage a1)) && not (is_some (kind_of c a1))
+        && not (is_some (c.storage a2)) && not (is_some (kind_of c a2)))
+      (λ yes.
+        let is' : bind (nested_at c (next + 5) dst) (λ to. bind (operand_of c x) λ v.
+            some (V.sappend to.0 (fill_loop next (next + 5) v to.1), next + 7)) ≡ some (code, next') = rw yes at is in
+        let (_, _, r) = bind_found (nested_at c (next + 5) dst) _ is' in
+        let (_, _, made) = bind_found (operand_of c x) _ r in omega (after_of made))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+chain_grows _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- `pre_code`: an assignment that is not fused, of a local the twin keeps, compiled as
+-- `plain_code` does.
+pub pre_found : (c : Cx) (next : ℕ) (a : Statement) (x : Out) → pre_code c next a ≡ some x
+    → (l : Local) × (rv : R.Rvalue) × (a ≡ R.assign l rv) × (c.fused l ≡ false) × (plain_code c next l rv ≡ some x)
+pre_found c next (R.assign l (R.operand src)) x is = by_test (c.fused l)
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no. (l, R.operand src, refl, no, rw no at is))
+pre_found _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A statement before the site's fill: `l := src` of a twin local `l`, which the twin copies.
+pub pre_operand : (c : Cx) (next : ℕ) (a : Statement) (x : Out) → pre_code c next a ≡ some x
+    → (l : Local) × (src : R.Operand) × (d : ℕ) × (av : V.Operand) × (a ≡ R.assign l (R.operand src))
+      × (dest_of c l ≡ some d) × (operand_of c src ≡ some av) × (x ≡ (one (V.assign d (V.copy av)), next))
+pre_operand c next (R.assign l (R.operand src)) x is = by_test (c.fused l)
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no.
+      let (d, dl, r1) = bind_found (dest_of c l) _ (rw no at is) in
+      let (av, oa, r2) = bind_found (operand_of c src) _ r1 in
+      (l, src, d, av, refl, dl, oa, sym (some-injective _ _ r2)))
+pre_operand _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub site_grows : (c : Cx) (next : ℕ) (F : Body) (code : V.Stmts) (next' : ℕ)
+    → site_code c next F ≡ some (code, next') → next ≤ next'
+site_grows c next (a ⨾ (b ⨾ skip)) code next' is = by_test (fuses c a)
+    (λ yes. pair_grows c next a b code next' (rw yes at is))
+    (λ no. absurd (none-ne-some _ (rw no at is)))
+site_grows c next (a ⨾ (b ⨾ (d ⨾ skip))) code next' is = by_test (fuses c a)
+    (λ yes.
+      let is1 : cond (fuses c b) (chain_code c next a b d) none ≡ some (code, next') = rw yes at is in
+      by_test (fuses c b)
+        (λ yb. chain_grows c next a b d code next' (rw yb at is1))
+        (λ nb. absurd (none-ne-some _ (rw nb at is1))))
+    (λ no.
+      let is1 : bind (pre_code c next a) (λ x. bind (site_code c x.1 (b ⨾ (d ⨾ skip))) λ y. some (V.sappend x.0 y.0, y.1))
+          ≡ some (code, next') = rw no at is in
+      let (x, ix, r) = bind_found (pre_code c next a) _ is1 in
+      let (y, iy, made) = bind_found (site_code c x.1 (b ⨾ (d ⨾ skip))) _ r in
+      let (l, rv, a_is, _, sc) = pre_found c next a x ix in
+      
+      let (dl, _, r') = bind_found (dest_of c l) _ sc in
+      omega (rvalue_grows c dl next rv x.0 x.1 r', site_grows c x.1 (b ⨾ (d ⨾ skip)) y.0 y.1 iy, after_of made))
+site_grows c next (a ⨾ (b ⨾ (d ⨾ (g ⨾ more)))) code next' is =
+    let (x, ix, r) = bind_found (pre_code c next a) _ is in
+    let (y, iy, made) = bind_found (site_code c x.1 (b ⨾ (d ⨾ (g ⨾ more)))) _ r in
+    let (l, rv, a_is, _, sc) = pre_found c next a x ix in
+    
+    let (dl, _, r') = bind_found (dest_of c l) _ sc in
+    omega (rvalue_grows c dl next rv x.0 x.1 r', site_grows c x.1 (b ⨾ (d ⨾ (g ⨾ more))) y.0 y.1 iy, after_of made)
+site_grows _ _ skip _ _ never = absurd (none-ne-some _ never)
+site_grows _ _ (_ ⨾ skip) _ _ never = absurd (none-ne-some _ never)
+
+-- One way to translate, or else another.
+or_else : (one other : Option Out) (r : Out) → elim one [ | some r ↦ some r | none ↦ other ] ≡ some r → (one ≡ some r) ⊎ (other ≡ some r)
+or_else none _ _ is = inr is
+or_else (some _) _ _ is = inl is
+
+-- An assignment is of a local the twin keeps, of a struct local, or of a block; or a load of a whole struct inside another.
+pub assign_cases : (c : Cx) (next : ℕ) (l : Local) (rv : R.Rvalue) (r : Out) → assign_code c next l rv ≡ some r
+    → ((c.blocks l ≡ none) × (free_code c next l rv ≡ some r))
+      ⊎ ((b : ℕ) × (w : ℕ) × (c.blocks l ≡ some (b, w)) × (block_load c next l b w rv ≡ some r))
+      ⊎ (deep_load c next l rv ≡ some r)
+assign_cases c next l rv r is = elim (none_or_some (c.blocks l)) [
+  | inl free ↦
+      elim (or_else (free_code c next l rv) (deep_load c next l rv) r (rw free at is)) [
+        | inl first ↦ inl (free, first)
+        | inr then ↦ inr (inr then)
+      ]
+  | inr ((b, w), at) ↦ inr (inl (b, w, at, rw at at is))
+]
+
+-- What `chain_load` and `chain_store` take, and the code they give.
+pub chain_load_found : (c : Cx) (next : ℕ) (a : Local) (rv : R.Rvalue) (r : Out) → chain_load c next a rv ≡ some r
+    → (place : R.Place) × (ws : List (ℕ × Word)) × (l : ℕ) × (s : ℕ) × (rv ≡ R.load place) × (c.wide a ≡ some ws) × (chain_ref c a ws place ≡ some (l, s))
+      × (r ≡ (far_load next l s ws, next + 3))
+chain_load_found c next a (R.load place) r is =
+    let (ws, at, r1) = bind_found (c.wide a) _ is in
+    let ((l, s), ref_is, made) = bind_found (chain_ref c a ws place) _ r1 in
+    (place, ws, l, s, refl, at, ref_is, sym (some-injective _ _ made))
+chain_load_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub chain_store_found : (c : Cx) (next : ℕ) (place : R.Place) (v : R.Operand) (r : Out) → chain_store c next place v ≡ some r
+    → (a : Local) × (ws : List (ℕ × Word)) × (l : ℕ) × (s : ℕ) × (v ≡ R.copy a) × (c.wide a ≡ some ws) × (chain_ref c a ws place ≡ some (l, s))
+      × (r ≡ (far_store next l s ws, next + 3))
+chain_store_found c next place (R.copy a) r is =
+    let (ws, at, r1) = bind_found (c.wide a) _ is in
+    let ((l, s), ref_is, made) = bind_found (chain_ref c a ws place) _ r1 in
+    (a, ws, l, s, refl, at, ref_is, sym (some-injective _ _ made))
+chain_store_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `spread_load` and `spread_store` take, and the code they give.
+pub spread_load_found : (c : Cx) (next : ℕ) (a : Local) (rv : R.Rvalue) (r : Out) → VspaTranslation.Translate.spread_load c next a rv ≡ some r
+    → (place : R.Place) × (ws : List (ℕ × Word)) × (l : ℕ) × (os : List ℕ) × (rv ≡ R.load place) × (c.wide a ≡ some ws)
+      × (VspaTranslation.Translate.spread_ref c a ws place ≡ some (l, os)) × (r ≡ (VspaTranslation.Translate.spread_loads next l os ws, next + 3))
+spread_load_found c next a (R.load place) r is =
+    let (ws, at, r1) = bind_found (c.wide a) _ is in
+    let ((l, os), ref_is, made) = bind_found (VspaTranslation.Translate.spread_ref c a ws place) _ r1 in
+    (place, ws, l, os, refl, at, ref_is, sym (some-injective _ _ made))
+spread_load_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub spread_store_found : (c : Cx) (next : ℕ) (place : R.Place) (v : R.Operand) (r : Out) → VspaTranslation.Translate.spread_store c next place v ≡ some r
+    → (a : Local) × (ws : List (ℕ × Word)) × (l : ℕ) × (os : List ℕ) × (v ≡ R.copy a) × (c.wide a ≡ some ws)
+      × (VspaTranslation.Translate.spread_ref c a ws place ≡ some (l, os)) × (r ≡ (VspaTranslation.Translate.spread_puts next l os ws, next + 3))
+spread_store_found c next place (R.copy a) r is =
+    let (ws, at, r1) = bind_found (c.wide a) _ is in
+    let ((l, os), ref_is, made) = bind_found (VspaTranslation.Translate.spread_ref c a ws place) _ r1 in
+    (a, ws, l, os, refl, at, ref_is, sym (some-injective _ _ made))
+spread_store_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+tag_put_grows : (c : Cx) (next : ℕ) (a : Local) (place : R.Place) (code : V.Stmts) (next' : ℕ)
+    → VspaTranslation.Translate.tag_put c next a place ≡ some (code, next') → next ≤ next'
+tag_put_grows c next a (R.field_of (R.deref (R.copy q) ty) v f) code next' is =
+    let (ws, _, r1) = bind_found (VspaTranslation.Translate.flat_wide c a) _ is in
+    let (jv, _, r2) = bind_found (VspaTranslation.Translate.tag_local ws (c.variants a)) _ r1 in
+    let (_, _, r3) = bind_found (VspaTranslation.Translate.tag_spot c next q ty v f) _ r2 in omega (after_of r3)
+tag_put_grows c next a (R.deref (R.copy q) ty) code next' is =
+    let (ws, _, r1) = bind_found (VspaTranslation.Translate.flat_wide c a) _ is in
+    let (jv, _, r2) = bind_found (VspaTranslation.Translate.tag_local ws (c.variants a)) _ r1 in
+    let (_, _, r3) = bind_found (VspaTranslation.Translate.tag_pointer c q ty) _ r2 in omega (after_of r3)
+tag_put_grows _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `deep_load` and `deep_store` take: a whole struct with structs in it from or to `with_storage` memory, or one inside another behind a pointer.
+pub deep_load_found : (c : Cx) (next : ℕ) (a : Local) (rv : R.Rvalue) (r : Out) → deep_load c next a rv ≡ some r
+    → ((place : R.Place) × (s : ℕ × ℕ × Tree) × (ws : List (ℕ × Word)) × (xs : List V.Operand) × (rv ≡ R.load place) × (tree_of c place ≡ some s) × (c.wide a ≡ some ws)
+        × (tree_local c a ws s.2 ≡ true) × (other_fields ws (numbered s.0 (words_in s.2)) ≡ some xs) × (r ≡ (assign_all ws xs, next)))
+      ⊎ (chain_load c next a rv ≡ some r)
+      ⊎ (VspaTranslation.Translate.spread_load c next a rv ≡ some r)
+deep_load_found c next a (R.load place) r is = elim (or_else (tree_load c next a (R.load place))
+    (elim (chain_load c next a (R.load place)) [ | some r ↦ some r | none ↦ VspaTranslation.Translate.spread_load c next a (R.load place) ]) r is) [
+  | inr other ↦ inr (or_else (chain_load c next a (R.load place)) (VspaTranslation.Translate.spread_load c next a (R.load place)) r other)
+  | inl slot ↦
+      let (s, s_is, r1) = bind_found (tree_of c place) _ slot in
+      let (ws, at, r2) = bind_found (c.wide a) _ r1 in
+      let (fits, r3) = cond_found _ _ r2 in
+      let (xs, xs_is, made) = bind_found (other_fields ws (numbered s.0 (words_in s.2))) _ r3 in
+      inl (place, s, ws, xs, refl, s_is, at, fits, xs_is, sym (some-injective _ _ made))
+]
+deep_load_found _ _ _ (R.operand _) _ never = absurd (none-ne-some _ never)
+deep_load_found _ _ _ (R.address_of _) _ never = absurd (none-ne-some _ never)
+deep_load_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub deep_store_found : (c : Cx) (next : ℕ) (place : R.Place) (v : R.Operand) (r : Out) → deep_store c next place v ≡ some r
+    → ((a : Local) × (s : ℕ × ℕ × Tree) × (ws : List (ℕ × Word)) × (xs : List V.Operand) × (v ≡ R.copy a) × (tree_of c place ≡ some s) × (c.wide a ≡ some ws)
+        × (tree_local c a ws s.2 ≡ true) × (other_fields (numbered s.0 (words_in s.2)) ws ≡ some xs) × (r ≡ (assign_all (numbered s.0 (words_in s.2)) xs, next)))
+      ⊎ (chain_store c next place v ≡ some r)
+      ⊎ ((a : Local) × (v ≡ R.copy a) × (VspaTranslation.Translate.tag_put c next a place ≡ some r))
+      ⊎ (VspaTranslation.Translate.spread_store c next place v ≡ some r)
+deep_store_found c next place (R.copy a) r is = elim (or_else (tree_store c next place (R.copy a))
+    (elim (chain_store c next place (R.copy a)) [
+      | some r ↦ some r
+      | none ↦ elim (VspaTranslation.Translate.tag_store c next place (R.copy a)) [ | some r ↦ some r | none ↦ VspaTranslation.Translate.spread_store c next place (R.copy a) ]
+    ]) r is) [
+  | inr other ↦ elim (or_else (chain_store c next place (R.copy a))
+      (elim (VspaTranslation.Translate.tag_store c next place (R.copy a)) [ | some r ↦ some r | none ↦ VspaTranslation.Translate.spread_store c next place (R.copy a) ]) r other) [
+    | inl chain ↦ inr (inl chain)
+    | inr more ↦ elim (or_else (VspaTranslation.Translate.tag_store c next place (R.copy a)) (VspaTranslation.Translate.spread_store c next place (R.copy a)) r more) [
+      | inl tag ↦ inr (inr (inl (a, refl, tag)))
+      | inr spread ↦ inr (inr (inr spread))
+    ]
+  ]
+  | inl slot ↦
+      let (s, s_is, r1) = bind_found (tree_of c place) _ slot in
+      let (ws, at, r2) = bind_found (c.wide a) _ r1 in
+      let (fits, r3) = cond_found _ _ r2 in
+      let (xs, xs_is, made) = bind_found (other_fields (numbered s.0 (words_in s.2)) ws) _ r3 in
+      inl (a, s, ws, xs, refl, s_is, at, fits, xs_is, sym (some-injective _ _ made))
+]
+deep_store_found _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub free_cases : (c : Cx) (next : ℕ) (l : Local) (rv : R.Rvalue) (r : Out) → free_code c next l rv ≡ some r
+    → ((c.wide l ≡ none) × (plain_code c next l rv ≡ some r))
+      ⊎ ((ws : List (ℕ × Word)) × (flat_wide c l ≡ some ws) × (c.variants l ≡ none) × (wide_code c next l ws rv ≡ some r))
+      ⊎ ((ws : List (ℕ × Word)) × (vs : List (List Word)) × (flat_wide c l ≡ some ws) × (c.variants l ≡ some vs) × (enum_code c next l ws vs rv ≡ some r))
+      ⊎ ((ws : List (ℕ × Word)) × (ts : List Tree) × (c.wide l ≡ some ws) × (c.trees l ≡ some ts) × (tree_code c next l ws ts rv ≡ some r))
+free_cases c next l rv r is = elim (none_or_some (c.wide l)) [
+  | inl free ↦ inl (free, rw free at is)
+  | inr (ws, at) ↦
+      elim (none_or_some (c.trees l)) [
+        | inr (ts, deep) ↦ inr (inr (inr (ws, ts, at, deep, rw (at, deep) at is)))
+        | inl plain ↦
+            let is1 : shaped_code c next l ws (c.variants l) rv ≡ some r = rw (at, plain) at is in
+            elim (none_or_some (c.variants l)) [
+              | inl struct ↦ inr (inl (ws, flat_of c l at plain, struct, rw struct at is1))
+              | inr (vs, enum) ↦ inr (inr (inl (ws, vs, flat_of c l at plain, enum, rw enum at is1)))
+            ]
+      ]
+]
+
+-- What `enum_code` takes, a variant built from its fields, another enum local, a load of a slot or one through a reference, and the code it gives.
+pub enum_code_found : (c : Cx) (next : ℕ) (a : Local) (ws : List (ℕ × Word)) (vs : List (List Word)) (rv : R.Rvalue) (r : Out)
+    → enum_code c next a ws vs rv ≡ some r
+    → ((ty : Ty) × (k : ℕ) × (os : List R.Operand) × (ks : List Word) × (xs : List V.Operand) × (rv ≡ R.construct ty k os)
+        × (get_elem? vs k ≡ some ks) × (length ks < length ws)
+        × (field_operands c (retyped ws (u32w ∷ ks)) (R.constant (Ty.int R.u32) k ∷ os) ≡ some xs)
+        × (r ≡ (assign_all (retyped ws (u32w ∷ ks)) xs, next)))
+      ⊎ ((b : Local) × (from : List (ℕ × Word)) × (xs : List V.Operand) × (rv ≡ R.operand (R.copy b)) × (a ≡ b → ⊥) × (c.variants b ≡ some vs)
+        × (flat_wide c b ≡ some from) × (other_fields ws from ≡ some xs) × (r ≡ (assign_all ws xs, next)))
+      ⊎ ((place : R.Place) × (k0 : ℕ) × (j : ℕ) × (kn : Option ℕ) × (xs : List V.Operand) × (rv ≡ R.load place)
+        × (enum_of c place ≡ some (k0, j, vs, kn)) × (other_fields ws (numbered k0 (row_words vs)) ≡ some xs) × (r ≡ (assign_all ws xs, next)))
+      ⊎ ((place : R.Place) × (l : ℕ) × (rv ≡ R.load place) × (c.loose ≡ true) × (grown_of c ws vs place ≡ some l) × (r ≡ (ref_load next l ws, next + 3)))
+      ⊎ ((place : R.Place) × (rv ≡ R.load place) × (byte_load c next ws vs place ≡ some r))
+enum_code_found c next a ws vs (R.construct ty k os) r is =
+    let (ks, ks_is, r1) = bind_found (get_elem? vs k) (λ ks. cond (ltb (length ks) (length ws))
+      (bind (field_operands c (retyped ws (u32w ∷ ks)) (R.constant (Ty.int R.u32) k ∷ os)) λ xs.
+        some (assign_all (retyped ws (u32w ∷ ks)) xs, next)) none) is in
+    by_test (ltb (length ks) (length ws))
+      (λ yes.
+        let (xs, xs_is, made) = bind_found (field_operands c (retyped ws (u32w ∷ ks)) (R.constant (Ty.int R.u32) k ∷ os))
+          (λ xs. some (assign_all (retyped ws (u32w ∷ ks)) xs, next)) (rw yes at r1) in
+        inl (ty, k, os, ks, xs, refl, ks_is, (ltb-eq-true_iff _ _).0 yes, xs_is, sym (some-injective _ _ made)))
+      (λ no. absurd (none-ne-some _ (rw no at r1)))
+enum_code_found c next a ws vs (R.operand (R.copy b)) r is = by_test (eqb a b)
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no.
+      let (vb, vb_is, r1) = bind_found (c.variants b) _ (rw no at is) in
+      by_test (same_rows vb vs)
+        (λ same.
+          let (from, from_is, r2) = bind_found (flat_wide c b) _ (rw same at r1) in
+          let (xs, xs_is, made) = bind_found (other_fields ws from) _ r2 in
+          inr (inl (b, from, xs, refl, (eqb-eq-false_iff a b).0 no, vb_is ∙ ap some (same_rows_eq vb vs same), from_is, xs_is, sym (some-injective _ _ made))))
+        (λ other. absurd (none-ne-some _ (rw other at r1))))
+enum_code_found c next a ws vs (R.load place) r is = elim (none_or_some (enum_of c place)) [
+  | inr ((k0, j, vs', kn), s_is) ↦
+      let (same, r2) = cond_found (same_rows vs' vs) _ (rw s_is at is) in
+      let vs_is = same_rows_eq vs' vs same in
+      let (xs, xs_is, made) = bind_found (other_fields ws (numbered k0 (row_words vs'))) (λ xs. some (assign_all ws xs, next)) r2 in
+      inr (inr (inl (place, k0, j, kn, xs, refl, subst (λ v. enum_of c place ≡ some (k0, j, v, kn)) vs_is s_is,
+        subst (λ v. other_fields ws (numbered k0 (row_words v)) ≡ some xs) vs_is xs_is, sym (some-injective _ _ made))))
+  | inl no_slot ↦
+      elim (none_or_some (byte_load c next ws vs place)) [
+        | inr (r', byte) ↦ inr (inr (inr (inr (place, refl, byte ∙ rw (no_slot, byte) at is))))
+        | inl no_byte ↦
+            let (loose, r2) = cond_found c.loose _ (rw (no_slot, no_byte) at is) in
+            let (l, l_is, made) = bind_found (grown_of c ws vs place) (λ l. some (ref_load next l ws, next + 3)) r2 in
+            inr (inr (inr (inl (place, l, refl, loose, l_is, sym (some-injective _ _ made)))))
+      ]
+]
+enum_code_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A load of a whole enum of one byte: `q`, its local, and the local of the number; or the struct's type, the field and its place.
+pub byte_load_found : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (vs : List (List Word)) (place : R.Place) (r : Out) → byte_load c next ws vs place ≡ some r
+    → ((q i j l : ℕ) × (place ≡ R.deref (R.copy q) (Ty.generic i)) × (tag_of ws ≡ some j) × (tag_pointer c q (Ty.generic i) ≡ some l)
+        × (c.enums (Ty.generic i) ≡ some vs) × (widest vs ≡ 0) × (r ≡ (V.assign j (V.load V.bits8 (V.loc l)) ⸴ V.snil, next + 3)))
+      ⊎ ((q : ℕ) × (ty : Ty) × (v f j : ℕ) × (s : V.Stmts × ℕ) × (place ≡ R.field_of (R.deref (R.copy q) ty) v f) × (tag_of ws ≡ some j)
+        × (tag_spot c next q ty v f ≡ some s) × (field_tags c ty v f ≡ some vs) × (widest vs ≡ 0)
+        × (r ≡ (sappend s.0 (V.assign j (V.load V.bits8 (V.loc s.1)) ⸴ V.snil), next + 3)))
+byte_load_found c next ws vs (R.deref (R.copy q) (Ty.generic i)) r is =
+    let (j, j_is, r1) = bind_found (tag_of ws) _ is in
+    let (l, l_is, r2) = bind_found (tag_pointer c q (Ty.generic i)) _ r1 in
+    let (us, us_is, r3) = bind_found (c.enums (Ty.generic i)) _ r2 in
+    let (tests, made) = cond_found (same_rows us vs && eqb (widest vs) 0) _ r3 in
+    let same : same_rows us vs ≡ true = grind_qf only tests in
+    let bare : eqb (widest vs) 0 ≡ true = grind_qf only tests in
+    inl (q, i, j, l, refl, j_is, l_is, us_is ∙ ap some (same_rows_eq us vs same), (native.Bool.eqb-eq-true_iff _ _).0 bare, sym (some-injective _ _ made))
+byte_load_found c next ws vs (R.field_of (R.deref (R.copy q) ty) v f) r is =
+    let (j, j_is, r1) = bind_found (tag_of ws) _ is in
+    let (s, spot, r2) = bind_found (tag_spot c next q ty v f) _ r1 in
+    let (us, us_is, r3) = bind_found (field_tags c ty v f) _ r2 in
+    let (tests, made) = cond_found (same_rows us vs && eqb (widest vs) 0) _ r3 in
+    let same : same_rows us vs ≡ true = grind_qf only tests in
+    let bare : eqb (widest vs) 0 ≡ true = grind_qf only tests in
+    inr (q, ty, v, f, j, s, refl, j_is, spot, us_is ∙ ap some (same_rows_eq us vs same), (native.Bool.eqb-eq-true_iff _ _).0 bare, sym (some-injective _ _ made))
+byte_load_found _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+byte_load_out : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (vs : List (List Word)) (place : R.Place) (r : Out) → byte_load c next ws vs place ≡ some r → next ≤ r.1
+byte_load_out c next ws vs place r is = elim (byte_load_found c next ws vs place r is) [
+  | inl (_, _, _, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+  | inr (_, _, _, _, _, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+]
+
+pub enum_code_out : (c : Cx) (next : ℕ) (a : Local) (ws : List (ℕ × Word)) (vs : List (List Word)) (rv : R.Rvalue) (r : Out)
+    → enum_code c next a ws vs rv ≡ some r → next ≤ r.1
+enum_code_out c next a ws vs rv r is = elim (enum_code_found c next a ws vs rv r is) [
+  | inl (_, _, _, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+  | inr (inl (_, _, _, _, _, _, _, _, made)) ↦ omega (ap (λ (t : Out). t.1) made)
+  | inr (inr (inl (_, _, _, _, _, _, _, _, made))) ↦ omega (ap (λ (t : Out). t.1) made)
+  | inr (inr (inr (inl (_, _, _, _, _, made)))) ↦ omega (ap (λ (t : Out). t.1) made)
+  | inr (inr (inr (inr (place, _, byte)))) ↦ omega (byte_load_out c next ws vs place r byte)
+]
+
+-- What `wide_code` takes, a struct built from its fields, another struct local, a load of a slot or one through a reference, and the
+-- code it gives.
+pub wide_found : (c : Cx) (next : ℕ) (a : Local) (ws : List (ℕ × Word)) (rv : R.Rvalue) (r : Out)
+    → wide_code c next a ws rv ≡ some r
+    → ((xs : List V.Operand) × (r ≡ (assign_all ws xs, next))
+      × (((ty : Ty) × (os : List R.Operand) × (rv ≡ R.construct ty 0 os) × (field_operands c ws os ≡ some xs))
+        ⊎ ((b : Local) × (from : List (ℕ × Word)) × (rv ≡ R.operand (R.copy b)) × (a ≡ b → ⊥) × (c.variants b ≡ none) × (flat_wide c b ≡ some from)
+          × (other_fields ws from ≡ some xs))
+        ⊎ ((place : R.Place) × (s : ℕ × ℕ × List Word) × (rv ≡ R.load place) × (struct_of c place ≡ some s)
+          × (other_fields ws (numbered s.0 s.2) ≡ some xs))))
+      ⊎ ((place : R.Place) × (l : ℕ) × (rv ≡ R.load place) × (ref_of c ws place ≡ some l) × (r ≡ (ref_load next l ws, next + 3)))
+      ⊎ ((b : Local) × (v : ℕ) × (f : ℕ) × (from : List (ℕ × Word)) × (xs : List V.Operand) × (rv ≡ R.extract (R.copy b) v f)
+        × (inner_part c b v f ≡ some from) × (other_fields ws from ≡ some xs) × (r ≡ (assign_all ws xs, next)))
+wide_found c next a ws (R.construct ty zero os) r is =
+    let (xs, xs_is, made) = bind_found (field_operands c ws os) _ is in
+    inl (xs, sym (some-injective _ _ made), inl (ty, os, refl, xs_is))
+wide_found c next a ws (R.operand (R.copy b)) r is = by_test (eqb a b)
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no. elim (none_or_some (c.variants b)) [
+      | inl struct ↦
+          let (from, from_is, r1) = bind_found (flat_wide c b) _ (rw (no, struct) at is) in
+          let (xs, xs_is, made) = bind_found (other_fields ws from) _ r1 in
+          inl (xs, sym (some-injective _ _ made), inr (inl (b, from, refl, (eqb-eq-false_iff a b).0 no, struct, from_is, xs_is)))
+      | inr (_, enum) ↦ absurd (none-ne-some _ (rw (no, enum) at is))
+    ])
+wide_found c next a ws (R.load place) r is = elim (none_or_some (struct_of c place)) [
+  | inr (s, s_is) ↦
+      let (xs, xs_is, made) = bind_found (other_fields ws (numbered s.0 s.2)) (λ xs. some (assign_all ws xs, next)) (rw s_is at is) in
+      inl (xs, sym (some-injective _ _ made), inr (inr (place, s, refl, s_is, xs_is)))
+  | inl no_slot ↦
+      let (l, l_is, made) = bind_found (ref_of c ws place) (λ l. some (ref_load next l ws, next + 3)) (rw no_slot at is) in
+      inr (inl (place, l, refl, l_is, sym (some-injective _ _ made)))
+]
+wide_found c next a ws (R.extract (R.copy b) v f) r is =
+    let (from, from_is, r1) = bind_found (inner_part c b v f) _ is in
+    let (xs, xs_is, made) = bind_found (other_fields ws from) _ r1 in
+    inr (inr (b, v, f, from, xs, refl, from_is, xs_is, sym (some-injective _ _ made)))
+wide_found _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `tree_code` takes: a variant built from words and struct locals, or another such enum local.
+pub tree_code_found : (c : Cx) (next : ℕ) (a : Local) (ws : List (ℕ × Word)) (ts : List Tree) (rv : R.Rvalue) (r : Out)
+    → tree_code c next a ws ts rv ≡ some r
+    → ((ty : Ty) × (k : ℕ) × (os : List R.Operand) × (t : Tree) × (xs : List V.Operand) × (rv ≡ R.construct ty k os)
+        × (get_elem? ts k ≡ some t) × (k < 4294967296) × (row_fits (c.variants a) ws t ≡ true) × (tree_operands c t os ≡ some xs)
+        × (r ≡ (assign_all (retyped ws (led (c.variants a) (words_in t))) (led_consts (c.variants a) k xs), next)))
+      ⊎ ((b : Local) × (from : List (ℕ × Word)) × (us : List Tree) × (xs : List V.Operand) × (rv ≡ R.operand (R.copy b)) × (a ≡ b → ⊥) × (c.trees b ≡ some us)
+        × (same_trees us ts ≡ true) × (same_led (c.variants a) (c.variants b) ≡ true) × (c.wide b ≡ some from) × (other_fields ws from ≡ some xs) × (r ≡ (assign_all ws xs, next)))
+tree_code_found c next a ws ts (R.construct ty k os) r is =
+    let (t, t_is, r1) = bind_found (get_elem? ts k) _ is in
+    let (fits, r2) = cond_found _ _ r1 in
+    let (small, short) = both_true _ _ fits in
+    let (xs, xs_is, made) = bind_found (tree_operands c t os) _ r2 in
+    inl (ty, k, os, t, xs, refl, t_is, (ltb-eq-true_iff _ _).0 small, short, xs_is, sym (some-injective _ _ made))
+tree_code_found c next a ws ts (R.operand (R.copy b)) r is = by_test (eqb a b)
+    (λ yes. absurd (none-ne-some _ (rw yes at is)))
+    (λ no.
+      let (us, us_is, r1) = bind_found (c.trees b) _ (rw no at is) in
+      let (both_are, r2) = cond_found (same_trees us ts && same_led (c.variants a) (c.variants b)) _ r1 in
+      let (same, alike) = both_true _ _ both_are in
+      let (from, from_is, r3) = bind_found (c.wide b) _ r2 in
+      let (xs, xs_is, made) = bind_found (other_fields ws from) _ r3 in
+      inr (b, from, us, xs, refl, (eqb-eq-false_iff a b).0 no, us_is, same, alike, from_is, xs_is, sym (some-injective _ _ made)))
+tree_code_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub tree_code_out : (c : Cx) (next : ℕ) (a : Local) (ws : List (ℕ × Word)) (ts : List Tree) (rv : R.Rvalue) (r : Out)
+    → tree_code c next a ws ts rv ≡ some r → r.1 ≡ next
+tree_code_out c next a ws ts rv r is = elim (tree_code_found c next a ws ts rv r is) [
+  | inl (_, _, _, _, _, _, _, _, _, _, made) ↦ ap (λ (t : Out). t.1) made
+  | inr (_, _, _, _, _, _, _, _, _, _, _, made) ↦ ap (λ (t : Out). t.1) made
+]
+
+-- What `block_code` takes for `a := *q`, and the code it gives.
+array_found : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (pl : R.Place) (r : Out)
+    → block_code c next a b w (R.load pl) ≡ some r
+    → (q : Local) × (ty : Ty) × (lq : ℕ) × (pl ≡ R.deref (R.copy q) ty) × (u32_array c.terms ty ≡ true)
+      × (c.storage a ≡ none) × (elem_words c.terms ty ≡ some w) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lq))
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+array_found c next a b w (R.deref (R.copy q) ty) r is =
+    by_test (u32_array c.terms ty)
+      (λ words. by_test (is_some (c.storage a))
+        (λ slot. absurd (none-ne-some _ (rw (words, slot) at is)))
+        (λ free. by_test (is_some (c.storage q))
+          (λ slot. absurd (none-ne-some _ (rw (words, free, slot) at is)))
+          (λ no.
+            let is1 : bind {A = Out} {B = Out} (bind (elem_words c.terms ty) λ n. bind (local_of c q) λ l.
+                  some (V.assign (next + 6) (V.copy (V.loc l)) ⸴ V.snil, n)) (λ from. cond (eqb from.1 w)
+                (some (V.assign (next + 5) (V.block_at b w) ⸴ V.sappend from.0 (copy_loop next (next + 5) (next + 6) w), next + 7)) none)
+                ≡ some r =
+              subst (λ bb. bind {A = Out} {B = Out} (cond bb none (bind (elem_words c.terms ty) λ n. bind (local_of c q) λ l.
+                  some (V.assign (next + 6) (V.copy (V.loc l)) ⸴ V.snil, n))) (λ from. cond (eqb from.1 w)
+                (some (V.assign (next + 5) (V.block_at b w) ⸴ V.sappend from.0 (copy_loop next (next + 5) (next + 6) w), next + 7)) none)
+                ≡ some r) no (rw (words, free) at is) in
+            let (from, from_is, r1) = bind_found _ _ is1 in
+            let (n, n_is, r2) = bind_found (elem_words c.terms ty) _ from_is in
+            let (lq, lq_is, r3) = bind_found (local_of c q) _ r2 in
+            let r1' : cond (eqb n w)
+                (some (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lq))
+                  ⸴ copy_loop next (next + 5) (next + 6) w, next + 7)) none ≡ some r = subst⁻¹ (λ (f : V.Stmts × ℕ). cond (eqb f.1 w)
+                (some (V.assign (next + 5) (V.block_at b w) ⸴ V.sappend f.0 (copy_loop next (next + 5) (next + 6) w), next + 7)) none
+                ≡ some r) (some-injective _ _ r3) r1 in
+            by_test (eqb n w)
+              (λ same.
+                (q, ty, lq, refl, words, nothing _ free,
+                 n_is ∙ ap some ((eqb-eq-true_iff n w).0 same), lq_is,
+                 sym (some-injective _ _ (rw same at r1'))))
+              (λ differs. absurd (none-ne-some _ (rw differs at r1'))))))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+  where
+    nothing : {A : Type 0} (o : Option A) → is_some o ≡ false → o ≡ none
+    nothing none _ = refl
+    nothing (some _) never = absurd (cc only never)
+array_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `whole_code` takes (`wrap_code`, `tile_code`), and the code it gives.
+two_tests : (a b : Bool) → not a && not b ≡ true → (a ≡ false) × (b ≡ false)
+two_tests false false _ = (refl, refl)
+two_tests false true never = absurd (cc only never)
+two_tests true _ never = absurd (cc only never)
+
+no_option : {A : Type 0} (o : Option A) → is_some o ≡ false → o ≡ none
+no_option none _ = refl
+no_option (some _) never = absurd (cc only never)
+
+pub wrap_found : (c : Cx) (next : ℕ) (a s : Local) (pl : R.Place) (r : Out) → wrap_code c next a s pl ≡ some r
+    → (b : ℕ) × (w : ℕ) × (p : Local) × (ty : Ty) × (lp : ℕ) × (c.storage a ≡ none) × (kind_of c a ≡ none) × (c.blocks s ≡ some (b, w))
+      × (pl ≡ R.deref (R.copy p) ty) × (u32_array c.terms ty ≡ true) × (c.storage s ≡ none) × (elem_words c.terms ty ≡ some w) × (local_of c p ≡ some lp)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lp))
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+wrap_found c next a s pl r is =
+    let (tests, r1) = cond_found _ _ is in
+    let (free, plain) = two_tests _ _ tests in
+    let ((b, w), at_s, blk) = bind_found (c.blocks s) _ r1 in
+    let (p, ty, lp, pl_is, u32s, free_s, words, local_p, made) = array_found c next s b w pl r blk in
+    (b, w, p, ty, lp, no_option _ free, no_option _ plain, at_s, pl_is, u32s, free_s, words, local_p, made)
+
+pub tile_found : (c : Cx) (next : ℕ) (a s : Local) (ty : Ty) (pl : R.Place) (r : Out) → tile_code c next a s ty pl ≡ some r
+    → (b : ℕ) × (w : ℕ) × (k : ℕ) × (q : Local) × (ty' : Ty) × (lq : ℕ) × (c.storage a ≡ none) × (kind_of c a ≡ none) × (c.blocks s ≡ some (b, w))
+      × (pl ≡ R.deref (R.copy q) ty') × (tile_words c ty ≡ some (w, k)) × (tile_words c ty' ≡ some (w, k)) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign (next + 5) (V.copy (V.loc lq)) ⸴ V.assign (next + 6) (V.block_at b w)
+          ⸴ tile_loop next (next + 5) (next + 6) w (w * k), next + 7))
+tile_found c next a s ty (R.deref (R.copy q) ty') r is =
+    let (tests, r1) = cond_found _ _ is in
+    let (free, plain) = two_tests _ _ tests in
+    let ((b, w), at_s, r2) = bind_found (c.blocks s) _ r1 in
+    let ((m, k), words, r3) = bind_found (tile_words c ty) _ r2 in
+    let ((m', k'), words', r4) = bind_found (tile_words c ty') _ r3 in
+    let (lq, local_q, r5) = bind_found (local_of c q) _ r4 in
+    let (sames, made) = cond_found _ _ r5 in
+    let (m_is, m_is', k_is) = three_same (eqb m w) (eqb m' w) (eqb k' k) sames in
+    (b, w, k, q, ty', lq, no_option _ free, no_option _ plain, at_s, refl,
+     words ∙ ap (λ (x : ℕ). some (x, k)) ((eqb-eq-true_iff m w).0 m_is),
+     words' ∙ ap₂ (λ (x y : ℕ). some (x, y)) ((eqb-eq-true_iff m' w).0 m_is') ((eqb-eq-true_iff k' k).0 k_is), local_q, sym (some-injective _ _ made))
+  where
+    three_same : (a b c : Bool) → a && b && c ≡ true → (a ≡ true) × (b ≡ true) × (c ≡ true)
+    three_same true true true _ = (refl, refl, refl)
+    three_same true true false never = absurd (cc only never)
+    three_same true false _ never = absurd (cc only never)
+    three_same false _ _ never = absurd (cc only never)
+tile_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub whole_grows : (c : Cx) (next : ℕ) (s nxt : Statement) (code : V.Stmts) (next' : ℕ) → whole_code c next s nxt ≡ some (code, next') → next' ≡ next + 7
+whole_grows c next (R.assign a (R.load src)) (R.assign s (R.construct _ zero (R.copy a' ∷ []))) code next' is =
+    let (_, _, _, _, _, _, _, _, _, _, _, _, _, made) = wrap_found c next a s src (code, next') (cond_found _ _ is).1 in ap (λ (t : Out). t.1) made
+whole_grows c next (R.assign a (R.intrinsic (R.repeat ty) (R.copy s ∷ []))) (R.store dst (R.copy a')) code next' is =
+    let (_, _, _, _, _, _, _, _, _, _, _, _, _, made) = tile_found c next a s ty dst (code, next') (cond_found _ _ is).1 in ap (λ (t : Out). t.1) made
+whole_grows _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub fused_cases : (c : Cx) (next : ℕ) (s nxt : Statement) (r : Out) → fused_code c next s nxt ≡ some r
+    → (pair_code c next s nxt ≡ some r) ⊎ (whole_code c next s nxt ≡ some r)
+fused_cases c next s nxt r is = elim (none_or_some (pair_code c next s nxt)) [
+  | inl nowhere ↦ inr (rw nowhere at is)
+  | inr (r', there) ↦ inl (there ∙ rw there at is)
+]
+
+pub fused_grows : (c : Cx) (next : ℕ) (s nxt : Statement) (code : V.Stmts) (next' : ℕ) → fused_code c next s nxt ≡ some (code, next') → next ≤ next'
+fused_grows c next s nxt code next' is = elim (fused_cases c next s nxt (code, next') is) [
+  | inl pair ↦ pair_grows c next s nxt code next' pair
+  | inr whole ↦ omega (whole_grows c next s nxt code next' whole)
+]
+
+-- What lies behind the pointer of a block's load: an array of `w` words of `u32`, or a struct whose one field is that array.
+abbrev pub Rows : Cx → Ty → (w : ℕ) → Type 0
+Rows c ty w = ((u32_array c.terms ty ≡ true) × (elem_words c.terms ty ≡ some w))
+    ⊎ ((al : ℕ) × (c.lines ty ≡ some (w, VspaTranslation.Translate.u32w, al)) × (0 < w) × (w < 1048576))
+
+line_found : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (pl : R.Place) (r : Out)
+    → line_load c next a b w (R.load pl) ≡ some r
+    → (q : Local) × (ty : Ty) × (lq : ℕ) × (pl ≡ R.deref (R.copy q) ty) × Rows c ty w
+      × (c.storage a ≡ none) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lq))
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+line_found c next a b w (R.deref (R.copy q) ty) r is =
+    let ((n, k, al), line, r1) = bind_found (c.lines ty) _ is in
+    let (tests, r2) = cond_found _ _ r1 in
+    let (word, count, pos, small, free) = split_tests (is_u32w k) (eqb n w) (native.Bool.ltb 0 w) (native.Bool.ltb w 1048576) (is_some (c.storage a)) tests in
+    let (lq, local_q, made) = bind_found (local_of c q) _ r2 in
+    (q, ty, lq, refl, inr (al, line ∙ ap₂ (λ (n : ℕ) (k : VspaTranslation.Translate.Word). some (n, k, al)) ((eqb-eq-true_iff n w).0 count) (is_word k word),
+      grind_qf only pos, grind_qf only small), nothing _ free, local_q, sym (some-injective _ _ made))
+  where
+    split_tests : (a b c d e : Bool) → a && b && c && d && not e ≡ true → (a ≡ true) × (b ≡ true) × (c ≡ true) × (d ≡ true) × (e ≡ false)
+    split_tests true true true true false _ = (refl, refl, refl, refl, refl)
+    split_tests true true true true true never = absurd (cc only never)
+    split_tests true true true false _ never = absurd (cc only never)
+    split_tests true true false _ _ never = absurd (cc only never)
+    split_tests true false _ _ _ never = absurd (cc only never)
+    split_tests false _ _ _ _ never = absurd (cc only never)
+    is_word : (k : VspaTranslation.Translate.Word) → is_u32w k ≡ true → k ≡ VspaTranslation.Translate.u32w
+    is_word VspaTranslation.Translate.u32w _ = refl
+    is_word _ never = absurd (cc only never)
+    nothing : {A : Type 0} (o : Option A) → is_some o ≡ false → o ≡ none
+    nothing none _ = refl
+    nothing (some _) never = absurd (cc only never)
+line_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- Either of them, `a := *q`, and the code.
+pub block_found : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (pl : R.Place) (r : Out)
+    → block_load c next a b w (R.load pl) ≡ some r
+    → (q : Local) × (ty : Ty) × (lq : ℕ) × (pl ≡ R.deref (R.copy q) ty) × Rows c ty w
+      × (c.storage a ≡ none) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.copy (V.loc lq))
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+block_found c next a b w pl r is = elim (none_or_some (block_code c next a b w (R.load pl))) [
+  | inl other ↦ line_found c next a b w pl r (rw other at is)
+  | inr (r', array) ↦
+      let (q, ty, lq, pl_is, u32s, free, words, local_q, made) = array_found c next a b w pl r' array in
+      (q, ty, lq, pl_is, inl (u32s, words), free, local_q, sym (some-injective _ _ (rw array at is)) ∙ made)
+]
+
+-- A block's other assignments are `block_code`'s.
+pub other_load : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (s : R.Operand) → block_load c next a b w (R.operand s) ≡ block_code c next a b w (R.operand s)
+other_load c next a b w s = elim (none_or_some (block_code c next a b w (R.operand s))) [
+  | inl nowhere ↦ rw nowhere refl
+  | inr (r, there) ↦ rw there refl
+]
+
+-- ... and for `a := s` of a block `s`.
+pub move_found : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (s : Local) (r : Out)
+    → block_code c next a b w (R.operand (R.copy s)) ≡ some r
+    → (bs : ℕ) × (c.blocks s ≡ some (bs, w)) × (a ≡ s → ⊥) × (c.storage a ≡ none)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.block_at bs w)
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+move_found c next a b w s r is =
+    by_test (eqb a s)
+      (λ same. absurd (none-ne-some _ (rw same at is)))
+      (λ differs. by_test (is_some (c.storage a))
+        (λ slot. absurd (none-ne-some _ (rw (differs, slot) at is)))
+        (λ free.
+          let is1 : bind {A = ℕ × ℕ} {B = Out} (c.blocks s) (λ from. cond (eqb from.1 w)
+                (some (V.assign (next + 5) (V.block_at b w) ⸴ V.assign (next + 6) (V.block_at from.0 w)
+                  ⸴ copy_loop next (next + 5) (next + 6) w, next + 7)) none) ≡ some r = rw (differs, free) at is in
+          let (from, from_is, r1) = bind_found (c.blocks s) _ is1 in
+          by_test (eqb from.1 w)
+            (λ same.
+              (from.0, from_is ∙ ap (λ (v : ℕ). some (from.0, v)) ((eqb-eq-true_iff from.1 w).0 same),
+               (eqb-eq-false_iff a s).0 differs, nothing _ free, sym (some-injective _ _ (rw same at r1))))
+            (λ other. absurd (none-ne-some _ (rw other at r1)))))
+  where
+    nothing : {A : Type 0} (o : Option A) → is_some o ≡ false → o ≡ none
+    nothing none _ = refl
+    nothing (some _) never = absurd (cc only never)
+
+-- ... and for `a := [x, y, …]`.
+pub listed_found : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (ty : Ty) (os : List R.Operand) (r : Out)
+    → block_load c next a b w (R.construct ty zero os) ≡ some r
+    → (c.storage a ≡ none) × (xs : List V.Operand) × (field_operands c (u32_row w) os ≡ some xs)
+      × (r ≡ (V.assign (next + 5) (V.block_at b w) ⸴ put_words (next + 2) (next + 5) 0 xs, next + 7))
+listed_found c next a b w ty os r is =
+    let is0 : block_code c next a b w (R.construct ty zero os) ≡ some r = elim (none_or_some (block_code c next a b w (R.construct ty zero os))) [
+      | inl nowhere ↦ absurd (none-ne-some _ (rw nowhere at is))
+      | inr (r', there) ↦ there ∙ rw there at is
+    ] in
+    elim (none_or_some (c.storage a)) [
+      | inl free ↦
+          let (xs, xs_is, made) = bind_found (field_operands c (u32_row w) os) _ (rw free at is0) in
+          (free, xs, xs_is, sym (some-injective _ _ made))
+      | inr (_, slot) ↦ absurd (none-ne-some _ (rw slot at is0))
+    ]
+
+-- A block's assignment takes 7 locals.
+pub block_grows : (c : Cx) (next : ℕ) (a : Local) (b w : ℕ) (rv : R.Rvalue) (r : Out)
+    → block_load c next a b w rv ≡ some r → r.1 ≡ next + 7
+block_grows c next a b w (R.load pl) r is =
+    let (_, _, _, _, _, _, _, made) = block_found c next a b w pl r is in ap (λ (t : Out). t.1) made
+block_grows c next a b w (R.operand (R.copy s)) r is =
+    let (_, _, _, _, made) = move_found c next a b w s r (sym (other_load c next a b w (R.copy s)) ∙ is) in ap (λ (t : Out). t.1) made
+block_grows c next a b w (R.construct ty zero os) r is =
+    let (_, _, _, made) = listed_found c next a b w ty os r is in ap (λ (t : Out). t.1) made
+block_grows _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A store is of a word, of a block, or of a struct local.
+pub put_cases : (c : Cx) (next : ℕ) (place : R.Place) (v : R.Operand) (r : Out) → put_code c next place v ≡ some r
+    → (word_store c next place v ≡ some r)
+      ⊎ ((a : Local) × (b : ℕ) × (w : ℕ) × (v ≡ R.copy a) × (c.blocks a ≡ some (b, w))
+        × (block_store c next b w place ≡ some r))
+      ⊎ ((a : Local) × (ws : List (ℕ × Word)) × (v ≡ R.copy a) × (flat_wide c a ≡ some ws)
+        × (((c.variants a ≡ none) × (wide_store c next ws place ≡ some r))
+          ⊎ ((vs : List (List Word)) × (c.variants a ≡ some vs) × (enum_store c next ws vs place ≡ some r))))
+      ⊎ (deep_store c next place v ≡ some r)
+put_cases c next place (R.copy a) r is = elim (none_or_some (c.blocks a)) [
+  | inl free ↦ elim (or_else (free_store c next place (R.copy a)) (deep_store c next place (R.copy a)) r (rw free at is)) [
+    | inr then ↦ inr (inr (inr then))
+    | inl is1 ↦
+      elim (none_or_some (flat_wide c a)) [
+        | inl plain ↦ inl (rw plain at is1)
+        | inr (ws, at) ↦
+            let is2 : shaped_store c next ws (c.variants a) place ≡ some r = rw at at is1 in
+            inr (inr (inl (a, ws, refl, at, elim (none_or_some (c.variants a)) [
+              | inl struct ↦ inl (struct, rw struct at is2)
+              | inr (vs, enum) ↦ inr (vs, enum, rw enum at is2)
+            ])))
+      ]
+    ]
+  | inr ((b, w), at) ↦ inr (inl (a, b, w, refl, at, rw at at is))
+]
+put_cases c next place (R.constant t n) r is = elim (or_else (free_store c next place (R.constant t n)) (deep_store c next place (R.constant t n)) r is) [
+  | inl word ↦ inl word
+  | inr never ↦ absurd (none-ne-some _ never)
+]
+
+-- What `wide_store` takes, and the code it gives.
+pub wide_store_found : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (place : R.Place) (r : Out) → wide_store c next ws place ≡ some r
+    → ((s : ℕ × ℕ × List Word) × (xs : List V.Operand) × (struct_of c place ≡ some s) × (other_fields (numbered s.0 s.2) ws ≡ some xs)
+      × (r ≡ (assign_all (numbered s.0 s.2) xs, next)))
+      ⊎ ((l : ℕ) × (ref_of c ws place ≡ some l) × (r ≡ (ref_store next l ws, next + 3)))
+wide_store_found c next ws place r is = elim (none_or_some (struct_of c place)) [
+  | inr (s, s_is) ↦
+      let (xs, xs_is, made) = bind_found (other_fields (numbered s.0 s.2) ws) (λ xs. some (assign_all (numbered s.0 s.2) xs, next)) (rw s_is at is) in
+      inl (s, xs, s_is, xs_is, sym (some-injective _ _ made))
+  | inl no_slot ↦
+      let (l, l_is, made) = bind_found (ref_of c ws place) (λ l. some (ref_store next l ws, next + 3)) (rw no_slot at is) in
+      inr (l, l_is, sym (some-injective _ _ made))
+]
+
+-- What `enum_store` takes, and the code it gives.
+pub enum_store_found : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (vs : List (List Word)) (place : R.Place) (r : Out)
+    → enum_store c next ws vs place ≡ some r
+    → ((k0 : ℕ) × (j : ℕ) × (xs : List V.Operand) × (enum_of c place ≡ some (k0, j, vs, none))
+        × (other_fields (numbered k0 (row_words vs)) ws ≡ some xs) × (r ≡ (assign_all (numbered k0 (row_words vs)) xs, next)))
+      ⊎ ((l : ℕ) × (grown_of c ws vs place ≡ some l) × (r ≡ (grown_store next l ws, next + 3)))
+enum_store_found c next ws vs place r is = elim (none_or_some (enum_of c place)) [
+  | inr ((k0, j, vs', kn), s_is) ↦
+      let (test, r1) = cond_found (same_rows vs' vs && not (is_some kn)) _ (rw s_is at is) in
+      let vs_is = same_rows_eq vs' vs (grind_qf only test) in
+      let kn_is = is_not_some kn (grind_qf only test) in
+      let (xs, xs_is, made) = bind_found (other_fields (numbered k0 (row_words vs')) ws)
+        (λ xs. some (assign_all (numbered k0 (row_words vs')) xs, next)) r1 in
+      inl (k0, j, xs, subst (λ n. enum_of c place ≡ some (k0, j, vs, n)) kn_is (subst (λ v. enum_of c place ≡ some (k0, j, v, kn)) vs_is s_is),
+       subst (λ v. other_fields (numbered k0 (row_words v)) ws ≡ some xs) vs_is xs_is,
+       sym (some-injective _ _ made) ∙ ap (λ v. (assign_all (numbered k0 (row_words v)) xs, next)) vs_is)
+  | inl no_slot ↦
+      let (l, l_is, made) = bind_found (grown_of c ws vs place) (λ l. some (grown_store next l ws, next + 3)) (rw no_slot at is) in
+      inr (l, l_is, sym (some-injective _ _ made))
+]
+
+-- A single word with variants: an enum without fields.
+pub tag_local_found : (ws : List (ℕ × Word)) (vs : Option (List (List Word))) (jv : ℕ × List (List Word)) → tag_local ws vs ≡ some jv
+    → (k : Word) × (ws ≡ [ (jv.0, k) ]) × (vs ≡ some jv.1)
+tag_local_found ((j, k) ∷ []) (some vs) jv is =
+    let jv_is : (j, vs) ≡ jv = some-injective _ _ is in
+    (k, ap (λ (it : ℕ × List (List Word)). [ (it.0, k) ]) jv_is, ap (λ (it : ℕ × List (List Word)). some it.1) jv_is)
+tag_local_found [] _ _ never = absurd (none-ne-some _ never)
+tag_local_found (_ ∷ []) none _ never = absurd (none-ne-some _ never)
+tag_local_found (_ ∷ (_ ∷ _)) _ _ never = absurd (none-ne-some _ never)
+
+-- The callee of a call with a struct or enum result.
+out_callee_found : (c : Cx) (f : FunctionRef) (it : String × Made) → out_callee c f ≡ some it
+    → (id : FunctionId) × (f ≡ R.function id []) × (c.foreigns id ≡ none) × (c.outs id ≡ some it)
+out_callee_found c (R.function id []) it callee = elim (none_or_some (c.foreigns id)) [
+  | inl no_f ↦ (id, refl, no_f, rw no_f at callee)
+  | inr (_, foreign) ↦ absurd (none-ne-some _ (rw foreign at callee))
+]
+out_callee_found c (R.function id (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+out_callee_found c _ _ never = absurd (none-ne-some _ never)
+
+-- What `tag_call` takes, and the code it gives.
+pub tag_call_found : (c : Cx) (next j : ℕ) (vs : List (List Word)) (f : FunctionRef) (args : List R.Operand) (r : Out) → tag_call c next j vs f args ≡ some r
+    → (id : FunctionId) × (name : String) × (made : Made) × (os : List V.Operand)
+      × (f ≡ R.function id []) × (c.outs id ≡ some (name, made)) × (operands_of c args ≡ some os)
+      × (result_fits [ (j, u32w) ] (some vs) made ≡ true) × (r ≡ (one (V.call j (V.fn name) os), next))
+tag_call_found c next j vs f args r is =
+    let ((name, made), callee, r1) = bind_found (out_callee c f) _ is in
+    let (os, os_is, r2) = bind_found (operands_of c args) _ r1 in
+    let (id, f_is, _, outs_is) = out_callee_found c f (name, made) callee in
+    by_test (result_fits [ (j, u32w) ] (some vs) made)
+      (λ yes. (id, name, made, os, f_is, outs_is, os_is, yes, sym (some-injective _ _ (rw yes at r2))))
+      (λ no. absurd (none-ne-some _ (rw no at r2)))
+
+-- A call with a struct or enum result gives a single word, or its words in memory.
+pub wide_call_cases : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (vs : Option (List (List Word))) (f : FunctionRef) (args : List R.Operand) (r : Out)
+    → wide_call c next ws vs f args ≡ some r
+    → ((j : ℕ) × (k : Word) × (us : List (List Word)) × (ws ≡ [ (j, k) ]) × (vs ≡ some us) × (tag_call c next j us f args ≡ some r))
+      ⊎ (struct_call c next ws vs f args ≡ some r)
+wide_call_cases c next ws vs f args r is = elim (none_or_some (tag_local ws vs)) [
+  | inl many ↦ inr (rw many at is)
+  | inr (jv, at) ↦ let (k, ws_is, vs_is) = tag_local_found ws vs jv at in inl (jv.0, k, jv.1, ws_is, vs_is, rw at at is)
+]
+
+-- A call gives a word, or a struct or an enum.
+pub call_cases : (c : Cx) (next : ℕ) (l : Local) (f : FunctionRef) (args : List R.Operand) (r : Out) → call_code c next l f args ≡ some r
+    → ((c.wide l ≡ none) × (word_call c next l f args ≡ some r))
+      ⊎ ((ws : List (ℕ × Word)) × (flat_wide c l ≡ some ws) × (wide_call c next ws (c.variants l) f args ≡ some r))
+call_cases c next l f args r is = elim (none_or_some (c.wide l)) [
+  | inl free ↦ inl (free, rw free at is)
+  | inr (ws, at) ↦ elim (none_or_some (c.trees l)) [
+    | inl plain ↦ inr (ws, flat_of c l at plain, rw (at, plain) at is)
+    | inr (_, deep) ↦ absurd (none-ne-some _ (rw (at, deep) at is))
+  ]
+]
+
+-- What `struct_call` takes, and the code it gives.
+pub struct_call_found : (c : Cx) (next : ℕ) (ws : List (ℕ × Word)) (vs : Option (List (List Word))) (f : FunctionRef) (args : List R.Operand) (r : Out)
+    → struct_call c next ws vs f args ≡ some r
+    → (id : FunctionId) × (name : String) × (made : Made) × (os : List V.Operand)
+      × (f ≡ R.function id []) × (c.foreigns id ≡ none) × (c.outs id ≡ some (name, made)) × (operands_of c args ≡ some os)
+      × (result_fits ws vs made ≡ true) × (1 < length ws)
+      × (r ≡ (V.assign (next + length ws) (V.block_at (next + length ws - 1) (length ws))
+          ⸴ V.call (next + length ws + 1) (V.fn name) (os ++ [ V.loc (next + length ws) ])
+          ⸴ load_fields (next + length ws + 2) (next + length ws) 0 ws, next + length ws + 3))
+struct_call_found c next ws vs (R.function id []) args r is =
+    let ((name, it), callee, r1) = bind_found (out_callee c (R.function id [])) _ is in
+    let (os, os_is, r2) = bind_found (operands_of c args) _ r1 in
+    let (fits, made) = by_test (result_fits ws vs it && ltb 1 (length ws))
+      (λ yes. (yes, rw yes at r2))
+      (λ no. absurd (none-ne-some _ (rw no at r2))) in
+    elim (none_or_some (c.foreigns id)) [
+      | inl plain ↦ (id, name, it, os, refl, plain, rw plain at callee, os_is, grind_qf only fits, grind_qf only fits, sym (some-injective _ _ made))
+      | inr (g, at) ↦ absurd (none-ne-some _ (rw at at callee))
+    ]
+struct_call_found c next ws _ (R.function id (_ ∷ _)) args r never = absurd (none-ne-some _ never)
+struct_call_found c next ws _ _ args r never = absurd (none-ne-some _ never)
+
+
+-- What `block_store` takes, and the code it gives.
+pub block_store_found : (c : Cx) (next b w : ℕ) (place : R.Place) (r : Out) → block_store c next b w place ≡ some r
+    → (q : Local) × (ty : Ty) × (lq : ℕ) × (place ≡ R.deref (R.copy q) ty) × (u32_array c.terms ty ≡ true)
+      × (elem_words c.terms ty ≡ some w) × (local_of c q ≡ some lq)
+      × (r ≡ (V.assign (next + 5) (V.copy (V.loc lq)) ⸴ V.assign (next + 6) (V.block_at b w)
+          ⸴ copy_loop next (next + 5) (next + 6) w, next + 7))
+block_store_found c next b w (R.deref (R.copy q) ty) r is =
+    by_test (u32_array c.terms ty)
+      (λ words. by_test (is_some (c.storage q))
+        (λ slot. absurd (none-ne-some _ (rw (words, slot) at is)))
+        (λ no.
+          let is1 : bind {A = Out} {B = Out} (bind (elem_words c.terms ty) λ n. bind (local_of c q) λ l.
+                some (V.assign (next + 5) (V.copy (V.loc l)) ⸴ V.snil, n)) (λ to. cond (eqb w to.1)
+              (some (V.sappend to.0 (V.assign (next + 6) (V.block_at b w) ⸴ copy_loop next (next + 5) (next + 6) to.1), next + 7)) none)
+              ≡ some r =
+            subst (λ bb. bind {A = Out} {B = Out} (cond bb none (bind (elem_words c.terms ty) λ n. bind (local_of c q) λ l.
+                some (V.assign (next + 5) (V.copy (V.loc l)) ⸴ V.snil, n))) (λ to. cond (eqb w to.1)
+              (some (V.sappend to.0 (V.assign (next + 6) (V.block_at b w) ⸴ copy_loop next (next + 5) (next + 6) to.1), next + 7)) none)
+              ≡ some r) no (rw words at is) in
+          let (to, to_is, r1) = bind_found _ _ is1 in
+          let (n, n_is, r2) = bind_found (elem_words c.terms ty) _ to_is in
+          let (lq, lq_is, r3) = bind_found (local_of c q) _ r2 in
+          let r1' : cond (eqb w n)
+              (some (V.assign (next + 5) (V.copy (V.loc lq)) ⸴ V.assign (next + 6) (V.block_at b w)
+                ⸴ copy_loop next (next + 5) (next + 6) n, next + 7)) none ≡ some r = subst⁻¹ (λ (f : V.Stmts × ℕ). cond (eqb w f.1)
+              (some (V.sappend f.0 (V.assign (next + 6) (V.block_at b w) ⸴ copy_loop next (next + 5) (next + 6) f.1), next + 7)) none
+              ≡ some r) (some-injective _ _ r3) r1 in
+          by_test (eqb w n)
+            (λ same.
+              let w_is : w ≡ n = (eqb-eq-true_iff w n).0 same in
+              (q, ty, lq, refl, words, n_is ∙ ap some (sym w_is), lq_is,
+               sym (some-injective _ _ (rw same at r1'))
+                 ∙ ap (λ (k : ℕ). (V.assign (next + 5) (V.copy (V.loc lq)) ⸴ V.assign (next + 6) (V.block_at b w)
+                     ⸴ copy_loop next (next + 5) (next + 6) k, next + 7)) (sym w_is)))
+            (λ differs. absurd (none-ne-some _ (rw differs at r1')))))
+      (λ no. absurd (none-ne-some _ (rw no at is)))
+block_store_found _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- A return is of a word, of a block when the result is an array, or of a struct local when it is a struct.
+pub return_cases : (c : Cx) (next : ℕ) (o : R.Operand) (r : Out) → return_code c next o ≡ some r
+    → ((c.out ≡ none) × (c.tag ≡ none) × (bind (operand_of c o) (λ x. some (one (V.ret x), next)) ≡ some r))
+      ⊎ ((a : Local) × (b : ℕ) × (w : ℕ) × (ol : ℕ) × (row : Bool) × (o ≡ R.copy a) × (c.blocks a ≡ some (b, w)) × (c.out ≡ some (ol, w, made_row row))
+        × (r ≡ (V.assign (next + 6) (V.block_at b w)
+            ⸴ V.sappend (copy_loop next ol (next + 6) w) (one (V.ret (V.const 0))), next + 7)))
+      ⊎ ((a : Local) × (ws : List (ℕ × Word)) × (w : ℕ) × (it : Made) × (ol : ℕ) × (o ≡ R.copy a) × (flat_wide c a ≡ some ws)
+        × (c.out ≡ some (ol, w, it)) × (result_fits ws (c.variants a) it ≡ true) × (length ws ≡ w) × (r ≡ (store_fields next ol 0 ws, next + 1)))
+      ⊎ ((a : Local) × (j : ℕ) × (k : Word) × (vs : List (List Word)) × (o ≡ R.copy a) × (flat_wide c a ≡ some [ (j, k) ]) × (c.variants a ≡ some vs)
+        × (c.out ≡ none) × (c.tag ≡ some vs) × (r ≡ (one (V.ret (V.loc j)), next)))
+return_cases c next o r is = elim (none_or_some c.out) [
+  | inl no_out ↦ elim (none_or_some c.tag) [
+      | inl no_tag ↦ inl (no_out, no_tag, rw (no_out, no_tag) at is)
+      | inr (vs, tag) ↦ inr (inr (inr (by_tag vs no_out tag o (rw (no_out, tag) at is))))
+    ]
+  | inr ((ol, w, made_row row), at) ↦ inr (inl (by_operand ol w row at o (rw at at is)))
+  | inr ((ol, w, made_struct ks), at) ↦ inr (inr (inl (by_struct ol w (made_struct ks) at o (rw at at is))))
+  | inr ((ol, w, made_enum vs), at) ↦ inr (inr (inl (by_struct ol w (made_enum vs) at o (rw at at is))))
+]
+  where
+    by_tag : (vs : List (List Word)) → c.out ≡ none → c.tag ≡ some vs → (o : R.Operand)
+        → bind (wide_of c o) (λ ws. bind (tag_local ws (variants_of c o)) λ jv. cond (same_rows jv.1 vs) (some (one (V.ret (V.loc jv.0)), next)) none) ≡ some r
+        → (a : Local) × (j : ℕ) × (k : Word) × (vs : List (List Word)) × (o ≡ R.copy a) × (flat_wide c a ≡ some [ (j, k) ]) × (c.variants a ≡ some vs)
+          × (c.out ≡ none) × (c.tag ≡ some vs) × (r ≡ (one (V.ret (V.loc j)), next))
+    by_tag vs no_out tag (R.copy a) found =
+        let (ws, wide, r1) = bind_found (flat_wide c a) _ found in
+        let (jv, at, r2) = bind_found (tag_local ws (c.variants a)) _ r1 in
+        let (k, ws_is, vs_is) = tag_local_found ws (c.variants a) jv at in
+        by_test (same_rows jv.1 vs)
+          (λ same. (a, jv.0, k, vs, refl, wide ∙ ap some ws_is, vs_is ∙ ap some (same_rows_eq jv.1 vs same), no_out, tag,
+            sym (some-injective _ _ (rw same at r2))))
+          (λ other. absurd (none-ne-some _ (rw other at r2)))
+    by_tag _ _ _ _ never = absurd (none-ne-some _ never)
+    by_operand : (ol w : ℕ) (row : Bool) → c.out ≡ some (ol, w, made_row row) → (o : R.Operand) → out_return c next ol w o ≡ some r
+        → (a : Local) × (b : ℕ) × (w : ℕ) × (ol : ℕ) × (row : Bool) × (o ≡ R.copy a) × (c.blocks a ≡ some (b, w)) × (c.out ≡ some (ol, w, made_row row))
+          × (r ≡ (V.assign (next + 6) (V.block_at b w)
+              ⸴ V.sappend (copy_loop next ol (next + 6) w) (one (V.ret (V.const 0))), next + 7))
+    by_operand ol w row at (R.copy a) found =
+        let (from, from_is, r1) = bind_found (c.blocks a) _ found in
+        by_test (eqb from.1 w)
+          (λ same.
+            (a, from.0, w, ol, row, refl, from_is ∙ ap (λ (v : ℕ). some (from.0, v)) ((eqb-eq-true_iff from.1 w).0 same), at,
+             sym (some-injective _ _ (rw same at r1))))
+          (λ other. absurd (none-ne-some _ (rw other at r1)))
+    by_operand _ _ _ _ _ never = absurd (none-ne-some _ never)
+    by_struct : (ol w : ℕ) (it : Made) → c.out ≡ some (ol, w, it) → (o : R.Operand) → struct_return c next ol w it o ≡ some r
+        → (a : Local) × (ws : List (ℕ × Word)) × (w : ℕ) × (it : Made) × (ol : ℕ) × (o ≡ R.copy a) × (flat_wide c a ≡ some ws)
+          × (c.out ≡ some (ol, w, it)) × (result_fits ws (c.variants a) it ≡ true) × (length ws ≡ w) × (r ≡ (store_fields next ol 0 ws, next + 1))
+    by_struct ol w it at (R.copy a) found =
+        let (ws, ws_is, r1) = bind_found (flat_wide c a) _ found in
+        by_test (result_fits ws (c.variants a) it)
+          (λ same. by_test (eqb (length ws) w)
+            (λ count. (a, ws, w, it, ol, refl, ws_is, at, same, (eqb-eq-true_iff (length ws) w).0 count,
+              sym (some-injective _ _ (rw (same, count) at r1))))
+            (λ other. absurd (none-ne-some _ (rw (same, other) at r1))))
+          (λ other. absurd (none-ne-some _ (rw other at r1)))
+    by_struct _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+mutual
+  pub stmt_grows : (c : Cx) (next : ℕ) (s : Statement) (code : V.Stmts) (next' : ℕ)
+      → stmt_code c next s ≡ some (code, next') → next ≤ next'
+  stmt_grows c next (R.assign l rv) code next' is =
+      elim (set_cases c next l rv (code, next') is) [
+        | inl (_, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+        | inr (inl (_, _, _, _, made)) ↦ omega (ap (λ (t : Out). t.1) made)
+        | inr (inr (inl (_, _, _, made))) ↦ omega (ap (λ (t : Out). t.1) made)
+        | inr (inr (inr was)) ↦
+          elim (assign_cases c next l rv (code, next') was) [
+            | inl (_, free) ↦ elim (free_cases c next l rv (code, next') free) [
+                | inl (_, plain) ↦ let (d, _, r) = bind_found (dest_of c l) _ plain in rvalue_grows c d next rv code next' r
+                | inr (inl (ws, _, _, wide)) ↦ elim (wide_found c next l ws rv (code, next') wide) [
+                    | inl (_, made, _) ↦ omega (ap (λ (t : Out). t.1) made)
+                    | inr (inl (_, _, _, _, made)) ↦ omega (ap (λ (t : Out). t.1) made)
+                    | inr (inr (_, _, _, _, _, _, _, _, made)) ↦ omega (ap (λ (t : Out). t.1) made)
+                  ]
+                | inr (inr (inl (ws, vs, _, _, enum))) ↦ enum_code_out c next l ws vs rv (code, next') enum
+                | inr (inr (inr (ws, ts, _, _, tree))) ↦ omega (tree_code_out c next l ws ts rv (code, next') tree)
+              ]
+            | inr (inr chain) ↦
+                elim (deep_load_found c next l rv (code, next') chain) [
+                  | inl (_, _, _, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+                  | inr (inl far) ↦ let (_, _, _, _, _, _, _, made) = chain_load_found c next l rv (code, next') far in omega (ap (λ (t : Out). t.1) made)
+                  | inr (inr spread) ↦ let (_, _, _, _, _, _, _, made) = spread_load_found c next l rv (code, next') spread in omega (ap (λ (t : Out). t.1) made)
+                ]
+            | inr (inl (b, w, _, blk)) ↦
+                omega (block_grows c next l b w rv (code, next') blk)
+          ]
+      ]
+  stmt_grows c next (R.store place v) code next' is =
+      elim (put_cases c next place v (code, next') is) [
+        | inl word ↦
+            let (_, _, r1) = bind_found (VspaTranslation.Translate.operand_of c v) _ word in
+            store_grows c next _ (VspaTranslation.Translate.slot_of c place) place code next' r1
+        | inr (inl (_, b, w, _, _, blk)) ↦
+            let (_, _, _, _, _, _, _, made) = block_store_found c next b w place (code, next') blk in
+            omega (ap (λ (t : Out). t.1) made)
+        | inr (inr (inr chain)) ↦
+            elim (deep_store_found c next place v (code, next') chain) [
+              | inl (_, _, _, _, _, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+              | inr (inl far) ↦ let (_, _, _, _, _, _, _, made) = chain_store_found c next place v (code, next') far in omega (ap (λ (t : Out). t.1) made)
+              | inr (inr (inl (a, _, tag))) ↦ tag_put_grows c next a place code next' tag
+              | inr (inr (inr spread)) ↦ let (_, _, _, _, _, _, _, made) = spread_store_found c next place v (code, next') spread in omega (ap (λ (t : Out). t.1) made)
+            ]
+        | inr (inr (inl (_, ws, _, _, inr (vs, _, enum)))) ↦
+            elim (enum_store_found c next ws vs place (code, next') enum) [
+              | inl (_, _, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+              | inr (_, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+            ]
+        | inr (inr (inl (_, ws, _, _, inl (_, wide)))) ↦
+            elim (wide_store_found c next ws place (code, next') wide) [
+              | inl (_, _, _, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+              | inr (_, _, made) ↦ omega (ap (λ (t : Out). t.1) made)
+            ]
+      ]
+  stmt_grows c next (R.with_storage p ty b) code next' is = elim (storage_cases c next p ty b (code, next') is) [
+    | inl (n, _, pl, _, r, has_r, made) ↦
+        omega (body_grows c (next + n + storage_gap c ty n) b r.0 r.1 has_r, storage_out n (storage_gap c ty n) pl next r (code, next') made)
+    | inr (_, word) ↦
+        let (s, _, r) = bind_found (slotted c ty) (λ s. cond (fresh_pointer c p) (cond (ends_in_drop p b) (slot_body (with_slot c p (next, s)) (next + slot_words s) p b)
+        (body_code (with_slot c p (next, s)) (next + slot_words s) b)) none) word in
+        by_test (fresh_pointer c p)
+          (λ fresh.
+            by_test (ends_in_drop p b)
+              (λ yes.
+                let inner : slot_body (with_slot c p (next, s)) (next + slot_words s) p b ≡ some (code, next') = rw (fresh, yes) at r in
+                omega (slot_grows (with_slot c p (next, s)) (next + slot_words s) p b code next' inner))
+              (λ no.
+                let inner : body_code (with_slot c p (next, s)) (next + slot_words s) b ≡ some (code, next') = rw (fresh, no) at r in
+                omega (body_grows (with_slot c p (next, s)) (next + slot_words s) b code next' inner)))
+          (λ stale. absurd (none-ne-some _ (rw stale at r)))
+  ]
+  stmt_grows c next (R.call l f args) code next' is = elim (call_cases c next l f args (code, next') is) [
+    | inl (_, word) ↦
+        let (callee, _, r1) = bind_found (VspaTranslation.Translate.callee_of c f) _ word in
+        let (os, _, r2) = bind_found (VspaTranslation.Translate.operands_of c args) _ r1 in
+        let (_, _, made) = bind_found (dest_of c l) _ r2 in
+        by_test (VspaTranslation.Translate.arity_ok callee os && VspaTranslation.Translate.words_only c callee args)
+          (λ yes. omega (after_of (rw yes at made)))
+          (λ no. absurd (none-ne-some _ (rw no at made)))
+    | inr (ws, _, wide) ↦
+        elim (wide_call_cases c next ws (c.variants l) f args (code, next') wide) [
+          | inl (j, _, vs, _, _, tag) ↦
+              let (_, _, _, _, _, _, _, _, made) = tag_call_found c next j vs f args (code, next') tag in
+              omega (ap (λ (t : Out). t.1) made)
+          | inr struct ↦
+              let (_, _, _, _, _, _, _, _, _, _, made) = struct_call_found c next ws (c.variants l) f args (code, next') struct in
+              omega (ap (λ (t : Out). t.1) made)
+        ]
+  ]
+  stmt_grows c next (R.cond o a b) code next' is =
+      let (_, _, r1) = bind_found (VspaTranslation.Translate.operand_of c o) _ is in
+      let (ra, ia, r2) = bind_found (body_code c next a) _ r1 in
+      let (rb, ib, made) = bind_found (body_code c ra.1 b) _ r2 in
+      omega (body_grows c next a ra.0 ra.1 ia, body_grows c ra.1 b rb.0 rb.1 ib, after_of made)
+  stmt_grows c next (R.block b) code next' is =
+      let (r, ib, made) = bind_found (body_code c next b) _ is in
+      omega (body_grows c next b r.0 r.1 ib, after_of made)
+  stmt_grows c next (R.loop b) code next' is =
+      let (r, ib, made) = bind_found (body_code c next b) _ is in
+      omega (body_grows c next b r.0 r.1 ib, after_of made)
+  stmt_grows c next (R.exit d) code next' is = omega (after_of is)
+  stmt_grows c next (R.return o) code next' is = elim (return_cases c next o (code, next') is) [
+    | inl (_, _, word) ↦ let (_, _, made) = bind_found (VspaTranslation.Translate.operand_of c o) _ word in omega (after_of made)
+    | inr (inl (_, _, _, _, _, _, _, _, made)) ↦ omega (ap (λ (t : Out). t.1) made)
+    | inr (inr (inl (_, _, _, _, _, _, _, _, _, _, made))) ↦ omega (ap (λ (t : Out). t.1) made)
+    | inr (inr (inr (_, _, _, _, _, _, _, _, _, made))) ↦ omega (ap (λ (t : Out). t.1) made)
+  ]
+  stmt_grows c next (R.label _) code next' is = omega (after_of is)
+  stmt_grows c next (R.abort _) code next' is = omega (after_of is)
+  stmt_grows c next R.unreachable code next' is = omega (after_of is)
+  stmt_grows c next (R.switch (R.copy t) arms) code next' is =
+      let (l, _, r1) = bind_found (VspaTranslation.Translate.local_of c t) _ is in
+      let (kt, _, r2) = bind_found (kind_of c t) _ r1 in
+      arms_grows c next l arms code next' (cond_found (VspaTranslation.Translate.is_u32w kt) _ r2).1
+  stmt_grows _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+  pub arms_grows : (c : Cx) (next l : ℕ) (arms : R.Arms) (code : V.Stmts) (next' : ℕ)
+      → arms_code c next l arms ≡ some (code, next') → next ≤ next'
+  arms_grows c next l (R.otherwise b) code next' is = body_grows c next b code next' is
+  arms_grows c next l (R.arm (k ∷ ks) b rest) code next' is =
+      let (ra, ia, r1) = bind_found (body_code c (next + 2) b) _ (cond_found (VspaTranslation.Translate.small_keys (k ∷ ks)) _ is).1 in
+      let (rb, ib, made) = bind_found (arms_code c ra.1 l rest) _ r1 in
+      omega (body_grows c (next + 2) b ra.0 ra.1 ia, arms_grows c ra.1 l rest rb.0 rb.1 ib, after_of made)
+  arms_grows _ _ _ (R.arm [] _ _) _ _ never = absurd (none-ne-some _ never)
+
+  pub body_grows : (c : Cx) (next : ℕ) (b : Body) (code : V.Stmts) (next' : ℕ)
+      → body_code c next b ≡ some (code, next') → next ≤ next'
+  body_grows c next skip code next' is = omega (after_of is)
+  body_grows c next (s ⨾ skip) code next' is0 = elim (none_or_some (site_of c s)) [
+    | inr (F, at) ↦
+        let is' : bind (site_code c next F) (λ p. bind (body_code c p.1 skip) λ b. some (V.sappend p.0 b.0, b.1))
+            ≡ some (code, next') = rw at at is0 in
+        let (p, ip, r) = bind_found (site_code c next F) (λ p. bind (body_code c p.1 skip) λ b. some (V.sappend p.0 b.0, b.1)) is' in
+        let (b, ib, made) = bind_found (body_code c p.1 skip) (λ b. some (V.sappend p.0 b.0, b.1)) r in
+        omega (site_grows c next F p.0 p.1 ip, body_grows c p.1 skip b.0 b.1 ib, after_of made)
+    | inl at ↦
+      let is : bind (stmt_code c next s) (λ a. bind (body_code c a.1 skip) λ b. some (V.sappend a.0 b.0, b.1))
+          ≡ some (code, next') = rw at at is0 in
+      let (a, ia, made) = bind_found (stmt_code c next s) _ is in
+      omega (stmt_grows c next s a.0 a.1 ia, after_of made) ]
+  body_grows c next (s ⨾ (nxt ⨾ rest)) code next' is0 = elim (none_or_some (site_of c s)) [
+    | inr (F, at) ↦
+        let is' : bind (site_code c next F) (λ p. bind (body_code c p.1 (nxt ⨾ rest)) λ b. some (V.sappend p.0 b.0, b.1))
+            ≡ some (code, next') = rw at at is0 in
+        let (p, ip, r) = bind_found (site_code c next F) (λ p. bind (body_code c p.1 (nxt ⨾ rest)) λ b. some (V.sappend p.0 b.0, b.1)) is' in
+        let (b, ib, made) = bind_found (body_code c p.1 (nxt ⨾ rest)) (λ b. some (V.sappend p.0 b.0, b.1)) r in
+        omega (site_grows c next F p.0 p.1 ip, body_grows c p.1 (nxt ⨾ rest) b.0 b.1 ib, after_of made)
+    | inl at ↦
+      let is : cond (fuses c s)
+          (cond (fuses c nxt) (cond (builds nxt) (bind (first_fill c s) λ ax. run_code c next ax.0 ax.1 (nxt ⨾ rest)) (chain_body c next s nxt rest))
+            (bind (fused_code c next s nxt) λ p. bind (body_code c p.1 rest) λ b. some (V.sappend p.0 b.0, b.1)))
+          (elim (match_at c s nxt) [
+            | some mt ↦ bind (match_code c next mt) λ p. bind (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest) λ b.
+                some (V.sappend p.0.0 b.0, b.1)
+            | none ↦ bind (stmt_code c next s) λ a. bind (body_code c a.1 (nxt ⨾ rest)) λ b. some (V.sappend a.0 b.0, b.1) ])
+          ≡ some (code, next') = rw at at is0 in
+      by_test (fuses c s)
+      (λ yes. by_test (fuses c nxt)
+        (λ yes2.
+          let is1 : cond (builds nxt) (bind (first_fill c s) λ ax. run_code c next ax.0 ax.1 (nxt ⨾ rest)) (chain_body c next s nxt rest) ≡ some (code, next') =
+            rw (yes, yes2) at is in
+          by_test (builds nxt)
+            (λ built.
+              let (ax, _, is') = bind_found (first_fill c s) _ (rw built at is1) in
+              run_grows c next ax.0 ax.1 (nxt ⨾ rest) code next' is')
+            (λ other. chain_body_grows c next s nxt rest code next' (rw other at is1)))
+        (λ no2.
+          let is' : bind (fused_code c next s nxt) (λ p. bind (body_code c p.1 rest) λ b. some (V.sappend p.0 b.0, b.1))
+              ≡ some (code, next') = rw (yes, no2) at is in
+          let (p, ip, r) = bind_found (fused_code c next s nxt) _ is' in
+          let (b, ib, made) = bind_found (body_code c p.1 rest) _ r in
+          omega (fused_grows c next s nxt p.0 p.1 ip, body_grows c p.1 rest b.0 b.1 ib, after_of made)))
+      (λ no. elim (match_cases c next s nxt rest (code, next') (rw no at is)) [
+        | inl ((t, p, ty, k, d), out, b, _, mc, ib, made) ↦
+            let (_, _, _, _, _, _, _, _, _, out_is) = match_code_found c next t p ty k d out mc in
+            omega (body_grows (with_slot c p (out.1, out.2)) out.0.1 rest b.0 b.1 ib, ap (λ (o : Out × ℕ × Slotted). o.0.1) out_is,
+              ap (λ (t : Out). t.1) made)
+        | inr is' ↦
+            let (x, ix, r) = bind_found (stmt_code c next s) _ is' in
+            let (b, ib, made) = bind_found (body_code c x.1 (nxt ⨾ rest)) _ r in
+            omega (stmt_grows c next s x.0 x.1 ix, body_grows c x.1 (nxt ⨾ rest) b.0 b.1 ib, after_of made)
+      ]) ]
+
+  pub run_grows : (c : Cx) (next : ℕ) (a : Local) (x : V.Operand) (b : Body) (code : V.Stmts) (next' : ℕ)
+      → run_code c next a x b ≡ some (code, next') → next ≤ next'
+  run_grows c next a x (R.assign b (R.construct _ zero (R.copy a' ∷ [])) ⨾ rest) code next' is =
+      run_grows c next b x rest code next' (cond_found _ _ is).1
+  run_grows c next a x (R.assign b (R.intrinsic (R.repeat _) (R.copy a' ∷ [])) ⨾ rest) code next' is =
+      run_grows c next b x rest code next' (cond_found _ _ is).1
+  run_grows c next a x (R.store (R.deref (R.copy q) ty) (R.copy a') ⨾ rest) code next' is =
+      let (p, ip, r) = bind_found (run_at c next q x ty) _ (cond_found _ _ is).1 in
+      let (b, ib, made) = bind_found (body_code c p.1 rest) _ r in
+      let (_, _, _, _, _, _, p_is) = run_at_found c next q x ty p ip in
+      omega (ap (λ (t : Out). t.1) p_is, body_grows c p.1 rest b.0 b.1 ib, after_of made)
+  run_grows _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+  pub chain_body_grows : (c : Cx) (next : ℕ) (s nxt : Statement) (rest : Body) (code : V.Stmts) (next' : ℕ)
+      → chain_body c next s nxt rest ≡ some (code, next') → next ≤ next'
+  chain_body_grows c next s nxt skip code next' never = absurd (none-ne-some _ never)
+  chain_body_grows c next s nxt (u ⨾ rest) code next' is =
+      let (p, ip, r) = bind_found (chain_code c next s nxt u) _ is in
+      let (b, ib, made) = bind_found (body_code c p.1 rest) _ r in
+      omega (chain_grows c next s nxt u p.0 p.1 ip, body_grows c p.1 rest b.0 b.1 ib, after_of made)
+
+  pub slot_grows : (c : Cx) (next : ℕ) (p : Local) (b : Body) (code : V.Stmts) (next' : ℕ)
+      → slot_body c next p b ≡ some (code, next') → next ≤ next'
+  slot_grows c next p (s ⨾ (t ⨾ skip)) code next' is =
+      let ((f, a, ty, r, fr, f', tk, k), _, made) = bind_found (drop_parts p s t) _ is in
+      let (_, _, _, _, _, _, _, _, _, _, _, _, out_is) = drop_code_found c next f a ty r fr f' tk k (code, next') made in
+      omega (ap (λ (t : Out). t.1) out_is)
+  slot_grows c next p (s ⨾ (t ⨾ (u ⨾ rest))) code next' is =
+      let (a, ia, b, ib, made) = slot_more c next p s t u rest (code, next') is in
+      omega (stmt_grows c next s a.0 a.1 ia, slot_grows c a.1 p (t ⨾ (u ⨾ rest)) b.0 b.1 ib, after_of made)
+  slot_grows c next p skip code next' never = absurd (none-ne-some _ never)
+  slot_grows c next p (s ⨾ skip) code next' never = absurd (none-ne-some _ never)
+
+
+pub good_mono : {c : Cx} {next next' : ℕ} → Good c next → next ≤ next' → Good c next'
+good_mono good le = record {
+  locals_below = omega (good.locals_below, le);
+  slot_between = λ p s sp. let (low, high) = good.slot_between p s sp in (low, omega (high, le));
+  slot_no_word = good.slot_no_word;
+  slots_apart = good.slots_apart;
+  pinned_kind = good.pinned_kind;
+  block_kind = good.block_kind;
+  block_below = λ l b w at. let (lt, ww) = good.block_below l b w at in (omega (lt, le), ww);
+  block_apart = good.block_apart;
+  wide_kind = good.wide_kind;
+  wide_word = λ l ws at i it. let (lt, kind, apart) = good.wide_word l ws at i it in (omega (lt, le), kind, apart);
+  wide_apart = good.wide_apart;
+  wide_distinct = good.wide_distinct;
+  trees_rows = good.trees_rows;
+  out_below = λ ow is. omega (good.out_below ow is, le);
+  out_alone = good.out_alone;
+}

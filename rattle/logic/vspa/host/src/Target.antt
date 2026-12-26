@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- NXP's VSPA2, as a target of the semantics. This has to be the target of the same name in the crate
+-- `layout` (specs/Word.antt), which says where each number comes from. ../tests/same_target.sh
+-- compares them.
+
+from RattleLanguage.Target use Target, bits32, little_endian
+from std.Bool use false, true
+from std.Path use refl
+
+abbrev pub vspa2 : Target
+vspa2 = record {
+  pointer_size = bits32;
+  pointer_align = 4;
+  int_max_align = 8;
+  are_powers = (2, 3, refl, refl);
+  endianness = little_endian;
+  max_atomic_size = 4;
+  has_fetch = λ _ _. false;
+  page_size = 4096;
+  has_system_calls = true;
+  has_mapping = false;
+  has_threads = false;
+  has_thread_locals = false;
+}

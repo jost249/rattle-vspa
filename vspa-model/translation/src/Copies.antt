@@ -1,0 +1,483 @@
+-- The copy of a whole array of words: the twin's forward word loop (`copy_mem`) writes the source's
+-- words as they were when source and target do not overlap, and Rattle's one store of `4 n` bytes
+-- keeps `Mirror` word by word (`mirror_written`, as `mirror_filled` with a word per element).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleLanguage.Bytes use Bytes, digits, is_inside, overwrite, range
+from RattleLanguage.Value use Pointer, Provenance, byte, ptr
+from RattleLists.Elements use at_set, is_below
+from RattleMemory.Memory use Block, Memory, block_id
+from RattleLanguage.Value use BlockId
+from RattleDenotation.Expressions use offset_by
+from VspaTranslation.ArrayValues use array_encode, count_of
+from VspaTranslation.Places use four_aligned, four_digits, sub_inside, twin_at
+from VspaTranslation.Stores use overwrite_in, overwrite_out, stored_bytes
+from VspaTranslation.Relation use word_layout
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Values use u32_round
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Syntax use i32, u32
+from RattleLanguage.Value use from_bits, has_nan, have_nan, int
+from RattleIntegers.Integer use pos
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Shape, aggregate_layout, array_shape, decode_fields, elements, encode_fields
+from RattleLanguage.Types use Concrete, Declarations, array_of
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_provenance
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from VspaTranslation.Blocks use load_facts
+from RattleLanguage.Bytes use from_offset, read_number
+from RattleLanguage.Target use little_endian
+from RattleMemory.Memory use load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Relation use Low, Map, Mirror, Reach, apart_pair, dead_kept_set, pair_at, reach_kept
+from VspaTranslation.Stores use mirror_stored
+from VspaTranslation.Loops use copy_mem, fill_mem
+from VspaTranslation.Fills use contents_step, low_moved_kept, overwrite_none, set_found
+use VspaTranslation.Mir as V
+from native.List use get_elem?, set, set-set
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Bool use false, true
+from native.Bool use leb
+from RattleLists.Cases use by_test
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- `n` words at address `a` on, word `i` being `xs i`, written one after the other.
+abbrev pub write_mem : V.Mem → (a : ℕ) → (ℕ → ℕ) → ℕ → V.Mem
+write_mem m a xs zero = m
+write_mem m a xs (suc i) = V.write_word (write_mem m a xs i) ((a + 4 * i) / 2) (xs i)
+
+-- A fill is the writing of one word throughout.
+pub fill_as_write : (m : V.Mem) (a x k : ℕ) → fill_mem m a x k ≡ write_mem m a (λ _. x) k
+fill_as_write m a x zero = refl
+fill_as_write m a x (suc k) = ap (λ (y : V.Mem). V.write_word y ((a + 4 * k) / 2) x) (fill_as_write m a x k)
+
+-- A word written at one even half-word leaves the word read at another.
+pub read_write_other : (m : V.Mem) (h v h' : ℕ) → h % 2 ≡ 0 → h' % 2 ≡ 0 → (h' ≡ h → ⊥)
+    → V.read_word (V.write_word m h v) h' ≡ V.read_word m h'
+read_write_other m h v h' eh eh' ne = grind only (eh, eh', ne)
+
+-- Writes of words below `a` or from `a + 4` on leave the word at `a`.
+pub read_after_writes : (m : V.Mem) (d : ℕ) (xs : ℕ → ℕ) (a : ℕ) (i : ℕ) → d % 4 ≡ 0 → a % 4 ≡ 0
+    → (a + 4 ≤ d) ⊎ (d + 4 * i ≤ a)
+    → V.read_word (write_mem m d xs i) (a / 2) ≡ V.read_word m (a / 2)
+read_after_writes m d xs a zero _ _ _ = refl
+read_after_writes m d xs a (suc i) d4 a4 apart =
+    let apart' : (a + 4 ≤ d) ⊎ (d + 4 * i ≤ a) = elim apart [ | inl lo ↦ inl lo | inr hi ↦ inr (omega hi) ] in
+    let other : (a / 2 ≡ (d + 4 * i) / 2 → ⊥) = λ same. elim apart [
+      | inl lo ↦ omega (same, lo, d4, a4)
+      | inr hi ↦ omega (same, hi, d4, a4) ] in
+    read_write_other (write_mem m d xs i) ((d + 4 * i) / 2) (xs i) (a / 2) (omega d4) (omega a4) other
+      ∙ read_after_writes m d xs a i d4 a4 apart'
+
+-- The twin's forward copy, when source and target do not overlap, writes the source's words as
+-- they were.
+pub copy_as_write : (m : V.Mem) (s d n : ℕ) → s % 4 ≡ 0 → d % 4 ≡ 0 → (s + 4 * n ≤ d) ⊎ (d + 4 * n ≤ s)
+    → (k : ℕ) → k ≤ n → copy_mem m s d k ≡ write_mem m d (λ i. V.read_word m ((s + 4 * i) / 2)) k
+copy_as_write m s d n s4 d4 apart zero _ = refl
+copy_as_write m s d n s4 d4 apart (suc k) le =
+    let f : ℕ → ℕ = λ i. V.read_word m ((s + 4 * i) / 2) in
+    let ih : copy_mem m s d k ≡ write_mem m d f k = copy_as_write m s d n s4 d4 apart k (omega le) in
+    let apart_k : (s + 4 * k + 4 ≤ d) ⊎ (d + 4 * k ≤ s + 4 * k) = elim apart [
+      | inl lo ↦ inl (omega (lo, le))
+      | inr hi ↦ inr (omega hi) ] in
+    let same : V.read_word (write_mem m d f k) ((s + 4 * k) / 2) ≡ f k =
+      read_after_writes m d f (s + 4 * k) k d4 (omega s4) apart_k in
+    subst⁻¹ (λ (y : V.Mem). V.write_word y ((d + 4 * k) / 2) (V.read_word y ((s + 4 * k) / 2))
+        ≡ V.write_word (write_mem m d f k) ((d + 4 * k) / 2) (f k)) ih
+      (ap (λ v. V.write_word (write_mem m d f k) ((d + 4 * k) / 2) v) same)
+
+-- One store of `4 n` bytes, word `i` the digits of `xs i`, is the twin's `n` word writes.
+pub mirror_written : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (xs : ℕ → ℕ)
+    (prov : Provenance) (B : Bytes) (id : BlockId) (old : Block) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 4 * n ≤ 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some old → old.live ≡ true
+    → P.address % 4 ≡ 0 → is_inside (range P.address (4 * n)) old.addresses ≡ true
+    → (rs tb te : ℕ) → bm id ≡ some (rs, tb, te)
+    → ((i : ℕ) → i < n → xs i < 4294967296)
+    → ((i j : ℕ) → i < n → j < 4 → B (4 * i + j) ≡ digits (xs i) prov j)
+    → (k : ℕ) → k ≤ n
+    → Mirror bm (write_mem m w xs k)
+        (set memory id (record old { contents = overwrite (range P.address (4 * k)) B old.contents }))
+mirror_written bm m memory P w xs prov B id old n mirror low reach room has_id has live even inside rs tb te at_bm small digit zero _ =
+    let same : set memory id (record old { contents = overwrite (range P.address 0) B old.contents }) ≡ memory =
+      ap (λ (C : Bytes). set memory id (record old { contents = C })) (overwrite_none P.address B old.contents)
+        ∙ set_found memory id old has in
+    subst⁻¹ (Mirror bm m) same mirror
+mirror_written bm m memory P w xs prov B id old n mirror low reach room has_id has live even inside rs tb te at_bm small digit (suc k) le =
+    let s : ℕ = P.address in
+    let C : Bytes = overwrite (range s (4 * k)) B old.contents in
+    let new : Block = record old { contents = C } in
+    let mem_k : Memory = set memory id new in
+    let mirror_k = mirror_written bm m memory P w xs prov B id old n mirror low reach room has_id has live even inside rs tb te
+      at_bm small digit k (omega le) in
+    let P_k : Pointer = offset_by P (4 * k) in
+    let low_k : Low bm (ptr P_k) (w + 4 * k) = low_moved_kept bm P (4 * k) w id rs tb te has_id at_bm low (omega (le, room)) in
+    let reach_k : Reach bm mem_k (ptr P_k) =
+      reach_kept (ptr P_k) (dead_kept_set memory id old new has live) reach in
+    let at_k : get_elem? mem_k id ≡ some new = at_set memory id new (is_below memory id has) in
+    let inside_k : is_inside (range (s + 4 * k) 4) new.addresses ≡ true =
+      sub_inside s (s + 4 * k) (4 * n) 4 old.addresses inside omega (omega le) in
+    let step = mirror_stored bm (write_mem m w xs k) mem_k P_k (w + 4 * k) (xs k) prov (digits (xs k) prov) id new
+      mirror_k low_k reach_k (omega (le, room)) has_id at_k live (omega even) inside_k (small k (omega le)) (λ i. refl) in
+    let contents : overwrite (range (s + 4 * k) 4) (digits (xs k) prov) C ≡ overwrite (range s (4 * suc k)) B old.contents =
+      contents_step s k (xs k) prov B old.contents (λ j lt. digit k j (omega le) lt) in
+    let mems : set mem_k id (record new { contents = overwrite (range (s + 4 * k) 4) (digits (xs k) prov) C })
+        ≡ set memory id (record old { contents = overwrite (range s (4 * suc k)) B old.contents }) =
+      set-set memory id new _
+        ∙ ap (λ (D : Bytes). set memory id (record old { contents = D })) contents in
+    subst (Mirror bm (write_mem m w xs (suc k))) mems step
+
+-- A load of `4 n` bytes, at an address that is a multiple of 4, from a block the twin keeps: the
+-- number in bytes `4 i … 4 i + 3` is the twin's word at `w + 4 i`.
+pub loaded_words : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w + 4 * n ≤ 4294967296 → 0 < n
+    → load_bytes memory P (4 * n) 4 ≡ done bytes
+    → (i : ℕ) → i < n → (v : ℕ) → read_number little_endian 4 (from_offset (4 * i) bytes) ≡ some v
+    → (v < 4294967296) × (V.load_value m V.bits32 (w + 4 * i) ≡ v)
+loaded_words bm m memory P w bytes n mirror low reach room nonempty loaded i lt v read =
+    let (aligned, id, b, (has_id, has_b), at, live, inside) = load_facts memory P (4 * n) 4 bytes (omega nonempty) loaded in
+    let (rs, tb, te, at_bm, twin, al) =
+      twin_at bm memory P w (4 * n) id b mirror.0 low reach (omega (room, nonempty)) has_id has_b live inside (omega nonempty) in
+    let (x0, x1, x2, x3, p0, p1, p2, p3, b0, b1, b2, b3, v_is) = four_digits (from_offset (4 * i) bytes) v read in
+    let s : ℕ = P.address + 4 * i in
+    let a : ℕ = (w + 4 * i) / 2 in
+    let w4 : w % 4 ≡ 0 = omega (aligned, twin, al) in
+    let lo_t : s + tb ≡ 2 * a + rs = omega (twin, w4) in
+    let hi_t : s + 2 + tb ≡ 2 * (a + 1) + rs = omega (twin, w4) in
+    let c0 : b.contents s ≡ byte x0 p0 =
+      ap b.contents (omega refl) ∙ sym (at (4 * i + 0) (omega lt)) ∙ b0 in
+    let c1 : b.contents (s + 1) ≡ byte x1 p1 =
+      ap b.contents (omega refl) ∙ sym (at (4 * i + 1) (omega lt)) ∙ b1 in
+    let c2 : b.contents (s + 2) ≡ byte x2 p2 =
+      ap b.contents (omega refl) ∙ sym (at (4 * i + 2) (omega lt)) ∙ b2 in
+    let c3 : b.contents (s + 2 + 1) ≡ byte x3 p3 =
+      ap b.contents (omega refl) ∙ sym (at (4 * i + 3) (omega lt)) ∙ b3 in
+    let (x0_small, x1_small, m_lo) = pair_at mirror id rs tb te at_bm b has_b live a s x0 x1 p0 p1 lo_t
+      (sub_inside P.address s (4 * n) 2 b.addresses inside omega (omega lt)) c0 c1 in
+    let (x2_small, x3_small, m_hi) = pair_at mirror id rs tb te at_bm b has_b live (a + 1) (s + 2) x2 x3 p2 p3 hi_t
+      (sub_inside P.address (s + 2) (4 * n) 2 b.addresses inside omega (omega lt)) c2 c3 in
+    let even : a - a % 2 ≡ a = omega w4 in
+    (omega (v_is, x0_small, x1_small, x2_small, x3_small),
+     rw even (omega (m_lo, m_hi, v_is)))
+
+-- What an array's layout reads: its elements' fields, from offset 0.
+pub array_decode : (declarations : Declarations) (d : ℕ) (T : Concrete) (cnt : ℕ) (L : Layout)
+    → layout_within declarations (suc d) (array_of T cnt) ≡ some L
+    → (bytes : Bytes) (v : Value) → L.decode bytes ≡ some v
+    → (LT : Layout) × (layout_within declarations d T ≡ some LT) × (vals : Values)
+      × (decode_fields (elements LT 0 cnt) bytes ≡ some vals) × (v ≡ aggregate (array_of T cnt) 0 vals)
+      × (L.size ≡ cnt * LT.size) × (L.align ≡ LT.align)
+array_decode declarations d T cnt L lay bytes v dec =
+    let (shape, shaped, made) = bind_found _ _ lay in
+    let (sh0, sh0_is, small) = bind_found _ _ shaped in
+    let (LT, lt_is, arr) = bind_found _ _ sh0_is in
+    let (_, sh_is) = only_if_found _ _ small in
+    let L_is : aggregate_layout declarations.target (array_of T cnt) shape ≡ L = some-injective _ _ made in
+    let shape_is : array_shape LT cnt ≡ shape = some-injective _ _ arr ∙ sh_is in
+    let dec1 : bind (decode_fields (elements LT 0 cnt) bytes) (λ values. some (aggregate (array_of T cnt) 0 values))
+        ≡ some v =
+      subst⁻¹ (λ (sh : Shape). (aggregate_layout declarations.target (array_of T cnt) sh).decode bytes ≡ some v) shape_is
+        (subst⁻¹ (λ (l : Layout). l.decode bytes ≡ some v) L_is dec) in
+    let (vals, vals_is, v_made) = bind_found (decode_fields (elements LT 0 cnt) bytes) _ dec1 in
+    (LT, lt_is, vals, vals_is, sym (some-injective _ _ v_made),
+     ap (λ (l : Layout). l.size) (sym L_is) ∙ ap (λ (sh : Shape). sh.size) (sym shape_is),
+     ap (λ (l : Layout). l.align) (sym L_is) ∙ ap (λ (sh : Shape). sh.align) (sym shape_is))
+
+-- An element layout of 4 bytes that writes back the number it reads, as its digits.
+abbrev pub RoundTrips : Layout → Type 0
+RoundTrips L = (sl : Bytes) (v : Value) → L.decode sl ≡ some v
+    → (x : ℕ) × (read_number little_endian 4 sl ≡ some x)
+      × (x < 4294967296 → (E : Bytes) → L.encode 0 v ≡ some E → (j : ℕ) → E j ≡ digits x no_provenance j)
+
+-- Elements read from `bytes` and written again: element `i`'s bytes are the digits of the number
+-- read at `start + 4 i`, `xs i`.
+pub fields_copy : (L : Layout) → L.size ≡ 4 → RoundTrips L → (xs : ℕ → ℕ)
+    → (cnt start : ℕ) (bytes B : Bytes) (vals : Values)
+    → ((i : ℕ) → i < cnt → (v : ℕ) → read_number little_endian 4 (from_offset (start + 4 * i) bytes) ≡ some v
+        → (v < 4294967296) × (xs i ≡ v))
+    → decode_fields (elements L start cnt) bytes ≡ some vals
+    → encode_fields 0 (elements L start cnt) vals ≡ some B
+    → (i j : ℕ) → i < cnt → j < 4 → B (start + 4 * i + j) ≡ digits (xs i) no_provenance j
+fields_copy L size rt xs zero start bytes B vals words dec enc i j never _ = absurd (omega never)
+fields_copy L size rt xs (suc cnt) start bytes B vals words dec enc i j lt lj =
+    let (v0, v0_is, r1) = bind_found (L.decode (from_offset start bytes)) _ dec in
+    let (rest_vals, rv_is, r2) = bind_found (decode_fields (elements L (start + L.size) cnt) bytes) _ r1 in
+    let vals_is : next_value v0 rest_vals ≡ vals = some-injective _ _ r2 in
+    let enc' : encode_fields 0 (elements L start (suc cnt)) (next_value v0 rest_vals) ≡ some B =
+      subst⁻¹ (λ vs. encode_fields 0 (elements L start (suc cnt)) vs ≡ some B) vals_is enc in
+    let z : 0 / 256 ^ start ≡ 0 = omega in
+    let enc'' = subst (λ y. bind (L.encode y v0) (λ first. bind (encode_fields 0 (elements L (start + L.size) cnt)
+        rest_vals) λ rest. some (overwrite (range start L.size) first rest)) ≡ some B) z enc' in
+    let (first, f_is, e1) = bind_found (L.encode 0 v0) _ enc'' in
+    let (rest, r_is, e2) = bind_found (encode_fields 0 (elements L (start + L.size) cnt) rest_vals) _ e1 in
+    let B_is : overwrite (range start L.size) first rest ≡ B = some-injective _ _ e2 in
+    by_zero i
+      (λ i0.
+        let (x, read, back) = rt (from_offset start bytes) v0 v0_is in
+        let read0 : read_number little_endian 4 (from_offset (start + 4 * 0) bytes) ≡ some x =
+          subst (λ o. read_number little_endian 4 (from_offset o bytes) ≡ some x) (omega refl) read in
+        let (x_small, xs_is) = words 0 omega x read0 in
+        sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+          ∙ subst⁻¹ (λ s'. overwrite (range start s') first rest (start + 4 * i + j) ≡ digits (xs i) no_provenance j) size
+              (overwrite_in start 4 (start + 4 * i + j) first rest (omega i0) (omega (i0, lj))
+                ∙ ap first (omega i0) ∙ back x_small first f_is j
+                ∙ ap (λ y. digits y no_provenance j) (sym xs_is ∙ ap xs (sym i0))))
+      (λ i' i_is.
+        let words' : (k : ℕ) → k < cnt → (v : ℕ)
+            → read_number little_endian 4 (from_offset (start + 4 + 4 * k) bytes) ≡ some v
+            → (v < 4294967296) × (xs (suc k) ≡ v) =
+          λ k lk v rd. words (suc k) (omega lk) v
+            (subst (λ o. read_number little_endian 4 (from_offset o bytes) ≡ some v) (omega refl) rd) in
+        let rest_at : rest (start + 4 + 4 * i' + j) ≡ digits (xs (suc i')) no_provenance j =
+          fields_copy L size rt (λ k. xs (suc k)) cnt (start + 4) bytes rest rest_vals words'
+            (subst (λ s'. decode_fields (elements L (start + s') cnt) bytes ≡ some rest_vals) size rv_is)
+            (subst (λ s'. encode_fields 0 (elements L (start + s') cnt) rest_vals ≡ some rest) size r_is)
+            i' j (omega (lt, i_is)) lj in
+        sym (ap (λ (b : Bytes). b (start + 4 * i + j)) B_is)
+          ∙ subst⁻¹ (λ s'. overwrite (range start s') first rest (start + 4 * i + j) ≡ digits (xs i) no_provenance j) size
+              (overwrite_out start 4 (start + 4 * i + j) first rest (inr (omega i_is))
+                ∙ ap rest (omega i_is) ∙ rest_at ∙ ap (λ k. digits (xs k) no_provenance j) (sym i_is)))
+  where
+    by_zero : {G : Type 0} (i : ℕ) → (i ≡ 0 → G) → ((i' : ℕ) → i ≡ suc i' → G) → G
+    by_zero zero z _ = z refl
+    by_zero (suc i') _ s' = s' i' refl
+
+-- The layouts of numbers read back and write again the number they read.
+pub word_round_trips : (target : Target) → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian
+    → 4 ≤ min target.int_max_align target.pointer_align
+    → (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew) → RoundTrips (word_layout target k)
+word_round_trips target narrow little aligned u32w which sl v dec =
+    let (x, rd, made) = bind_found (read_number target.endianness 4 sl) _ dec in
+    (x, rw little at rd, λ small E enc.
+      let isw : v ≡ int u32 (pos x) = sym (some-injective _ _ made) ∙ ap (int u32) (u32_round x small) in
+      (stored_bytes target narrow little aligned u32w v x E (isw, small) enc which).3)
+word_round_trips target narrow little aligned i32w which sl v dec =
+    let (x, rd, made) = bind_found (read_number target.endianness 4 sl) _ dec in
+    (x, rw little at rd, λ small E enc.
+      let isw : v ≡ int i32 (from_bits i32 x) = sym (some-injective _ _ made) in
+      (stored_bytes target narrow little aligned i32w v x E (isw, small) enc which).3)
+word_round_trips target narrow little aligned usizew which sl v dec =
+    let (x, rd, made) = bind_found (read_number target.endianness 4 sl) _ (rw narrow at dec) in
+    (x, rw little at rd, λ small E enc.
+      let isw : v ≡ int u32 (pos x) = sym (some-injective _ _ made) ∙ ap (int u32) (u32_round x small) in
+      (stored_bytes target narrow little aligned usizew v x E (isw, small) enc which).3)
+word_round_trips _ _ _ _ boolw (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ boolw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ boolw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ unitw (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ unitw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ unitw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ nnw (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ nnw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ nnw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ raww (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inl never) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ raww (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ raww (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_round_trips _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inr never)) _ _ _ = absurd (cc only never)
+
+-- Elements read from `bytes`: the number of element `i`, `xs i`, is below 2^32.
+pub fields_small : (L : Layout) → L.size ≡ 4 → RoundTrips L → (xs : ℕ → ℕ)
+    → (cnt start : ℕ) (bytes : Bytes) (vals : Values)
+    → ((i : ℕ) → i < cnt → (v : ℕ) → read_number little_endian 4 (from_offset (start + 4 * i) bytes) ≡ some v
+        → (v < 4294967296) × (xs i ≡ v))
+    → decode_fields (elements L start cnt) bytes ≡ some vals
+    → (i : ℕ) → i < cnt → xs i < 4294967296
+fields_small L size rt xs zero start bytes vals words dec i never = absurd (omega never)
+fields_small L size rt xs (suc cnt) start bytes vals words dec zero _ =
+    let (v0, v0_is, _) = bind_found (L.decode (from_offset start bytes)) _ dec in
+    let (x, read, _) = rt (from_offset start bytes) v0 v0_is in
+    let (x_small, xs_is) = words 0 omega x (subst (λ o. read_number little_endian 4 (from_offset o bytes) ≡ some x) (omega refl) read) in
+    omega (x_small, xs_is)
+fields_small L size rt xs (suc cnt) start bytes vals words dec (suc i) lt =
+    let (v0, v0_is, r1) = bind_found (L.decode (from_offset start bytes)) _ dec in
+    let (rest_vals, rv_is, _) = bind_found (decode_fields (elements L (start + L.size) cnt) bytes) _ r1 in
+    fields_small L size rt (λ k. xs (suc k)) cnt (start + 4) bytes rest_vals
+      (λ k lk v rd. words (suc k) (omega lk) v
+        (subst (λ o. read_number little_endian 4 (from_offset o bytes) ≡ some v) (omega refl) rd))
+      (subst (λ s'. decode_fields (elements L (start + s') cnt) bytes ≡ some rest_vals) size rv_is) i (omega lt)
+
+-- The bytes an array of words loads as and stores again: element `i`'s bytes are the digits of the
+-- number read at `4 i`, whatever the element types of the two arrays, once their layouts agree.
+pub copied_bytes : (target : Target) → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian
+    → 4 ≤ min target.int_max_align target.pointer_align
+    → (declarations : Declarations) → declarations.target ≡ target → (d : ℕ)
+    → (Ts Td : Concrete) (cs cd : ℕ) (Ls Ld : Layout)
+    → layout_within declarations (suc d) (array_of Ts cs) ≡ some Ls
+    → layout_within declarations (suc d) (array_of Td cd) ≡ some Ld
+    → (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew) → layout_within declarations d Ts ≡ some (word_layout target k)
+    → (bytes : Bytes) (v : Value) → Ls.decode bytes ≡ some v → (B : Bytes) → Ld.encode 0 v ≡ some B
+    → (xs : ℕ → ℕ)
+    → ((i : ℕ) → i < cs → (x : ℕ) → read_number little_endian 4 (from_offset (4 * i) bytes) ≡ some x
+        → (x < 4294967296) × (xs i ≡ x))
+    → (cs ≡ cd) × (Ls.size ≡ 4 * cs) × (Ld.size ≡ 4 * cs) × (Ld.align ≡ 4)
+      × ((i j : ℕ) → i < cs → j < 4 → B (4 * i + j) ≡ digits (xs i) no_provenance j)
+      × ((i : ℕ) → i < cs → xs i < 4294967296)
+copied_bytes target narrow little aligned declarations dt d Ts Td cs cd Ls Ld lay_s lay_d k which lt_k bytes v dec B enc xs words =
+    let (LTs, lts_is, vals, vals_is, v_is, size_s, _) = array_decode declarations d Ts cs Ls lay_s bytes v dec in
+    let enc' : Ld.encode 0 (aggregate (array_of Ts cs) 0 vals) ≡ some B = subst (λ y. Ld.encode 0 y ≡ some B) v_is enc in
+    let (LTd, ltd_is, own_is, fields, size_d, align_d) =
+      array_encode declarations d Td cd Ld lay_d (array_of Ts cs) vals B enc' in
+    let T_is : Ts ≡ Td = ap el_of own_is in
+    let c_is : cs ≡ cd = ap count_of own_is in
+    let LTs_w : LTs ≡ word_layout target k = some-injective _ _ (sym lts_is ∙ lt_k) in
+    let LTd_w : LTd ≡ word_layout target k =
+      some-injective _ _ (sym ltd_is ∙ subst (λ t. layout_within declarations d t ≡ some (word_layout target k)) T_is lt_k) in
+    let rt = word_round_trips target narrow little aligned k which in
+    let (size4, align4) = sizes target narrow aligned k which in
+    let fields' : encode_fields 0 (elements (word_layout target k) 0 cs) vals ≡ some B =
+      subst (λ (l : Layout). encode_fields 0 (elements l 0 cs) vals ≡ some B) LTd_w
+        (subst⁻¹ (λ c. encode_fields 0 (elements LTd 0 c) vals ≡ some B) c_is fields) in
+    let vals' : decode_fields (elements (word_layout target k) 0 cs) bytes ≡ some vals =
+      subst (λ (l : Layout). decode_fields (elements l 0 cs) bytes ≡ some vals) LTs_w vals_is in
+    let words' : (i : ℕ) → i < cs → (x : ℕ) → read_number little_endian 4 (from_offset (0 + 4 * i) bytes) ≡ some x
+        → (x < 4294967296) × (xs i ≡ x) =
+      λ i lt x rd. words i lt x (subst (λ o. read_number little_endian 4 (from_offset o bytes) ≡ some x) (omega refl) rd) in
+    (c_is,
+     size_s ∙ ap (λ s'. cs * s') (ap (λ (l : Layout). l.size) LTs_w ∙ size4) ∙ omega,
+     size_d ∙ ap (λ s'. cd * s') (ap (λ (l : Layout). l.size) LTd_w ∙ size4) ∙ omega (c_is),
+     align_d ∙ ap (λ (l : Layout). l.align) LTd_w ∙ align4,
+     λ i j li lj. ap B (omega refl)
+       ∙ fields_copy (word_layout target k) size4 rt xs cs 0 bytes B vals words' vals' fields' i j li lj,
+     fields_small (word_layout target k) size4 rt xs cs 0 bytes vals words' vals')
+  where
+    el_of : Concrete → Concrete
+    el_of (array_of t _) = t
+    el_of t = t
+    sizes : (target : Target) → target.pointer_size ≡ bits32 → 4 ≤ min target.int_max_align target.pointer_align
+        → (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)
+        → ((word_layout target k).size ≡ 4) × ((word_layout target k).align ≡ 4)
+    sizes target narrow aligned u32w _ = (refl, four_aligned target aligned)
+    sizes target narrow aligned i32w _ = (refl, four_aligned target aligned)
+    sizes target narrow aligned usizew _ = (rw narrow refl, rw narrow (four_aligned target aligned))
+    sizes _ _ _ boolw (inl never) = absurd (cc only never)
+    sizes _ _ _ boolw (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ boolw (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ unitw (inl never) = absurd (cc only never)
+    sizes _ _ _ unitw (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ unitw (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ nnw (inl never) = absurd (cc only never)
+    sizes _ _ _ nnw (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ nnw (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ raww (inl never) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inl never) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inl never) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inl never) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inl never) = absurd (cc only never)
+    sizes _ _ _ raww (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inl never)) = absurd (cc only never)
+    sizes _ _ _ raww (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inr never)) = absurd (cc only never)
+    sizes _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inr never)) = absurd (cc only never)
+
+-- Two runs of `4 n` bytes in different live blocks the twin keeps are apart in the twin's memory
+-- too (`Apart`: a half word belongs to one block).
+pub twin_apart : (bm : Map) (m : V.Mem) (memory : Memory) (Ps Pd : Pointer) (ws wd n : ℕ) (ids idd : BlockId)
+    (bs bd : Block)
+    → Mirror bm m memory → Low bm (ptr Ps) ws → Reach bm memory (ptr Ps) → Low bm (ptr Pd) wd
+    → Reach bm memory (ptr Pd) → ws < 4294967296 → wd < 4294967296 → 0 < n
+    → block_id Ps ≡ some ids → get_elem? memory ids ≡ some bs → bs.live ≡ true
+    → is_inside (range Ps.address (4 * n)) bs.addresses ≡ true → Ps.address % 4 ≡ 0
+    → block_id Pd ≡ some idd → get_elem? memory idd ≡ some bd → bd.live ≡ true
+    → is_inside (range Pd.address (4 * n)) bd.addresses ≡ true → Pd.address % 4 ≡ 0
+    → (ids ≡ idd → ⊥)
+    → (ws + 4 * n ≤ wd) ⊎ (wd + 4 * n ≤ ws)
+twin_apart bm m memory Ps Pd ws wd n ids idd bs bd (fits, apart, mirror) low_s reach_s low_d reach_d small_s small_d nonempty
+    hid_s has_s live_s in_s al_s hid_d has_d live_d in_d al_d differ =
+    let (rs, tb, te, bm_s, tw_s, m_s) = twin_at bm memory Ps ws (4 * n) ids bs fits low_s reach_s small_s hid_s has_s live_s in_s (omega nonempty) in
+    let (rs', tb', te', bm_d, tw_d, m_d) = twin_at bm memory Pd wd (4 * n) idd bd fits low_d reach_d small_d hid_d has_d live_d in_d (omega nonempty) in
+    let ws4 : ws % 4 ≡ 0 = omega (tw_s, m_s, al_s) in
+    let wd4 : wd % 4 ≡ 0 = omega (tw_d, m_d, al_d) in
+    by_test (leb (ws + 4 * n) wd)
+      (λ yes. inl (grind_qf only yes))
+      (λ no1. by_test (leb (wd + 4 * n) ws)
+        (λ yes. inr (grind_qf only yes))
+        (λ no2.
+          let o1 : wd < ws + 4 * n = grind_qf only no1 in
+          let o2 : ws < wd + 4 * n = grind_qf only no2 in
+          by_test (leb ws wd)
+            (λ le.
+              let le' : ws ≤ wd = grind_qf only le in
+              let h : ℕ = wd / 2 in
+              let x : ℕ = Ps.address + (wd - ws) in
+              absurd (differ (apart_pair apart ids idd rs tb te rs' tb' te' bm_s bm_d bs bd has_s has_d live_s live_d h x Pd.address
+                (omega (tw_s, le', wd4)) (omega (tw_d, wd4))
+                (sub_inside Ps.address x (4 * n) 2 bs.addresses in_s omega (omega (le', o1, ws4, wd4)))
+                (sub_inside Pd.address Pd.address (4 * n) 2 bd.addresses in_d omega (omega nonempty)))))
+            (λ gt.
+              let gt' : wd < ws = grind_qf only gt in
+              let h : ℕ = ws / 2 in
+              let x' : ℕ = Pd.address + (ws - wd) in
+              absurd (differ (apart_pair apart ids idd rs tb te rs' tb' te' bm_s bm_d bs bd has_s has_d live_s live_d h Ps.address x'
+                (omega (tw_s, ws4)) (omega (tw_d, gt', ws4))
+                (sub_inside Ps.address Ps.address (4 * n) 2 bs.addresses in_s omega (omega nonempty))
+                (sub_inside Pd.address x' (4 * n) 2 bd.addresses in_d omega (omega (gt', o2, ws4, wd4))))))))
+
+-- A number's layout reads a number, and a number is no NaN.
+pub word_decodes_no_nan : (target : Target) → target.pointer_size ≡ bits32
+    → (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)
+    → (sl : Bytes) (v : Value) → (word_layout target k).decode sl ≡ some v → has_nan v ≡ false
+word_decodes_no_nan target narrow u32w _ sl v dec =
+    let (x, _, made) = bind_found (read_number target.endianness 4 sl) _ dec in
+    subst (λ y. has_nan y ≡ false) (some-injective _ _ made) refl
+word_decodes_no_nan target narrow i32w _ sl v dec =
+    let (x, _, made) = bind_found (read_number target.endianness 4 sl) _ dec in
+    subst (λ y. has_nan y ≡ false) (some-injective _ _ made) refl
+word_decodes_no_nan target narrow usizew _ sl v dec =
+    let (x, _, made) = bind_found (read_number target.endianness 4 sl) _ (rw narrow at dec) in
+    subst (λ y. has_nan y ≡ false) (some-injective _ _ made) refl
+word_decodes_no_nan _ _ boolw (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ boolw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ boolw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ unitw (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ unitw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ unitw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ nnw (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ nnw (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ nnw (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ raww (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inl never) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ raww (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inl never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ raww (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) (inr (inr never)) _ _ _ = absurd (cc only never)
+word_decodes_no_nan _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) (inr (inr never)) _ _ _ = absurd (cc only never)
+
+-- Fields read with a number's layout have no NaN.
+pub fields_no_nan : (target : Target) → target.pointer_size ≡ bits32
+    → (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)
+    → (cnt start : ℕ) (bytes : Bytes) (vals : Values)
+    → decode_fields (elements (word_layout target k) start cnt) bytes ≡ some vals → have_nan vals ≡ false
+fields_no_nan target narrow k which zero start bytes vals dec =
+    subst (λ vs. have_nan vs ≡ false) (some-injective _ _ dec) refl
+fields_no_nan target narrow k which (suc cnt) start bytes vals dec =
+    let (v0, v0_is, r1) = bind_found ((word_layout target k).decode (from_offset start bytes)) _ dec in
+    let (rest, r_is, r2) = bind_found (decode_fields (elements (word_layout target k) (start + (word_layout target k).size) cnt) bytes) _ r1 in
+    let n0 : has_nan v0 ≡ false = word_decodes_no_nan target narrow k which (from_offset start bytes) v0 v0_is in
+    let nr : have_nan rest ≡ false = fields_no_nan target narrow k which cnt (start + (word_layout target k).size) bytes rest r_is in
+    subst (λ vs. have_nan vs ≡ false) (some-injective _ _ r2) (rw (n0, nr) refl)

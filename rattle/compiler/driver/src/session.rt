@@ -178,6 +178,13 @@ impl Session {
         self.passes.scratches = scratches;
     }
 
+    /// The target's words are this wide, rather than 64 bits; the values of constants depend on it.
+    /// A step calls this before it loads the crate.
+    pub fn set_word(&mut self, word: layout::Word) {
+        self.passes.word = word;
+        self.passes.scope.computing.word = word;
+    }
+
     /// A build calls this, before it asks for any output. Only the library can declare intrinsics,
     /// system calls and lang items.
     pub fn set_may_be_library(&mut self, may_be_library: bool) {

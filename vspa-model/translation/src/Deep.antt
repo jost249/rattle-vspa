@@ -1,0 +1,576 @@
+-- Structs with structs in them, as the twin sees them: the words of all of them, one after the other (FromRattle's `Shape.words`). A `Tree` says how the
+-- words are nested. Rattle's layout of such a type reads and writes what a flat struct of these words would, with the inner fields' offsets counted from
+-- the start of the whole (`deep_layout`). So what the twin does with a struct of words can be said of these too.
+
+from RattleLanguage.Bytes use range
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, from_offset, in_range, overwrite
+from RattleLanguage.Layout use Layout, extent_of, layout_within, shape_by, shape_from
+from RattleLanguage.Layout.Rules use Extent, Slot, arrangement_of, case_of, has_no_values, place_fields, takes_no_room
+from RattleLanguage.Layout.Shapes use Field, Shape, aggregate_layout, decode_fields, encode_fields, encode_variant, field_range, tag_of_variant
+from RattleLanguage.Options use all, bind, pair_up, traverse
+from RattleLanguage.Syntax use TypeDefinition
+from RattleLanguage.Proofs.Bytes use Agree, overwrite_inside, overwrite_outside
+from RattleLanguage.Proofs.EveryLayout use decoded
+from RattleLanguage.Proofs.Layout use Apart, Covered, GoodShape, GoodVariant, same_type_found, shape_is_good
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Usable.Fields use placed_extents
+from RattleLanguage.Proofs.Usable.Layouts use is_proper_within
+from RattleLanguage.Target use Target, bits32
+from RattleLanguage.Types use Concrete, Declarations, GenericArgs, instance_of, variants_of
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_values
+from RattleLists.Cases use by_test
+from VspaTranslation.Choices use ChoiceLaid, ChoiceType
+from VspaTranslation.Translate use byte_word, chosen, chosen_value
+from VspaTranslation.Offsets use Placed, offsets
+from VspaTranslation.SolidRooms use Rooms, layouts_back, offsets_back, placed_more, rooms_arranged, steps, steps_are, total
+from VspaTranslation.StructLayout use instance_room, WordFields, Written, at_depth, instance_layout, length_map, made_field, untagged, word_at_depth, word_concrete
+from VspaTranslation.Translate use all_numbers, is_no_order, is_none, tight_repr, Tree, Word, flat, inner, joined, leaf, word, words_in
+from VspaTranslation.Wholes use number_extent, run_of
+from VspaTranslation.Words use word_layout
+from native.List use get_elem?, get_or, length, length-append
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The types of the fields, as Rattle has them.
+-- What is asked of an inner struct's definition where the words are to lie in a row.
+abbrev pub Tight : Declarations → ℕ → Tree → Type 0
+Tight declarations id fields = ((d : TypeDefinition) → declarations.types id ≡ some d → tight_repr d.repr ≡ true) × (0 < length (words_in fields))
+
+abbrev pub TreeTypes : (tight : Bool) → Declarations → Tree → List Concrete → Type 0
+TreeTypes _ _ leaf [] = Unit
+TreeTypes tight declarations (word k rest) (C ∷ Cs) = (C ≡ word_concrete declarations.target k) × TreeTypes tight declarations rest Cs
+TreeTypes tight declarations (inner fields rest) (C ∷ Cs) =
+    ((id : ℕ) × (args : GenericArgs) × (C ≡ instance_of id args) × (tight ≡ true → Tight declarations id fields)
+      × ((vs : List (List Concrete)) → variants_of declarations C ≡ some vs → (its : List Concrete) × (vs ≡ [ its ]) × TreeTypes tight declarations fields its))
+    × TreeTypes tight declarations rest Cs
+TreeTypes tight declarations (chosen vs rest) (C ∷ Cs) = ChoiceType declarations vs C × TreeTypes tight declarations rest Cs
+TreeTypes _ _ _ _ = ⊥
+
+-- The words lie in a row, and fill the struct.
+abbrev pub Solid : Target → Tree → Layout → List Field → Type 0
+Solid target tree L fs = target.pointer_size ≡ bits32 → 4 ≤ min target.int_max_align target.pointer_align → all_numbers (words_in tree) ≡ true
+    → (L.size ≡ 4 * length (words_in tree)) × (L.align ≡ 4) × Placed target fs (run_of 0 (words_in tree))
+
+-- A layout that reads and writes a struct of this tree as the words at `fs`.
+pub record DeepLayout (target : Target) (tight : Bool) (tree : Tree) (L : Layout) : Type 0 where
+  pub fs : List Field
+  pub words : WordFields target fs (words_in tree)
+  pub solid : tight ≡ true → (0 < length (words_in tree)) × Solid target tree L fs
+  pub inside : (i : ℕ) → Covered target fs i → i < L.size
+  pub decodes : (b : Bytes) (x : Value) → L.decode b ≡ some x
+      → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × (decode_fields fs b ≡ some xs)
+  pub encodes : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+      → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs) × Written target fs (words_in tree) xs B
+
+-- ## Fields that lie further on
+
+abbrev pub moved : ℕ → Field → Field
+moved o f = record { offset = o + f.offset; layout = f.layout }
+
+mod _ (target : Target) where
+  moved_words : (o : ℕ) (fs : List Field) (ks : List Word) → WordFields target fs ks → WordFields target (map (moved o) fs) ks
+  moved_words o [] [] _ = tt
+  moved_words o (f ∷ fs) (k ∷ ks) (is, rest) = (is, moved_words o fs ks rest)
+  moved_words o [] (_ ∷ _) never = absurd never
+  moved_words o (_ ∷ _) [] never = absurd never
+
+  more_words : (fs gs : List Field) (ks js : List Word) → WordFields target fs ks → WordFields target gs js → WordFields target (fs ++ gs) (ks ++ js)
+  more_words [] gs [] js _ it = it
+  more_words (f ∷ fs) gs (k ∷ ks) js (is, rest) it = (is, more_words fs gs ks js rest it)
+  more_words [] _ (_ ∷ _) _ never _ = absurd never
+  more_words (_ ∷ _) _ [] _ never _ = absurd never
+
+  further_on : (o p : ℕ) (b : Bytes) → from_offset p (from_offset o b) ≡ from_offset (o + p) b
+  further_on o p b = λ j i. b (same i j)
+    where
+      same : (i : ℕ) → o + (p + i) ≡ o + p + i
+      same i = omega
+
+  moved_decode : (o : ℕ) (fs : List Field) (b : Bytes) → decode_fields fs (from_offset o b) ≡ decode_fields (map (moved o) fs) b
+  moved_decode o [] b = refl
+  moved_decode o (f ∷ fs) b = λ j. bind (f.layout.decode (further_on o f.offset b j)) λ x. bind (moved_decode o fs b j) λ xs. some (next_value x xs)
+
+  more_decode : (fs gs : List Field) (b : Bytes) (xs ys : Values) → decode_fields fs b ≡ some xs → decode_fields gs b ≡ some ys
+      → decode_fields (fs ++ gs) b ≡ some (joined xs ys)
+  more_decode [] gs b xs ys is it = it ∙ ap (λ v. some (joined v ys)) (some-injective _ _ is)
+  more_decode (f ∷ fs) gs b xs ys is it =
+      let (x, x_is, r) = bind_found (f.layout.decode (from_offset f.offset b)) _ is in
+      let (rest, rest_is, made) = bind_found (decode_fields fs b) _ r in
+      rw (x_is, more_decode fs gs b rest ys rest_is it) (ap (λ v. some (joined v ys)) (some-injective _ _ made))
+
+  in_moved : (o : ℕ) (fs : List Field) (i : ℕ) → Covered target (map (moved o) fs) i → (r : ℕ) × (i ≡ o + r) × Covered target fs r
+  in_moved o [] i never = absurd never
+  in_moved o (f ∷ fs) i (inl here) = (i - o, grind_qf only here, inl (grind_qf only here))
+  in_moved o (f ∷ fs) i (inr it) = let (r, is, at) = in_moved o fs i it in (r, is, inr at)
+
+  in_more : (fs gs : List Field) (i : ℕ) → Covered target (fs ++ gs) i → Covered target fs i ⊎ Covered target gs i
+  in_more [] gs i it = inr it
+  in_more (f ∷ fs) gs i (inl here) = inl (inl here)
+  in_more (f ∷ fs) gs i (inr it) = elim (in_more fs gs i it) [ | inl a ↦ inl (inr a) | inr b ↦ inr b ]
+
+  -- What stands in `b` stands in `B` from `o` on.
+  moved_written : (o size : ℕ) (fs : List Field) (ks : List Word) (xs : Values) (b B : Bytes) → WordFields target fs ks
+      → ((i : ℕ) → Covered target fs i → i < size) → Agree size (from_offset o B) b → Written target fs ks xs b → Written target (map (moved o) fs) ks xs B
+  moved_written o size [] [] no_values b B _ _ _ _ = tt
+  moved_written o size (f ∷ fs) (k ∷ ks) (next_value x xs) b B (is, words) fits agree ((z, c, enc, at), rest) =
+      ((z, c, enc, λ i lt.
+          let lt' : i < f.layout.size = subst⁻¹ (λ (l : Layout). i < l.size) is lt in
+          ap B omega ∙ agree (f.offset + i) (fits (f.offset + i) (inl (grind_qf only lt'))) ∙ at i lt),
+       moved_written o size fs ks xs b B words (λ i it. fits i (inr it)) agree rest)
+  moved_written _ _ [] [] (next_value _ _) _ _ _ _ _ never = absurd never
+  moved_written _ _ (_ ∷ _) (_ ∷ _) no_values _ _ _ _ _ never = absurd never
+  moved_written _ _ [] (_ ∷ _) _ _ _ never _ _ _ = absurd never
+  moved_written _ _ (_ ∷ _) [] _ _ _ never _ _ _ = absurd never
+
+  more_written : (fs gs : List Field) (ks js : List Word) (xs ys : Values) (B : Bytes) → Written target fs ks xs B → Written target gs js ys B
+      → Written target (fs ++ gs) (ks ++ js) (joined xs ys) B
+  more_written [] gs [] js no_values ys B _ it = it
+  more_written (f ∷ fs) gs (k ∷ ks) js (next_value x xs) ys B (here, rest) it = (here, more_written fs gs ks js xs ys B rest it)
+  more_written [] _ [] _ (next_value _ _) _ _ never _ = absurd never
+  more_written (_ ∷ _) _ (_ ∷ _) _ no_values _ _ never _ = absurd never
+  more_written [] _ (_ ∷ _) _ _ _ _ never _ = absurd never
+  more_written (_ ∷ _) _ [] _ _ _ _ never _ = absurd never
+
+-- ## A struct's fields, with those of its inner structs in their place
+
+abbrev pub TreeFields : Target → (tight : Bool) → Tree → List Field → Type 0
+TreeFields _ _ leaf [] = Unit
+TreeFields target tight (word k rest) (f ∷ fs) = (f.layout ≡ word_layout target k) × TreeFields target tight rest fs
+TreeFields target tight (inner fields rest) (f ∷ fs) = DeepLayout target tight fields f.layout × TreeFields target tight rest fs
+TreeFields target tight (chosen vs rest) (f ∷ fs) = ChoiceLaid target vs f.layout × TreeFields target tight rest fs
+TreeFields _ _ _ _ = ⊥
+
+-- An enum without fields, read as the number in its byte.
+abbrev pub at_byte : Target → Field → Field
+at_byte target f = record { offset = f.offset; layout = word_layout target byte_word }
+
+abbrev pub flat_fields : (target : Target) (tight : Bool) (tree : Tree) (fs : List Field) → TreeFields target tight tree fs → List Field
+flat_fields _ _ leaf [] _ = []
+flat_fields target tight (word k rest) (f ∷ fs) (_, more) = f ∷ flat_fields target tight rest fs more
+flat_fields target tight (inner fields rest) (f ∷ fs) (deep, more) = map (moved f.offset) deep.fs ++ flat_fields target tight rest fs more
+flat_fields target tight (chosen vs rest) (f ∷ fs) (_, more) = at_byte target f ∷ flat_fields target tight rest fs more
+flat_fields _ _ leaf (_ ∷ _) never = absurd never
+flat_fields _ _ (chosen _ _) [] never = absurd never
+flat_fields _ _ (word _ _) [] never = absurd never
+flat_fields _ _ (inner _ _) [] never = absurd never
+
+mod _ (target : Target) (tight : Bool) where
+  flat_words : (tree : Tree) (fs : List Field) (it : TreeFields target tight tree fs) → WordFields target (flat_fields target tight tree fs it) (words_in tree)
+  flat_words leaf [] _ = tt
+  flat_words (word k rest) (f ∷ fs) (is, more) = (is, flat_words rest fs more)
+  flat_words (inner fields rest) (f ∷ fs) (deep, more) =
+      more_words target (map (moved f.offset) deep.fs) (flat_fields target tight rest fs more) (words_in fields) (words_in rest)
+        (moved_words target f.offset deep.fs (words_in fields) deep.words) (flat_words rest fs more)
+  flat_words (chosen vs rest) (f ∷ fs) (_, more) = (refl, flat_words rest fs more)
+  flat_words leaf (_ ∷ _) never = absurd never
+  flat_words (chosen _ _) [] never = absurd never
+  flat_words (word _ _) [] never = absurd never
+  flat_words (inner _ _) [] never = absurd never
+
+  flat_covered : (tree : Tree) (fs : List Field) (it : TreeFields target tight tree fs) (i : ℕ) → Covered target (flat_fields target tight tree fs it) i → Covered target fs i
+  flat_covered leaf [] _ i never = absurd never
+  flat_covered (word k rest) (f ∷ fs) (is, more) i (inl here) = inl here
+  flat_covered (word k rest) (f ∷ fs) (is, more) i (inr at) = inr (flat_covered rest fs more i at)
+  flat_covered (inner fields rest) (f ∷ fs) (deep, more) i at =
+      elim (in_more target (map (moved f.offset) deep.fs) (flat_fields target tight rest fs more) i at) [
+        | inl a ↦ let (r, is, there) = in_moved target f.offset deep.fs i a in inl (grind_qf only (is, deep.inside r there))
+        | inr b ↦ inr (flat_covered rest fs more i b)
+      ]
+  flat_covered (chosen vs rest) (f ∷ fs) ((size, _, _), more) i (inl here) = inl (subst⁻¹ (λ s. in_range (range f.offset s) i ≡ true) size here)
+  flat_covered (chosen vs rest) (f ∷ fs) (_, more) i (inr at) = inr (flat_covered rest fs more i at)
+  flat_covered leaf (_ ∷ _) never _ _ = absurd never
+  flat_covered (chosen _ _) [] never _ _ = absurd never
+  flat_covered (word _ _) [] never _ _ = absurd never
+  flat_covered (inner _ _) [] never _ _ = absurd never
+
+  flat_decode : (tree : Tree) (fs : List Field) (it : TreeFields target tight tree fs) (b : Bytes) (vals : Values) → decode_fields fs b ≡ some vals
+      → (xs : Values) × (flat tree vals ≡ some xs) × (decode_fields (flat_fields target tight tree fs it) b ≡ some xs)
+  flat_decode leaf [] _ b vals is = (no_values, ap (flat leaf) (sym (some-injective _ _ is)), refl)
+  flat_decode (word k rest) (f ∷ fs) (_, more) b vals is =
+      let (x, x_is, r) = bind_found (f.layout.decode (from_offset f.offset b)) _ is in
+      let (vs, vs_is, made) = bind_found (decode_fields fs b) _ r in
+      let (xs, flat_is, xs_is) = flat_decode rest fs more b vs vs_is in
+      (next_value x xs, ap (flat (word k rest)) (sym (some-injective _ _ made)) ∙ rw flat_is refl, rw (x_is, xs_is) refl)
+  flat_decode (inner fields rest) (f ∷ fs) (deep, more) b vals is =
+      let (x, x_is, r) = bind_found (f.layout.decode (from_offset f.offset b)) _ is in
+      let (vs, vs_is, made) = bind_found (decode_fields fs b) _ r in
+      let (ys, flat_ys, ys_is) = flat_decode rest fs more b vs vs_is in
+      let (own, its, xs, x_same, flat_xs, xs_is) = deep.decodes (from_offset f.offset b) x x_is in
+      (joined xs ys,
+       ap (flat (inner fields rest)) (sym (some-injective _ _ made) ∙ ap (λ v. next_value v vs) x_same) ∙ rw (flat_xs, flat_ys) refl,
+       more_decode target (map (moved f.offset) deep.fs) (flat_fields target tight rest fs more) b xs ys
+         (sym (moved_decode target f.offset deep.fs b) ∙ xs_is) ys_is)
+  flat_decode (chosen vs rest) (f ∷ fs) ((_, reads, _), more) b vals is =
+      let (x, x_is, r) = bind_found (f.layout.decode (from_offset f.offset b)) _ is in
+      let (rs, rs_is, made) = bind_found (decode_fields fs b) _ r in
+      let (ys, flat_ys, ys_is) = flat_decode rest fs more b rs rs_is in
+      let (own, v, x_same, there, byte_is) = reads (from_offset f.offset b) x x_is in
+      (next_value (chosen_value v) ys,
+       ap (flat (chosen vs rest)) (sym (some-injective _ _ made) ∙ ap (λ v. next_value v rs) x_same) ∙ rw (there, flat_ys) refl,
+       ap (λ r. bind r (λ x. bind (decode_fields (flat_fields target tight rest fs more) b) λ xs. some (next_value x xs))) byte_is ∙ rw ys_is refl)
+  flat_decode leaf (_ ∷ _) never _ _ _ = absurd never
+  flat_decode (chosen _ _) [] never _ _ _ = absurd never
+  flat_decode (word _ _) [] never _ _ _ = absurd never
+  flat_decode (inner _ _) [] never _ _ _ = absurd never
+
+  in_field : (f : Field) (i : ℕ) → i < f.layout.size → in_range (field_range f) (f.offset + i) ≡ true
+  in_field f i lt = grind_qf only lt
+
+  flat_written : (z : ℕ) (tree : Tree) (fs : List Field) (it : TreeFields target tight tree fs) (vals : Values) (plain B : Bytes) → Apart target fs
+      → encode_fields z fs vals ≡ some plain → ((i : ℕ) → Covered target fs i → B i ≡ plain i)
+      → (xs : Values) × (flat tree vals ≡ some xs) × Written target (flat_fields target tight tree fs it) (words_in tree) xs B
+  flat_written z leaf [] _ no_values plain B _ _ _ = (no_values, refl, tt)
+  flat_written z (word k rest) (f ∷ fs) (is, more) (next_value v vs) plain B (clear, apart) enc same =
+      let (first, f_is, r) = bind_found (f.layout.encode (z / 256 ^ f.offset) v) _ enc in
+      let (after, r_is, made) = bind_found (encode_fields z fs vs) _ r in
+      let plain_is : overwrite (field_range f) first after ≡ plain = some-injective _ _ made in
+      let (xs, flat_is, rest_is) = flat_written z rest fs more vs after B apart r_is (λ i it.
+        same i (inr it) ∙ ap (λ (b : Bytes). b i) (sym plain_is) ∙ overwrite_outside (field_range f) first after i (clear i it)) in
+      (next_value v xs, rw flat_is refl,
+       ((z / 256 ^ f.offset, first, subst (λ (l : Layout). l.encode (z / 256 ^ f.offset) v ≡ some first) is f_is,
+          λ i lt.
+            let lt' : i < f.layout.size = subst⁻¹ (λ (l : Layout). i < l.size) is lt in
+            same (f.offset + i) (inl (in_field f i lt')) ∙ ap (λ (b : Bytes). b (f.offset + i)) (sym plain_is) ∙ overwrite_inside (field_range f) first after i lt'),
+        rest_is))
+  flat_written z (inner fields rest) (f ∷ fs) (deep, more) (next_value v vs) plain B (clear, apart) enc same =
+      let (first, f_is, r) = bind_found (f.layout.encode (z / 256 ^ f.offset) v) _ enc in
+      let (after, r_is, made) = bind_found (encode_fields z fs vs) _ r in
+      let plain_is : overwrite (field_range f) first after ≡ plain = some-injective _ _ made in
+      let (ys, flat_ys, rest_is) = flat_written z rest fs more vs after B apart r_is (λ i it.
+        same i (inr it) ∙ ap (λ (b : Bytes). b i) (sym plain_is) ∙ overwrite_outside (field_range f) first after i (clear i it)) in
+      let (own, its, xs, v_is, flat_xs, xs_is) = deep.encodes (z / 256 ^ f.offset) v first f_is in
+      let there : Agree f.layout.size (from_offset f.offset B) first = λ i lt.
+        same (f.offset + i) (inl (in_field f i lt)) ∙ ap (λ (b : Bytes). b (f.offset + i)) (sym plain_is) ∙ overwrite_inside (field_range f) first after i lt in
+      (joined xs ys, ap (λ x. flat (inner fields rest) (next_value x vs)) v_is ∙ rw (flat_xs, flat_ys) refl,
+       more_written target (map (moved f.offset) deep.fs) (flat_fields target tight rest fs more) (words_in fields) (words_in rest) xs ys B
+         (moved_written target f.offset f.layout.size deep.fs (words_in fields) xs first B deep.words deep.inside there xs_is) rest_is)
+  flat_written z (chosen vs rest) (f ∷ fs) ((size, _, writes), more) (next_value v rs) plain B (clear, apart) enc same =
+      let (first, f_is, r) = bind_found (f.layout.encode (z / 256 ^ f.offset) v) _ enc in
+      let (after, r_is, made) = bind_found (encode_fields z fs rs) _ r in
+      let plain_is : overwrite (field_range f) first after ≡ plain = some-injective _ _ made in
+      let (ys, flat_ys, rest_is) = flat_written z rest fs more rs after B apart r_is (λ i it.
+        same i (inr it) ∙ ap (λ (b : Bytes). b i) (sym plain_is) ∙ overwrite_outside (field_range f) first after i (clear i it)) in
+      let (own, n, c, v_is, there, c_is, first_is) = writes (z / 256 ^ f.offset) v first f_is in
+      (next_value (chosen_value n) ys, ap (λ x. flat (chosen vs rest) (next_value x rs)) v_is ∙ rw (there, flat_ys) refl,
+       ((0, c, c_is, λ i lt.
+          let zero_is : i ≡ 0 = omega lt in
+          let lt' : i < f.layout.size = omega (size, lt) in
+          same (f.offset + i) (inl (in_field f i lt')) ∙ ap (λ (b : Bytes). b (f.offset + i)) (sym plain_is) ∙ overwrite_inside (field_range f) first after i lt'
+            ∙ ap first zero_is ∙ first_is ∙ ap c (sym zero_is)), rest_is))
+  flat_written z (chosen _ _) (_ ∷ _) _ no_values _ _ _ never _ = absurd (none-ne-some _ never)
+  flat_written z (chosen _ _) [] never _ _ _ _ _ _ = absurd never
+  flat_written z leaf [] _ (next_value _ _) _ _ _ never _ = absurd (none-ne-some _ never)
+  flat_written z (word _ _) (_ ∷ _) _ no_values _ _ _ never _ = absurd (none-ne-some _ never)
+  flat_written z (inner _ _) (_ ∷ _) _ no_values _ _ _ never _ = absurd (none-ne-some _ never)
+  flat_written z leaf (_ ∷ _) never _ _ _ _ _ _ = absurd never
+  flat_written z (word _ _) [] never _ _ _ _ _ _ = absurd never
+  flat_written z (inner _ _) [] never _ _ _ _ _ _ = absurd never
+
+-- ## The layout of a struct with structs in it
+
+-- How many words each field has.
+abbrev pub widths : Tree → List ℕ
+widths leaf = []
+widths (word _ rest) = 1 ∷ widths rest
+widths (chosen _ rest) = 1 ∷ widths rest
+widths (inner fields rest) = length (words_in fields) ∷ widths rest
+
+pub widths_all : (tree : Tree) → total (widths tree) ≡ length (words_in tree)
+widths_all leaf = refl
+widths_all (word _ rest) = omega (widths_all rest)
+widths_all (chosen _ rest) = omega (widths_all rest)
+widths_all (inner fields rest) = omega (widths_all rest, length-append (words_in fields) (words_in rest))
+
+both_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both_true true b h = (refl, h)
+both_true false b never = absurd (cc only never)
+
+pub numbers_apart : (ks js : List Word) → all_numbers (ks ++ js) ≡ true → (all_numbers ks ≡ true) × (all_numbers js ≡ true)
+numbers_apart [] js are = (refl, are)
+numbers_apart (k ∷ ks) js are =
+    let (one, rest) = both_true _ _ are in
+    let (these, others) = numbers_apart ks js rest in
+    (rw one these, others)
+
+apart : (a b : ℕ) (xs ys : List ℕ) → a ∷ xs ≡ b ∷ ys → (a ≡ b) × (xs ≡ ys)
+apart a b xs ys same = (ap (λ (l : List ℕ). get_or l 0 0) same, ap (λ (l : List ℕ). rest_of l) same)
+  where
+    rest_of : List ℕ → List ℕ
+    rest_of [] = []
+    rest_of (_ ∷ l) = l
+
+one_list : (a b : List ℕ) → [ a ] ≡ [ b ] → a ≡ b
+one_list a b same = ap (λ (l : List (List ℕ)). get_or l 0 []) same
+
+no_tag_found : {A : Type 0} (tag : Option A) → is_none tag ≡ true → tag ≡ none
+no_tag_found none _ = refl
+no_tag_found (some _) never = absurd (cc only never)
+
+no_order_found : (order : List ℕ) → is_no_order order ≡ true → order ≡ []
+no_order_found [] _ = refl
+no_order_found (_ ∷ _) never = absurd (cc only never)
+
+in_order : {target : Target} (repr : RattleLanguage.Syntax.Repr) (es : List Extent) → repr.tag ≡ none → get_or repr.orders 0 [] ≡ []
+    → (arrangement_of target repr [ es ]).offsets ≡ [ offsets (place_fields 0 es) ]
+in_order {target} repr es untagged order = by_test (has_no_values (case_of repr 0 es) && all takes_no_room es)
+    (λ yes. rw (untagged, yes, order) refl) (λ no. rw (untagged, no, order) refl)
+
+placed_moved : (target : Target) (o i a b : ℕ) (fs : List Field) (ks : List Word) → o ≡ 4 * i → b ≡ i + a → Placed target fs (run_of a ks)
+    → Placed target (map (moved o) fs) (run_of b ks)
+placed_moved target o i a b [] [] _ _ _ = tt
+placed_moved target o i a b (f ∷ fs) (k ∷ ks) at sum ((here, is), rest) =
+    ((omega (at, sum, here), is), placed_moved target o i (suc a) (suc b) fs ks at (omega sum) rest)
+placed_moved _ _ _ _ _ [] (_ ∷ _) _ _ never = absurd never
+placed_moved _ _ _ _ _ (_ ∷ _) [] _ _ never = absurd never
+
+sole : (a b : List Field) (index : ℕ) → get_elem? [ a ] index ≡ some b → (index ≡ 0) × (a ≡ b)
+sole a b zero same = (refl, some-injective a b same)
+sole _ b (suc _) never = absurd (none-ne-some b never)
+
+mod _ (declarations : Declarations) (tight : Bool) where
+  abbrev target : Target
+  target = declarations.target
+
+  -- With numbers only, and inner structs that are words in a row: each field's room in words, and all words' places.
+  mod _ (narrow : target.pointer_size ≡ bits32) (aligned : 4 ≤ min target.int_max_align target.pointer_align) (is_tight : tight ≡ true) where
+    rooms_of : (tree : Tree) (fs : List Field) → TreeFields target tight tree fs → all_numbers (words_in tree) ≡ true
+        → Rooms (widths tree) (map extent_of (map (λ (f : Field). f.layout) fs))
+    rooms_of leaf [] _ _ = tt
+    rooms_of (word k rest) (f ∷ fs) (is, more) are =
+        let (one, others) = both_true _ _ are in
+        let (size, align) = number_extent target narrow aligned k one in
+        ((ap (λ (l : Layout). (extent_of l).size) is ∙ size, ap (λ (l : Layout). (extent_of l).align) is ∙ align), rooms_of rest fs more others)
+    rooms_of (inner fields rest) (f ∷ fs) (deep, more) are =
+        let (these, others) = numbers_apart (words_in fields) (words_in rest) are in
+        let (size, align, _) = (deep.solid is_tight).1 narrow aligned these in
+        ((size, align), rooms_of rest fs more others)
+    rooms_of (chosen _ _) (_ ∷ _) _ never = absurd (cc only never)
+    rooms_of (chosen _ _) [] never _ = absurd never
+    rooms_of leaf (_ ∷ _) never _ = absurd never
+    rooms_of (word _ _) [] never _ = absurd never
+    rooms_of (inner _ _) [] never _ = absurd never
+
+    row_of_words : (i : ℕ) (tree : Tree) (fs : List Field) (it : TreeFields target tight tree fs) → all_numbers (words_in tree) ≡ true
+        → map (λ (f : Field). f.offset) fs ≡ steps i (widths tree) → Placed target (flat_fields target tight tree fs it) (run_of i (words_in tree))
+    row_of_words i leaf [] _ _ _ = tt
+    row_of_words i (word k rest) (f ∷ fs) (is, more) are at =
+        let (one, others) = both_true _ _ are in
+        let (here, later) = apart _ _ _ _ at in
+        ((here, is), subst (λ n. Placed target (flat_fields target tight rest fs more) (run_of n (words_in rest))) (next i)
+          (row_of_words (i + 1) rest fs more others later))
+      where
+        next : (i : ℕ) → i + 1 ≡ suc i
+        next i = omega
+    row_of_words i (inner fields rest) (f ∷ fs) (deep, more) are at =
+        let (these, others) = numbers_apart (words_in fields) (words_in rest) are in
+        let (here, later) = apart _ _ _ _ at in
+        let (_, _, put) = (deep.solid is_tight).1 narrow aligned these in
+        placed_more target i (map (moved f.offset) deep.fs) (flat_fields target tight rest fs more) (words_in fields) (words_in rest)
+          (placed_moved target f.offset i 0 i deep.fs (words_in fields) here (sum i) put)
+          (row_of_words (i + length (words_in fields)) rest fs more others later)
+      where
+        sum : (i : ℕ) → i ≡ i + 0
+        sum i = omega
+    row_of_words _ (chosen _ _) (_ ∷ _) _ never _ = absurd (cc only never)
+    row_of_words _ (chosen _ _) [] never _ _ = absurd never
+    row_of_words _ leaf (_ ∷ _) never _ _ = absurd never
+    row_of_words _ (word _ _) [] never _ _ = absurd never
+    row_of_words _ (inner _ _) [] never _ _ = absurd never
+
+  -- One layer: the fields of an instance whose one variant has the types `Cs`, with whatever is known of their layouts.
+  -- With the struct's own fields, and that the words are those of them.
+  abbrev pub TopFields : (tree : Tree) (depth : ℕ) → Concrete → List Field → Type 0
+  TopFields tree depth own fs = (S : Shape) × (gs : List Field) × (its : TreeFields target tight tree gs) × (shape_by declarations (at_depth declarations depth) own ≡ some S)
+      × (S.variants ≡ [ gs ]) × (fs ≡ flat_fields target tight tree gs its)
+
+  abbrev pub LaidTop : (tree : Tree) (depth : ℕ) → Concrete → Layout → Type 0
+  LaidTop tree depth own L = (deep : DeepLayout target tight tree L) × TopFields tree depth own deep.fs
+
+  layer : (depth : ℕ) (tree : Tree) (id : ℕ) (args : GenericArgs) (L : Layout)
+      → ((vs : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes tight declarations tree Cs)
+      → ((Cs : List Concrete) (os : List ℕ) (ls : List Layout) → TreeTypes tight declarations tree Cs → length os ≡ length ls
+          → traverse (at_depth declarations depth) Cs ≡ some ls → TreeFields target tight tree (pair_up made_field os ls))
+      → (tight ≡ true → Tight declarations id tree) → layout_within declarations (suc depth) (instance_of id args) ≡ some L → LaidTop tree depth (instance_of id args) L
+  layer depth tree id args L typed below when_tight lay =
+      let (S, S_is, size_is, reads, writes) = instance_layout declarations depth id args L lay in
+      let (definition, defined, r1) = bind_found (declarations.types id) _ S_is in
+      let (vs, vs_is, r2) = bind_found (variants_of declarations (instance_of id args)) _ r1 in
+      let (Ls, Ls_is, r3) = bind_found (traverse (traverse (at_depth declarations depth)) vs) _ r2 in
+      let (_, S_made) = only_if_found _ _ r3 in
+      let (Cs, one_type, types) = typed vs vs_is in
+      let Ls_is' = subst (λ v. traverse (traverse (at_depth declarations depth)) v ≡ some Ls) one_type Ls_is in
+      let (ls, ls_is, made) = bind_found (traverse (at_depth declarations depth) Cs) _ Ls_is' in
+      let one : [ ls ] ≡ Ls = some-injective _ _ made in
+      let S_one : shape_from (arrangement_of target definition.repr (map (map extent_of) [ ls ])) [ ls ] ≡ S =
+        ap (λ x. shape_from (arrangement_of target definition.repr (map (map extent_of) x)) x) one ∙ S_made in
+      let good : GoodShape target S =
+        (shape_is_good (λ _. Unit) declarations (at_depth declarations depth) (λ _ _ _. tt) (is_proper_within declarations depth) (instance_of id args) S S_is).0 in
+      let (os, os_is, len) = offsets_of definition.repr ls in
+      let fs : List Field = pair_up made_field os ls in
+      let is_one : S.variants ≡ [ fs ] = ap (λ (s : Shape). s.variants) (sym S_one) ∙ ap (λ o. pair_up (pair_up made_field) o [ ls ]) os_is in
+      let variant : GoodVariant target S 0 fs = good.variant 0 fs (ap (λ l. get_elem? l 0) is_one) in
+      let its : TreeFields target tight tree fs = below Cs os ls types len ls_is in
+      let deep : DeepLayout target tight tree L = record {
+        fs = flat_fields target tight tree fs its;
+        words = flat_words target tight tree fs its;
+        solid = λ is_tight. ((when_tight is_tight).1, λ narrow aligned numbers.
+          in_a_row narrow aligned is_tight definition.repr ls os S len its ((when_tight is_tight).0 definition defined) (when_tight is_tight).1 numbers
+            os_is S_one (instance_room declarations depth id args L lay S S_is));
+        inside = λ i it. omega (variant.inside i (flat_covered target tight tree fs its i it), size_is);
+        decodes = λ b x is.
+          let it = decoded target (instance_of id args) S b x (reads b x is) in
+          let (at_zero, same_fields) = sole fs it.fields it.variant (ap (λ l. get_elem? l it.variant) (sym is_one) ∙ it.has_fields) in
+          let (xs, flat_is, xs_is) = flat_decode target tight tree fs its b it.values (subst⁻¹ (λ l. decode_fields l b ≡ some it.values) same_fields it.has_values) in
+          (instance_of id args, it.values, xs, sym it.is_value ∙ ap (λ v. aggregate (instance_of id args) v it.values) at_zero, flat_is, xs_is);
+        encodes = λ z x B is. of_value S fs is_one variant its z x B (writes z x B is)
+      } in
+      (deep, (S, fs, its, S_is, is_one, refl))
+    where
+      in_a_row : (narrow : target.pointer_size ≡ bits32) (aligned : 4 ≤ min target.int_max_align target.pointer_align) (is_tight : tight ≡ true)
+          (repr : RattleLanguage.Syntax.Repr) (ls : List Layout) (os : List ℕ) (S : Shape) → length os ≡ length ls
+          → (its : TreeFields target tight tree (pair_up made_field os ls)) → tight_repr repr ≡ true → 0 < length (words_in tree) → all_numbers (words_in tree) ≡ true
+          → (arrangement_of target repr (map (map extent_of) [ ls ])).offsets ≡ [ os ]
+          → shape_from (arrangement_of target repr (map (map extent_of) [ ls ])) [ ls ] ≡ S → (L.size ≡ S.size) × (L.align ≡ S.align)
+          → (L.size ≡ 4 * length (words_in tree)) × (L.align ≡ 4) × Placed target (flat_fields target tight tree (pair_up made_field os ls) its) (run_of 0 (words_in tree))
+      in_a_row narrow aligned is_tight repr ls os S len its plain some_word numbers os_is S_one (size_is, align_is) =
+          let (first, small) = both_true _ _ plain in
+          let (no_tag, no_order) = both_true _ _ first in
+          let untagged_is : repr.tag ≡ none = no_tag_found repr.tag no_tag in
+          let order_is : get_or repr.orders 0 [] ≡ [] = no_order_found (get_or repr.orders 0 []) no_order in
+          let rooms : Rooms (widths tree) (map extent_of ls) =
+            subst (λ x. Rooms (widths tree) (map extent_of x)) (layouts_back os ls len) (rooms_of narrow aligned is_tight tree (pair_up made_field os ls) its numbers) in
+          let all : total (widths tree) ≡ length (words_in tree) = widths_all tree in
+          let (size, align) = rooms_arranged target repr (widths tree) (map extent_of ls) untagged_is order_is (grind_qf only small) rooms (omega (all, some_word)) in
+          let os_at : os ≡ steps 0 (widths tree) = one_list _ _ (sym os_is ∙ in_order {target = target} repr (map extent_of ls) untagged_is order_is) ∙ steps_are 0 (widths tree) (map extent_of ls) rooms in
+          (size_is ∙ ap (λ (s : Shape). s.size) (sym S_one) ∙ size ∙ ap (λ n. 4 * n) all,
+           align_is ∙ ap (λ (s : Shape). s.align) (sym S_one) ∙ align,
+           row_of_words narrow aligned is_tight 0 tree (pair_up made_field os ls) its numbers (offsets_back os ls len ∙ os_at))
+
+      offsets_of : (repr : RattleLanguage.Syntax.Repr) (ls : List Layout)
+          → (os : List ℕ) × ((arrangement_of target repr (map (map extent_of) [ ls ])).offsets ≡ [ os ]) × (length os ≡ length ls)
+      offsets_of repr ls =
+          (_, refl,
+           length_map declarations depth (λ (field : Slot). field.offset) _
+             ∙ sym (length_map declarations depth (λ (slot : Slot). slot.extent) _) ∙ ap length (placed_extents _ (map extent_of ls) _) ∙ length_map declarations depth extent_of ls)
+
+      of_value : (S : Shape) (fs : List Field) → S.variants ≡ [ fs ] → GoodVariant target S 0 fs → (its : TreeFields target tight tree fs) → (z : ℕ) (x : Value) (B : Bytes)
+          → (aggregate_layout target (instance_of id args) S).encode z x ≡ some B
+          → (own : Concrete) × (vals xs : Values) × (x ≡ aggregate own 0 vals) × (flat tree vals ≡ some xs)
+            × Written target (flat_fields target tight tree fs its) (words_in tree) xs B
+      of_value S fs one variant its z (aggregate own index vals) B is =
+          let (_, of_index) = same_type_found target own (instance_of id args) (encode_variant target (instance_of id args) S z index vals) B is in
+          let (fs', at, r1) = bind_found (get_elem? S.variants index) _ of_index in
+          let (at_zero, same_fields) = sole fs fs' index (ap (λ l. get_elem? l index) (sym one) ∙ at) in
+          let (plain, plain_is, tagged) = bind_found (encode_fields z fs' vals) _ r1 in
+          let (xs, flat_is, xs_is) = flat_written target tight z tree fs its vals plain B variant.apart
+            (subst⁻¹ (λ l. encode_fields z l vals ≡ some plain) same_fields plain_is)
+            (untagged target (instance_of id args) index S fs plain B (tag_of_variant S index)
+              (subst⁻¹ (λ v. RattleLanguage.Proofs.Usable.Checks.is_recognized S v fs (tag_of_variant S v) ≡ true) at_zero variant.recognized) tagged) in
+          (own, vals, xs, ap (λ i. aggregate own i vals) at_zero, flat_is, xs_is)
+      of_value _ _ _ _ _ _ _ B never = absurd (none-ne-some B never)
+
+  deep_fields : (tree : Tree) (depth : ℕ) (Cs : List Concrete) (os : List ℕ) (ls : List Layout) → TreeTypes tight declarations tree Cs → length os ≡ length ls
+      → traverse (at_depth declarations depth) Cs ≡ some ls → TreeFields target tight tree (pair_up made_field os ls)
+  deep_fields leaf depth [] os ls _ len is = subst (λ l. TreeFields target tight leaf (pair_up made_field os l)) (some-injective _ _ is) (none_left os)
+    where
+      none_left : (o : List ℕ) → TreeFields target tight leaf (pair_up made_field o [])
+      none_left [] = tt
+      none_left (_ ∷ _) = tt
+  deep_fields (word k rest) depth (C ∷ Cs) os ls (C_is, more) len is =
+      let (l, l_is, r) = bind_found (at_depth declarations depth C) _ is in
+      let (ls', ls'_is, made) = bind_found (traverse (at_depth declarations depth) Cs) _ r in
+      let ls_is : l ∷ ls' ≡ ls = some-injective _ _ made in
+      subst (λ x. TreeFields target tight (word k rest) (pair_up made_field os x)) ls_is
+        (by_offsets os (len ∙ ap length (sym ls_is)) (word_at_depth declarations depth k l (subst (λ c. at_depth declarations depth c ≡ some l) C_is l_is))
+          (λ o same. deep_fields rest depth Cs o ls' more same ls'_is))
+    where
+      by_offsets : {l : Layout} {ls' : List Layout} (o : List ℕ) → length o ≡ suc (length ls') → l ≡ word_layout target k
+          → ((o' : List ℕ) → length o' ≡ length ls' → TreeFields target tight rest (pair_up made_field o' ls'))
+          → TreeFields target tight (word k rest) (pair_up made_field o (l ∷ ls'))
+      by_offsets [] never _ _ = absurd (omega never)
+      by_offsets (o ∷ o') len is later = (is, later o' (omega len))
+  deep_fields (inner fields rest) depth (C ∷ Cs) os ls ((id, args, C_is, when_tight, typed), more) len is =
+      let (l, l_is, r) = bind_found (at_depth declarations depth C) _ is in
+      let (ls', ls'_is, made) = bind_found (traverse (at_depth declarations depth) Cs) _ r in
+      let ls_is : l ∷ ls' ≡ ls = some-injective _ _ made in
+      subst (λ x. TreeFields target tight (inner fields rest) (pair_up made_field os x)) ls_is
+        (by_offsets os (len ∙ ap length (sym ls_is))
+          (at_layer (λ d. deep_fields fields d) when_tight depth l
+            (subst (λ c. (vs : List (List Concrete)) → variants_of declarations c ≡ some vs → (its : List Concrete) × (vs ≡ [ its ]) × TreeTypes tight declarations fields its) C_is typed)
+            (subst (λ c. at_depth declarations depth c ≡ some l) C_is l_is))
+          (λ o same. deep_fields rest depth Cs o ls' more same ls'_is))
+    where
+      by_offsets : {l : Layout} {ls' : List Layout} (o : List ℕ) → length o ≡ suc (length ls') → DeepLayout target tight fields l
+          → ((o' : List ℕ) → length o' ≡ length ls' → TreeFields target tight rest (pair_up made_field o' ls'))
+          → TreeFields target tight (inner fields rest) (pair_up made_field o (l ∷ ls'))
+      by_offsets [] never _ _ = absurd (omega never)
+      by_offsets (o ∷ o') len deep later = (deep, later o' (omega len))
+      at_layer : ((d : ℕ) (Cs : List Concrete) (os : List ℕ) (ls : List Layout) → TreeTypes tight declarations fields Cs → length os ≡ length ls
+            → traverse (at_depth declarations d) Cs ≡ some ls → TreeFields target tight fields (pair_up made_field os ls))
+          → (tight ≡ true → Tight declarations id fields) → (d : ℕ) (l : Layout)
+          → ((vs : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some vs → (its : List Concrete) × (vs ≡ [ its ]) × TreeTypes tight declarations fields its)
+          → layout_within declarations d (instance_of id args) ≡ some l → DeepLayout target tight fields l
+      at_layer _ _ zero l _ never = absurd (none-ne-some _ never)
+      at_layer below when_tight (suc d) l typed lay = (layer d fields id args l typed (below d) when_tight lay).0
+  deep_fields (chosen vs rest) depth (C ∷ Cs) os ls (choice, more) len is =
+      let (l, l_is, r) = bind_found (at_depth declarations depth C) _ is in
+      let (ls', ls'_is, made) = bind_found (traverse (at_depth declarations depth) Cs) _ r in
+      let ls_is : l ∷ ls' ≡ ls = some-injective _ _ made in
+      subst (λ x. TreeFields target tight (chosen vs rest) (pair_up made_field os x)) ls_is
+        (by_offsets os (len ∙ ap length (sym ls_is)) (choice.1 depth l l_is) (λ o same. deep_fields rest depth Cs o ls' more same ls'_is))
+    where
+      by_offsets : {l : Layout} {ls' : List Layout} (o : List ℕ) → length o ≡ suc (length ls') → ChoiceLaid target vs l
+          → ((o' : List ℕ) → length o' ≡ length ls' → TreeFields target tight rest (pair_up made_field o' ls'))
+          → TreeFields target tight (chosen vs rest) (pair_up made_field o (l ∷ ls'))
+      by_offsets [] never _ _ = absurd (omega never)
+      by_offsets (o ∷ o') len laid later = (laid, later o' (omega len))
+  deep_fields (chosen _ _) _ [] _ _ never _ _ = absurd never
+  deep_fields leaf _ (_ ∷ _) _ _ never _ _ = absurd never
+  deep_fields (word _ _) _ [] _ _ never _ _ = absurd never
+  deep_fields (inner _ _) _ [] _ _ never _ _ = absurd never
+
+  -- Wherever Rattle has a layout for a struct type of this tree, it reads and writes the words of the tree.
+  pub deep_layout : (tree : Tree) (depth : ℕ) (id : ℕ) (args : GenericArgs) (L : Layout)
+      → ((vs : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes tight declarations tree Cs)
+      → (tight ≡ true → Tight declarations id tree) → layout_within declarations (suc depth) (instance_of id args) ≡ some L → LaidTop tree depth (instance_of id args) L
+  deep_layout tree depth id args L typed = layer depth tree id args L typed (deep_fields tree depth)
+
+  -- ## The fields of such a struct, each behind the words of those before it
+
+  pub row_shape : tight ≡ true → target.pointer_size ≡ bits32 → 4 ≤ min target.int_max_align target.pointer_align
+      → (tree : Tree) (depth : ℕ) (id : ℕ) (args : GenericArgs) (S : Shape)
+      → ((vs : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes tight declarations tree Cs)
+      → (tight ≡ true → Tight declarations id tree) → all_numbers (words_in tree) ≡ true
+      → shape_by declarations (at_depth declarations depth) (instance_of id args) ≡ some S
+      → (fs : List Field) × (S.variants ≡ [ fs ]) × (map (λ (f : Field). f.offset) fs ≡ steps 0 (widths tree))
+  row_shape is_tight narrow aligned tree depth id args S typed when_tight numbers S_is =
+      let (definition, defined, r1) = bind_found (declarations.types id) _ S_is in
+      let (vs, vs_is, r2) = bind_found (variants_of declarations (instance_of id args)) _ r1 in
+      let (Ls, Ls_is, r3) = bind_found (traverse (traverse (at_depth declarations depth)) vs) _ r2 in
+      let (_, S_made) = only_if_found _ _ r3 in
+      let (Cs, one_type, types) = typed vs vs_is in
+      let Ls_is' = subst (λ v. traverse (traverse (at_depth declarations depth)) v ≡ some Ls) one_type Ls_is in
+      let (ls, ls_is, made) = bind_found (traverse (at_depth declarations depth) Cs) _ Ls_is' in
+      let one : [ ls ] ≡ Ls = some-injective _ _ made in
+      let S_one : shape_from (arrangement_of target definition.repr (map (map extent_of) [ ls ])) [ ls ] ≡ S =
+        ap (λ x. shape_from (arrangement_of target definition.repr (map (map extent_of) x)) x) one ∙ S_made in
+      let (first, _) = both_true _ _ ((when_tight is_tight).0 definition defined) in
+      let (no_tag, no_order) = both_true _ _ first in
+      let os : List ℕ = offsets (place_fields 0 (map extent_of ls)) in
+      let len : length os ≡ length ls = placed_length (map extent_of ls) 0 ∙ length_map declarations depth extent_of ls in
+      let its : TreeFields target tight tree (pair_up made_field os ls) = deep_fields tree depth Cs os ls types len ls_is in
+      let rooms : Rooms (widths tree) (map extent_of ls) =
+        subst (λ x. Rooms (widths tree) (map extent_of x)) (layouts_back os ls len) (rooms_of narrow aligned is_tight tree (pair_up made_field os ls) its numbers) in
+      (pair_up made_field os ls,
+       ap (λ (s : Shape). s.variants) (sym S_one)
+         ∙ ap (λ o. pair_up (pair_up made_field) o [ ls ])
+             (in_order {target = target} definition.repr (map extent_of ls) (no_tag_found definition.repr.tag no_tag) (no_order_found (get_or definition.repr.orders 0 []) no_order)),
+       offsets_back os ls len ∙ steps_are 0 (widths tree) (map extent_of ls) rooms)
+    where
+      placed_length : (es : List Extent) (s : ℕ) → length (offsets (place_fields s es)) ≡ length es
+      placed_length [] s = refl
+      placed_length (e ∷ es) s = ap suc (placed_length es _)

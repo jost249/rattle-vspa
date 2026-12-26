@@ -1,0 +1,283 @@
+-- `a := *p; *q := a`, a fused pair (FromRattle's copy) between two pinned arrays: Rattle loads the
+-- array at `p` in one load of `4 n` bytes and stores it at `q` in one store; the twin's `copy_loop`
+-- copies word by word from `p` on to `q` on, which is the same as their blocks are apart.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, with_layout
+from RattleDenotation.Denotation use Flow, choose_nans, finish_with, normally, run_action, run_body, run_statement
+from RattleDenotation.Expressions use Locals, read, store_action, update
+from RattleDenotation.Intrinsics use intrinsic_action
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Bytes, digits, end_of, is_inside, overwrite, range
+from RattleLanguage.Layout use Layout, layout_of, layout_within
+from RattleLanguage.MemoryOp use load, store
+from RattleLanguage.Options use bind, repeat, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Body, Local, Ty, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Concrete, a_const, array_of, instance_of, maybe_uninit_of, scalar, simd_of, witness_of
+from RattleTrees.Node use ret
+from RattleLanguage.Value use Pointer, Value, aggregate, no_provenance, ptr, to_values, unit
+from RattleLists.Cases use by_test
+from VspaTranslation.Written use Written, from_loads
+from RattleMemory.Memory use Block, Memory, block_id, store_bytes
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.Touches use Lies
+from VspaTranslation.ArrayValues use
+    array_encode, count_of, elem_words_found, fields_bytes, first_field, num_word_layout, repeat_no_nan
+from VspaTranslation.Blocks use after_store, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Fills use mirror_filled
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Loops use fill_mem
+from VspaTranslation.Values use IsWord
+from VspaTranslation.Operands use encoded_has_type, local_found, no_nan, operand_reads
+from VspaTranslation.Places use four_aligned, pointer_of, pointer_word, twin_at
+from VspaTranslation.Relation use
+    Base, Frame, base_of, DeadKept, Good, Holds, pins_other, KeepsBetween, Low, Map, Mirror, Reach, Rel, Slot, between_trans, called, dead_kept_set, retype,
+    word_layout
+from VspaTranslation.Resolve use Resolves
+from VspaTranslation.Steps use Sane
+from VspaTranslation.Stores use set_between, stored_bytes, stored_writable
+from VspaTranslation.Translate use Cx, Word, boolw, elem_words, i32w, nnw, raww, unitw, kind_of, local_of, operand_of, resolve, u32w, usizew
+from VspaTranslation.Trees use
+    Acts, Before, Claim, Does, Gives, Run, Runs, acting, acts_on, acts_with_layout, at_once, by_action, finishes, in_turn, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length, set
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+from RattleLanguage.Bytes use from_offset, read_number
+from RattleLanguage.Layout.Shapes use decode_fields, elements
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use BlockId
+from RattleMemory.Memory use load_bytes
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Copies use
+    array_decode, copied_bytes, copy_as_write, fields_no_nan, loaded_words, mirror_written, twin_apart, write_mem
+from VspaTranslation.FillStep use rel_other
+from VspaTranslation.Loops use copy_mem
+from VspaTranslation.Held use Keeps, WritesKept, keeps_set, writes_copy
+from VspaTranslation.Operands use local_found
+from VspaTranslation.Relation use NoBlock, Pins
+from VspaTranslation.Trees use finishes, runs_seq
+from std.Logic use ◌⊎◌
+from VspaTranslation.Arrays use at_fourth
+from VspaTranslation.BlockStep use loaded_even
+from VspaTranslation.RunCopies use Copied, Numbers, Words
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- `*q := a` for the array value `a` that a load of `4 n` bytes at `p` read: the store writes the
+  -- words it read, and the twin's `copy_mem`, from `p`'s run to `q`'s apart from it, is that.
+  pub copy_store : {c : Cx} {L1 : Locals} {memory : Memory} {e : V.Locals}
+      (a q : Local) (ty' : Ty) (VAL : Value) (lp lq n : ℕ) (m : V.Mem)
+      (src : Bytes) (rest : Body) (Post : Claim Flow)
+      → Rel context bm base c L1 memory e → Sane' m memory → Resolves context c.terms
+      → L1 a ≡ some VAL → RattleLanguage.Value.has_nan VAL ≡ false
+      → local_of c q ≡ some lq → 0 < n
+      → ((own' : Concrete) (L' : Layout) → concrete context ty' ≡ some own' → layout_of context.declarations own' ≡ some L'
+          → (B : Bytes) → L'.encode 0 VAL ≡ some B → (xs : ℕ → ℕ) → Numbers n xs src → (L'.size ≡ 4 * n) × (L'.align % 4 ≡ 0) × Words n xs B)
+      → ((i : ℕ) → i < n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * i) src) ≡ some x
+          → (x < 4294967296) × (V.load_value m V.bits32 (e lp + 4 * i) ≡ x))
+      → e lp % 4 ≡ 0
+      → ((Pd : Pointer) → L1 q ≡ some (ptr Pd) → (idd : BlockId) → block_id Pd ≡ some idd → (bd : Block)
+          → get_elem? memory idd ≡ some bd → bd.live ≡ true
+          → is_inside (range Pd.address (4 * n)) bd.addresses ≡ true → Pd.address % 4 ≡ 0
+          → (e lp + 4 * n ≤ e lq) ⊎ (e lq + 4 * n ≤ e lp))
+      → (Lies bm (e lq) n → Written m (e lp) n → (later : Memory) → Rel context bm base c L1 later e
+          → Sane' (copy_mem m (e lp) (e lq) n) later → WritesKept bm m (copy_mem m (e lp) (e lq) n)
+          → Runs W context c.tys rest L1 later Post)
+      → Gives W (run_statement context c.tys (R.store (R.deref (R.copy q) ty') (R.copy a)) L1) memory
+          (Before W context c.tys rest Post)
+  copy_store {c} {L1} {memory} {e} a q ty' VAL lp lq n m src rest Post rel kept resolves at_a nanless local_q
+      pos written reads s4 apart more =
+      let place = R.deref (R.copy q) ty' in
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      let xs : ℕ → ℕ = λ i. V.load_value m V.bits32 (e lp + 4 * i) in
+      let K : ℕ → Run Flow = λ nans.
+        run_action (store_action context L1 place (R.copy a) nans) >>= λ _. pure (normally L1) in
+      let no_nans : choose_nans (read context L1 (R.copy a)) ≡ pure 0 = rw (at_a, nanless) refl in
+      in_turn W {first = choose_nans (read context L1 (R.copy a))} {second = K}
+        (subst⁻¹ (λ t. Gives W t memory (λ nans later. Gives W (K nans) later (Before W context c.tys rest Post))) no_nans
+          (at_once W 0 (in_turn W (by_action W
+            (acts_on W (bind (read context L1 (R.copy q)) as_pointer) _ λ P found.
+              let (v, at_q, as_p) = bind_found (L1 q) as_pointer found in
+              let v_is : v ≡ ptr P = pointer_of v P as_p in
+              let (is_v, low) = rw at_q at (rel.words q kq kind_q) in
+              let (_, _, small_q) = pointer_word kq P (e q) (subst (λ y. IsWord kq y (e q)) v_is is_v) in
+              let small : e lq < 4294967296 = subst⁻¹ (λ i. e i < 4294967296) same_q small_q in
+              let low_P : Low bm (ptr P) (e lq) =
+                subst⁻¹ (λ i. Low bm (ptr P) (e i)) same_q (subst (λ y. Low bm y (e q)) v_is low) in
+              let reach_P : Reach bm memory (ptr P) = subst (Reach bm memory) v_is (rel.reach q kq kind_q v at_q) in
+              let at_qP : L1 q ≡ some (ptr P) = at_q ∙ ap some v_is in
+              acts_on W (concrete context ty') _ λ own found_own.
+                acts_with_layout W context own _ λ L found_L.
+                  acts_on W (bind (read context L1 (R.copy a)) (L.encode 0)) _ λ bytes found_b.
+                    let (x, read_x, encoded) = bind_found (read context L1 (R.copy a)) (L.encode 0) found_b in
+                    let x_is : VAL ≡ x = some-injective _ _ (sym at_a ∙ read_x) in
+                    let enc : L.encode 0 VAL ≡ some bytes = subst⁻¹ (λ y. L.encode 0 y ≡ some bytes) x_is encoded in
+                    let (L4, align4, (digit, xs_small)) = written own L found_own found_L bytes enc xs reads in
+                    acting W _ (tt, λ choice answer later performed.
+                      let (changed, stored_now, back) =
+                        done_first (store_bytes memory P L.size L.align bytes)
+                          (λ changed. done (tt, changed)) performed in
+                      let at_later : changed ≡ later =
+                        ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                      let (aligned, id, old, (has_id, has_old), live, inside, set_is) =
+                        stored_at memory P L.size L.align bytes changed (omega (L4, pos)) stored_now in
+                      let even : P.address % 4 ≡ 0 = at_fourth P.address L.align aligned align4 in
+                      let inside4n : is_inside (range P.address (4 * n)) old.addresses ≡ true =
+                        subst (λ z. is_inside (range P.address z) old.addresses ≡ true) L4 inside in
+                      let (rs, tb, te, at_bm, twin, al) =
+                        twin_at bm memory P (e lq) (4 * n) id old kept.2.0 low_P reach_P small has_id has_old live
+                          inside4n (omega pos) in
+                      let (b', found', start', _, end', te_le, _) = kept.2.0 id rs tb te at_bm in
+                      let b_is : b' ≡ old = some-injective _ _ (sym found' ∙ has_old) in
+                      let start_o : old.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+                      let end_o : end_of old.addresses + tb ≤ te + rs =
+                        subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+                      let in_lo : old.addresses.start ≤ P.address = grind_qf only inside4n in
+                      let in_hi : P.address + 4 * n ≤ end_of old.addresses = grind_qf only inside4n in
+                      let room_is : e lq + 4 * n ≤ 4294967296 = omega (start_o, end_o, in_lo, in_hi, twin, te_le) in
+                      let d4 : e lq % 4 ≡ 0 = omega (twin, al, even) in
+                      let apart' = apart P at_qP id has_id old has_old live inside4n even in
+                      let mirror' = mirror_written bm m memory P (e lq) xs no_provenance bytes id old n kept.2 low_P reach_P
+                        room_is has_id has_old live even inside4n rs tb te at_bm xs_small digit n (omega refl) in
+                      let mems : set memory id (record old { contents = overwrite (range P.address (4 * n)) bytes old.contents })
+                          ≡ changed =
+                        ap (λ z. set memory id (record old { contents = overwrite (range P.address z) bytes old.contents }))
+                          (sym L4) ∙ set_is in
+                      let copied : copy_mem m (e lp) (e lq) n ≡ write_mem m (e lq) xs n =
+                        copy_as_write m (e lp) (e lq) n s4 d4 apart' n (omega refl) in
+                      let mirror'' : Mirror bm (copy_mem m (e lp) (e lq) n) changed =
+                        subst⁻¹ (λ mm. Mirror bm mm changed) copied (subst (Mirror bm (write_mem m (e lq) xs n)) mems mirror') in
+                      let between : (b : ℕ) → KeepsBetween bm b memory changed = λ b.
+                        subst (KeepsBetween bm b memory) set_is (set_between bm b memory id _ rs tb te at_bm has_old refl refl
+                          (stored_writable memory P L.size L.align bytes changed id old (omega (L4, pos)) stored_now has_id has_old)) in
+                      elim (after_store memory P L.size L.align bytes changed stored_now) [
+                        | inl (empty, _) ↦ absurd (omega (empty, L4, pos))
+                        | inr it ↦
+                            let dead : DeadKept memory changed =
+                              subst (DeadKept memory) set_is (dead_kept_set memory id old _ has_old live) in
+                            let rel' = called context rel (between (length memory)) dead in
+                            let kept' : Sane' (copy_mem m (e lp) (e lq) n) changed =
+                              (kept_changed it kept.0, between_trans kept.1 (between base.0), mirror'') in
+                            subst (λ it. NoOwn it × ((value : Value) → some unit ≡ some value → Gives W (pure (normally L1)) it
+                                (Before W context c.tys rest Post)))
+                              at_later (kept'.0, λ _ _. at_once W _ (more (room_is, id, rs, tb, te, at_bm, omega (twin, start_o, in_lo), omega (twin, end_o, in_hi), omega (twin, al, even)) (from_loads {m = m} {a = e lp} xs_small) changed rel' kept'
+                                (writes_copy bm m (e lp) (e lq) n id rs tb te at_bm d4
+                                  (omega (twin, start_o, in_lo)) (omega (twin, end_o, in_hi)))))
+                      ]))))))
+
+  -- `a := *p; *q := a` for two distinct pinned arrays of `n` words: the twin's `copy_mem` from the
+  -- run at `p` to the one at `q`.
+  pub copy_pair : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (a p q : Local) (ty ty' : Ty) (lp lq n : ℕ) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      → Good c next → Rel context bm base c locals memory e → Sane' m memory → Resolves context c.terms
+      → c.storage a ≡ none → kind_of c a ≡ none → NoBlock c a
+      → local_of c p ≡ some lp → local_of c q ≡ some lq
+      → Copied context ty ty' n
+      → c.pinned p ≡ true → c.pinned q ≡ true → (p ≡ q → ⊥)
+      → (Lies bm (e lp) n × Written m (e lp) n → Lies bm (e lq) n → (L : Locals) (later : Memory) → Rel context bm base c L later e
+          → Sane' (copy_mem m (e lp) (e lq) n) later → Keeps c ftop bm locals m L (copy_mem m (e lp) (e lq) n)
+          → Runs W context c.tys rest L later Post)
+      → Runs W context c.tys
+          (R.assign a (R.load (R.deref (R.copy p) ty)) ⨾ (R.store (R.deref (R.copy q) ty') (R.copy a) ⨾ rest))
+          locals memory Post
+  copy_pair {c} {next} {locals} {memory} {e} a p q ty ty' lp lq n m rest Post good rel kept resolves free plain na
+      local_p local_q (pos, small_n, copied) pin_p pin_q differ more =
+      let store_s = R.store (R.deref (R.copy q) ty') (R.copy a) in
+      let Post1 : Claim Value = λ v later.
+        Gives W (finish_with context c.tys locals a v) later (Before W context c.tys (store_s ⨾ rest) Post) in
+      let (same_p, kp, kind_p) = local_found c p lp local_p in
+      let (same_q, kq, kind_q) = local_found c q lq local_q in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W
+          (acts_on W (bind (read context locals (R.copy p)) as_pointer) _ λ Ps found.
+            let (v, at_p, as_p) = bind_found (locals p) as_pointer found in
+            let v_is : v ≡ ptr Ps = pointer_of v Ps as_p in
+            let (is_v, low) = rw at_p at (rel.words p kp kind_p) in
+            let (_, _, small_p) = pointer_word kp Ps (e p) (subst (λ y. IsWord kp y (e p)) v_is is_v) in
+            let small : e lp < 4294967296 = subst⁻¹ (λ i. e i < 4294967296) same_p small_p in
+            let low_P : Low bm (ptr Ps) (e lp) =
+              subst⁻¹ (λ i. Low bm (ptr Ps) (e i)) same_p (subst (λ y. Low bm y (e p)) v_is low) in
+            let reach_P : Reach bm memory (ptr Ps) = subst (Reach bm memory) v_is (rel.reach p kp kind_p v at_p) in
+            let at_pP : locals p ≡ some (ptr Ps) = at_p ∙ ap some v_is in
+            let F : Layout → Option Action = λ lay.
+              performs (on_memory (load Ps lay.size lay.align)) lay.decode in
+            acts_on W (concrete context ty) (λ own. with_layout context own F) λ own found_own.
+              acts_with_layout W context own F λ Ls found_L.
+                let (Ls4, Lsa, reads_back) = copied own Ls found_own found_L in
+                acting W (F Ls) (tt, λ choice answer later performed.
+                  let (bytes, loaded, back) =
+                    done_first (load_bytes memory Ps Ls.size Ls.align) (λ bytes. done (bytes, memory)) performed in
+                  let pair = same_done back in
+                  let at_answer : bytes ≡ answer = ap (λ (it : Bytes × Memory). it.0) pair in
+                  let at_later : memory ≡ later = ap (λ (it : Bytes × Memory). it.1) pair in
+                  (subst (λ it. NoOwn it) at_later kept.0,
+                   λ VAL decoded.
+                     let decoded' : Ls.decode bytes ≡ some VAL = subst⁻¹ (λ b. Ls.decode b ≡ some VAL) at_answer decoded in
+                     let (nanless, written) = reads_back bytes VAL decoded' in
+                     let loaded4 : load_bytes memory Ps (4 * n) 4 ≡ done bytes =
+                       loaded_even memory Ps Ls.align (4 * n) bytes (omega pos) Lsa (subst (λ z. load_bytes memory Ps z Ls.align ≡ done bytes) Ls4 loaded) in
+                     let (al_s, ids, bs, (hid_s, has_s), _, live_s, in_s) =
+                       load_facts memory Ps (4 * n) 4 bytes (omega pos) loaded4 in
+                     let (rs, tb, te, at_bm, twin, al) =
+                       twin_at bm memory Ps (e lp) (4 * n) ids bs kept.2.0 low_P reach_P small hid_s has_s live_s
+                         in_s (omega pos) in
+                     let (b', found', start', _, end', te_le, _) = kept.2.0 ids rs tb te at_bm in
+                     let b_is : b' ≡ bs = some-injective _ _ (sym found' ∙ has_s) in
+                     let start_o : bs.addresses.start ≡ rs = subst (λ (b : Block). b.addresses.start ≡ rs) b_is start' in
+                     let end_o : end_of bs.addresses + tb ≤ te + rs =
+                       subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) b_is end' in
+                     let in_lo : bs.addresses.start ≤ Ps.address = grind_qf only in_s in
+                     let in_hi : Ps.address + 4 * n ≤ end_of bs.addresses = grind_qf only in_s in
+                     let room_s_is : e lp + 4 * n ≤ 4294967296 = omega (start_o, end_o, in_lo, in_hi, twin, te_le) in
+                     let s4 : e lp % 4 ≡ 0 = omega (twin, al, al_s) in
+                     let reads : (i : ℕ) → i < n → (x : ℕ) → read_number little_endian 4 (from_offset (4 * i) bytes) ≡ some x
+                         → (x < 4294967296) × (V.load_value m V.bits32 (e lp + 4 * i) ≡ x) =
+                       λ i lt x rd. loaded_words bm m memory Ps (e lp) bytes n kept.2 low_P reach_P room_s_is pos loaded4 i lt x rd in
+                     let aa : eqb a a ≡ true = (eqb-eq-true_iff a a).1 refl in
+                     let at_a : update locals a VAL a ≡ some VAL = rw aa refl in
+                     let q_not_a : eqb q a ≡ false = (eqb-eq-false_iff q a).1 λ same.
+                       absurd (cc only (sym plain ∙ subst (λ i. kind_of c i ≡ some kq) same kind_q)) in
+                     let apart : (Pd : Pointer) → update locals a VAL q ≡ some (ptr Pd) → (idd : BlockId)
+                         → block_id Pd ≡ some idd → (bd : Block) → get_elem? memory idd ≡ some bd → bd.live ≡ true
+                         → is_inside (range Pd.address (4 * n)) bd.addresses ≡ true → Pd.address % 4 ≡ 0
+                         → (e lp + 4 * n ≤ e lq) ⊎ (e lq + 4 * n ≤ e lp) =
+                       λ Pd at_qd idd hid_d bd has_d live_d in_d al_d.
+                       let at_q' : locals q ≡ some (ptr Pd) = sym (rw q_not_a refl) ∙ at_qd in
+                       let (is_q, low_q) = rw at_q' at (rel.words q kq kind_q) in
+                       let (_, _, small_qd) = pointer_word kq Pd (e q) is_q in
+                       let low_d : Low bm (ptr Pd) (e lq) = subst⁻¹ (λ i. Low bm (ptr Pd) (e i)) same_q low_q in
+                       let reach_d : Reach bm memory (ptr Pd) = rel.reach q kq kind_q (ptr Pd) at_q' in
+                       twin_apart bm m memory Ps Pd (e lp) (e lq) n ids idd bs bd kept.2 low_P reach_P low_d reach_d small
+                         (subst⁻¹ (λ i. e i < 4294967296) same_q small_qd) pos
+                         hid_s has_s live_s in_s al_s hid_d has_d live_d in_d al_d
+                         (λ same_id. differ (rel.pins p q pin_p pin_q Ps Pd at_pP at_q' ids hid_s
+                           (subst⁻¹ (λ i. block_id Pd ≡ some i) same_id hid_d))) in
+                     subst (λ it. Post1 VAL it) at_later
+                       (finishes W context c.tys locals a VAL λ _.
+                         runs_seq W context c.tys store_s rest
+                           (copy_store a q ty' VAL lp lq n m bytes rest Post
+                             (rel_other program Returns context frame bm ftop a VAL free plain na.1 good rel) kept resolves at_a nanless local_q pos written reads s4 apart
+                             (λ room known later rel' kept' writes. more ((room_s_is, ids, rs, tb, te, at_bm, omega (twin, start_o, in_lo), omega (twin, end_o, in_hi), s4), known) room (update locals a VAL) later rel' kept'
+                               (keeps_set c ftop bm locals m (copy_mem m (e lp) (e lq) n) a VAL na.0 writes)))))))))

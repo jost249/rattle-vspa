@@ -1,0 +1,13 @@
+from Prim.Native.Nat use ℕ
+from Rattle.kernel_fft256_1.specs use fft256_1
+from Rattle.kernel_fft256_2.specs use fft256_2
+from Rattle.kernel_fft256_3.specs use fft256_3
+from Rattle.kernel_fft256_4.specs use fft256_4
+pub from Rattle.line_kernels.specs use words_of
+from native.List use take
+from std.List use List
+
+-- The four passes one behind the other, each with the beginning of the table. That this is the whole network of butterflies with the chip's rounding, stage by stage, and how near it is to
+-- the Fourier transform, is proved in Lean of the same functions (`fft256` in VspaModel/Backend/FftPasses.lean, `Fft.error`).
+unfoldable pub fft256 : (n : ℕ) (a b : List ℕ) → List ℕ
+fft256 n a b = fft256_4 n (fft256_3 n (fft256_2 n (fft256_1 n a (take 64 b)) (take 128 b)) (take 320 b)) b

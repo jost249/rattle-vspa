@@ -1,0 +1,86 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/compiler/backend/refinement/linux/specs/Lemmas/Claim.antt, changed.
+
+-- A program with a verdict never faults, and neither does the same program with specialized functions.
+--
+-- A fault is an access out of range, or a strict operator outside its range. The specializer leaves
+-- out the operators whose results nothing uses, among them those that check an index. So its MIR may
+-- run without those checks only where the MIR that it was made from has a verdict.
+
+from Prim.Native.Nat use ◌%◌
+from RattleBehavior.Behavior use
+    Allows, Behavior, HangingCalls, IsSafe, Shows, Source, Status, has_aborted, has_exited,
+    has_returned
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, MayEndAs, main_call
+from RattleGuarantees.Verified use IsCorrectForAllInputs, Loader, loaded
+from RattleLanguage.Syntax use FunctionId
+from RattleMachine.Machine use Outcome, halted
+from RattleMirOptimizer.BlockIds use CallsIgnoreIds
+from RattleMirOptimizer.Inlined use Functions, with_functions
+from RattleSpecializer.Proofs.Theorem use specializing_composes
+from RattleSpecializer.Specialized use AreSpecialized
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ∥∥₁_map
+from std.Option use none
+from std.Path use ap, subst, ◌∙◌, ◌≡◌
+from RattleBare.Calls use main_has_no_ids
+
+-- No system gives the program anything beside its own statics, so there are no inputs here. A
+-- loader's statics are the program's.
+abbrev pub without_inputs : RuntimeConfig → RuntimeConfig
+without_inputs config = record config { inputs = none }
+
+abbrev pub running : RuntimeConfig → Program → (main : FunctionId) → Source
+running config program main =
+    record { program = program; main = main_call main; config = without_inputs config }
+
+can_show {κ μ} : (claim : Claim {κ, μ}) (outcome : Outcome) (trace : List Event)
+    → MayEndAs claim outcome trace
+    → (status : Status) × (shown : List Event) × Shows (halted outcome trace) status shown
+can_show _ (Outcome.returned _) trace it = (Status.exited it.0, calls_in trace,
+    subst
+      (λ value.
+        Shows (halted (Outcome.returned value) trace) (Status.exited it.0) (calls_in trace))
+      it.2 has_returned)
+can_show _ Outcome.stopped _ it = (Status.exited (it.2 % 256), calls_in it.0,
+    subst
+      (λ trace. Shows (halted Outcome.stopped trace) (Status.exited (it.2 % 256)) (calls_in it.0))
+      (ap (λ last. it.0 ++ [ last ]) it.4.is_it ∙ it.3)
+      (has_exited it.0 it.4.thread it.4.request it.4.arguments))
+can_show _ (Outcome.aborted _) _ _ = (_, _, has_aborted)
+can_show _ Outcome.faulted _ never = absurd never.lower
+
+-- `program` is what a verdict is about: `IsVerified`'s has no foreign code, and `IsVerifiedBeside`'s
+-- has any that keeps the axioms. The field `correct` of either is the premise here.
+mod _ {κ μ} {program : Program} {Input : Type 0} {loader : Loader Input} {main : FunctionId}
+    {claim : Input → Claim {κ, μ}} (config : RuntimeConfig)
+    (correct : IsCorrectForAllInputs loader program main claim)
+    (input : Input) (may_give : loader.may_give input ≡ true) where
+  abbrev pub written : Program
+  written = loaded loader program main input
+
+  pub verified_is_safe : IsSafe (running config written main)
+  verified_is_safe outcome trace (first, starts, steps) =
+      ∥∥₁_map
+        ((correct.given input (record {
+            is_given = may_give;
+            starts = (first, starts);
+          })).ends_well outcome trace (first, starts, steps))
+        (can_show (claim input) outcome trace)
+
+  -- It never faults either, and shows only what the written program may show.
+  pub specialized_is_safe : (functions : Functions)
+      → AreSpecialized written functions
+      → CallsIgnoreIds program.system_calls
+      → IsSafe (running config (with_functions written functions) main)
+        × ((may_hang : HangingCalls) (behavior : Behavior)
+            → Allows (running config (with_functions written functions) main) may_hang behavior
+            → Allows (running config written main) may_hang behavior)
+  specialized_is_safe functions specialized ignore_ids =
+      specializing_composes (without_inputs config) written functions (main_call main) specialized
+        (main_has_no_ids main) ignore_ids verified_is_safe

@@ -4,7 +4,8 @@
 -- Values that aren't too large for the way in which they travel.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
-from Rattle.layout.specs.Internal.Functions use IsCurrent, answers_of
+from Rattle.layout.specs.Internal.Functions use IsCurrent, answers_of, word_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.layout.specs.Internal.Lookups use scalar_extent
 from Rattle.layout.specs.Lemmas.Ids use current_scalar, shape_is_current
 from Rattle.layout.specs.Types.Layouts use Layouts
@@ -78,36 +79,83 @@ result_by_size size =
           (λ many. let small : size ≤ 56 = grind_qf only many in rw (more, many) (omega only small))
           λ large. rw (more, large) tt
 
-scalar_result_suits : (ty : Ty)
+scalar_result_suits_64 : (ty : Ty)
     → SuitsResult
-        (direct_result_for (Kind.Scalar ty) (scalar_extent ty).size)
-        (scalar_extent ty).size
+        (direct_result_for (Kind.Scalar ty) (scalar_extent Word.Bits64 ty).size)
+        (scalar_extent Word.Bits64 ty).size
 unfolding scalar_extent
-scalar_result_suits (Ty.Float Format.Binary32) = omega only
-scalar_result_suits (Ty.Float Format.Binary64) = omega only
-scalar_result_suits (Ty.MaybeNan Format.Binary32) = omega only
-scalar_result_suits (Ty.MaybeNan Format.Binary64) = omega only
-scalar_result_suits ty = result_by_size (scalar_extent ty).size
+scalar_result_suits_64 (Ty.Float Format.Binary32) = omega only
+scalar_result_suits_64 (Ty.Float Format.Binary64) = omega only
+scalar_result_suits_64 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_result_suits_64 (Ty.MaybeNan Format.Binary64) = omega only
+scalar_result_suits_64 ty = result_by_size (scalar_extent Word.Bits64 ty).size
 
-scalar_suits_directly :
-    (ty : Ty) → Suits (direct_for (Kind.Scalar ty) (scalar_extent ty).size) (scalar_extent ty).size
+scalar_result_suits_32 : (ty : Ty)
+    → SuitsResult
+        (direct_result_for (Kind.Scalar ty) (scalar_extent Word.Bits32 ty).size)
+        (scalar_extent Word.Bits32 ty).size
 unfolding scalar_extent
-scalar_suits_directly (Ty.Float Format.Binary32) = omega only
-scalar_suits_directly (Ty.Float Format.Binary64) = omega only
-scalar_suits_directly (Ty.MaybeNan Format.Binary32) = omega only
-scalar_suits_directly (Ty.MaybeNan Format.Binary64) = omega only
-scalar_suits_directly ty = suits_by_size (scalar_extent ty).size
+scalar_result_suits_32 (Ty.Float Format.Binary32) = omega only
+scalar_result_suits_32 (Ty.Float Format.Binary64) = omega only
+scalar_result_suits_32 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_result_suits_32 (Ty.MaybeNan Format.Binary64) = omega only
+scalar_result_suits_32 ty = result_by_size (scalar_extent Word.Bits32 ty).size
 
-scalar_suits_indirectly : (ty : Ty) → Suits (indirect_for (Kind.Scalar ty)) (scalar_extent ty).size
+scalar_result_suits : (word : Word) → (ty : Ty)
+    → SuitsResult
+        (direct_result_for (Kind.Scalar ty) (scalar_extent word ty).size)
+        (scalar_extent word ty).size
+scalar_result_suits Word.Bits32 = scalar_result_suits_32
+scalar_result_suits Word.Bits64 = scalar_result_suits_64
+
+scalar_suits_directly_64 : (ty : Ty)
+    → Suits (direct_for (Kind.Scalar ty) (scalar_extent Word.Bits64 ty).size) (scalar_extent Word.Bits64 ty).size
 unfolding scalar_extent
-scalar_suits_indirectly (Ty.Int IntTy.U128) = tt
-scalar_suits_indirectly (Ty.Int IntTy.I128) = tt
-scalar_suits_indirectly (Ty.Int _) = omega only
-scalar_suits_indirectly (Ty.Float Format.Binary32) = omega only
-scalar_suits_indirectly (Ty.Float _) = omega only
-scalar_suits_indirectly (Ty.MaybeNan Format.Binary32) = omega only
-scalar_suits_indirectly (Ty.MaybeNan _) = omega only
-scalar_suits_indirectly _ = omega only
+scalar_suits_directly_64 (Ty.Float Format.Binary32) = omega only
+scalar_suits_directly_64 (Ty.Float Format.Binary64) = omega only
+scalar_suits_directly_64 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_suits_directly_64 (Ty.MaybeNan Format.Binary64) = omega only
+scalar_suits_directly_64 ty = suits_by_size (scalar_extent Word.Bits64 ty).size
+
+scalar_suits_directly_32 : (ty : Ty)
+    → Suits (direct_for (Kind.Scalar ty) (scalar_extent Word.Bits32 ty).size) (scalar_extent Word.Bits32 ty).size
+unfolding scalar_extent
+scalar_suits_directly_32 (Ty.Float Format.Binary32) = omega only
+scalar_suits_directly_32 (Ty.Float Format.Binary64) = omega only
+scalar_suits_directly_32 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_suits_directly_32 (Ty.MaybeNan Format.Binary64) = omega only
+scalar_suits_directly_32 ty = suits_by_size (scalar_extent Word.Bits32 ty).size
+
+scalar_suits_directly : (word : Word) → (ty : Ty)
+    → Suits (direct_for (Kind.Scalar ty) (scalar_extent word ty).size) (scalar_extent word ty).size
+scalar_suits_directly Word.Bits32 = scalar_suits_directly_32
+scalar_suits_directly Word.Bits64 = scalar_suits_directly_64
+
+scalar_suits_indirectly_64 : (ty : Ty) → Suits (indirect_for (Kind.Scalar ty)) (scalar_extent Word.Bits64 ty).size
+unfolding scalar_extent
+scalar_suits_indirectly_64 (Ty.Int IntTy.U128) = tt
+scalar_suits_indirectly_64 (Ty.Int IntTy.I128) = tt
+scalar_suits_indirectly_64 (Ty.Int _) = omega only
+scalar_suits_indirectly_64 (Ty.Float Format.Binary32) = omega only
+scalar_suits_indirectly_64 (Ty.Float _) = omega only
+scalar_suits_indirectly_64 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_suits_indirectly_64 (Ty.MaybeNan _) = omega only
+scalar_suits_indirectly_64 _ = omega only
+
+scalar_suits_indirectly_32 : (ty : Ty) → Suits (indirect_for (Kind.Scalar ty)) (scalar_extent Word.Bits32 ty).size
+unfolding scalar_extent
+scalar_suits_indirectly_32 (Ty.Int IntTy.U128) = tt
+scalar_suits_indirectly_32 (Ty.Int IntTy.I128) = tt
+scalar_suits_indirectly_32 (Ty.Int _) = omega only
+scalar_suits_indirectly_32 (Ty.Float Format.Binary32) = omega only
+scalar_suits_indirectly_32 (Ty.Float _) = omega only
+scalar_suits_indirectly_32 (Ty.MaybeNan Format.Binary32) = omega only
+scalar_suits_indirectly_32 (Ty.MaybeNan _) = omega only
+scalar_suits_indirectly_32 _ = omega only
+
+scalar_suits_indirectly : (word : Word) → (ty : Ty) → Suits (indirect_for (Kind.Scalar ty)) (scalar_extent word ty).size
+scalar_suits_indirectly Word.Bits32 = scalar_suits_indirectly_32
+scalar_suits_indirectly Word.Bits64 = scalar_suits_indirectly_64
 
 mod _ (layouts : Layouts) where
   pub size_is_found : (ty : Ty) (found : prelude-Option ShapeId)
@@ -126,14 +174,14 @@ mod _ (layouts : Layouts) where
         → Suits (direct_at layouts shape) size × Suits (indirect_at layouts shape) size
     suits_either_way (Kind.Scalar ty) is_kind =
         rw (is_kind, (current_scalar layouts shape ty current is_kind).1)
-          (scalar_suits_directly ty, scalar_suits_indirectly ty)
+          (scalar_suits_directly (word_of layouts) ty, scalar_suits_indirectly (word_of layouts) ty)
     suits_either_way _ is_kind = rw is_kind (suits_by_size size, tt)
 
     result_suits_directly : (kind : Kind)
         → (answers_of layouts).kind shape ≡ kind
         → SuitsResult (direct_result_at layouts shape) size
     result_suits_directly (Kind.Scalar ty) is_kind =
-        rw (is_kind, (current_scalar layouts shape ty current is_kind).1) (scalar_result_suits ty)
+        rw (is_kind, (current_scalar layouts shape ty current is_kind).1) (scalar_result_suits (word_of layouts) ty)
     result_suits_directly _ is_kind = rw is_kind (result_by_size size)
 
     result_suits_target : (target : Target)

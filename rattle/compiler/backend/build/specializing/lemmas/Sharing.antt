@@ -28,6 +28,7 @@ from RattleDenotation.Program use Program
 from RattleGenerated.Prelude use Ok, Result
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Options use is_some
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Types use Declarations
 from RattleLemmas.Lists use flat_map
 from RattleLemmas.Options use IfSome
@@ -186,7 +187,7 @@ mod _ (limits : CompilationConfig) (sources called : List Entry) (declared : Dec
   }
 
   is_share :
-      AreWorkedOut limits sources declared made called
+      AreWorkedOut x86_64 limits sources declared made called
       → AreSettled made settled
       → ArePlaced (SuitsList limits declared) settled direct
       → IsShare share direct
@@ -199,14 +200,14 @@ mod _ (limits : CompilationConfig) (sources called : List Entry) (declared : Dec
               let (own, is_made, is_settled) = are_settled.each it is_in in
               subst (IsVersionItem source called direct) (sym same) (
                 is_item limits declared source called direct
-                  (suits.is_for_x86, suits.has_limits, suits.has_declarations) own it
+                  (suits.has_target, suits.has_limits, suits.has_declarations) own it
                   (finished.each own is_made) is_settled
                   λ whole part. (placed.adds.within whole part).1.each it is_in);
         };
   }
 
   pub is_part : {pieces : List Piece} (for_thunks : Declared)
-      → AreWorkedOut limits sources declared made called
+      → AreWorkedOut x86_64 limits sources declared made called
       → AreSettled made settled
       → ArePlaced (SuitsList limits for_thunks) settled direct
       → AreAmong for_thunks declared

@@ -1,0 +1,166 @@
+-- What `translate` takes as a match on an enum in `with_storage` memory (`match_of`), and the code it gives; and that equal
+-- variants, as `same_rows` finds them, are the same.
+
+from VspaTranslation.Operands use tree_found
+from VspaTranslation.Translate use Tree, field_tag, tree_of, tree_slot, tree_tag
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Body, Local, Statement, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLists.Cases use by_test, none_or_some
+from VspaTranslation.Mir use ◌⸴◌
+use VspaTranslation.Mir as V
+from VspaTranslation.Operands use enum_found, same_word_eq
+from VspaTranslation.Translate use
+    Cx, Match, Out, Slotted, Word, bin, body_code, dest_of, enum_of, enum_slot, match_at, match_code, match_of, same_rows, same_word, same_words, stmt_code, with_slot, set_code, static_at, slot_tag, assign_code
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+pub same_words_eq : (ks js : List Word) → same_words ks js ≡ true → ks ≡ js
+same_words_eq [] [] _ = refl
+same_words_eq (k ∷ ks) (j ∷ js) same =
+    let (here, more) = both (same_word k j) (same_words ks js) same in ap₂ (λ a b. a ∷ b) (same_word_eq k j here) (same_words_eq ks js more)
+same_words_eq [] (_ ∷ _) never = absurd (cc only never)
+same_words_eq (_ ∷ _) [] never = absurd (cc only never)
+
+pub same_rows_eq : (vs ws : List (List Word)) → same_rows vs ws ≡ true → vs ≡ ws
+same_rows_eq [] [] _ = refl
+same_rows_eq (ks ∷ vs) (js ∷ ws) same =
+    let (here, more) = both (same_words ks js) (same_rows vs ws) same in ap₂ (λ a b. a ∷ b) (same_words_eq ks js here) (same_rows_eq vs ws more)
+same_rows_eq [] (_ ∷ _) never = absurd (cc only never)
+same_rows_eq (_ ∷ _) [] never = absurd (cc only never)
+
+pub is_not_some : {A : Type 0} (x : Option A) → not (is_some x) ≡ true → x ≡ none
+is_not_some none _ = refl
+is_not_some (some _) never = absurd (cc only never)
+
+-- The match's two statements.
+pub match_found : (s nxt : Statement) (t p : Local) (ty : Ty) (k d : ℕ) → match_of s nxt ≡ some (t, p, ty, k, d)
+    → (s ≡ R.assign t (R.variant_at (R.deref (R.copy p) ty)))
+      × (nxt ≡ R.switch (R.copy t) (R.arm (k ∷ []) skip (R.otherwise (R.exit d ⨾ skip))))
+match_found (R.assign t0 (R.variant_at (R.deref (R.copy p0) ty0)))
+    (R.switch (R.copy t') (R.arm (k0 ∷ []) skip (R.otherwise (R.exit d0 ⨾ skip)))) t p ty k d is =
+    let (same, made) = only_if_found (eqb t0 t') (t0, p0, ty0, k0, d0) is in
+    let same_t : t' ≡ t = sym ((eqb-eq-true_iff t0 t').0 same) ∙ ap (λ (m : Match). m.0) made in
+    (ap (λ (m : Match). R.assign m.0 (R.variant_at (R.deref (R.copy m.1) m.2))) made,
+     ap (λ i. R.switch (R.copy i) (R.arm (k0 ∷ []) skip (R.otherwise (R.exit d0 ⨾ skip)))) same_t
+       ∙ ap (λ (m : Match). R.switch (R.copy t) (R.arm (m.3 ∷ []) skip (R.otherwise (R.exit m.4 ⨾ skip)))) made)
+match_found _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub match_at_found : (c : Cx) (s nxt : Statement) (mt : Match) → match_at c s nxt ≡ some mt → match_of s nxt ≡ some mt
+match_at_found c s nxt mt is =
+    let (m, m_is, r) = bind_found (match_of s nxt) _ is in
+    m_is ∙ ap some (only_if_found _ _ r).1
+
+pub match_code_found : (c : Cx) (next : ℕ) (t p : Local) (ty : Ty) (k d : ℕ) (out : Out × ℕ × Slotted) → match_code c next (t, p, ty, k, d) ≡ some out
+    → (k0 : ℕ) × (j : ℕ) × (vs : List (List Word)) × (dt : ℕ) × (ty ≡ Ty.generic j) × (c.storage p ≡ some (k0, enum_slot j vs none))
+      × (dest_of c t ≡ some dt) × (k < length vs) × (k < 4294967296)
+      × (out ≡ ((V.assign dt (V.copy (V.loc k0)) ⸴ bin next V.is_equal (V.loc dt) (V.const k)
+          ⸴ V.cond (V.loc next) V.snil (V.exit d ⸴ V.snil) ⸴ V.snil, next + 2), k0, enum_slot j vs (some k)))
+match_code_found c next t p ty k d out is =
+    let ((k0, j, vs, kn), s_is, r1) = bind_found (enum_of c (R.deref (R.copy p) ty)) _ is in
+    let (dt, dt_is, r2) = bind_found (dest_of c t) _ r1 in
+    by_test (not (is_some kn) && ltb k (length vs) && ltb k 4294967296)
+      (λ yes.
+        let (free, low, small) : (not (is_some kn) ≡ true) × (ltb k (length vs) ≡ true) × (ltb k 4294967296 ≡ true) =
+          (grind_qf only yes, grind_qf only yes, grind_qf only yes) in
+        let (p', place_is, sp) = enum_found c (R.deref (R.copy p) ty) (k0, j, vs, kn) s_is in
+        (k0, j, vs, dt, ap place_type place_is,
+         subst⁻¹ (λ i. c.storage i ≡ some (k0, enum_slot j vs none)) (ap place_local place_is) (sp ∙ ap (λ n. some (k0, enum_slot j vs n)) (is_not_some kn free)),
+         dt_is, (ltb-eq-true_iff k (length vs)).0 low, (ltb-eq-true_iff k 4294967296).0 small, sym (some-injective _ _ (rw yes at r2))))
+      (λ no. absurd (none-ne-some _ (rw no at r2)))
+  where
+    place_type : R.Place → Ty
+    place_type (R.deref _ ty) = ty
+    place_type _ = Ty.unit
+    place_local : R.Place → Local
+    place_local (R.deref (R.copy p) _) = p
+    place_local _ = 0
+
+-- What `slot_tag` found.
+pub slot_tag_found : (c : Cx) (rv : R.Rvalue) (p k0 j : ℕ) (vs : List (List Word)) → slot_tag c rv ≡ some (p, k0, j, vs)
+    → (rv ≡ R.variant_at (R.deref (R.copy p) (Ty.generic j))) × (c.storage p ≡ some (k0, enum_slot j vs none))
+slot_tag_found c (R.variant_at (R.deref (R.copy q) ty)) p k0 j vs is =
+    let ((k1, j1, vs1, kn), s_is, r1) = bind_found (enum_of c (R.deref (R.copy q) ty)) _ is in
+    let (free, made) = only_if_found (not (is_some kn)) (q, k1, j1, vs1) r1 in
+    let (p', place_is, sp) = enum_found c (R.deref (R.copy q) ty) (k1, j1, vs1, kn) s_is in
+    let one_is : q ≡ p = ap (λ (t : Local × ℕ × ℕ × List (List Word)). t.0) made in
+    let two_is : (k1, enum_slot j1 vs1 none) ≡ (k0, enum_slot j vs none) = ap (λ (t : Local × ℕ × ℕ × List (List Word)). (t.1, enum_slot t.2 t.3 none)) made in
+    (ap₂ (λ i t. R.variant_at (R.deref (R.copy i) t)) one_is
+       (ap place_type place_is ∙ ap (λ (t : Local × ℕ × ℕ × List (List Word)). Ty.generic t.2) made),
+     subst (λ i. c.storage i ≡ some (k0, enum_slot j vs none)) one_is
+       (subst⁻¹ (λ i. c.storage i ≡ some (k1, enum_slot j1 vs1 none)) (ap place_local place_is)
+         (sp ∙ ap (λ n. some (k1, enum_slot j1 vs1 n)) (is_not_some kn free)) ∙ ap some two_is))
+  where
+    place_type : R.Place → Ty
+    place_type (R.deref _ ty) = ty
+    place_type _ = Ty.unit
+    place_local : R.Place → Local
+    place_local (R.deref (R.copy p) _) = p
+    place_local _ = 0
+slot_tag_found _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- What `field_tag` found.
+pub field_tag_found : (c : Cx) (rv : R.Rvalue) (k : ℕ) → field_tag c rv ≡ some k
+    → (p : ℕ) × (k0 : ℕ) × (j : ℕ) × (t : Tree) × (f : ℕ) × (o : ℕ) × (rv ≡ R.variant_at (R.field_of (R.deref (R.copy p) (Ty.generic j)) 0 f))
+      × (c.storage p ≡ some (k0, tree_slot j t)) × (tree_tag t f ≡ some o) × (k ≡ k0 + o)
+field_tag_found c (R.variant_at (R.field_of (R.deref (R.copy q) ty) zero f)) k is =
+    let ((k0, j, t), s_is, r1) = bind_found (tree_of c (R.deref (R.copy q) ty)) _ is in
+    let (o, o_is, made) = bind_found (tree_tag t f) _ r1 in
+    let (p, place_is, sp) = tree_found c (R.deref (R.copy q) ty) (k0, j, t) s_is in
+    (p, k0, j, t, f, o, ap (λ pl. R.variant_at (R.field_of pl zero f)) place_is, sp, o_is, sym (some-injective _ _ made))
+field_tag_found _ _ _ never = absurd (none-ne-some _ never)
+
+-- An assignment: of the number of a slot's variant, or any other.
+pub set_cases : (c : Cx) (next : ℕ) (l : Local) (rv : R.Rvalue) (r : Out) → set_code c next l rv ≡ some r
+    → ((p : ℕ) × (k0 : ℕ) × (j : ℕ) × (vs : List (List Word)) × (d : ℕ) × (slot_tag c rv ≡ some (p, k0, j, vs)) × (dest_of c l ≡ some d)
+        × (r ≡ (V.assign d (V.copy (V.loc k0)) ⸴ V.snil, next)))
+      ⊎ (((k : ℕ) × (d : ℕ) × (field_tag c rv ≡ some k) × (dest_of c l ≡ some d) × (r ≡ (V.assign d (V.copy (V.loc k)) ⸴ V.snil, next)))
+        ⊎ ((((d w : ℕ) × (static_at c l rv ≡ some (d, w)) × (r ≡ (V.assign d (V.copy (V.const w)) ⸴ V.snil, next))))
+        ⊎ (assign_code c next l rv ≡ some r)))
+set_cases c next l rv r is = elim (none_or_some (slot_tag c rv)) [
+  | inl off ↦ inr (elim (none_or_some (field_tag c rv)) [
+      | inl none_there ↦ inr (elim (none_or_some (static_at c l rv)) [
+          | inl no_table ↦ inr (rw (off, none_there, no_table) at is)
+          | inr ((d, w), at) ↦ inl (d, w, at, sym (some-injective _ _ (rw (off, none_there, at) at is)))
+        ])
+      | inr (k, at) ↦
+          let is1 : bind (dest_of c l) (λ d. some (V.assign d (V.copy (V.loc k)) ⸴ V.snil, next)) ≡ some r = rw (off, at) at is in
+          let (d, local, made) = bind_found (dest_of c l) _ is1 in
+          inl (k, d, at, local, sym (some-injective _ _ made))
+    ])
+  | inr ((p, k0, j, vs), at) ↦
+      let is1 : bind (dest_of c l) (λ d. some (V.assign d (V.copy (V.loc k0)) ⸴ V.snil, next)) ≡ some r = rw at at is in
+      let (d, local, made) = bind_found (dest_of c l) _ is1 in
+      inl (p, k0, j, vs, d, at, local, sym (some-injective _ _ made))
+]
+
+-- The two ways of a body's statement that is neither a site nor a fused array: with the next one it is a match, whose rest is
+-- compiled for the variant that it found, or it stands alone.
+pub match_cases : (c : Cx) (next : ℕ) (s nxt : Statement) (rest : Body) (r : Out)
+    → ◌≡◌ {A = Option Out} (elim (match_at c s nxt) [
+        | some mt ↦ bind (match_code c next mt) λ p. bind (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest) λ b.
+            some (V.sappend p.0.0 b.0, b.1)
+        | none ↦ bind (stmt_code c next s) λ a. bind (body_code c a.1 (nxt ⨾ rest)) λ b. some (V.sappend a.0 b.0, b.1) ]) (some r)
+    → ((mt : Match) × (p : Out × ℕ × Slotted) × (b : Out) × (match_at c s nxt ≡ some mt) × (match_code c next mt ≡ some p)
+        × (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest ≡ some b) × (r ≡ (V.sappend p.0.0 b.0, b.1)))
+      ⊎ (bind (stmt_code c next s) (λ a. bind (body_code c a.1 (nxt ⨾ rest)) λ b. some (V.sappend a.0 b.0, b.1)) ≡ some r)
+match_cases c next s nxt rest r is = elim (none_or_some (match_at c s nxt)) [
+  | inl no_match ↦ inr (rw no_match at is)
+  | inr (mt, at) ↦
+      let is1 : bind (match_code c next mt) (λ p. bind (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest) λ b.
+          some (V.sappend p.0.0 b.0, b.1)) ≡ some r = rw at at is in
+      let (p, p_is, r1) = bind_found (match_code c next mt) _ is1 in
+      let (b, b_is, made) = bind_found (body_code (with_slot c mt.1 (p.1, p.2)) p.0.1 rest) _ r1 in
+      inl (mt, p, b, at, p_is, b_is, sym (some-injective _ _ made))
+]

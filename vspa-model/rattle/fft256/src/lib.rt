@@ -1,0 +1,28 @@
+//! Fourier transforms of 256 complex samples in one call. The transform does not fit into the registers, so four kernels do it one behind the other, from memory to memory.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use kernel_fft256_1::Fft2561;
+use kernel_fft256_2::Fft2562;
+use kernel_fft256_3::Fft2563;
+use kernel_fft256_4::Fft2564;
+use line_kernels::{Line, apply2};
+
+/// `n` transforms. `x` has the samples, 256 for each, two signed fixed-point halves of a word: 8 lines for each transform. `y` gets the results in single precision, in natural order
+/// and not scaled: 16 lines for each. `table` has the factors, 34 lines, as kernels/fft256_1/fft256_table.h has them for the transform and for the inverse one. `room` is as long as `y`,
+/// and holds what is in between.
+#[total]
+pub fn fft256(y: &mut [Line], x: &[Line], table: &[Line], room: &mut [Line], n: u32)
+    requires { 0 < n }
+    requires { n ≤ 65536 }
+    requires { length y.old ≡ 16 * n }
+    requires { length x.now ≡ 8 * n }
+    requires { length table.now ≡ 34 }
+    requires { length room.old ≡ 16 * n }
+    ensures { specs.words_of y.new ≡ specs.fft256 n (specs.words_of x.now) (specs.words_of table.now) }
+{
+    apply2::<Fft2561>(room, x, &table[..2], n);
+    apply2::<Fft2562>(y, room, &table[..4], n);
+    apply2::<Fft2563>(room, y, &table[..10], n);
+    apply2::<Fft2564>(y, room, table, n);
+}

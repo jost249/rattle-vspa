@@ -251,6 +251,9 @@ where
         parameter_count: 0,
         terms: it.terms,
     };
+    if !own::lengths_fit(&s.b.terms, &generics) {
+        return;
+    }
     let first_item = s.b.terms.items.len();
     own::read(&mut s.b.terms, &generics);
     lender.lend_items(&mut s.b.terms, first_item);

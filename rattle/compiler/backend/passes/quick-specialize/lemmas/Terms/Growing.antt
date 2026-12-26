@@ -350,8 +350,8 @@ mod _ {old new : Graph} (before : IsBefore old new) where
               };
           handle = IfSome_weaken shape.handle it.handle λ handle (ty, has, denotes).
               (ty, still_value shape.owner has, denote handle ty denotes);
-          fits = λ known small ty has.
-              it.fits known small ty
+          fits = λ known small fit ty has.
+              it.fits known small fit ty
                 (sym (same_value closed shape.owner (is_below old shape.owner it.has_owner)) ∙ has);
         }
 

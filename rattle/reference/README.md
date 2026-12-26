@@ -107,7 +107,7 @@ Of the failures in `Prelude/Failures`, only `invalid` says that a program is wro
 - A macro in a body that names one of that body's variables
 - An alias or a default that repeats a `_`
 - An associated type as the name in a struct literal or pattern
-- An `extern "C" fn`, as an item or a type, and an `extern` block of any language but Rattle
+- An `extern "C" fn`, as an item or a type, and an `extern` block of any language but Rattle or C. A function of an `extern "C"` block has no MIR; its symbol and C types are an `of_foreign` definition, and only a narrow set of types is taken.
 - An `extern "Rattle"` item or its definition in a body, and a `#[global_allocator]` in a `mod { .. }`
 
 **Traits**

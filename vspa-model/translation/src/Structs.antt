@@ -1,0 +1,545 @@
+-- Struct locals (`Cx.wide`): what the twin's code for them does. An assignment of one, built from its
+-- fields or a copy of another, assigns its words one after the other; a return stores them at the
+-- address the caller passed, field `i` at `4 i`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use Flow, normally, run_statement
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, traverse
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_values, ptr, to_values
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from RattleTrees.Node use ret
+from VspaTranslation.Touches use Spans, ran_at
+from VspaTranslation.BlockStep use mirror_off, read_written, write_off
+from VspaTranslation.Copies use write_mem
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.Mir use add, ◌⸴◌
+from VspaTranslation.Operands use constant_reads, const_found, local_found, same_word_eq
+from VspaTranslation.Relation use flat_at, flat_wides, unpacked
+from VspaTranslation.Translate use flat_wide
+from VspaTranslation.Relation use
+    Base, Frame, base_of, Among, Distinct, FieldIs, Fields, Good, Holds, Low, Map, Mirror, Reach, Rel, WideIs, kind_not_wide, fields_map, low_word,
+    pins_other, reach_word, slot_map, wide_map, word_ty_found
+from VspaTranslation.Written use Written
+from VspaTranslation.BlockStep use run_written
+from VspaTranslation.Steps use Ends, OutOk, ResultAt, RetOk, Sane, words_in
+from VspaTranslation.Matches use same_rows_eq
+from VspaTranslation.Relation use blanks_length, row_numbered, variant_value, widest_bounds
+from VspaTranslation.Translate use Made, made_row, made_enum, made_struct, result_fits, retyped, row_words, widest
+from VspaTranslation.Translate use Slotted, slot_words, struct_slot, word_slot
+from VspaTranslation.Translate use
+    Cx, Word, assign_all, boolw, const_word, field_operands, i32w, kind_of, local_of, nnw, numbered, operand_kind, operand_of,
+    fits_word, is_pointer, other_fields, raww, smallw, same_kinds, same_word, store_fields, u32w, unitw, usizew
+from VspaTranslation.Trees use Claim, Gives, acting, acts_on, by_action, finishes, in_turn
+from VspaTranslation.Twin use exec_assign_cons, exec_store_cons
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+same_word_refl : (k : Word) → same_word k k ≡ true
+same_word_refl u32w = refl
+same_word_refl i32w = refl
+same_word_refl boolw = refl
+same_word_refl usizew = refl
+same_word_refl unitw = refl
+same_word_refl nnw = refl
+same_word_refl raww = refl
+same_word_refl (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+same_word_refl (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+same_word_refl (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+same_word_refl (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+-- ## The fields' operands
+
+-- What the twin's operands `xs` for a struct's fields hold, for the fields' values.
+abbrev pub Sources : Map → Memory → V.Locals → List (ℕ × Word) → List V.Operand → Values → Type 0
+Sources _ _ _ [] [] no_values = Unit
+Sources bm memory e (jk ∷ ws) (x ∷ xs) (next_value v vs) =
+    FieldIs bm memory jk.1 v (V.val e x) × Sources bm memory e ws xs vs
+Sources _ _ _ _ _ _ = ⊥
+
+-- The operands read none of the locals `ws`.
+abbrev pub Steady : List (ℕ × Word) → List V.Operand → Type 0
+Steady _ [] = Unit
+Steady ws (x ∷ xs) = ((d v : ℕ) (e : V.Locals) → Among d ws → V.val (V.set_l e d v) x ≡ V.val e x) × Steady ws xs
+
+sources_set : (bm : Map) (memory : Memory) (all ws : List (ℕ × Word)) (xs : List V.Operand) (vals : Values) (e : V.Locals)
+    (d v : ℕ) → Among d all → Steady all xs → Sources bm memory e ws xs vals → Sources bm memory (V.set_l e d v) ws xs vals
+sources_set bm memory all [] [] no_values e d v _ _ _ = tt
+sources_set bm memory all (jk ∷ ws) (x ∷ xs) (next_value y ys) e d v it (here, there) (is, rest) =
+    (subst⁻¹ (FieldIs bm memory jk.1 y) (here d v e it) is, sources_set bm memory all ws xs ys e d v it there rest)
+sources_set _ _ _ [] [] (next_value _ _) _ _ _ _ _ never = absurd never
+sources_set _ _ _ [] (_ ∷ _) no_values _ _ _ _ _ never = absurd never
+sources_set _ _ _ [] (_ ∷ _) (next_value _ _) _ _ _ _ _ never = absurd never
+sources_set _ _ _ (_ ∷ _) [] no_values _ _ _ _ _ never = absurd never
+sources_set _ _ _ (_ ∷ _) [] (next_value _ _) _ _ _ _ _ never = absurd never
+sources_set _ _ _ (_ ∷ _) (_ ∷ _) no_values _ _ _ _ _ never = absurd never
+
+-- The code: afterwards the locals `ws` hold the fields, the others are as they were.
+pub assigns_run : {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (bm : Map) (memory : Memory) (all ws : List (ℕ × Word)) (xs : List V.Operand)
+    (vals : Values) → ((i : ℕ) → Among i ws → Among i all) → Distinct ws → Steady all xs
+    → (n top : ℕ) (e : V.Locals) (m : V.Mem) (o : V.Out) → Sources bm memory e ws xs vals
+    → V.exec_with chk prog n top (assign_all ws xs) e m ≡ some o
+    → (e' : V.Locals) × (o ≡ (V.done, e', m)) × ((i : ℕ) → (Among i ws → ⊥) → e' i ≡ e i) × Fields bm memory e' ws vals
+assigns_run prog bm memory all [] [] no_values _ _ _ zero top e m o _ h = absurd (none-ne-some o h)
+assigns_run prog bm memory all [] [] no_values _ _ _ (suc n) top e m o _ h =
+    (e, sym (some-injective _ _ h), λ _ _. refl, tt)
+assigns_run {chk} prog bm memory all (jk ∷ ws) (x ∷ xs) (next_value y ys) sub (fresh, distinct) (steady, others) n top e m o (is, rest) h =
+    let (g, v, ev, h1) = exec_assign_cons {chk = chk} prog n top jk.0 (V.copy x) (assign_all ws xs) e m o h in
+    let v_is : V.val e x ≡ v = some-injective _ _ ev in
+    let e1 : V.Locals = V.set_l e jk.0 v in
+    let (e', o_is, keep, fields) = assigns_run {chk = chk} prog bm memory all ws xs ys (λ i it. sub i (inr it)) distinct others g top e1 m o
+      (sources_set bm memory all ws xs ys e jk.0 v (sub jk.0 (inl refl)) others rest) h1 in
+    (e', o_is,
+     (λ i out. keep i (λ it. out (inr it)) ∙ set_other e jk.0 v i (λ same. out (inl same))),
+     (subst⁻¹ (FieldIs bm memory jk.1 y) (keep jk.0 fresh ∙ set_same e jk.0 v ∙ sym v_is) is, fields))
+assigns_run _ _ _ _ [] [] (next_value _ _) _ _ _ _ _ _ _ _ never _ = absurd never
+assigns_run _ _ _ _ [] (_ ∷ _) no_values _ _ _ _ _ _ _ _ never _ = absurd never
+assigns_run _ _ _ _ [] (_ ∷ _) (next_value _ _) _ _ _ _ _ _ _ _ never _ = absurd never
+assigns_run _ _ _ _ (_ ∷ _) [] no_values _ _ _ _ _ _ _ _ never _ = absurd never
+assigns_run _ _ _ _ (_ ∷ _) [] (next_value _ _) _ _ _ _ _ _ _ _ never _ = absurd never
+assigns_run _ _ _ _ (_ ∷ _) (_ ∷ _) no_values _ _ _ _ _ _ _ _ never _ = absurd never
+
+-- An operand of a word type reads a value of that type.
+pub operand_field : (context : Context) {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+    (o : R.Operand) (x : V.Operand) (k : Word) → operand_of c o ≡ some x → operand_kind c o ≡ some k
+    → Rel context bm base c locals memory e
+    → (v : Value) → read context locals o ≡ some v → FieldIs bm memory k v (V.val e x)
+operand_field context {bm} {base} {c} {locals} {memory} {e} (R.copy l) x k is kind rel v found =
+    let (d, local, made) = bind_found (local_of c l) _ is in
+    let (same, _, _) = local_found c l d local in
+    let at : V.loc d ≡ x = some-injective _ _ made in
+    let holds : Holds bm k (locals l) (e l) = rel.words l k kind in
+    let (is_v, low) = rw found at holds in
+    subst (λ (y : V.Operand). FieldIs bm memory k v (V.val e y)) at
+      (subst⁻¹ (λ i. FieldIs bm memory k v (e i)) same (is_v, low, rel.reach l k kind v found))
+operand_field context {bm} {memory = memory} {e = e} (R.constant ty bits) x k is kind rel v found =
+    let (k0, is_k0, made) = bind_found (const_word ty) _ is in
+    let same_k : k0 ≡ k = some-injective _ _ (sym is_k0 ∙ kind) in
+    let (kind', no_ptr) = const_found ty k kind in
+    let (w, bits_are, at_w) = bind_found (VspaTranslation.Translate.const_bits k0 bits) (λ w. some (V.const w)) made in
+    let at : V.const w ≡ x = some-injective _ _ at_w in
+    let is_ty = word_ty_found ty k kind' in
+    let is_v = constant_reads context rel.narrow k bits w v no_ptr (subst (λ j. VspaTranslation.Translate.const_bits j bits ≡ some w) same_k bits_are)
+        (subst (λ t. RattleDenotation.Expressions.scalar_value context t bits ≡ some v) is_ty found) in
+    subst (λ (y : V.Operand). FieldIs bm memory k v (V.val e y)) at (is_v, low_word k no_ptr is_v, reach_word k no_ptr is_v)
+
+-- A pointer of one kind stands for the same word in a field of the other.
+pub fitting : (bm : Map) (memory : Memory) (k j : Word) (x : Value) (w : ℕ) → fits_word k j ≡ true → FieldIs bm memory k x w → FieldIs bm memory j x w
+fitting bm memory k j x w fit it = by_test (same_word k j)
+    (λ same. subst (λ i. FieldIs bm memory i x w) (same_word_eq k j same) it)
+    (λ other. pointers k j (rw other at fit) it)
+  where
+    pointers : (k j : Word) → is_pointer k && is_pointer j ≡ true → FieldIs bm memory k x w → FieldIs bm memory j x w
+    pointers nnw nnw _ it = it
+    pointers nnw raww _ it = it
+    pointers raww nnw _ it = it
+    pointers raww raww _ it = it
+    pointers u32w _ never _ = absurd (cc only never)
+    pointers i32w _ never _ = absurd (cc only never)
+    pointers boolw _ never _ = absurd (cc only never)
+    pointers usizew _ never _ = absurd (cc only never)
+    pointers unitw _ never _ = absurd (cc only never)
+    pointers (smallw _) _ never _ = absurd (cc only never)
+    pointers nnw u32w never _ = absurd (cc only never)
+    pointers nnw i32w never _ = absurd (cc only never)
+    pointers nnw boolw never _ = absurd (cc only never)
+    pointers nnw usizew never _ = absurd (cc only never)
+    pointers nnw unitw never _ = absurd (cc only never)
+    pointers nnw (smallw _) never _ = absurd (cc only never)
+    pointers raww u32w never _ = absurd (cc only never)
+    pointers raww i32w never _ = absurd (cc only never)
+    pointers raww boolw never _ = absurd (cc only never)
+    pointers raww usizew never _ = absurd (cc only never)
+    pointers raww unitw never _ = absurd (cc only never)
+    pointers raww (smallw _) never _ = absurd (cc only never)
+
+-- The operands of a struct built from its fields.
+pub built_sources : (context : Context) {bm : Map} {base : Base} {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals}
+    (ws : List (ℕ × Word)) (os : List R.Operand) (xs : List V.Operand) (vs : List Value)
+    → field_operands c ws os ≡ some xs → Rel context bm base c locals memory e
+    → traverse (read context locals) os ≡ some vs → Sources bm memory e ws xs (to_values vs)
+built_sources context {bm} {memory = memory} {e = e} [] [] xs vs is rel found =
+    subst (λ ys. Sources bm memory e [] ys (to_values vs)) (some-injective _ _ is)
+      (subst (λ us. Sources bm memory e [] [] (to_values us)) (some-injective _ _ found) tt)
+built_sources context {bm} {base} {c} {locals} {memory} {e} (jk ∷ ws) (o ∷ os) xs vs is rel found =
+    let (x, x_is, r1) = bind_found (operand_of c o) _ is in
+    let (k, k_is, r2) = bind_found (operand_kind c o) _ r1 in
+    let (rest, rest_is, r3) = bind_found (field_operands c ws os) _ r2 in
+    let (v, v_is, f1) = bind_found (read context locals o) _ found in
+    let (others, others_is, f2) = bind_found (traverse (read context locals) os) _ f1 in
+    by_test (fits_word k jk.1)
+      (λ same.
+        subst (λ ys. Sources bm memory e (jk ∷ ws) ys (to_values vs)) (some-injective _ _ (rw same at r3))
+          (subst (λ us. Sources bm memory e (jk ∷ ws) (x ∷ rest) (to_values us)) (some-injective _ _ f2)
+            (fitting bm memory k jk.1 v (V.val e x) same (operand_field context o x k x_is k_is rel v v_is),
+             built_sources context ws os rest others rest_is rel others_is)))
+      (λ other. absurd (none-ne-some _ (rw other at r3)))
+built_sources _ [] (_ ∷ _) _ _ never _ _ = absurd (none-ne-some _ never)
+built_sources _ (_ ∷ _) [] _ _ never _ _ = absurd (none-ne-some _ never)
+
+-- An operand reads no word of a struct or enum local.
+pub operand_steady : {c : Cx} {next : ℕ} → Good c next → (a : Local) (all : List (ℕ × Word)) → c.wide a ≡ some all
+    → (o : R.Operand) (x : V.Operand) → operand_of c o ≡ some x → (d v : ℕ) (e : V.Locals) → Among d all → V.val (V.set_l e d v) x ≡ V.val e x
+operand_steady {c} good a all at (R.copy l) x is' d v e it =
+    let (d', local, made) = bind_found (local_of c l) _ is' in
+    let (same, k, kind) = local_found c l d' local in
+    subst (λ (y : V.Operand). V.val (V.set_l e d v) y ≡ V.val e y) (some-injective _ _ made)
+      (set_other e d v d' (λ is_d. none-ne-some k
+        (sym (good.wide_word a all at d it).1 ∙ subst (λ i. kind_of c i ≡ some k) (sym same ∙ is_d) kind)))
+operand_steady good a all at (R.constant ty bits) x is' d v e it =
+    let (k, _, made) = bind_found (const_word ty) _ is' in
+    let (w, _, at_w) = bind_found (VspaTranslation.Translate.const_bits k bits) (λ w. some (V.const w)) made in
+    let x_is : V.const w ≡ x = some-injective _ _ at_w in
+    subst (λ (y : V.Operand). V.val (V.set_l e d v) y ≡ V.val e y) x_is refl
+
+pub built_steady : {c : Cx} {next : ℕ} → Good c next → (a : Local) (all : List (ℕ × Word)) → flat_wide c a ≡ some all
+    → (ws : List (ℕ × Word)) (os : List R.Operand) (xs : List V.Operand) → field_operands c ws os ≡ some xs → Steady all xs
+built_steady good a all at [] [] xs is = subst (Steady all) (some-injective _ _ is) tt
+built_steady {c} good a all at (jk ∷ ws) (o ∷ os) xs is =
+    let (x, x_is, r1) = bind_found (operand_of c o) _ is in
+    let (k, k_is, r2) = bind_found (operand_kind c o) _ r1 in
+    let (rest, rest_is, r3) = bind_found (field_operands c ws os) _ r2 in
+    by_test (fits_word k jk.1)
+      (λ same. subst (Steady all) (some-injective _ _ (rw same at r3))
+        (operand_steady good a all (flat_at c a at).0 o x x_is, built_steady good a all at ws os rest rest_is))
+      (λ other. absurd (none-ne-some _ (rw other at r3)))
+built_steady _ _ _ _ [] (_ ∷ _) _ never = absurd (none-ne-some _ never)
+built_steady _ _ _ _ (_ ∷ _) [] _ never = absurd (none-ne-some _ never)
+
+-- The operands of a copy of another struct local.
+pub moved_sources : {bm : Map} {memory : Memory} {e : V.Locals} (ws from : List (ℕ × Word)) (xs : List V.Operand) (vals : Values)
+    → other_fields ws from ≡ some xs → Fields bm memory e from vals → Sources bm memory e ws xs vals
+moved_sources {bm} {memory} {e} [] [] xs no_values is _ =
+    subst (λ ys. Sources bm memory e [] ys no_values) (some-injective _ _ is) tt
+moved_sources {bm} {memory} {e} (jk ∷ ws) (fr ∷ from) xs (next_value v vs) is (here, there) =
+    let (rest, rest_is, r1) = bind_found (other_fields ws from) _ is in
+    by_test (same_word fr.1 jk.1)
+      (λ same. subst (λ ys. Sources bm memory e (jk ∷ ws) ys (next_value v vs)) (some-injective _ _ (rw same at r1))
+        (subst (λ k. FieldIs bm memory k v (e fr.0)) (same_word_eq fr.1 jk.1 same) here,
+         moved_sources ws from rest vs rest_is there))
+      (λ other. absurd (none-ne-some _ (rw other at r1)))
+moved_sources [] [] _ (next_value _ _) _ never = absurd never
+moved_sources (_ ∷ _) (_ ∷ _) _ no_values _ never = absurd never
+moved_sources [] (_ ∷ _) _ _ never _ = absurd (none-ne-some _ never)
+moved_sources (_ ∷ _) [] _ _ never _ = absurd (none-ne-some _ never)
+
+pub moved_steady : (all : List (ℕ × Word)) (ws from : List (ℕ × Word)) (xs : List V.Operand)
+    → ((i : ℕ) → Among i all → Among i from → ⊥) → other_fields ws from ≡ some xs → Steady all xs
+moved_steady all [] [] xs _ is = subst (Steady all) (some-injective _ _ is) tt
+moved_steady all (jk ∷ ws) (fr ∷ from) xs apart is =
+    let (rest, rest_is, r1) = bind_found (other_fields ws from) _ is in
+    by_test (same_word fr.1 jk.1)
+      (λ same. subst (Steady all) (some-injective _ _ (rw same at r1))
+        ((λ d v e it. set_other e d v fr.0 (λ is_d. apart d it (inl (sym is_d)))),
+         moved_steady all ws from rest (λ i it there. apart i it (inr there)) rest_is))
+      (λ other. absurd (none-ne-some _ (rw other at r1)))
+moved_steady _ [] (_ ∷ _) _ _ never = absurd (none-ne-some _ never)
+moved_steady _ (_ ∷ _) [] _ _ never = absurd (none-ne-some _ never)
+
+-- ## The relation
+
+mod _ {context : Context} {bm : Map} {base : Base} {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e e' : V.Locals} where
+  -- A struct or enum local gets a value, and the twin's locals of its fields its words.
+  pub rel_unpacked : (a : Local) (ws : List (ℕ × Word)) (v : Value) → Good c next → c.wide a ≡ some ws
+      → ((i : ℕ) → (Among i ws → ⊥) → e' i ≡ e i) → WideIs bm memory e' (c.variants a) ws (unpacked (c.trees a) (some v))
+      → Rel context bm base c locals memory e → Rel context bm base c (update locals a v) memory e'
+  rel_unpacked a ws v good at keep fields rel = record {
+    words = λ l k is. subst⁻¹ (Holds bm k (update locals a v l)) (keep_word l k is)
+      (subst⁻¹ (λ y. Holds bm k y (e l)) (keep_kind l k is) (rel.words l k is));
+    reach = λ l k is y at_l. rel.reach l k is y (sym (keep_kind l k is) ∙ at_l);
+    slots = λ p s sp.
+      let sl = rel.slots p s sp in
+      slot_map context sl (keep_slot p s sp) sl.in_memory sl.stores λ i k x here.
+        subst⁻¹ (FieldIs bm memory k x) (keep i (λ it. (good.wide_word a ws at i it).2 p s sp here));
+    blocks_apart = λ p q sp sq is_p is_q x y at_p at_q.
+      rel.blocks_apart p q sp sq is_p is_q x y (sym (keep_slot p sp is_p) ∙ at_p) (sym (keep_slot q sq is_q) ∙ at_q);
+    above = λ p sp is_p x at_p. rel.above p sp is_p x (sym (keep_slot p sp is_p) ∙ at_p);
+    unmapped = λ p sp is_p x at_p. rel.unmapped p sp is_p x (sym (keep_slot p sp is_p) ∙ at_p);
+    wides = λ l ws' at'. by_test (eqb l a)
+      (λ yes.
+        let same : l ≡ a = (eqb-eq-true_iff l a).0 yes in
+        let ws_is : ws ≡ ws' = some-injective _ _ (sym at ∙ subst (λ i. c.wide i ≡ some ws') same at') in
+        rw yes (subst⁻¹ (λ i. WideIs bm memory e' (c.variants i) ws' (unpacked (c.trees i) (some v))) same
+          (subst (λ us. WideIs bm memory e' (c.variants a) us (unpacked (c.trees a) (some v))) ws_is fields)))
+      (λ no.
+        let differ : a ≡ l → ⊥ = λ same. (eqb-eq-false_iff l a).0 no (sym same) in
+        rw no (wide_map {vs = c.variants l} ws' (unpacked (c.trees l) (locals l))
+          (λ i k x it is. subst⁻¹ (FieldIs bm memory k x) (keep i (λ in_a. good.wide_apart a l ws ws' at at' differ i in_a it)) is)
+          (rel.wides l ws' at')));
+    pins = pins_other {c = c} {locals = locals} a v
+      (by_test (c.pinned a)
+        (λ yes. let (k, kind) = good.pinned_kind a yes in absurd (cc only (sym (good.wide_kind a ws at).0 ∙ kind)))
+        (λ no. no)) rel.pins;
+    base_in = rel.base_in;
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = λ ow is. keep ow.0 ((good.out_alone ow is).2 a ws at) ∙ rel.out_same ow is;
+  }
+    where
+      keep_word : (l : Local) (k : Word) → kind_of c l ≡ some k → e' l ≡ e l
+      keep_word l k is = keep l (λ it. none-ne-some k (sym (good.wide_word a ws at l it).1 ∙ is))
+      keep_kind : (l : Local) (k : Word) → kind_of c l ≡ some k → update locals a v l ≡ locals l
+      keep_kind l k is =
+        let not_a : eqb l a ≡ false = (eqb-eq-false_iff l a).1 λ same.
+          none-ne-some k (sym (good.wide_kind a ws at).0 ∙ subst (λ i. kind_of c i ≡ some k) same is) in
+        rw not_a refl
+      keep_slot : (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp → update locals a v p ≡ locals p
+      keep_slot p sp is =
+        let not_a : eqb p a ≡ false = (eqb-eq-false_iff p a).1 λ same.
+          none-ne-some sp (sym (good.wide_kind a ws at).1 ∙ subst (λ i. c.storage i ≡ some sp) same is) in
+        rw not_a refl
+
+  -- The same of one without structs in it.
+  pub rel_wide : (a : Local) (ws : List (ℕ × Word)) (v : Value) → Good c next → flat_wide c a ≡ some ws
+      → ((i : ℕ) → (Among i ws → ⊥) → e' i ≡ e i) → WideIs bm memory e' (c.variants a) ws (some v)
+      → Rel context bm base c locals memory e → Rel context bm base c (update locals a v) memory e'
+  rel_wide a ws v good at keep fields rel =
+      let (there, plain) = flat_at c a at in
+      rel_unpacked a ws v good there keep (subst⁻¹ (λ t. WideIs bm memory e' (c.variants a) ws (unpacked t (some v))) plain fields) rel
+
+-- What a local that is no enum holds.
+pub as_struct : {variants : Option (List (List Word))} (bm : Map) (memory : Memory) (e : V.Locals) (ws : List (ℕ × Word)) (x : Value)
+    → variants ≡ none → WideIs bm memory e none ws (some x) → WideIs bm memory e variants ws (some x)
+as_struct bm memory e ws x struct = subst⁻¹ (λ s. WideIs bm memory e s ws (some x)) struct
+
+-- ## The result's words
+
+-- A field's word, as the twin's memory gives it back (the word of a `()` is any).
+field_mod : {bm : Map} {memory : Memory} (k : Word) (x : Value) (w : ℕ) → FieldIs bm memory k x w
+    → FieldIs bm memory k x (w % 4294967296)
+field_mod {bm} {memory} k x w it = by_kind k it
+  where
+    small : w < 4294967296 → w % 4294967296 ≡ w
+    small lt = omega lt
+    by_kind : (k : Word) → FieldIs bm memory k x w → FieldIs bm memory k x (w % 4294967296)
+    by_kind u32w ((is, lt), low, reach) = subst⁻¹ (FieldIs bm memory u32w x) (small lt) ((is, lt), low, reach)
+    by_kind i32w ((is, lt), low, reach) = subst⁻¹ (FieldIs bm memory i32w x) (small lt) ((is, lt), low, reach)
+    by_kind boolw ((true, is, w_is), low, reach) = subst⁻¹ (FieldIs bm memory boolw x) (small (omega w_is)) ((true, is, w_is), low, reach)
+    by_kind boolw ((false, is, w_is), low, reach) = subst⁻¹ (FieldIs bm memory boolw x) (small (omega w_is)) ((false, is, w_is), low, reach)
+    by_kind usizew ((is, lt), low, reach) = subst⁻¹ (FieldIs bm memory usizew x) (small lt) ((is, lt), low, reach)
+    by_kind unitw ((is, _), _, reach) = ((is, tt), subst⁻¹ (λ y. Low bm y (w % 4294967296)) is tt, reach)
+    by_kind nnw ((p, is, lt), low, reach) = subst⁻¹ (FieldIs bm memory nnw x) (small lt) ((p, is, lt), low, reach)
+    by_kind raww ((p, is, lt), low, reach) = subst⁻¹ (FieldIs bm memory raww x) (small lt) ((p, is, lt), low, reach)
+    by_kind (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) ((is, held), low, reach) = subst⁻¹ (FieldIs bm memory (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) x) (small held.below) ((is, held), low, reach)
+    by_kind (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) ((is, held), low, reach) = subst⁻¹ (FieldIs bm memory (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) x) (small held.below) ((is, held), low, reach)
+    by_kind (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) ((is, held), low, reach) = subst⁻¹ (FieldIs bm memory (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) x) (small held.below) ((is, held), low, reach)
+    by_kind (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) ((is, held), low, reach) = subst⁻¹ (FieldIs bm memory (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) x) (small held.below) ((is, held), low, reach)
+
+-- The locals `ws` hold the words `xs i, xs (i + 1), …`.
+abbrev pub Holding : (ℕ → ℕ) → V.Locals → (i : ℕ) → List (ℕ × Word) → Type 0
+Holding xs e i [] = Unit
+Holding xs e i (jk ∷ ws) = (xs i ≡ e jk.0) × Holding xs e (suc i) ws
+
+-- The locals' words, by number.
+abbrev pub word_nth : V.Locals → List (ℕ × Word) → ℕ → ℕ
+word_nth e [] _ = 0
+word_nth e (jk ∷ ws) zero = e jk.0
+word_nth e (jk ∷ ws) (suc i) = word_nth e ws i
+
+pub holding_nth : (xs : ℕ → ℕ) (e : V.Locals) (i : ℕ) (ws : List (ℕ × Word))
+    → ((j : ℕ) → xs (i + j) ≡ word_nth e ws j) → Holding xs e i ws
+holding_nth xs e i [] _ = tt
+holding_nth xs e i (jk ∷ ws) same =
+    (ap xs (omega refl) ∙ same 0, holding_nth xs e (suc i) ws (λ j. ap xs (omega refl) ∙ same (suc j)))
+
+pub holding_set : (xs : ℕ → ℕ) (e : V.Locals) (i t v : ℕ) (ws : List (ℕ × Word)) → ((j : ℕ) → Among j ws → j ≡ t → ⊥)
+    → Holding xs e i ws → Holding xs (V.set_l e t v) i ws
+holding_set xs e i t v [] _ _ = tt
+holding_set xs e i t v (jk ∷ ws) other (is, rest) =
+    (is ∙ sym (set_other e t v jk.0 (other jk.0 (inl refl))),
+     holding_set xs e (suc i) t v ws (λ j it. other j (inr it)) rest)
+
+fields_stored : (bm : Map) (memory : Memory) (xs : ℕ → ℕ) (e : V.Locals) (g : V.Locals) (i : ℕ) (ws : List (ℕ × Word)) (ks : List Word)
+    (vals : Values) → Fields bm memory e ws vals → Holding xs e i ws
+    → ((j : ℕ) → i ≤ j → j < i + length ws → g j ≡ xs j % 4294967296) → same_kinds ws ks ≡ true
+    → Fields bm memory g (numbered i ks) vals
+fields_stored bm memory xs e g i [] [] no_values _ _ _ _ = tt
+fields_stored bm memory xs e g i (jk ∷ ws) (k ∷ ks) (next_value x vals) (here, there) (is, rest) at same =
+    let (same_k, others) = both _ _ same in
+    let g_is : g i ≡ e jk.0 % 4294967296 = at i omega omega ∙ ap (λ (w : ℕ). w % 4294967296) is in
+    (subst (λ j. FieldIs bm memory j x (g i)) (same_word_eq jk.1 k same_k)
+       (subst⁻¹ (FieldIs bm memory jk.1 x) g_is (field_mod jk.1 x (e jk.0) here)),
+     fields_stored bm memory xs e g (suc i) ws ks vals there rest (λ j lo hi. at j (omega lo) (omega hi)) others)
+fields_stored _ _ _ _ _ _ [] _ (next_value _ _) never _ _ _ = absurd never
+fields_stored _ _ _ _ _ _ (_ ∷ _) _ no_values never _ _ _ = absurd never
+fields_stored _ _ _ _ _ _ [] (_ ∷ _) no_values _ _ _ never = absurd (cc only never)
+fields_stored _ _ _ _ _ _ (_ ∷ _) [] (next_value _ _) _ _ _ never = absurd (cc only never)
+
+-- An enum's words of a variant: the first ones of its locals, or of its place in memory.
+pub holding_retyped : (xs : ℕ → ℕ) (e : V.Locals) (i : ℕ) (ws : List (ℕ × Word)) (ks : List Word) → Holding xs e i ws
+    → Holding xs e i (retyped ws ks)
+holding_retyped xs e i (jk ∷ ws) (k ∷ ks) (is, rest) = (is, holding_retyped xs e (suc i) ws ks rest)
+holding_retyped xs e i (_ ∷ _) [] _ = tt
+holding_retyped xs e i [] _ _ = tt
+
+pub retyped_kinds : (ws : List (ℕ × Word)) (ks : List Word) → length ks ≤ length ws → same_kinds (retyped ws ks) ks ≡ true
+retyped_kinds (jk ∷ ws) (k ∷ ks) fit = rw (same_word_refl k, retyped_kinds ws ks (omega fit)) refl
+retyped_kinds [] (_ ∷ _) never = absurd (omega never)
+retyped_kinds (_ ∷ _) [] _ = refl
+retyped_kinds [] [] _ = refl
+
+pub retyped_length : (ws : List (ℕ × Word)) (ks : List Word) → length (retyped ws ks) ≤ length ws
+retyped_length (jk ∷ ws) (k ∷ ks) = omega (retyped_length ws ks)
+retyped_length (_ ∷ _) [] = omega
+retyped_length [] _ = omega
+
+pub numbered_length : (i : ℕ) (ks : List Word) → length (numbered i ks) ≡ length ks
+numbered_length i [] = refl
+numbered_length i (k ∷ ks) = ap suc (numbered_length (suc i) ks)
+
+pub row_length : (i : ℕ) (vs : List (List Word)) → length (numbered i (row_words vs)) ≡ suc (widest vs)
+row_length i vs = numbered_length i (row_words vs) ∙ ap suc (blanks_length (widest vs))
+
+-- The code of a return: the words at the address in `ol`, where they lie below 2^32.
+pub stores_run : {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (t ol r : ℕ) (m0 : V.Mem) (xs : ℕ → ℕ) (ws : List (ℕ × Word)) → (ol ≡ t → ⊥)
+    → ((j : ℕ) → Among j ws → j ≡ t → ⊥)
+    → (n top i : ℕ) → ((j : ℕ) → j < i + length ws → VspaTranslation.Mir.is_off chk V.bits32 (r + 4 * j) ≡ true → ⊥) → r + 4 * (i + length ws) ≤ 4294967296
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) → e ol ≡ r → Holding xs e i ws
+    → V.exec_with chk prog n top (store_fields t ol i ws) e m ≡ some o
+    → (e' : V.Locals) × (m' : V.Mem) × (o ≡ (V.returns 0, e', m')) × (e' ol ≡ r)
+      × (m ≡ write_mem m0 r xs i → m' ≡ write_mem m0 r xs (i + length ws))
+stores_run prog t ol r m0 xs [] _ _ zero top i _ _ e m o _ _ h = absurd (none-ne-some o h)
+stores_run prog t ol r m0 xs [] _ _ (suc n) top i _ _ e m o at _ h =
+    (e, m, sym (some-injective _ _ h), at, λ m_is. m_is ∙ ap (write_mem m0 r xs) (omega refl))
+stores_run {chk} prog t ol r m0 xs (jk ∷ ws) ol_t other n top i passes room e m o at (is, rest) h =
+    let (g, v, ev, h1) = exec_assign_cons {chk = chk} prog n top t (V.binary add (V.loc ol) (V.const (4 * i))) _ e m o h in
+    let v_is : (e ol + 4 * i) % 4294967296 ≡ v = some-injective _ _ ev in
+    let e1 : V.Locals = V.set_l e t v in
+    let m1 : V.Mem = V.write_word m (e1 t / 2) (e1 jk.0) in
+    let (g1, h2) = ran_at chk (r + 4 * i) (set_same e t v ∙ sym v_is ∙ omega (at, room)) (exec_store_cons prog g top V.bits32 (V.loc t) (V.loc jk.0) _ e1 m o h1) (passes i omega) in
+    let (e', m', o_is, at', grown) = stores_run {chk = chk} prog t ol r m0 xs ws ol_t (λ j it. other j (inr it)) g1 top (suc i) (λ j lt. passes j (omega lt)) (omega room) e1 m1 o
+      (set_other e t v ol ol_t ∙ at) (holding_set xs e (suc i) t v ws (λ j it. other j (inr it)) rest) h2 in
+    (e', m', o_is, at', λ m_is.
+      let addr : e1 t ≡ r + 4 * i = set_same e t v ∙ sym v_is ∙ omega (at, room) in
+      let word : e1 jk.0 ≡ xs i = set_other e t v jk.0 (other jk.0 (inl refl)) ∙ sym is in
+      let m1_is : m1 ≡ write_mem m0 r xs (suc i) = rw (addr, word, m_is) refl in
+      grown m1_is ∙ ap (write_mem m0 r xs) (omega refl))
+
+-- ## The statements
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- `a := S { … }` and `a := b` for struct locals `a` and `b`: afterwards `a`'s words hold the fields.
+  pub built_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (ty : Ty) (os : List R.Operand) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ none → field_operands c ws os ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.construct ty 0 os)) locals) memory (Ends program Returns context frame bm ftop c o)
+  built_step {c} {next} {locals} {memory} {e} {chk} prog n a ws ty os xs m o good rel sane held at struct xs_is h =
+      in_turn W (by_action W
+        (acts_on W (concrete context ty) _ λ own _.
+          acts_on W (traverse (read context locals) os) _ λ vs found.
+            acting W (some (ret (aggregate own 0 (to_values vs))))
+              (finishes W context c.tys locals a (aggregate own 0 (to_values vs)) λ _.
+                let (e', o_is, keep, fields) = assigns_run {chk = chk} prog bm memory ws ws xs (to_values vs) (λ _ it. it)
+                  (good.wide_distinct a ws (flat_at c a at).0) (built_steady good a ws at ws os xs xs_is) n ftop e m o
+                  (built_sources context ws os xs vs xs_is rel found) h in
+                subst⁻¹ (λ oo. Ends program Returns context frame bm ftop c oo (normally (update locals a (aggregate own 0 (to_values vs)))) memory) o_is
+                  (rel_wide a ws (aggregate own 0 (to_values vs)) good at keep (as_struct bm memory e' ws (aggregate own 0 (to_values vs)) struct fields) rel, sane,
+                   held_update c ftop bm locals m a (aggregate own 0 (to_values vs)) held (good.wide_kind a ws (flat_at c a at).0).4))))
+
+  pub moved_step : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a b : Local) (ws from : List (ℕ × Word)) (xs : List V.Operand) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory → Held c ftop bm locals m
+      → flat_wide c a ≡ some ws → c.variants a ≡ none → flat_wide c b ≡ some from → c.variants b ≡ none → (a ≡ b → ⊥) → other_fields ws from ≡ some xs
+      → V.exec_with chk prog n ftop (assign_all ws xs) e m ≡ some o
+      → Gives W (run_statement context c.tys (R.assign a (R.operand (R.copy b))) locals) memory (Ends program Returns context frame bm ftop c o)
+  moved_step {c} {next} {locals} {memory} {e} {chk} prog n a b ws from xs m o good rel sane held at struct at_b struct_b differ xs_is h =
+      in_turn W (by_action W (acts_on W (read context locals (R.copy b)) _ λ x found.
+        acting W (some (ret x)) (finishes W context c.tys locals a x λ _.
+          by_value x (subst (λ s. WideIs bm memory e s from (some x)) struct_b (subst (WideIs bm memory e (c.variants b) from) found (flat_wides context rel b from at_b))))))
+    where
+      by_value : (x : Value) → WideIs bm memory e none from (some x)
+          → Ends program Returns context frame bm ftop c o (normally (update locals a x)) memory
+      by_value (aggregate own zero vals) fields =
+          let (e', o_is, keep, fields') = assigns_run {chk = chk} prog bm memory ws ws xs vals (λ _ it. it)
+            (good.wide_distinct a ws (flat_at c a at).0) (moved_steady ws ws from xs (good.wide_apart a b ws from (flat_at c a at).0 (flat_at c b at_b).0 differ) xs_is) n ftop e m o
+            (moved_sources ws from xs vals xs_is fields) h in
+          subst⁻¹ (λ oo. Ends program Returns context frame bm ftop c oo (normally (update locals a (aggregate own 0 vals))) memory) o_is
+            (rel_wide a ws (aggregate own 0 vals) good at keep (as_struct bm memory e' ws (aggregate own 0 vals) struct fields') rel, sane,
+             held_update c ftop bm locals m a (aggregate own 0 vals) held (good.wide_kind a ws (flat_at c a at).0).4)
+      by_value (aggregate _ (suc _) _) never = absurd never
+      by_value _ never = absurd never
+
+  -- `return a` of a struct or enum local `a`: its words, at the result's address.
+  pub stored_result : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals} {chk : VspaTranslation.Mir.Mode} (prog : V.Program)
+      (n : ℕ) (a : Local) (ws : List (ℕ × Word)) (w ol : ℕ) (made : Made) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm (base_of frame) c locals memory e
+      → Sane program Returns context frame bm ftop m memory
+      → flat_wide c a ≡ some ws → result_fits ws (c.variants a) made ≡ true → length ws ≡ w → c.out ≡ some (ol, w, made) → Spans chk frame.2 w → frame.2 + 4 * w ≤ 4294967296
+      → V.exec_with chk prog n ftop (store_fields next ol 0 ws) e m ≡ some o
+      → (e' : V.Locals) × (m' : V.Mem) × (o ≡ (V.returns 0, e', m')) × ((x : Value) → locals a ≡ some x
+          → RetOk program Returns context frame bm ftop (some (ol, w, made)) c.tag 0 e' m' x memory)
+  stored_result {c} {next} {locals} {memory} {e} {chk} prog n a ws w ol made m o good rel sane at same len out_is passes fits h =
+      let xs : ℕ → ℕ = word_nth e ws in
+      let r : ℕ = e ol in
+      let r_is : r ≡ frame.2 = rel.out_same (ol, w, made) out_is in
+      let ol_t : ol ≡ next → ⊥ = λ is. omega (is, good.out_below (ol, w, made) out_is) in
+      let held_xs : Holding xs e 0 ws = holding_nth xs e 0 ws (λ j. ap xs (omega refl)) in
+      let (e', m', o_is, at_ol, grown) = stores_run {chk = chk} prog next ol r m xs ws ol_t
+        (λ j it is. omega (is, (good.wide_word a ws (flat_at c a at).0 j it).0)) n ftop 0 (λ j lt. subst⁻¹ (λ x. Spans chk x w) r_is passes j (omega (lt, len))) (omega (r_is, fits, len)) e m o refl held_xs h in
+      (e', m', o_is, λ x found. (sane.0, λ ok.
+        let (al, room, clear, _) = subst (λ q. OutOk Returns.floor bm ftop q w) at_ol ok in
+        let m'_is : m' ≡ write_mem m r xs (length ws) = grown refl ∙ ap (write_mem m r xs) (omega refl) in
+        let mirror' : Mirror bm m' memory = subst⁻¹ (λ mm. Mirror bm mm memory) m'_is
+          (mirror_off bm m (write_mem m r xs (length ws)) memory (λ h (id', rs', tb', te', at', t_lo, t_hi).
+            write_off m r xs (length ws) h al (elim (clear id' rs' tb' te' at') [
+              | inl below ↦ inl (omega (below, t_hi))
+              | inr above ↦ inr (omega (above, t_lo, len)) ])) sane.2) in
+        (refl,
+         subst⁻¹ (λ q. Written m' q w) at_ol (subst⁻¹ (λ mm. Written mm r w) m'_is
+           (subst (λ k. Written (write_mem m r xs (length ws)) r k) len (run_written m r (length ws) xs al))),
+         subst⁻¹ (λ q. ResultAt made w bm memory m' q x) at_ol
+           (subst⁻¹ (λ mm. ResultAt made w bm memory mm r x) m'_is
+             (by_value xs r al held_xs (c.variants a) made same x (subst (WideIs bm memory e (c.variants a) ws) found (flat_wides context rel a ws at)))),
+         (sane.0, sane.1, mirror'))))
+    where
+      by_value : (xs : ℕ → ℕ) (r : ℕ) → r % 4 ≡ 0 → Holding xs e 0 ws → (variants : Option (List (List Word))) (made : Made)
+          → result_fits ws variants made ≡ true → (x : Value) → WideIs bm memory e variants ws (some x)
+          → ResultAt made w bm memory (write_mem m r xs (length ws)) r x
+      by_value xs r al holding none (made_struct ks) fits (aggregate own zero vals) fields =
+          fields_stored bm memory xs e (words_in (write_mem m r xs (length ws)) r) 0 ws ks vals fields holding
+            (λ j _ lt. read_written m r xs (length ws) j al (omega lt)) fits
+      by_value xs r al holding (some vs) (made_enum vs') fits (aggregate own v vals) (ks, vs_at, short, fields) =
+          let (same_vs, len') = both _ _ fits in
+          let at' : get_elem? vs' v ≡ some ks = subst (λ rows. get_elem? rows v ≡ some ks) (same_rows_eq vs vs' same_vs) vs_at in
+          let g : V.Locals = words_in (write_mem m r xs (length ws)) r in
+          (ks, at', omega (widest_bounds vs' v ks at', row_length 0 vs'),
+           subst⁻¹ (λ us. Fields bm memory g us (next_value (variant_value v) vals)) (row_numbered 0 vs' v ks at')
+             (fields_stored bm memory xs e g 0 (retyped ws (u32w ∷ ks)) (u32w ∷ ks) (next_value (variant_value v) vals) fields
+               (holding_retyped xs e 0 ws (u32w ∷ ks) holding)
+               (λ j _ lt. read_written m r xs (length ws) j al (omega (lt, retyped_length ws (u32w ∷ ks))))
+               (retyped_kinds ws (u32w ∷ ks) (omega short))))
+      by_value _ _ _ _ none (made_struct _) _ (aggregate _ (suc _) _) never = absurd never
+      by_value _ _ _ _ none (made_struct _) _ _ never = absurd never
+      by_value _ _ _ _ (some _) (made_enum _) _ _ never = absurd never
+      by_value _ _ _ _ none (made_row _) never _ _ = absurd (cc only never)
+      by_value _ _ _ _ none (made_enum _) never _ _ = absurd (cc only never)
+      by_value _ _ _ _ (some _) (made_row _) never _ _ = absurd (cc only never)
+      by_value _ _ _ _ (some _) (made_struct _) never _ _ = absurd (cc only never)

@@ -1,0 +1,382 @@
+-- The frame half of a kernel call (docs/TRANSLATION.md, "What the theorem leaves out", item
+-- 6(a)): what a call of a routine outside Rattle may change, as the extern's contract says it.
+-- A kernel writes only through its `&mut` arguments, each the size of what it points to; its
+-- footprint is a list of (argument, bytes). `Modifies` is that frame condition on Rattle's memory
+-- (no map, no twin): the blocks keep their kind, liveness and addresses, none is added, and the
+-- contents change only inside the footprint. `Lands` is the contract's `ensures` on the written
+-- bytes, read as the twin's words. From both, `foreign_frame` proves what the call step needs:
+-- `NoOwn`, `KeepsBetween` and `Mirror` after the call. Per kernel, the twin's writes lie inside
+-- the footprint (`AllApart`: a half word outside every region is not written), proved in
+-- `KernelFootprints.antt`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleLanguage.Bytes use Bytes, is_inside, range
+from RattleLanguage.Value use BlockId, Pointer, Provenance, Value, byte, ptr, unit
+from RattleMemory.Memory use Block, Memory, block_id
+from RattleLists.Cases use below_or_beyond, by_test, none_or_some
+from RattleLists.Elements use at_below, is_below
+from VspaTranslation.Kept use NoOwn, NotOwn
+from VspaTranslation.Places use pointer_word, sub_inside, twin_at, twin_range
+from VspaTranslation.Held use InKept, Held, block_same
+from VspaTranslation.Written use written_same
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Translate use Cx
+from RattleDenotation.Expressions use Locals
+from VspaTranslation.Relation use ByteIs, Fits, KeepsBetween, Low, Map, Mirror, Reach
+from VspaTranslation.Steps use Args, Returned
+from VspaTranslation.Translate use Word
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, get_or, length
+from std.List use map
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- Rattle's argument `i` of a call (`unit` past the end, which is no region).
+abbrev pub value_at : List Value → ℕ → Value
+value_at [] _ = unit
+value_at (v ∷ _) zero = v
+value_at (_ ∷ vs) (suc i) = value_at vs i
+
+-- The twin's argument `i` (Lean `args.getD i 0`).
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at args i = get_or args i 0
+
+-- Byte `x` of block `id` lies outside the `s` bytes at pointer `v`.
+abbrev pub OutsideAt : Value → ℕ → BlockId → ℕ → Type 0
+OutsideAt (ptr P) s id x = (block_id P ≡ some id → ⊥) ⊎ (x < P.address) ⊎ (P.address + s ≤ x)
+OutsideAt _ _ _ _ = Unit
+
+-- … outside every region of a footprint `F` (argument, bytes).
+abbrev pub Outside : List Value → List (ℕ × ℕ) → BlockId → ℕ → Type 0
+Outside values [] id x = Unit
+Outside values (r ∷ rs) id x = OutsideAt (value_at values r.0) r.1 id x × Outside values rs id x
+
+-- The `s` bytes at pointer `v` lie in a live block (the reference is valid at the call).
+abbrev pub ValidAt : Memory → Value → ℕ → Type 0
+ValidAt memory (ptr P) s = (id : BlockId) × (b : Block) × (block_id P ≡ some id) × (get_elem? memory id ≡ some b)
+    × (b.live ≡ true) × (is_inside (range P.address s) b.addresses ≡ true)
+ValidAt _ _ _ = ⊥
+
+abbrev pub Valid : List Value → List (ℕ × ℕ) → Memory → Type 0
+Valid values [] memory = Unit
+Valid values (r ∷ rs) memory = ValidAt memory (value_at values r.0) r.1 × Valid values rs memory
+
+-- The frame condition: every block stays, with its contents changed only inside the footprint, and only if it can be written.
+abbrev pub Modifies : List Value → List (ℕ × ℕ) → Memory → Memory → Type 0
+Modifies values F memory later = (length later ≡ length memory)
+    × ((id : BlockId) (b : Block) → get_elem? memory id ≡ some b
+       → (c : Bytes) × (get_elem? later id ≡ some (record b { contents = c }))
+         × ((x : ℕ) → Outside values F id x → c x ≡ b.contents x)
+         × (b.writable ≡ false → c ≡ b.contents))
+
+-- What the call wrote, as the twin's memory `m` after it: `Mirror`'s clause for the bytes of the footprint.
+abbrev pub Lands : List Value → List (ℕ × ℕ) → Map → V.Mem → Memory → Type 0
+Lands values F bm m later = (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? later id ≡ some b
+    → b.live ≡ true
+    → (h k x x0 : ℕ) (p0 : Provenance) → k < 2 → x + tb ≡ 2 * h + k + rs
+    → is_inside (range x 1) b.addresses ≡ true
+    → b.contents x ≡ byte x0 p0
+    → (Outside values F id x → ⊥)
+    → ByteIs k (m h) x0
+
+-- The twin's half word `h` lies outside every region (at the twin's address of its argument).
+abbrev pub AllApart : List ℕ → List (ℕ × ℕ) → ℕ → Type 0
+AllApart args [] h = Unit
+AllApart args (r ∷ rs) h = ((2 * h + 2 ≤ word_at args r.0) ⊎ (word_at args r.0 + r.1 ≤ 2 * h)) × AllApart args rs h
+
+-- Each region starts at an even twin address and has an even size.
+abbrev pub Even : List ℕ → List (ℕ × ℕ) → Type 0
+Even args [] = Unit
+Even args (r ∷ rs) = (word_at args r.0 % 2 ≡ 0) × (r.1 % 2 ≡ 0) × Even args rs
+
+-- A pointer argument of the call: the twin's word at it is low, it reaches, and it is a word.
+pub args_at : {bm : Map} {memory : Memory} {e : V.Locals} (values : List Value) (xs : List V.Operand)
+    → Args bm memory e values xs → (i : ℕ) (P : Pointer) → value_at values i ≡ ptr P
+    → Low bm (ptr P) (word_at (map (V.val e) xs) i) × Reach bm memory (ptr P)
+      × (word_at (map (V.val e) xs) i < 4294967296)
+args_at [] [] _ i P never = absurd (cc only never)
+args_at {bm} {memory} {e} (v ∷ vs) (x ∷ xs) ((k, is_w, low, reach), rest) zero P at =
+    let low' : Low bm (ptr P) (V.val e x) = subst (λ y. Low bm y (V.val e x)) at low in
+    let reach' : Reach bm memory (ptr P) = subst (Reach bm memory) at reach in
+    let (_, _, small) = pointer_word k P (V.val e x) (subst (λ y. IsWord k y (V.val e x)) at is_w) in
+    (low', reach', small)
+args_at (v ∷ vs) (x ∷ xs) (_, rest) (suc i) P at = args_at vs xs rest i P at
+args_at [] (_ ∷ _) never _ _ _ = absurd never
+args_at (_ ∷ _) [] never _ _ _ = absurd never
+
+-- A region's argument is a pointer.
+pub valid_ptr : (memory : Memory) (v : Value) (s : ℕ) → ValidAt memory v s → (P : Pointer) × (v ≡ ptr P)
+valid_ptr memory (ptr P) s _ = (P, refl)
+valid_ptr _ _ _ never = absurd never
+
+-- Whether a byte lies outside a footprint is decided.
+pub outside_at_dec : (v : Value) (s : ℕ) (id x : ℕ) → OutsideAt v s id x ⊎ (OutsideAt v s id x → ⊥)
+outside_at_dec (ptr P) s id x = elim (none_or_some (block_id P)) [
+  | inl none_id ↦ inl (inl (λ eq. none-ne-some _ (sym none_id ∙ eq)))
+  | inr (j, at) ↦ by_test (eqb j id)
+      (λ same.
+        let j_is : j ≡ id = (eqb-eq-true_iff j id).0 same in
+        elim (below_or_beyond x P.address) [
+          | inl lt ↦ inl (inr (inl lt))
+          | inr ge ↦ elim (below_or_beyond x (P.address + s)) [
+              | inr past ↦ inl (inr (inr past))
+              | inl inside ↦ inr (λ o. elim o [
+                  | inl other ↦ other (at ∙ ap some j_is)
+                  | inr (inl lt) ↦ omega (lt, ge)
+                  | inr (inr past) ↦ omega (past, inside)
+                ])
+            ]
+        ])
+      (λ differ. inl (inl (λ eq.
+        let j_is : j ≡ id = some-injective _ _ (sym at ∙ eq) in
+        absurd (cc only (sym ((eqb-eq-true_iff j id).1 j_is) ∙ differ)))))
+]
+outside_at_dec _ s id x = inl tt
+
+pub outside_dec : (values : List Value) (F : List (ℕ × ℕ)) (id x : ℕ) → Outside values F id x ⊎ (Outside values F id x → ⊥)
+outside_dec values [] id x = inl tt
+outside_dec values (r ∷ rs) id x = elim (outside_at_dec (value_at values r.0) r.1 id x) [
+  | inr bad ↦ inr (λ both. bad both.0)
+  | inl good ↦ elim (outside_dec values rs id x) [
+      | inl rest ↦ inl (good, rest)
+      | inr bad ↦ inr (λ both. bad both.1)
+    ]
+]
+
+-- A byte outside a region is in a half word of the twin outside the region's twin range: were
+-- it inside, the region's block (which the map keeps) would hold the same byte at an address
+-- inside the region, and two kept blocks never share a byte (`Apart`).
+pub apart_one : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w s : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → w % 2 ≡ 0 → s % 2 ≡ 0 → ValidAt memory (ptr P) s
+    → (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? memory id ≡ some b
+    → b.live ≡ true
+    → (h k x : ℕ) → k < 2 → x + tb ≡ 2 * h + k + rs → is_inside (range x 1) b.addresses ≡ true
+    → OutsideAt (ptr P) s id x
+    → (2 * h + 2 ≤ w) ⊎ (w + s ≤ 2 * h)
+apart_one bm m memory P w s mirror low reach small ew es (idP, bP, hid, hasP, liveP, insideP) id rs tb te at_bm b has live
+    h k x two tw inside out =
+    elim (below_or_beyond (2 * h + 1) w) [
+      | inl lo ↦ inl (omega (lo, ew))
+      | inr ge ↦ elim (below_or_beyond (2 * h) (w + s)) [
+          | inr hi ↦ inr hi
+          | inl lt ↦
+              let (rs', tb', te', at_bm', twin, _) =
+                twin_at bm memory P w s idP bP mirror.0 low reach small hid hasP liveP insideP (omega (lt, ge, ew)) in
+              let x' : ℕ = P.address + (2 * h + k - w) in
+              let in' : is_inside (range x' 1) bP.addresses ≡ true =
+                sub_inside P.address x' s 1 bP.addresses insideP (omega (ge, ew)) (omega (two, ge, lt, ew, es)) in
+              let tw' : x' + tb' ≡ 2 * h + k + rs' = omega (twin, ge, ew) in
+              let same : id ≡ idP =
+                mirror.1 id idP rs tb te rs' tb' te' at_bm at_bm' b bP has hasP live liveP (2 * h + k) x x' tw tw' inside in' in
+              let ent : ◌≡◌ {A = ℕ × ℕ × ℕ} (rs, tb, te) (rs', tb', te') =
+                some-injective _ _ (sym at_bm ∙ subst (λ i. bm i ≡ some (rs', tb', te')) (sym same) at_bm') in
+              let rs_is : rs ≡ rs' = ap (λ (t : ℕ × ℕ × ℕ). t.0) ent in
+              let tb_is : tb ≡ tb' = ap (λ (t : ℕ × ℕ × ℕ). t.1) ent in
+              elim out [
+                | inl other ↦ absurd (other (hid ∙ ap some (sym same)))
+                | inr (inl below) ↦ absurd (omega (below, tw, twin, rs_is, tb_is, ge, ew))
+                | inr (inr above) ↦ absurd (omega (above, tw, twin, rs_is, tb_is, lt, ge, ew, es, two))
+              ]
+        ]
+    ]
+
+-- … for every region of the footprint.
+pub all_apart : (bm : Map) (m : V.Mem) (memory : Memory) (e : V.Locals) (values : List Value) (xs : List V.Operand)
+    (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → Mirror bm m memory
+    → Even (map (V.val e) xs) F → Valid values F memory
+    → (id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (b : Block) → get_elem? memory id ≡ some b
+    → b.live ≡ true
+    → (h k x : ℕ) → k < 2 → x + tb ≡ 2 * h + k + rs → is_inside (range x 1) b.addresses ≡ true
+    → Outside values F id x → AllApart (map (V.val e) xs) F h
+all_apart bm m memory e values xs [] _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ = tt
+all_apart bm m memory e values xs (r ∷ rs) args mirror (ew, es, even) (valid1, valid) id rs0 tb te at_bm b has live h k x two tw
+    inside (out1, out) =
+    let (P, v_is) = valid_ptr memory (value_at values r.0) r.1 valid1 in
+    let (low, reach, small) = args_at values xs args r.0 P v_is in
+    (apart_one bm m memory P (word_at (map (V.val e) xs) r.0) r.1 mirror low reach small ew es
+       (subst (λ v. ValidAt memory v r.1) v_is valid1) id rs0 tb te at_bm b has live h k x two tw inside
+       (subst (λ v. OutsideAt v r.1 id x) v_is out1),
+     all_apart bm m memory e values xs rs args mirror even valid id rs0 tb te at_bm b has live h k x two tw inside out)
+
+-- A block the map does not keep lies outside the footprint: a region's block is live (`Valid`),
+-- and a pointer argument into a live block points into a kept one (`Low`, `Reach`).
+pub unmapped_outside : (bm : Map) (memory : Memory) (e : V.Locals) (values : List Value) (xs : List V.Operand)
+    (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → Valid values F memory
+    → (id : BlockId) → bm id ≡ none → (x : ℕ) → Outside values F id x
+unmapped_outside bm memory e values xs [] _ _ id _ x = tt
+unmapped_outside bm memory e values xs (r ∷ rs) args (valid1, valid) id free x =
+    let (P, v_is) = valid_ptr memory (value_at values r.0) r.1 valid1 in
+    let (low, reach, _) = args_at values xs args r.0 P v_is in
+    let (idP, bP, hid, hasP, liveP, _) = subst (λ v. ValidAt memory v r.1) v_is valid1 in
+    let one : OutsideAt (ptr P) r.1 id x = inl (λ at.
+      let same : idP ≡ id = some-injective _ _ (sym hid ∙ at) in
+      elim low [
+        | inl (none_id, _) ↦ none-ne-some _ (sym none_id ∙ at)
+        | inr (inl (id', rs0, tb, te, has', at_bm, _)) ↦
+            let id_is : id' ≡ id = some-injective _ _ (sym has' ∙ at) in
+            none-ne-some _ (sym free ∙ subst (λ i. bm i ≡ some (rs0, tb, te)) id_is at_bm)
+        | inr (inr (id', has', free')) ↦
+            let (b', found, dead) = reach id' has' free' in
+            let id_is : id' ≡ idP = some-injective _ _ (sym has' ∙ hid) in
+            let b_is : b' ≡ bP = some-injective _ _ (sym found ∙ subst (λ i. get_elem? memory i ≡ some bP) (sym id_is) hasP) in
+            cc only (sym dead ∙ ap (λ (bb : Block). bb.live) b_is ∙ liveP)
+      ]) in
+    (subst⁻¹ (λ v. OutsideAt v r.1 id x) v_is one, unmapped_outside bm memory e values xs rs args valid id free x)
+
+-- A block after the call: the one before it with new contents, the same outside the footprint.
+pub block_after : (values : List Value) (F : List (ℕ × ℕ)) (memory later : Memory)
+    → Modifies values F memory later → (id : BlockId) (b' : Block) → get_elem? later id ≡ some b'
+    → (b : Block) × (c : Bytes) × (get_elem? memory id ≡ some b) × (b' ≡ record b { contents = c })
+      × ((x : ℕ) → Outside values F id x → c x ≡ b.contents x)
+block_after values F memory later (len, each) id b' has' =
+    let (b, has) = at_below memory id (subst (λ n. id < n) len (is_below later id has')) in
+    let (c, has_c, same, _) = each id b has in
+    (b, c, has, some-injective _ _ (sym has' ∙ has_c), same)
+
+-- The frame half: what the call keeps, from the frame condition and the written bytes.
+pub foreign_frame : (bm : Map) (m m' : V.Mem) (memory later : Memory) (e : V.Locals) (values : List Value)
+    (xs : List V.Operand) (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory → Even (map (V.val e) xs) F
+    → ((h : ℕ) → AllApart (map (V.val e) xs) F h → m' h ≡ m h)
+    → Valid values F memory → Modifies values F memory later → Lands values F bm m' later
+    → NoOwn later × KeepsBetween bm (length memory) memory later × Mirror bm m' later
+foreign_frame bm m m' memory later e values xs F args kept mirror even unwritten valid mods lands =
+    let (fits, apart, words) = mirror in
+    let no_own : NoOwn later = λ id b' has'.
+      let (b, c, has, b_is, _) = block_after values F memory later mods id b' has' in
+      subst⁻¹ (λ (bb : Block). NotOwn bb.kind) b_is (kept id b has) in
+    let keeps : KeepsBetween bm (length memory) memory later =
+      (omega (mods.0), (λ id free lt.
+        let (b, has) = at_below memory id lt in
+        let (c, has_c, same, _) = mods.1 id b has in
+        let c_is : c ≡ b.contents = λ i x. same x (unmapped_outside bm memory e values xs F args valid id free x) i in
+        has_c ∙ ap (λ (cc : Bytes). some (record b { contents = cc })) c_is ∙ sym has),
+       λ id b _ has. let (c, has_c, _, fixed) = mods.1 id b has in
+         (record b { contents = c }, has_c, refl, refl, λ no. ap (λ (c : Bytes). record b { contents = c }) (fixed no))) in
+    let fits' : Fits bm later = λ id rs tb te at_bm.
+      let (b, has, start, mod4, end, te_le, live) = fits id rs tb te at_bm in
+      let (c, has_c, _, _) = mods.1 id b has in
+      (record b { contents = c }, has_c, start, mod4, end, te_le, live) in
+    (no_own, keeps, (fits',
+      λ i i' rs tb te rs' tb' te' at_i at_i' a b' has_a has_b live_a live_b h x x' tw tw' in_a in_b.
+        let (a0, ca, has_a0, a_is, _) = block_after values F memory later mods i a has_a in
+        let (b0, cb, has_b0, b_is, _) = block_after values F memory later mods i' b' has_b in
+        apart i i' rs tb te rs' tb' te' at_i at_i' a0 b0 has_a0 has_b0
+          (subst (λ (bb : Block). bb.live ≡ true) a_is live_a) (subst (λ (bb : Block). bb.live ≡ true) b_is live_b)
+          h x x' tw tw'
+          (subst (λ (bb : Block). is_inside (range x 1) bb.addresses ≡ true) a_is in_a)
+          (subst (λ (bb : Block). is_inside (range x' 1) bb.addresses ≡ true) b_is in_b),
+      λ id rs tb te at_bm b' has' live' h k x x0 p0 two tw inside c0.
+        elim (outside_dec values F id x) [
+          | inr bad ↦ lands id rs tb te at_bm b' has' live' h k x x0 p0 two tw inside c0 bad
+          | inl out0 ↦
+              let (b, c, has, b_is, same) = block_after values F memory later mods id b' has' in
+              let live : b.live ≡ true = subst (λ (bb : Block). bb.live ≡ true) b_is live' in
+              let inside0 : is_inside (range x 1) b.addresses ≡ true =
+                subst (λ (bb : Block). is_inside (range x 1) bb.addresses ≡ true) b_is inside in
+              let c0' : b.contents x ≡ byte x0 p0 =
+                sym (same x out0) ∙ subst (λ (bb : Block). bb.contents x ≡ byte x0 p0) b_is c0 in
+              let kept_h : m' h ≡ m h =
+                unwritten h (all_apart bm m memory e values xs F args mirror even valid id rs tb te at_bm b has live
+                  h k x two tw inside0 out0) in
+              subst⁻¹ (λ v. ByteIs k v x0) kept_h (words id rs tb te at_bm b has live h k x x0 p0 two tw inside0 c0')
+        ]))
+
+-- What a kernel call gives, by its extern contract (the trusted half of `ForeignOK`): a word
+-- `value` that the twin's `v` holds, the footprint's references valid at the call, nothing changed
+-- outside them (`Modifies`), and what it wrote as the twin's memory `m'` after its writes (`Lands`).
+abbrev pub Called : (bm : Map) (v : ℕ) (values : List Value) (F : List (ℕ × ℕ)) (m' : V.Mem) (memory : Memory)
+    → Value → Memory → Type 0
+Called bm v values F m' memory value later =
+    (k : Word) × IsWord k value v × Low bm value v × Reach bm later value
+      × Valid values F memory × Modifies values F memory later × Lands values F bm m' later
+
+-- The twin's writes of a kernel lie inside its footprint (the proved half; per kernel in
+-- `KernelFootprints.antt`): the regions start and end on half words, and the half words outside all
+-- of them keep their values.
+abbrev pub WritesFit : List ℕ → List (ℕ × ℕ) → V.Mem → List (ℕ × ℕ) → Type 0
+WritesFit args F m ws = Even args F × ((h : ℕ) → AllApart args F h → V.apply_writes m ws h ≡ m h)
+
+-- A call that keeps its contract returns as the call step wants it.
+pub called_returns : (bm : Map) (v : ℕ) (m : V.Mem) (ws : List (ℕ × ℕ)) (memory : Memory) (e : V.Locals)
+    (values : List Value) (xs : List V.Operand) (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → NoOwn memory → Mirror bm m memory → WritesFit (map (V.val e) xs) F m ws
+    → (value : Value) (later : Memory) → Called bm v values F (V.apply_writes m ws) memory value later
+    → Returned bm v (V.apply_writes m ws) memory value later
+called_returns bm v m ws memory e values xs F args kept mirror (even, unwritten) value later
+    (k, is_w, low, reach, valid, mods, lands) =
+    let (kept', keeps, mirror') =
+      foreign_frame bm m (V.apply_writes m ws) memory later e values xs F args kept mirror even unwritten valid mods lands in
+    (k, is_w, low, reach, kept', keeps, mirror')
+
+-- A half word of bytes `[lo, hi)` that no kept block meets lies outside every region: a region lies
+-- in its block's twin range (`twin_range`), and that range is apart from `[lo, hi)` (`Clear`).
+pub region_apart : (bm : Map) (m : V.Mem) (memory : Memory) (e : V.Locals) (values : List Value) (xs : List V.Operand)
+    (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → Mirror bm m memory → Even (map (V.val e) xs) F → Valid values F memory
+    → (lo hi : ℕ) → Clear bm lo hi → (h : ℕ) → lo ≤ 2 * h → 2 * h + 2 ≤ hi → AllApart (map (V.val e) xs) F h
+region_apart bm m memory e values xs [] _ _ _ _ _ _ _ _ _ _ = tt
+region_apart bm m memory e values xs (r ∷ rs) args mirror (ew, es, even) (valid1, valid) lo hi clear h h_lo h_hi =
+    let w : ℕ = word_at (map (V.val e) xs) r.0 in
+    let (P, v_is) = valid_ptr memory (value_at values r.0) r.1 valid1 in
+    let (low, reach, small) = args_at values xs args r.0 P v_is in
+    let (idP, bP, hid, hasP, liveP, insideP) = subst (λ v. ValidAt memory v r.1) v_is valid1 in
+    let one : (2 * h + 2 ≤ w) ⊎ (w + r.1 ≤ 2 * h) = elim (below_or_beyond 0 r.1) [
+      | inl pos ↦
+          let (rs0, tb, te, at_bm, t_lo, t_hi) =
+            twin_range bm memory P w r.1 idP bP mirror.0 low reach small hid hasP liveP insideP pos in
+          elim (clear idP rs0 tb te at_bm) [
+            | inl below ↦ inr (omega (below, t_hi, h_lo))
+            | inr above ↦ inl (omega (above, t_lo, h_hi))
+          ]
+      | inr empty ↦ elim (below_or_beyond (2 * h) w) [
+          | inl lt ↦ inl (omega (lt, ew))
+          | inr ge ↦ inr (omega (ge, empty))
+        ]
+    ] in
+    (one, region_apart bm m memory e values xs rs args mirror even valid lo hi clear h h_lo h_hi)
+
+-- And one that no region is apart from lies in a kept block.
+pub region_or_kept : (bm : Map) (m : V.Mem) (memory : Memory) (e : V.Locals) (values : List Value) (xs : List V.Operand) (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → Mirror bm m memory → Even (map (V.val e) xs) F → Valid values F memory
+    → (h : ℕ) → AllApart (map (V.val e) xs) F h ⊎ InKept bm h
+region_or_kept bm m memory e values xs [] _ _ _ _ _ = inl tt
+region_or_kept bm m memory e values xs (r ∷ rs) args mirror (ew, es, even) (valid1, valid) h =
+    let w : ℕ = word_at (map (V.val e) xs) r.0 in
+    let (P, v_is) = valid_ptr memory (value_at values r.0) r.1 valid1 in
+    let (low, reach, small) = args_at values xs args r.0 P v_is in
+    let (idP, bP, hid, hasP, liveP, insideP) = subst (λ v. ValidAt memory v r.1) v_is valid1 in
+    let more : ((2 * h + 2 ≤ w) ⊎ (w + r.1 ≤ 2 * h)) → AllApart (map (V.val e) xs) (r ∷ rs) h ⊎ InKept bm h = λ one.
+      elim (region_or_kept bm m memory e values xs rs args mirror even valid h) [ | inl rest ↦ inl (one, rest) | inr kept ↦ inr kept ] in
+    elim (below_or_beyond (2 * h) w) [
+      | inl lt ↦ more (inl (omega (lt, ew)))
+      | inr ge ↦ elim (below_or_beyond (2 * h) (w + r.1)) [
+          | inr beyond ↦ more (inr beyond)
+          | inl inside ↦
+              let (rs0, tb, te, at_bm, t_lo, t_hi) =
+                twin_range bm memory P w r.1 idP bP mirror.0 low reach small hid hasP liveP insideP (omega (ge, inside)) in
+              inr (idP, rs0, tb, te, at_bm, omega (t_lo, ge), omega (t_hi, inside, ew, es))
+        ]
+    ]
+
+-- A kernel call keeps the blocks (`Held`): its regions lie apart from them.
+pub held_foreign : (c : Cx) (top : ℕ) (bm : Map) (locals : Locals) (m m' : V.Mem) (memory : Memory) (e : V.Locals)
+    (values : List Value) (xs : List V.Operand) (F : List (ℕ × ℕ))
+    → Args bm memory e values xs → Mirror bm m memory → Even (map (V.val e) xs) F → Valid values F memory
+    → ((h : ℕ) → AllApart (map (V.val e) xs) F h → m' h ≡ m h)
+    → Held c top bm locals m → Held c top bm locals m'
+held_foreign c top bm locals m m' memory e values xs F args mirror even valid unwritten held l b w at =
+    let (al, clear, words) = held l b w at in
+    (al, clear, λ x has.
+      let same : (h : ℕ) → V.frame_addr top b ≤ 2 * h → 2 * h + 2 ≤ V.frame_addr top b + 4 * w → m' h ≡ m h = λ h lo hi.
+        unwritten h (region_apart bm m memory e values xs F args mirror even valid
+          (V.frame_addr top b) (V.frame_addr top b + 4 * w) clear h lo hi) in
+      ((words x has).0 ∙ sym (block_same m m' top b w al same), written_same m m' (V.frame_addr top b) w al same (words x has).1))

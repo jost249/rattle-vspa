@@ -1,0 +1,367 @@
+-- The word types' Rattle types and layouts.
+
+from Prim.Native.Nat use ◌*◌, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, has_type, type_layout
+from RattleDenotation.Expressions use Locals, update
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Bytes, end_of, from_offset, is_inside, range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Layout.Scalars use bool_layout, int_layout, pointer_layout, unit_layout
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Proofs.Bytes use Agree, same_number
+from RattleLanguage.Bytes use read_number
+from RattleLanguage.Syntax use FunctionId, Local, Statement, Ty, i32, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Endianness, Target, big_endian, bits32, little_endian, unsigned_word
+from RattleLanguage.Value use BlockId, Pointer, Provenance, Value, Values, aggregate, bool, byte, from_bits, int, next_value, no_values, ptr, uninit, unit
+from RattleLanguage.Types use Concrete
+from RattleMemory.Memory use Block, Memory, block_id, new_block, pointer_into, stack
+from VspaTranslation.Blocks use Changes, IsWritten, Stores, still_stores, stores_before, stores_written
+from RattleLanguage.Proofs.Layout use RoundTrip
+from VspaTranslation.Translate use
+    Cx, Word, i16s, i8s, small_int, smallw, u16s, u8s, boolw, fresh_pointer, i32w, is_pointer, kind_of, nnw, raww, u32w, unitw, usizew, with_slot, word_ty, fuses
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from RattleLists.Cases use by_test, none_or_some
+from Prim.Native.String use String
+from RattleLists.Elements use at_end, at_front, at_other, is_below
+from RattleLists.Cases use same_found
+from native.List use get_elem?, length, length-append, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## Word types and their layouts
+
+abbrev pub word_type : Word → Ty
+word_type u32w = Ty.int u32
+word_type i32w = Ty.int i32
+word_type boolw = Ty.bool
+word_type usizew = Ty.usize
+word_type unitw = Ty.unit
+word_type nnw = Ty.non_null
+word_type raww = Ty.raw_pointer
+word_type (smallw s) = Ty.int (small_int s)
+
+pub word_ty_found : (ty : Ty) (k : Word) → word_ty ty ≡ some k → ty ≡ word_type k
+word_ty_found ty k is = by_ty ty is
+  where
+    by_ty : (ty : Ty) → word_ty ty ≡ some k → ty ≡ word_type k
+    by_ty (Ty.int u32) is = subst (λ j. (Ty.int u32) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty (Ty.int i32) is = subst (λ j. (Ty.int i32) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty (Ty.int R.u16) is = subst (λ j. (Ty.int R.u16) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty (Ty.int R.i16) is = subst (λ j. (Ty.int R.i16) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty (Ty.int R.i8) is = subst (λ j. (Ty.int R.i8) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty (Ty.int R.u8) is = subst (λ j. (Ty.int R.u8) ≡ word_type j) (some-injective _ _ is) refl
+    by_ty Ty.bool is = subst (λ j. Ty.bool ≡ word_type j) (some-injective _ _ is) refl
+    by_ty Ty.usize is = subst (λ j. Ty.usize ≡ word_type j) (some-injective _ _ is) refl
+    by_ty Ty.unit is = subst (λ j. Ty.unit ≡ word_type j) (some-injective _ _ is) refl
+    by_ty Ty.non_null is = subst (λ j. Ty.non_null ≡ word_type j) (some-injective _ _ is) refl
+    by_ty Ty.raw_pointer is = subst (λ j. Ty.raw_pointer ≡ word_type j) (some-injective _ _ is) refl
+    by_ty _ never = absurd (cc only never)
+
+abbrev pub word_layout : Target → Word → Layout
+word_layout target u32w = int_layout target u32
+word_layout target i32w = int_layout target i32
+word_layout target boolw = bool_layout target
+word_layout target usizew = int_layout target (unsigned_word target)
+word_layout target unitw = unit_layout
+word_layout target nnw = pointer_layout target 1
+word_layout target raww = pointer_layout target 0
+word_layout target (smallw s) = int_layout target (small_int s)
+
+pub layout_of_word : (context : Context) (k : Word)
+    → type_layout context (word_type k) ≡ some (word_layout context.declarations.target k)
+layout_of_word _ u32w = refl
+layout_of_word _ i32w = refl
+layout_of_word _ boolw = refl
+layout_of_word _ usizew = refl
+layout_of_word _ unitw = refl
+layout_of_word _ nnw = refl
+layout_of_word _ raww = refl
+layout_of_word _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+layout_of_word _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+layout_of_word _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+layout_of_word _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+-- A value of one word type that has another is of that one too (`usize` has 32 bits).
+pub retype : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (k j : Word) (x : Value) (w : ℕ) → IsWord k x w → has_type context x (word_type j) ≡ true
+    → IsWord j x w
+retype _ _ u32w u32w _ _ it _ = it
+retype _ _ u32w i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w usizew _ _ it _ = it
+retype _ _ u32w unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w i32w _ _ it _ = it
+retype _ _ i32w boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ narrow i32w usizew x _ (is, _) has = absurd (cc only (rw (is, narrow) at has))
+retype _ _ i32w unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw u32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw i32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw boolw _ _ it _ = it
+retype _ _ boolw usizew x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw unitw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw nnw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw raww x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew u32w _ _ it _ = it
+retype _ _ usizew i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew usizew _ _ it _ = it
+retype _ _ usizew unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw usizew x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw unitw _ _ it _ = it
+retype _ _ unitw nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw u32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw i32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw boolw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw usizew x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw unitw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw nnw _ _ it _ = it
+retype _ _ nnw raww _ _ it _ = it
+retype _ _ raww u32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww i32w x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww boolw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww usizew x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww unitw x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww nnw _ _ it _ = it
+retype _ _ raww raww _ _ it _ = it
+retype _ _ u32w (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ u32w (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ i32w (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw (smallw u16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw (smallw u8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw (smallw i16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ boolw (smallw i8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ usizew (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ unitw (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw (smallw u16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw (smallw u8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw (smallw i16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ nnw (smallw i8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww (smallw u16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww (smallw u8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww (smallw i16s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ raww (smallw i8s) x _ (_, is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ narrow (smallw u16s) usizew x _ (is, _) has = absurd (cc only (rw (is, narrow) at has))
+retype _ narrow (smallw u8s) usizew x _ (is, _) has = absurd (cc only (rw (is, narrow) at has))
+retype _ _ (smallw u16s) unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) (smallw u16s) _ _ it _ = it
+retype _ _ (smallw u8s) (smallw u8s) _ _ it _ = it
+retype _ _ (smallw u16s) (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u16s) (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) (smallw i8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw u8s) (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) (smallw i16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) u32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) i32w x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) boolw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ narrow (smallw i16s) usizew x _ (is, _) has = absurd (cc only (rw (is, narrow) at has))
+retype _ narrow (smallw i8s) usizew x _ (is, _) has = absurd (cc only (rw (is, narrow) at has))
+retype _ _ (smallw i16s) unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) unitw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) nnw x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) raww x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) (smallw u16s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i8s) (smallw u8s) x _ (is, _) has = absurd (cc only (rw is at has))
+retype _ _ (smallw i16s) (smallw i16s) _ _ it _ = it
+retype _ _ (smallw i8s) (smallw i8s) _ _ it _ = it
+
+-- So is a value that a word's layout writes, whatever the bits of its NaNs would be.
+pub retype_encoded : (target : Target) → target.pointer_size ≡ bits32
+    → (k j : Word) (x : Value) (w z : ℕ) (b : Bytes) → IsWord k x w → (word_layout target j).encode z x ≡ some b → IsWord j x w
+retype_encoded _ _ u32w u32w _ _ _ _ it _ = it
+retype_encoded _ _ u32w i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w usizew _ _ _ _ it _ = it
+retype_encoded _ _ u32w unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w i32w _ _ _ _ it _ = it
+retype_encoded _ _ i32w boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ narrow i32w usizew x _ z b (is, _) made = absurd (none-ne-some b (rw (is, narrow) at made))
+retype_encoded _ _ i32w unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw u32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw i32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw boolw _ _ _ _ it _ = it
+retype_encoded _ _ boolw usizew x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw unitw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw nnw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw raww x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew u32w _ _ _ _ it _ = it
+retype_encoded _ _ usizew i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew usizew _ _ _ _ it _ = it
+retype_encoded _ _ usizew unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw usizew x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw unitw _ _ _ _ it _ = it
+retype_encoded _ _ unitw nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw u32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw i32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw boolw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw usizew x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw unitw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw nnw _ _ _ _ it _ = it
+retype_encoded _ _ nnw raww _ _ _ _ it _ = it
+retype_encoded _ _ raww u32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww i32w x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww boolw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww usizew x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww unitw x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww nnw _ _ _ _ it _ = it
+retype_encoded _ _ raww raww _ _ _ _ it _ = it
+retype_encoded _ _ u32w (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ u32w (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ i32w (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw (smallw u16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw (smallw u8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw (smallw i16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ boolw (smallw i8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ usizew (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ unitw (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw (smallw u16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw (smallw u8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw (smallw i16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ nnw (smallw i8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww (smallw u16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww (smallw u8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww (smallw i16s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ raww (smallw i8s) x _ z b (_, is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ narrow (smallw u16s) usizew x _ z b (is, _) made = absurd (none-ne-some b (rw (is, narrow) at made))
+retype_encoded _ narrow (smallw u8s) usizew x _ z b (is, _) made = absurd (none-ne-some b (rw (is, narrow) at made))
+retype_encoded _ _ (smallw u16s) unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) (smallw u16s) _ _ _ _ it _ = it
+retype_encoded _ _ (smallw u8s) (smallw u8s) _ _ _ _ it _ = it
+retype_encoded _ _ (smallw u16s) (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u16s) (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) (smallw i8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw u8s) (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) (smallw i16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) u32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) i32w x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) boolw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ narrow (smallw i16s) usizew x _ z b (is, _) made = absurd (none-ne-some b (rw (is, narrow) at made))
+retype_encoded _ narrow (smallw i8s) usizew x _ z b (is, _) made = absurd (none-ne-some b (rw (is, narrow) at made))
+retype_encoded _ _ (smallw i16s) unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) unitw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) nnw x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) raww x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) (smallw u16s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i8s) (smallw u8s) x _ z b (is, _) made = absurd (none-ne-some b (rw is at made))
+retype_encoded _ _ (smallw i16s) (smallw i16s) _ _ _ _ it _ = it
+retype_encoded _ _ (smallw i8s) (smallw i8s) _ _ _ _ it _ = it
+
+-- A struct is no word, and none of a word's type.
+pub struct_no_word : (k : Word) (own : Concrete) (vals : Values) (w : ℕ) → IsWord k (aggregate own 0 vals) w → ⊥
+struct_no_word u32w _ _ _ (never, _) = absurd (cc only never)
+struct_no_word i32w _ _ _ (never, _) = absurd (cc only never)
+struct_no_word boolw _ _ _ (_, never, _) = absurd (cc only never)
+struct_no_word usizew _ _ _ (never, _) = absurd (cc only never)
+struct_no_word unitw _ _ _ (never, _) = absurd (cc only never)
+struct_no_word nnw _ _ _ (_, never, _) = absurd (cc only never)
+struct_no_word raww _ _ _ (_, never, _) = absurd (cc only never)
+struct_no_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ (never, _) = absurd (cc only never)
+struct_no_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ (never, _) = absurd (cc only never)
+struct_no_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ (never, _) = absurd (cc only never)
+struct_no_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ (never, _) = absurd (cc only never)
+
+pub struct_no_type : (context : Context) (k : Word) (own : Concrete) (vals : Values)
+    → has_type context (aggregate own 0 vals) (word_type k) ≡ true → ⊥
+struct_no_type _ u32w _ _ never = absurd (cc only never)
+struct_no_type _ i32w _ _ never = absurd (cc only never)
+struct_no_type _ boolw _ _ never = absurd (cc only never)
+struct_no_type _ usizew _ _ never = absurd (cc only never)
+struct_no_type _ unitw _ _ never = absurd (cc only never)
+struct_no_type _ nnw _ _ never = absurd (cc only never)
+struct_no_type _ raww _ _ never = absurd (cc only never)
+struct_no_type _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ never = absurd (cc only never)
+struct_no_type _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ never = absurd (cc only never)
+struct_no_type _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ never = absurd (cc only never)
+struct_no_type _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ never = absurd (cc only never)

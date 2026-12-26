@@ -13,7 +13,7 @@ lookup-impl-Lookup-a-for-Unshared-a-get-returns known = record {
   precedes = grind_qf;
   item = rw known.end-self (
       IfSome_weaken known.find.result known.find.ensures.item
-        λ item found _ has. (found.0, has.1 item.now found.1));
+        λ item found _ has. (found.0, has.0.1 item.now found.1));
   unshared = λ _.
       IfSome_weaken known.find.result known.find.ensures.item
         λ item found. known.note_unshared.ensures.unshared.each item.now found.1;

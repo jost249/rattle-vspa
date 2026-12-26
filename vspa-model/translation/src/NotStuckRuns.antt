@@ -1,0 +1,153 @@
+-- `not_stuck` for functions of the milestone: `copy_word`, which calls `copy_half`; `sum_lo2_indexed`, whose loop loads through its pointer;
+-- `fill_at`, which has an array of its own and hands its address to `store_line`; `pair_use`, whose callees give it structs in its frame; and
+-- `make_pair`, one of them, called with an address from outside.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Denotation use denotation
+from RattleDenotation.Program use Program
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use running
+from RattleMachine.Thread use Caller, Computation, at_node
+from RattleMachine.World use World
+from RattleTrees.Tree use root, ◌>>=◌
+use VspaTranslation.PairUse as PairUse
+use VspaTranslation.Pairs as Pairs
+from VspaTranslation.Results use OutFits, words_shape
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.Pairs use make_pair_fn, make_pair_mir, swap2_mir
+from VspaTranslation.PairUse use pair_use_fn, pair_use_mir, pair_use_translates, wrapping_sub_mir
+from VspaTranslation.Calls use fill_at_fn, fill_at_mir, fill_at_translates, store_line_mir, wrapping_add_mir
+use VspaTranslation.Calls as Fill
+from VspaTranslation.CopyHalf use copy_half_mir
+from VspaTranslation.CopyWord use copy_word_fn, copy_word_mir
+use VspaTranslation.CopyWord as Word
+from VspaTranslation.Frames use Clear, need_at_of
+from VspaTranslation.Instances use fill_need, fill_needs, fill_ok, fill_prog, copy_needs, copy_ok, copy_prog, sum_need, word_need, pair_use_need, pair_use_needs, pair_use_ok, pair_use_prog
+from VspaTranslation.Kept use NoOwn
+use VspaTranslation.Mir as V
+from VspaTranslation.NotStuck use Covers, not_stuck, Allows, not_stuck_any
+from VspaTranslation.Own use own_of, owns_nothing, owns_own
+from VspaTranslation.Params use plain_args
+from VspaTranslation.Relation use Map, Mirror
+from VspaTranslation.Steps use Args
+from VspaTranslation.SumLo2 use sum_lo2_fn, sum_lo2_mir
+use VspaTranslation.SumLo2 as Sum
+from VspaTranslation.Told use Kernels, exec_told, stuck
+from VspaTranslation.StaticSpots use no_statics
+from VspaTranslation.Translate use no_types, made_struct, u32w
+from VspaTranslation.Walk use NeverFaults
+from native.List use length
+from std.Bool use Bool, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl
+from std.Option use none-ne-some, some
+from std.Path use refl, ◌≡◌
+
+-- What `sum_lo2_indexed` calls: nothing.
+abbrev pub sum_prog : V.Program
+sum_prog = sum_lo2_fn ∷ []
+
+pub copy_word_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool) → program.functions 18069 ≡ some copy_half_mir
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + word_need "copy_word" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations copy_word_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top copy_word_fn.locals (length xs - 6) in
+      exec_told kernels own copy_prog (λ h. G h || own "copy_word" its h) n its copy_word_fn.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+copy_word_never_stuck program narrow little aligned kernels own has n G bm lo hi values result e xs top m world args kept =
+    not_stuck program copy_prog no_types Word.names narrow little aligned word_need kernels own
+      (copy_ok program (λ _. ⊥) narrow little aligned has)
+      (copy_needs program (λ _. ⊥) narrow little aligned) (owns_nothing own copy_prog refl) refl
+      n G bm lo hi "copy_word" copy_word_mir copy_word_fn Word.translates refl (need_at_of word_need "copy_word" copy_word_fn refl)
+      values result e xs top m world (plain_args args) (kept, no_statics bm world.memory)
+
+pub sum_lo2_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (kernels : Kernels) (own : String → (top : ℕ) → ℕ → Bool)
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + sum_need "sum_lo2_indexed" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations sum_lo2_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top sum_lo2_fn.locals (length xs - 6) in
+      exec_told kernels own sum_prog (λ h. G h || own "sum_lo2_indexed" its h) n its sum_lo2_fn.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+sum_lo2_never_stuck program narrow little aligned kernels own n G bm lo hi values result e xs top m world args kept =
+    not_stuck program sum_prog no_types Sum.names narrow little aligned sum_need kernels own
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ never. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never))
+      (λ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ never _ _. absurd (none-ne-some _ never), λ _ _ _ _ never. absurd (none-ne-some _ never)) (owns_nothing own sum_prog refl) refl
+      n G bm lo hi "sum_lo2_indexed" sum_lo2_mir sum_lo2_fn Sum.translates refl (need_at_of sum_need "sum_lo2_indexed" sum_lo2_fn refl)
+      values result e xs top m world (plain_args args) (kept, no_statics bm world.memory)
+
+-- `fill_at` keeps its array in its frame: `own` gives it those words (`Own.own_of`, as Lean's guarded run does).
+pub fill_at_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (kernels : Kernels) → program.functions 14187 ≡ some wrapping_add_mir → program.functions 18065 ≡ some store_line_mir
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + fill_need "fill_at" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations fill_at_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top fill_at_fn.locals (length xs - 6) in
+      exec_told kernels (own_of fill_prog) fill_prog (λ h. G h || own_of fill_prog "fill_at" its h) n its fill_at_fn.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+fill_at_never_stuck program narrow little aligned kernels has_add has_line n G bm lo hi values result e xs top m world args kept =
+    not_stuck program fill_prog no_types Fill.names narrow little aligned fill_need kernels (own_of fill_prog)
+      (fill_ok program (λ _. ⊥) narrow little aligned has_add has_line)
+      (fill_needs program (λ _. ⊥) narrow little aligned) (owns_own fill_prog) refl
+      n G bm lo hi "fill_at" fill_at_mir fill_at_fn fill_at_translates refl (need_at_of fill_need "fill_at" fill_at_fn refl)
+      values result e xs top m world (plain_args args) (kept, no_statics bm world.memory)
+
+-- `pair_use` has the results of `make_pair` and `swap2` in its frame.
+pub pair_use_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (kernels : Kernels)
+    → program.functions 14188 ≡ some wrapping_sub_mir → program.functions 18070 ≡ some make_pair_mir → program.functions 18072 ≡ some swap2_mir
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Clear bm lo hi → lo ≤ top + 8 → top + pair_use_need "pair_use" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations pair_use_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top pair_use_fn.locals (length xs - 6) in
+      exec_told kernels (own_of pair_use_prog) pair_use_prog (λ h. G h || own_of pair_use_prog "pair_use" its h) n its pair_use_fn.body (V.entry_locals e xs) m ≡ inl stuck → ⊥
+pair_use_never_stuck program narrow little aligned defs_ok kernels has_sub has_make has_swap n G bm lo hi values result e xs top m world args kept =
+    not_stuck program pair_use_prog PairUse.types PairUse.names narrow little aligned pair_use_need kernels (own_of pair_use_prog)
+      (pair_use_ok program (λ _. ⊥) narrow little aligned defs_ok has_sub has_make has_swap)
+      (pair_use_needs program (λ _. ⊥) narrow little aligned) (owns_own pair_use_prog) refl
+      n G bm lo hi "pair_use" pair_use_mir pair_use_fn pair_use_translates refl (need_at_of pair_use_need "pair_use" pair_use_fn refl)
+      values result e xs top m world (plain_args args) (kept, no_statics bm world.memory)
+
+-- `make_pair` writes its result at the address `out` that its caller passes.
+pub make_pair_never_stuck : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32)
+    (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align)
+    (defs_ok : TypesOK Pairs.defs program.declarations) (kernels : Kernels)
+    → program.functions 14188 ≡ some wrapping_sub_mir → program.functions 18070 ≡ some make_pair_mir → program.functions 18072 ≡ some swap2_mir
+    → (n : ℕ) (G : ℕ → Bool) (bm : Map) (lo hi : ℕ) (values : List Value) (result : Concrete) (e : V.Locals) (xs : List V.Operand) (out : V.Operand) (top : ℕ)
+      (m : V.Mem) (world : World)
+    → Args bm world.memory e values xs → NoOwn world.memory → Mirror bm m world.memory → Covers G bm
+    → Allows G (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) (V.val e out)
+    → Clear bm lo hi → lo ≤ top + 8 → top + pair_use_need "make_pair" ≤ hi → hi ≤ 4294967296 → top % 4 ≡ 0
+    → OutFits (words_shape 2 (made_struct (u32w ∷ u32w ∷ []))) bm lo hi 2 (length xs) (V.val e out)
+    → (next : Value → Computation) (callers : List Caller) → world.sleepers ≡ []
+    → NeverFaults program (running [ at_node (root (denotation program.declarations make_pair_mir [] values result >>= next)) callers ] world)
+    → let its : ℕ = V.callee_top top make_pair_fn.locals (length (xs ++ [ out ]) - 6) in
+      exec_told kernels (own_of pair_use_prog) pair_use_prog (λ h. G h || own_of pair_use_prog "make_pair" its h) n its make_pair_fn.body (V.entry_locals e (xs ++ [ out ])) m ≡ inl stuck → ⊥
+make_pair_never_stuck program narrow little aligned defs_ok kernels has_sub has_make has_swap n G bm lo hi values result e xs out top m world args kept =
+    not_stuck_any program pair_use_prog PairUse.types PairUse.names narrow little aligned pair_use_need kernels (own_of pair_use_prog)
+      (pair_use_ok program (λ _. ⊥) narrow little aligned defs_ok has_sub has_make has_swap)
+      (pair_use_needs program (λ _. ⊥) narrow little aligned) (owns_own pair_use_prog) refl
+      n G bm lo hi "make_pair" make_pair_mir make_pair_fn PairUse.make_pair_translates refl (need_at_of pair_use_need "make_pair" make_pair_fn refl)
+      values result e xs out top m world (plain_args args) (kept, no_statics bm world.memory)

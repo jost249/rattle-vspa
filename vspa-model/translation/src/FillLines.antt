@@ -1,0 +1,28 @@
+-- A small function with a nested array value (tests/agree/fixtures/chains, written for the test):
+-- `fill_lines` takes a pointer `q` to three lines of four words and `x : u32`, and does
+-- `a₁ := [x; 4]; a₂ := [a₁; 3]; *q := a₂`, a chain of two fused locals that the twin writes as one
+-- fill of twelve words (`fill_loop`); it returns 0. Its MIR, and FromRattle's `Fn` for it as
+-- tests/agree/PrintFn.lean prints it.
+
+from Prim.Native.String use String
+from RattleLanguage.Syntax use Function
+use RattleLanguage.Syntax as M
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use translate
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub fill_lines_mir : Function
+fill_lines_mir = record {generics = record {parameter_count = 0; terms = M.type_term (M.int M.u32) ∷ M.const_term 4 ∷ M.array_term 0 1 ∷ M.const_term 3 ∷ M.array_term 2 3 ∷ []}; parameters = M.raw_pointer ∷ M.int M.u32 ∷ []; result = M.int M.u32; variables = M.generic 2 ∷ M.generic 4 ∷ []; body = M.seq (M.assign 2 (M.intrinsic (M.repeat (M.generic 2)) (M.copy 1 ∷ []))) (M.seq (M.assign 3 (M.intrinsic (M.repeat (M.generic 4)) (M.copy 2 ∷ []))) (M.seq (M.store (M.deref (M.copy 0) (M.generic 4)) (M.copy 3)) (M.seq (M.return (M.constant (M.int M.u32) 0)) M.skip)))}
+
+abbrev pub fill_lines_fn : V.Fn
+fill_lines_fn = record { name = "fill_lines"; params = 2; locals = 11; body = (V.scons (V.assign 9 (V.copy (V.loc 0))) (V.scons (V.assign 8 (V.copy (V.loc 1))) (V.scons (V.assign 4 (V.copy (V.const 0))) (V.scons (V.block (V.scons (V.loop (V.scons (V.assign 5 (V.binary V.is_below (V.loc 4) (V.const 12))) (V.scons (V.cond (V.loc 5) V.snil (V.scons (V.exit 1) V.snil)) (V.scons (V.assign 6 (V.binary V.shift_left (V.loc 4) (V.const 2))) (V.scons (V.assign 7 (V.binary V.add (V.loc 9) (V.loc 6))) (V.scons (V.store V.bits32 (V.loc 7) (V.loc 8)) (V.scons (V.assign 4 (V.binary V.add (V.loc 4) (V.const 1))) V.snil))))))) V.snil)) (V.scons (V.ret (V.const 0)) V.snil))))) }
+
+-- It calls nothing.
+abbrev pub names : M.FunctionId → Option String
+names _ = none
+
+-- The translation is FromRattle's (checked against its literal).
+pub fill_lines_translates : translate names "fill_lines" fill_lines_mir ≡ some fill_lines_fn
+fill_lines_translates = refl

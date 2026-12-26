@@ -1,0 +1,118 @@
+-- `spectrum_message` as a `LineProgram` (LinesProgram.antt), with all that the theorems ask of it. Made by tests/lines/instance.py from the program's MIR, not by hand;
+-- tests/lines/run.sh says whether it still is that of the folder.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, FunctionId, TypeId
+use RattleLanguage.Syntax as M
+from RattleMachine.Machine use State
+from VspaTranslation.FftKernels use fft128_1_proper, own_fft128_1, fft128_2_proper, own_fft128_2, fft128_3_proper, own_fft128_3
+from VspaTranslation.KernelList use AllWork
+from VspaTranslation.LineRoutines use Routine, Works, line_routine, line_works
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesReturn as N
+use VspaTranslation.LinesRuns as R
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.MainWalk use on_chip
+from VspaTranslation.MessageIds use pair_id, slice_id
+use VspaTranslation.Mir as V
+from VspaTranslation.Settles use trusts_from
+from VspaTranslation.Walk use NeverFaults
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The ids that the compiler gives `spectrum_message::main`, `spectrum_message::spectrum`, the kernels, `Room` and `Line`: hashes of their paths.
+abbrev pub main_id : FunctionId
+main_id = 0xca1287d316fe8c57
+
+abbrev pub callee_id : FunctionId
+callee_id = 0x197a1b6e658bd779
+
+abbrev pub fft128_1_id : FunctionId
+fft128_1_id = 0x6928f0b547bda0d5
+
+abbrev pub fft128_2_id : FunctionId
+fft128_2_id = 0xde20aeee9b0c8b7
+
+abbrev pub fft128_3_id : FunctionId
+fft128_3_id = 0x767963dc6ceddd95
+
+abbrev pub room_id : TypeId
+room_id = 0x292f05c09b866315
+
+abbrev pub line_id : TypeId
+line_id = 0x4798b64920677db6
+
+abbrev fft128_1_routine : Routine
+fft128_1_routine = line_routine "own_fft128_1" own_fft128_1
+
+abbrev pub fft128_1_twin : V.Foreign
+fft128_1_twin = fft128_1_routine.twin
+
+pub fft128_1_works : Works fft128_1_routine
+fft128_1_works = line_works "own_fft128_1" own_fft128_1 fft128_1_proper
+
+abbrev fft128_2_routine : Routine
+fft128_2_routine = line_routine "own_fft128_2" own_fft128_2
+
+abbrev pub fft128_2_twin : V.Foreign
+fft128_2_twin = fft128_2_routine.twin
+
+pub fft128_2_works : Works fft128_2_routine
+fft128_2_works = line_works "own_fft128_2" own_fft128_2 fft128_2_proper
+
+abbrev fft128_3_routine : Routine
+fft128_3_routine = line_routine "own_fft128_3" own_fft128_3
+
+abbrev pub fft128_3_twin : V.Foreign
+fft128_3_twin = fft128_3_routine.twin
+
+pub fft128_3_works : Works fft128_3_routine
+fft128_3_works = line_works "own_fft128_3" own_fft128_3 fft128_3_proper
+
+abbrev its_generics : M.Generics
+its_generics = record {parameter_count = 0; terms = M.named_term line_id [] ∷ M.named_term slice_id (0 ∷ []) ∷ M.named_term pair_id (1 ∷ 1 ∷ []) ∷ []}
+
+abbrev its_variables : List M.Ty
+its_variables = M.raw_pointer ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.unit ∷ M.non_null ∷ M.unit ∷ M.unit ∷ []
+
+abbrev its_body : Body
+its_body = M.seq (M.assign 1 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 23)))) (M.seq (M.assign 2 (M.address_of (M.further (M.deref (M.copy 1) (M.generic 0)) (M.constant M.usize 8)))) (M.seq (M.with_storage 3 (M.generic 2) (M.seq (M.assign 4 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) M.skip)) (M.seq (M.with_storage 5 (M.generic 2) (M.seq (M.assign 6 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 5)))) M.skip)) (M.seq (M.with_storage 7 (M.generic 2) M.skip) (M.seq (M.call 8 (M.function fft128_1_id []) (M.copy 1 ∷ M.copy 4 ∷ M.copy 6 ∷ M.constant (M.int M.u32) 1 ∷ [])) (M.seq (M.with_storage 9 (M.generic 2) M.skip) (M.seq (M.call 10 (M.function fft128_2_id []) (M.copy 2 ∷ M.copy 1 ∷ M.copy 6 ∷ M.constant (M.int M.u32) 1 ∷ [])) (M.seq (M.call 11 (M.function fft128_3_id []) (M.copy 1 ∷ M.copy 2 ∷ M.copy 6 ∷ M.constant (M.int M.u32) 1 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip)))))))))
+
+abbrev its_code : V.Stmts
+its_code = (V.scons (V.assign 12 (V.binary V.multiply (V.const 23) (V.const 128))) (V.scons (V.assign 12 (V.binary V.add (V.loc 0) (V.loc 12))) (V.scons (V.assign 1 (V.copy (V.loc 12))) (V.scons (V.assign 13 (V.binary V.multiply (V.const 8) (V.const 128))) (V.scons (V.assign 13 (V.binary V.add (V.loc 1) (V.loc 13))) (V.scons (V.assign 2 (V.copy (V.loc 13))) (V.scons (V.assign 18 (V.binary V.multiply (V.const 1) (V.const 128))) (V.scons (V.assign 18 (V.binary V.add (V.loc 0) (V.loc 18))) (V.scons (V.assign 4 (V.copy (V.loc 18))) (V.scons (V.assign 23 (V.binary V.multiply (V.const 5) (V.const 128))) (V.scons (V.assign 23 (V.binary V.add (V.loc 0) (V.loc 23))) (V.scons (V.assign 6 (V.copy (V.loc 23))) (V.scons (V.call 8 (V.foreign fft128_1_twin) ((V.loc 1) ∷ (V.loc 4) ∷ (V.loc 6) ∷ (V.const 1) ∷ [])) (V.scons (V.call 10 (V.foreign fft128_2_twin) ((V.loc 2) ∷ (V.loc 1) ∷ (V.loc 6) ∷ (V.const 1) ∷ [])) (V.scons (V.call 11 (V.foreign fft128_3_twin) ((V.loc 1) ∷ (V.loc 2) ∷ (V.loc 6) ∷ (V.const 1) ∷ [])) (V.scons (V.ret (V.const 0)) V.snil))))))))))))))))
+
+abbrev pub spectrum : LineProgram
+spectrum = record {
+  count = 2496; words = 1248; lines = 39;
+  main_id = main_id; callee_id = callee_id; room_id = room_id; line_id = line_id;
+  kernels = (fft128_1_id, fft128_1_routine) ∷ (fft128_2_id, fft128_2_routine) ∷ (fft128_3_id, fft128_3_routine) ∷ []; tables = []; callee = "spectrum";
+  callee_generics = its_generics; callee_variables = its_variables; callee_body = its_body; callee_locals = 32; callee_stmts = its_code
+}
+
+pub works : AllWork spectrum.kernels
+works = (fft128_1_works, (fft128_2_works, (fft128_3_works, tt)))
+
+pub translated : C.Translated spectrum
+translated = record { translates = refl; words = ((refl, trusts_from its_code (fft128_1_works.words, (fft128_2_works.words, (fft128_3_works.words, tt)))), tt); clean = refl; found = refl; enough = refl; inks = refl; ending = refl; no_array = refl; tables = tt; apart = refl }
+
+pub sizes : T.Sizes spectrum
+sizes = record { bytes = record { some_bytes = omega; few_bytes = omega }; same = refl; two_halves = omega; stays = refl; returns = refl; other = refl }
+
+pub fitting : T.Fitting spectrum
+fitting = record { room = omega; frame = omega; names = (refl, (refl, (refl, tt))); reply_word = refl; reply_fits = λ _ _ _. refl; tables_fit = refl; apart = refl }
+
+pub checks : (rest : Program) → L.Checks spectrum rest
+checks _ = record { calm = refl; there = ((refl, refl), ((refl, refl), ((refl, refl), tt))); callee = refl; enters = λ _. refl; room = refl }
+
+pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program spectrum rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+    → R.Facts spectrum sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program spectrum rest) first fine at even
+shows _ _ _ _ _ = record {
+  main = record {
+    called = refl; known = refl; tables = refl; goes = refl; checks = refl; pointer_first = λ _. refl; begins = refl; ends = λ _. refl; zero = λ _. refl; fits = refl
+  };
+  made = _; makes = λ _ _ _ _ _. refl; encoded = _; stores = λ _ _ _ _ _ _ _. refl; address_before = λ _ _ _ _ _ _. refl; receive_is = λ _ _ _ _ _ _. refl;
+  whole = λ _ _ _ _ _ _. refl; load_is = λ _ _ _ _ _ _. refl; address_after = λ _ _ _ _ _ _ _ _. refl; complete_is = λ _ _ _ _ _ _ _ _. refl
+}

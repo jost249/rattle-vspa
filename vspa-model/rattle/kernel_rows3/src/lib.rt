@@ -1,0 +1,40 @@
+// Written by `make -C kernels crate` from the kernel's description in Lean; `tests/clauses` compares the declaration.
+//! `own_rows3` (kernels/rows3), a line kernel that its author proved in Lean, for `line_kernels::apply1`.
+
+#![targets("x86_64-linux", "vspa2")]
+
+use line_kernels::Kernel1;
+
+unsafe extern "C" {
+    /// Rows of 16 half-words, by turns from the first, the second and the third of three lines, for `n` rounds. The first three lines of `a` are read and make no difference:
+    /// the lines that count begin behind them. The last step for 64-QAM, behind `mix3`. A minus zero (0x8000) becomes 0x0000; every other half-word stays as it is.
+    #[total]
+    #[link_name = "own_rows3"]
+    pub fn rows3_kernel(y: *mut u32, a: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.LinesReq1 y.address a.address n (3 * n) (3 * n + 8) }
+        requires { length into ≡ 32 * (3 * n) }
+        requires { length from ≡ 32 * (3 * n + 8) }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at a share from held }
+        ensures* { specs.words_at y (specs.rows3 n from) }
+        ensures* { specs.lent_at a share from held };
+}
+
+/// Rows of 16 half-words from three lines by turns.
+pub struct Rows3;
+
+impl Kernel1 for Rows3 {
+    ghost lines = { λ n. 3 * n };
+    ghost first = { λ n. 3 * n + 8 };
+    ghost made = { specs.rows3 };
+    ghost long = { λ n a _. specs.rows3_long n a };
+
+    #[total]
+    unsafe fn run(y: *mut u32, a: *const u32, n: u32) {
+        unsafe { rows3_kernel(y, a, n) }
+    }
+}

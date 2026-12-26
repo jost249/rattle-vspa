@@ -1,0 +1,35 @@
+// The other object: code that the first one calls, contents and room.
+    .section .text
+    .global _leaf
+    .type _leaf, @function
+_leaf:
+    ld g0, _own;
+    rts;
+    nop;
+    nop;
+    .size _leaf, .-_leaf
+
+    .section .data
+    .align 16
+    .global _table
+_table:
+    .word 0x11223344
+    .word _room
+    .word _room + 4
+    .word _room*2 + 1
+    .word _end_of_room - _room
+_own:
+    .word _own
+    .short _table
+    .short _table*2 + 1
+    .short 0x7fff
+    .short 2
+
+    .section .bss
+    .align 128
+    .global _room
+_room:
+    .space 260
+    .global _end_of_room
+_end_of_room:
+    .space 4

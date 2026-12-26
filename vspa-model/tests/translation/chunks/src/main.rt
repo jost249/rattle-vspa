@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Parts of a slice as arrays: the front end steps a pointer over a whole array (`tests/translation/mir/chunks`).
+
+#![targets("x86_64-linux", "vspa2")]
+
+fn sum_front(xs: &[u32]) -> u32 {
+    match xs.first_chunk::<4>() {
+        Some(a) => (a[0] & 0xFFFF) + (a[3] & 0xFFFF),
+        None => 0,
+    }
+}
+
+fn sum_split(xs: &[u32]) -> u32 {
+    match xs.split_first_chunk::<4>() {
+        Some((a, rest)) => (a[3] & 0xFFFF) + (rest.len() as u32 & 0xFF),
+        None => 0,
+    }
+}
+
+fn row(xs: &[u32], i: usize) -> u32 {
+    match xs.as_chunks::<4>().0.get(i) {
+        Some(a) => (a[1] & 0xFFFF) + (a[2] & 0xFFFF),
+        None => 0,
+    }
+}
+
+fn main() {
+    let line = [3u32; 32];
+    let _ = sum_front(&line);
+    let _ = sum_split(&line);
+    let _ = row(&line, 2);
+}

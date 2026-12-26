@@ -1,0 +1,362 @@
+-- The map of the blocks that the twin keeps, with the program's constant tables: from one that has none of them (`TwinBlock.only_one`: the message), one
+-- entry more for each table (`with_tables`). What the proof of the translation asks of a map holds of it (`Follows`), and the premise about tables (`StaticsAt`).
+-- After the run the twin has the tables still (`tables_left`).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use Range, end_of, is_inside, range
+from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Target use bits32, little_endian
+from RattleLanguage.Value use BlockId, Provenance, byte
+from RattleLists.Cases use by_test
+from RattleMachine.Machine use Starts, State, Steps, running
+from RattleMachine.Thread use Thread
+from RattleMachine.World use World
+from RattleMemory.Memory use Block, BlockKind, Memory, find_block, holds_static
+from VspaTranslation.Arrays use entry_at, entry_other, same_or_not, with_entry
+from VspaTranslation.Frames use Clear
+from VspaTranslation.Loaded use Found
+from VspaTranslation.NotStuck use Covers
+from VspaTranslation.Reached use Safe
+from VspaTranslation.Relation use Apart, ByteIs, Fits, KeepsBetween, Map, Mirror, byte_at
+from VspaTranslation.StaticSpots use StaticsAt, found_kind, found_there
+from VspaTranslation.StructLayout use TypesOK
+from VspaTranslation.TableList use AllAt, Among, AreTables, PlacedAs, Table, all_apart, apart_from, table_end, tables_in
+from VspaTranslation.TablesHold use table_at
+from VspaTranslation.TablesStay use HasTable, table_left, table_mirrored
+from VspaTranslation.Touches use Residues
+from VspaTranslation.Translate use TypeDefs
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What is asked of a map: the twin's memory follows Rattle's there, the run may touch it, and it lies outside of the part `lo … hi` of the stack.
+pub record Follows (m : V.Mem) (memory : Memory) (G : ℕ → Bool) (lo hi : ℕ) (bm : Map) : Type 0 where
+  pub mirror : Mirror bm m memory
+  pub covers : Covers G bm
+  pub residues : Residues bm
+  pub clear : Clear bm lo hi
+
+-- What is asked of the image for each table: it is there, the run may touch it, and it lies outside of that part of the stack.
+abbrev pub HasOne : V.Mem → (ℕ → Bool) → (lo hi : ℕ) → Table → Type 0
+HasOne m G lo hi t =
+    HasTable m t.at t.size t.words × (t.at % 4 ≡ 0) × (table_end t ≤ 4294967296)
+    × ((h : ℕ) → t.at ≤ 2 * h → 2 * h + 2 ≤ table_end t → G h ≡ true) × ((table_end t ≤ lo) ⊎ (hi ≤ t.at))
+
+abbrev pub HasAll : V.Mem → (ℕ → Bool) → (lo hi : ℕ) → List Table → Type 0
+HasAll m G lo hi [] = Unit
+HasAll m G lo hi (t ∷ ts) = HasOne m G lo hi t × HasAll m G lo hi ts
+
+-- Rattle's memory has each table, at the same address up to a multiple of 4096.
+abbrev pub OneThere : Memory → Table → Type 0
+OneThere memory t = (address : ℕ) × Found t.item.id address t.size t.words false memory × (t.at % 4096 ≡ address % 4096)
+
+abbrev pub AllThere : Memory → List Table → Type 0
+AllThere memory [] = Unit
+AllThere memory (t ∷ ts) = OneThere memory t × AllThere memory ts
+
+-- No table is in the map yet, and none meets what is.
+abbrev pub NoneYet : Map → Memory → List Table → Type 0
+NoneYet bm memory [] = Unit
+NoneYet bm memory (t ∷ ts) =
+    (((k : BlockId) (b : Block) → find_block (holds_static t.item.id) 0 memory ≡ some (k, b) → bm k ≡ none)
+     × ((id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (te ≤ t.at) ⊎ (table_end t ≤ tb)))
+    × NoneYet bm memory ts
+
+both_hold : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both_hold true _ is = (refl, is)
+both_hold false _ never = absurd (cc only never)
+
+one_holds : (a b : Bool) → a || b ≡ true → (a ≡ true) ⊎ (b ≡ true)
+one_holds true _ _ = inl refl
+one_holds false _ is = inr is
+
+-- What the twin has of the tables.
+abbrev pub AllHave : V.Mem → List Table → Type 0
+AllHave m [] = Unit
+AllHave m (t ∷ ts) = HasTable m t.at t.size t.words × AllHave m ts
+
+mod _ {m : V.Mem} {memory : Memory} {G : ℕ → Bool} {lo hi : ℕ} where
+  abbrev its_entry : (t : Table) → OneThere memory t → ℕ × ℕ × ℕ
+  its_entry t there = (there.0, t.at, table_end t)
+
+  abbrev its_block : (t : Table) → OneThere memory t → BlockId
+  its_block t (_, (k, _, _, _), _) = k
+
+  one_more : (bm : Map) → Follows m memory G lo hi bm → (t : Table) → HasOne m G lo hi t → (there : OneThere memory t) → bm (its_block t there) ≡ none
+      → ((id rs tb te : ℕ) → bm id ≡ some (rs, tb, te) → (te ≤ t.at) ⊎ (table_end t ≤ tb))
+      → Follows m memory G lo hi (with_entry bm (its_block t there) (its_entry t there))
+  one_more bm its t (has, whole, ends, may, clear) (address, (k, b, found, (fixed, start, live, long, each)), near) free outside =
+      record { mirror = (fits, apart, words); covers = covers; residues = residues; clear = clear' }
+    where
+      -- An entry of the new map is the table's or one of before.
+      which : (i rs tb te : ℕ) → with_entry bm k (address, t.at, table_end t) i ≡ some (rs, tb, te) → ((i ≡ k) × (address ≡ rs) × (t.at ≡ tb) × (table_end t ≡ te)) ⊎ (bm i ≡ some (rs, tb, te))
+      which i rs tb te at = elim (same_or_not i k) [
+        | inl same ↦
+            let one : ◌≡◌ {A = ℕ × ℕ × ℕ} (address, t.at, table_end t) (rs, tb, te) =
+              some-injective _ _ (sym (entry_at bm k (address, t.at, table_end t)) ∙ subst (λ j. with_entry bm k (address, t.at, table_end t) j ≡ some (rs, tb, te)) same at) in
+            inl (same, ap (λ (p : ℕ × ℕ × ℕ). p.0) one, ap (λ (p : ℕ × ℕ × ℕ). p.1) one, ap (λ (p : ℕ × ℕ × ℕ). p.2) one)
+        | inr differs ↦ inr (sym (entry_other bm k (address, t.at, table_end t) i differs) ∙ at)
+      ]
+
+      there : get_elem? memory k ≡ some b
+      there = let (i, k_is, at) = found_there (holds_static t.item.id) 0 memory k b found in ap (get_elem? memory) {x = k} (omega k_is) ∙ at
+
+      fits : Fits (with_entry bm k (address, t.at, table_end t)) memory
+      fits i rs tb te at = elim (which i rs tb te at) [
+        | inr old ↦ its.mirror.0 i rs tb te old
+        | inl (same, rs_is, tb_is, te_is) ↦
+            (b, ap (get_elem? memory) same ∙ there, start ∙ rs_is, omega (near, rs_is, tb_is), omega (start, long, rs_is, tb_is, te_is), (omega (ends, te_is), omega (whole, tb_is), omega (whole, te_is)), live)
+      ]
+
+      -- A byte of a kept block lies in the block's part of the twin's memory.
+      within : (i rs tb te : ℕ) → bm i ≡ some (rs, tb, te) → (a : Block) → get_elem? memory i ≡ some a → (h x : ℕ) → x + tb ≡ h + rs → is_inside (range x 1) a.addresses ≡ true
+          → (tb ≤ h) × (h < te)
+      within i rs tb te at a has_a h x at_h inside =
+          let (a', has', starts, _, ends', _, _) = its.mirror.0 i rs tb te at in
+          let same : a' ≡ a = some-injective _ _ (sym has' ∙ has_a) in
+          let starts' : a.addresses.start ≡ rs = ap (λ (b : Block). b.addresses.start) (sym same) ∙ starts in
+          let ends'' : end_of a.addresses + tb ≤ te + rs = subst (λ (b : Block). end_of b.addresses + tb ≤ te + rs) same ends' in
+          let from : a.addresses.start ≤ x = grind_qf only inside in
+          let to : x + 1 ≤ a.addresses.start + a.addresses.size = grind_qf only inside in
+          (omega (at_h, starts', from), omega (at_h, starts', ends'', to))
+
+      in_table : (a : Block) (i : ℕ) → i ≡ k → get_elem? memory i ≡ some a → (h x : ℕ) → x + t.at ≡ h + address → is_inside (range x 1) a.addresses ≡ true
+          → (t.at ≤ h) × (h < table_end t)
+      in_table a i same has_a h x at_h inside =
+          let is_b : a ≡ b = some-injective _ _ (sym has_a ∙ ap (get_elem? memory) same ∙ there) in
+          let inside' : is_inside (range x 1) b.addresses ≡ true = subst (λ (b : Block). is_inside (range x 1) b.addresses ≡ true) is_b inside in
+          let from : b.addresses.start ≤ x = grind_qf only inside' in
+          let to : x + 1 ≤ b.addresses.start + b.addresses.size = grind_qf only inside' in
+          (omega (at_h, start, from), omega (at_h, start, long, to))
+
+      apart : Apart (with_entry bm k (address, t.at, table_end t)) memory
+      apart i i' rs tb te rs' tb' te' at at' a a' has_a has_a' live_a live_a' h x x' at_h at_h' inside inside' =
+          elim (which i rs tb te at) [
+            | inl (same, rs_is, tb_is, _) ↦ elim (which i' rs' tb' te' at') [
+                | inl (same', _, _, _) ↦ same ∙ sym same'
+                | inr old' ↦
+                    let (l, u) = in_table a i same has_a h x (omega (at_h, rs_is, tb_is)) inside in
+                    let (l', u') = within i' rs' tb' te' old' a' has_a' h x' at_h' inside' in
+                    elim (outside i' rs' tb' te' old') [ inl below ↦ absurd (omega (below, l, u')) | inr above ↦ absurd (omega (above, u, l')) ]
+              ]
+            | inr old ↦ elim (which i' rs' tb' te' at') [
+                | inr old' ↦ its.mirror.1 i i' rs tb te rs' tb' te' old old' a a' has_a has_a' live_a live_a' h x x' at_h at_h' inside inside'
+                | inl (same', rs_is, tb_is, _) ↦
+                    let (l, u) = in_table a' i' same' has_a' h x' (omega (at_h', rs_is, tb_is)) inside' in
+                    let (l', u') = within i rs tb te old a has_a h x at_h inside in
+                    elim (outside i rs tb te old) [ inl below ↦ absurd (omega (below, l, u')) | inr above ↦ absurd (omega (above, u, l')) ]
+              ]
+          ]
+
+      words : (id rs tb te : ℕ) → with_entry bm k (address, t.at, table_end t) id ≡ some (rs, tb, te) → (a : Block) → get_elem? memory id ≡ some a → a.live ≡ true
+          → (h j x x0 : ℕ) (p0 : Provenance) → j < 2 → x + tb ≡ 2 * h + j + rs → is_inside (range x 1) a.addresses ≡ true
+          → a.contents x ≡ byte x0 p0 → ByteIs j (m h) x0
+      words i rs tb te at a has_a live_a h j x x0 p0 two at_h inside holds = elim (which i rs tb te at) [
+        | inr old ↦ its.mirror.2 i rs tb te old a has_a live_a h j x x0 p0 two at_h inside holds
+        | inl (same, rs_is, tb_is, _) ↦
+            let is_b : a ≡ b = some-injective _ _ (sym has_a ∙ ap (get_elem? memory) same ∙ there) in
+            table_mirrored {m = m} t.at address t.at address t.size t.words false b (omega whole) omega (fixed, start, live, long, each) has h j x x0 p0 two (omega (at_h, rs_is, tb_is))
+              (subst (λ (b : Block). is_inside (range x 1) b.addresses ≡ true) is_b inside) (subst (λ (b : Block). b.contents x ≡ byte x0 p0) is_b holds)
+      ]
+
+      covers : Covers G (with_entry bm k (address, t.at, table_end t))
+      covers i rs tb te at h from to = elim (which i rs tb te at) [
+        | inr old ↦ its.covers i rs tb te old h from to
+        | inl (_, _, tb_is, te_is) ↦ may h (omega (tb_is, from)) (omega (te_is, to))
+      ]
+
+      residues : Residues (with_entry bm k (address, t.at, table_end t))
+      residues i rs tb te at = elim (which i rs tb te at) [
+        | inr old ↦ its.residues i rs tb te old
+        | inl (_, rs_is, tb_is, _) ↦ omega (near, rs_is, tb_is)
+      ]
+
+      clear' : Clear (with_entry bm k (address, t.at, table_end t)) lo hi
+      clear' i rs tb te at = elim (which i rs tb te at) [
+        | inr old ↦ its.clear i rs tb te old
+        | inl (_, _, tb_is, te_is) ↦ elim clear [ inl below ↦ inl (omega (below, te_is)) | inr above ↦ inr (omega (above, tb_is)) ]
+      ]
+
+  -- The map has the table's entry.
+  abbrev InMap : Map → Table → Type 0
+  InMap bm t = (k : BlockId) (b : Block) → find_block (holds_static t.item.id) 0 memory ≡ some (k, b) → bm k ≡ some (b.addresses.start, t.at, table_end t)
+
+  abbrev AllIn : Map → List Table → Type 0
+  AllIn bm [] = Unit
+  AllIn bm (t ∷ ts) = InMap bm t × AllIn bm ts
+
+  pub record WithTables (bm : Map) (ts : List Table) : Type 0 where
+    pub blocks : Map
+    pub follows : Follows m memory G lo hi blocks
+    pub before : (id : ℕ) (entry : ℕ × ℕ × ℕ) → bm id ≡ some entry → blocks id ≡ some entry
+    pub all_in : AllIn blocks ts
+
+  -- The tables that are left are not in the map with one more.
+  none_still : (bm : Map) (t : Table) (there : OneThere memory t) (us : List Table) → apart_from t us ≡ true → NoneYet bm memory us
+      → NoneYet (with_entry bm (its_block t there) (its_entry t there)) memory us
+  none_still bm t there [] _ _ = tt
+  none_still bm t (address, (k, b, found, its_at), near) (u ∷ us) apart ((free, outside), rest) =
+      let (differ, more) = both_hold _ _ apart in
+      let (places, others) = both_hold _ _ more in
+      let entry : ℕ × ℕ × ℕ = (address, t.at, table_end t) in
+      ((λ k' b' found'.
+          let differs : k' ≡ k → ⊥ = λ same.
+            let (i, k_is, at) = found_there (holds_static t.item.id) 0 memory k b found in
+            let (i', k'_is, at') = found_there (holds_static u.item.id) 0 memory k' b' found' in
+            let b_is : b ≡ b' = some-injective _ _ (sym at ∙ ap (get_elem? memory) {x = i} (omega (k_is, k'_is, same)) ∙ at') in
+            two_ids t.item.id u.item.id differ (sym (found_kind t.item.id 0 memory k b found) ∙ ap (λ (b : Block). b.kind) b_is ∙ found_kind u.item.id 0 memory k' b' found') in
+          entry_other bm k entry k' differs ∙ free k' b' found',
+        λ i rs tb te at. elim (same_or_not i k) [
+          | inl same ↦
+              let one : ◌≡◌ {A = ℕ × ℕ × ℕ} entry (rs, tb, te) = some-injective _ _ (sym (entry_at bm k entry) ∙ subst (λ j. with_entry bm k entry j ≡ some (rs, tb, te)) same at) in
+              let tb_is : t.at ≡ tb = ap (λ (p : ℕ × ℕ × ℕ). p.1) one in
+              let te_is : table_end t ≡ te = ap (λ (p : ℕ × ℕ × ℕ). p.2) one in
+              elim (one_holds (leb (table_end t) u.at) (leb (table_end u) t.at) places) [
+                | inl below ↦ inl (omega ((leb-eq-true_iff _ _).0 below, te_is))
+                | inr above ↦ inr (omega ((leb-eq-true_iff _ _).0 above, tb_is))
+              ]
+          | inr other ↦ outside i rs tb te (sym (entry_other bm k entry i other) ∙ at)
+        ]),
+       none_still bm t (address, (k, b, found, its_at), near) us others rest)
+    where
+      two_ids : (a b : ℕ) → not (eqb a b) ≡ true → RattleMemory.Memory.static a ≡ RattleMemory.Memory.static b → ⊥
+      two_ids a b differ same =
+          let is_same : a ≡ b = ap (λ (kind : BlockKind). elim kind [ RattleMemory.Memory.static id ↦ id | _ ↦ 0 ]) same in
+          cc only (sym differ ∙ ap not ((eqb-eq-true_iff a b).1 is_same))
+
+  pub with_tables : (ts : List Table) (bm : Map) → Follows m memory G lo hi bm → all_apart ts ≡ true → HasAll m G lo hi ts → AllThere memory ts → NoneYet bm memory ts → WithTables bm ts
+  with_tables [] bm its _ _ _ _ = record { blocks = bm; follows = its; before = λ _ _ at. at; all_in = tt }
+  with_tables (t ∷ ts) bm its apart (has, more_has) (there, more_there) ((free, outside), more_free) =
+      let (address, (k, b, found, (fixed, start, _, _, _)), near) = there in
+      let (apart_t, apart_ts) = both_hold _ _ apart in
+      let is_free : bm (its_block t there) ≡ none = free k b found in
+      let next : Map = with_entry bm k (address, t.at, table_end t) in
+      let rest : WithTables next ts =
+        with_tables ts next (one_more bm its t has there is_free outside) apart_ts more_has more_there (none_still bm t there ts apart_t more_free) in
+      record {
+        blocks = rest.blocks; follows = rest.follows;
+        before = λ id entry at. rest.before id entry
+          (entry_other bm k (address, t.at, table_end t) id (λ same. none-ne-some _ (sym is_free ∙ ap bm (sym same) ∙ at)) ∙ at);
+        all_in = ((λ k' b' found'.
+            let one : ◌≡◌ {A = BlockId × Block} (k, b) (k', b') = some-injective _ _ (sym found ∙ found') in
+            ap rest.blocks (sym (ap (λ (p : BlockId × Block). p.0) one)) ∙ rest.before k (address, t.at, table_end t) (entry_at bm k (address, t.at, table_end t))
+              ∙ ap (λ a. some (a, t.at, table_end t)) (sym start ∙ ap (λ (p : BlockId × Block). p.1.addresses.start) one)),
+          rest.all_in)
+      }
+
+  -- So the premise of the translation about tables holds,
+  pub tables_known : (ts : List Table) (blocks : Map) → AllIn blocks ts → AllThere memory ts → StaticsAt (tables_in ts) blocks memory
+  tables_known [] _ _ _ id w never = absurd (none-ne-some w never)
+  tables_known (t ∷ ts) blocks (in_map, more) ((address, (k, b, found, _), _), others) id w at = by_test (eqb t.item.id id)
+      (λ yes.
+        let id_is : t.item.id ≡ id = (eqb-eq-true_iff _ _).0 yes in
+        let w_is : t.at ≡ w = some-injective _ _ (rw yes at at) in
+        (k, b, b.addresses.start, t.at, table_end t, subst (λ id. find_block (holds_static id) 0 memory ≡ some (k, b)) id_is found, in_map k b found, omega w_is))
+      (λ no. tables_known ts blocks more others id w (rw no at at))
+
+  -- and the twin has the tables after a run that keeps what a translated function keeps.
+  pub tables_left : (all ts : List Table) (blocks : Map) {later : Memory} {m' : V.Mem} → HasAll m G lo hi ts → AllThere memory ts
+      → AllAt all ts → StaticsAt (tables_in all) blocks memory → KeepsBetween blocks (length memory) memory later → Mirror blocks m' later → AllHave m' ts
+  tables_left all [] _ _ _ _ _ _ _ = tt
+  tables_left all (t ∷ ts) blocks ((_, whole, _, _, _), more_has) ((address, found, _), more) (is, others) statics keeps mirror =
+      (table_left t.item.id t.at address t.size t.words (omega whole) is statics found keeps mirror, tables_left all ts blocks more_has more others statics keeps mirror)
+
+-- ## The same, as a test
+
+-- Byte `k` of half word `h` of the table is the one that `m` has there.
+abbrev has_byte : V.Mem → (at : ℕ) → List ℕ → (h k : ℕ) → Bool
+has_byte m at words h k = elim (get_elem? words h) [
+  | some v ↦ ltb v 65536 && (ltb (m (at / 2 + h)) 65536 && eqb (byte_at k v) (byte_at k (m (at / 2 + h))))
+  | none ↦ false
+]
+
+abbrev has_bytes : V.Mem → (at : ℕ) → List ℕ → ℕ → Bool
+has_bytes m at words zero = true
+has_bytes m at words (suc n) = has_byte m at words (n / 2) (n % 2) && has_bytes m at words n
+
+abbrev pub have : V.Mem → List Table → Bool
+have m [] = true
+have m (t ∷ ts) = has_bytes m t.at t.words t.size && have m ts
+
+tested : (m : V.Mem) (at : ℕ) (words : List ℕ) (h k v x : ℕ) → k < 2 → get_elem? words h ≡ some v → ByteIs k v x → ByteIs k (m (at / 2 + h)) x → has_byte m at words h k ≡ true
+tested m at words h k v x two is (small, v_small, v_is) (_, m_small, m_is) =
+    rw (is, (ltb-eq-true_iff _ _).1 v_small, (ltb-eq-true_iff _ _).1 m_small, (eqb-eq-true_iff _ _).1 (v_is ∙ sym m_is)) refl
+
+read_back : (m : V.Mem) (at : ℕ) (words : List ℕ) (h k : ℕ) → k < 2 → has_byte m at words h k ≡ true
+    → (v x : ℕ) × (get_elem? words h ≡ some v) × ByteIs k v x × ByteIs k (m (at / 2 + h)) x
+read_back m at words h k two is = by_word (get_elem? words h) refl
+  where
+    small_byte : (k v : ℕ) → v < 65536 → byte_at k v < 256
+    small_byte zero v small = omega
+    small_byte (suc _) v small = omega small
+
+    by_word : (found : Option ℕ) → get_elem? words h ≡ found → (v x : ℕ) × (get_elem? words h ≡ some v) × ByteIs k v x × ByteIs k (m (at / 2 + h)) x
+    by_word none at_h = absurd (cc only (rw at_h at is))
+    by_word (some v) at_h =
+        let (v_small, more) = both_hold (ltb v 65536) (ltb (m (at / 2 + h)) 65536 && eqb (byte_at k v) (byte_at k (m (at / 2 + h)))) (rw at_h at is) in
+        let (m_small, same) = both_hold (ltb (m (at / 2 + h)) 65536) (eqb (byte_at k v) (byte_at k (m (at / 2 + h)))) more in
+        let small : v < 65536 = (ltb-eq-true_iff _ _).0 v_small in
+        (v, byte_at k v, at_h, (small_byte k v small, small, refl), (small_byte k v small, (ltb-eq-true_iff _ _).0 m_small, sym ((eqb-eq-true_iff _ _).0 same)))
+
+test_bytes : (m : V.Mem) (at : ℕ) (words : List ℕ) (size n : ℕ) → n ≤ size → HasTable m at size words → has_bytes m at words n ≡ true
+test_bytes m at words size zero _ _ = refl
+test_bytes m at words size (suc n) le has =
+    let (v, x, is, one, other) = has (n / 2) (n % 2) omega (omega le) in
+    rw (tested m at words (n / 2) (n % 2) v x omega is one other, test_bytes m at words size n (omega le) has) refl
+
+bytes_tested : (m : V.Mem) (at : ℕ) (words : List ℕ) (n : ℕ) → has_bytes m at words n ≡ true → (i : ℕ) → i < n → has_byte m at words (i / 2) (i % 2) ≡ true
+bytes_tested m at words zero _ i lt = absurd (omega lt)
+bytes_tested m at words (suc n) is i lt =
+    let (first, more) = both_hold (has_byte m at words (n / 2) (n % 2)) (has_bytes m at words n) is in
+    by_test (eqb i n)
+      (λ yes. subst⁻¹ (λ i. has_byte m at words (i / 2) (i % 2) ≡ true) ((eqb-eq-true_iff i n).0 yes) first)
+      (λ no. bytes_tested m at words n more i (omega (lt, (eqb-eq-false_iff i n).0 no)))
+
+pub have_tested : (m : V.Mem) (ts : List Table) → AllHave m ts → have m ts ≡ true
+have_tested m [] _ = refl
+have_tested m (t ∷ ts) (has, more) = rw (test_bytes m t.at t.words t.size t.size omega has, have_tested m ts more) refl
+
+pub tested_have : (m : V.Mem) (ts : List Table) → have m ts ≡ true → AllHave m ts
+tested_have m [] _ = tt
+tested_have m (t ∷ ts) is =
+    let (first, more) = both_hold (has_bytes m t.at t.words t.size) (have m ts) is in
+    (λ h k two lt. read_back m t.at t.words h k two
+        (subst (λ (it : ℕ × ℕ). has_byte m t.at t.words it.0 it.1 ≡ true) (λ i. (half h k two i, rest h k two i)) (bytes_tested m t.at t.words t.size first (2 * h + k) lt)),
+      tested_have m ts more)
+  where
+    half : (h k : ℕ) → k < 2 → (2 * h + k) / 2 ≡ h
+    half h k two = omega two
+
+    rest : (h k : ℕ) → k < 2 → (2 * h + k) % 2 ≡ k
+    rest h k two = omega two
+
+-- ## Around a call
+
+-- The tables lie beside the message.
+abbrev pub Beside : (at size : ℕ) → List Table → Type 0
+Beside at size [] = Unit
+Beside at size (t ∷ ts) = ((at + size ≤ t.at) ⊎ (table_end t ≤ at)) × Beside at size ts
+
+pub more_allowed : {m : V.Mem} {G G' : ℕ → Bool} {lo hi : ℕ} → ((h : ℕ) → G h ≡ true → G' h ≡ true) → (ts : List Table) → HasAll m G lo hi ts → HasAll m G' lo hi ts
+more_allowed more [] _ = tt
+more_allowed {m = m} more (t ∷ ts) ((has, whole, ends, may, clear), others) = ((has, whole, ends, (λ h from to. more h (may h from to)), clear), more_allowed {m = m} more ts others)
+
+-- Rattle's memory has them in every state that a run reaches (`TablesHold.table_at`).
+pub all_there : (program : Program) (narrow : program.declarations.target.pointer_size ≡ bits32) (little : program.declarations.target.endianness ≡ little_endian)
+    (aligned : 4 ≤ min program.declarations.target.int_max_align program.declarations.target.pointer_align) (types : TypeDefs) (defs_ok : TypesOK types program.declarations)
+    (invocation : Invocation) (first : State) (starts : Starts program invocation first) → Safe {program = program} first
+    → {threads : List Thread} {world : World} → Steps program first (running threads world)
+    → (ts : List Table) → AreTables types ts → Among program.statics ts → PlacedAs starts.0.of_static ts → AllThere world.memory ts
+all_there _ _ _ _ _ _ _ _ _ _ _ [] _ _ _ = tt
+all_there program narrow little aligned types defs_ok invocation first starts safe {world = world} steps (t ∷ ts) ((is_table, sized, fixed), others) (among, more_among) (near, more_near) =
+    ((starts.0.of_static t.item.id,
+        subst (λ size. Found t.item.id (starts.0.of_static t.item.id) size t.words false world.memory) sized
+          (table_at program narrow little aligned types defs_ok invocation first starts safe steps t.index t.item t.words among is_table fixed), near),
+     all_there program narrow little aligned types defs_ok invocation first starts safe steps ts others more_among more_near)

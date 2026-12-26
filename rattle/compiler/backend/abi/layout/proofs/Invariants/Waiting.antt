@@ -11,12 +11,14 @@ from Rattle.layout.specs.Internal.Opening use AreShallow, FieldsFilled, Fills
 from Rattle.layout.specs.Internal.Ranges use KnowsAll
 from Rattle.layout.specs.Internal.SoFar use FieldsSoFar
 from Rattle.layout.specs.Types.WaitingProgress use Progress
+from Rattle.layout.specs.Word use target_of
 from Rattle.layout.types use concrete-Node as Node, error-Error as Error
 from Rattle.mir.types use ty-Ty as Ty
 from RattleGenerated.Prelude use Result
 use RattleLanguage.Types
 from RattleUsable.Conditions use Each
 from std.List use List
+from std.Path use ◌≡◌
 
 abbrev pub waiting-impl-Fields-a-fill : goal.waiting-impl-Fields-a-fill-given {0}
 waiting-impl-Fields-a-fill = record {
@@ -30,6 +32,7 @@ waiting-impl-Fields-a-fill = record {
         → FieldsFilled nodes now.memo.now now.self.old;
     so_far :
         (m : Meaning) (values : Types.Environment) (whole : List Ty)
+        → m.program.target ≡ target_of now.memo.now.word
         → Each (IsRight m) now.memo.now.entries
         → Agrees m now.environment.now values
         → FieldsSoFar m now.depth values whole now.args.self.old.left now.args.self.old.done

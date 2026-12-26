@@ -1,0 +1,390 @@
+# Read and found to say the same: see docs/MESSAGE_CLOSED.md. Made by statement.sh, not by hand.
+
+## AnTT
+@ src/Message.antt verdict_main_twin
+{program : Program} → {Input : Type 0} → {loader : Loader Input} → {claim : Input → Claim {κ, μ}} → (config : RuntimeConfig) → (correct : IsCorrectForAllInputs loader program main_id claim) → (input : Input) → (may_give : loader.may_give input ≡ true) → (functions : Functions) → (specialized : AreSpecialized (loaded loader program main_id input) functions) → (ignore_ids : CallsIgnoreIds program.system_calls) → (is_it : IsMessage (given_out config correct input may_give functions specialized ignore_ids)) → (fits : Fits (out config correct input may_give functions specialized ignore_ids is_it).declarations.types (out config correct input may_give functions specialized ignore_ids is_it).declarations.impls (out config correct input may_give functions specialized ignore_ids is_it).declarations.any_trait (out config correct input may_give functions specialized ignore_ids is_it).declarations.thread_locals (out config correct input may_give functions specialized ignore_ids is_it).functions (out config correct input may_give functions specialized ignore_ids is_it).statics (out config correct input may_give functions specialized ignore_ids is_it).system_calls (out config correct input may_give functions specialized ignore_ids is_it).foreign) → (its_receive : (out config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_receive ≡ some receive) → (its_complete : (out config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_complete ≡ some complete) → (first : State) → (starts : Starts (its_program config correct input may_give functions specialized ignore_ids is_it) message_main first) → (words : List ℕ) → (its_message : IsBytes words) → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (kernels : Kernels) → (own : String → ℕ → ℕ → Bool) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → (its : ImageHas words at reply c kernels G top m) → (e : V.Locals) → Answers (out config correct input may_give functions specialized ignore_ids is_it).declarations.types (out config correct input may_give functions specialized ignore_ids is_it).declarations.impls (out config correct input may_give functions specialized ignore_ids is_it).declarations.any_trait (out config correct input may_give functions specialized ignore_ids is_it).declarations.thread_locals (out config correct input may_give functions specialized ignore_ids is_it).functions (out config correct input may_give functions specialized ignore_ids is_it).statics (out config correct input may_give functions specialized ignore_ids is_it).system_calls (out config correct input may_give functions specialized ignore_ids is_it).foreign fits its_receive its_complete (safe config correct input may_give functions specialized ignore_ids is_it) first starts words its_message at reply c kernels own G top m its e
+
+@ src/Message.antt verdict_main_meets
+{program : Program} → {Input : Type 0} → {loader : Loader Input} → {claim : Input → Claim {κ, μ}} → (config : RuntimeConfig) → (correct : IsCorrectForAllInputs loader program main_id claim) → (input : Input) → (may_give : loader.may_give input ≡ true) → (functions : Functions) → (specialized : AreSpecialized (loaded loader program main_id input) functions) → (ignore_ids : CallsIgnoreIds program.system_calls) → (is_it : IsMessage (given_out config correct input may_give functions specialized ignore_ids)) → (fits : Fits (out config correct input may_give functions specialized ignore_ids is_it).declarations.types (out config correct input may_give functions specialized ignore_ids is_it).declarations.impls (out config correct input may_give functions specialized ignore_ids is_it).declarations.any_trait (out config correct input may_give functions specialized ignore_ids is_it).declarations.thread_locals (out config correct input may_give functions specialized ignore_ids is_it).functions (out config correct input may_give functions specialized ignore_ids is_it).statics (out config correct input may_give functions specialized ignore_ids is_it).system_calls (out config correct input may_give functions specialized ignore_ids is_it).foreign) → (its_receive : (out config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_receive ≡ some receive) → (its_complete : (out config correct input may_give functions specialized ignore_ids is_it).system_calls vspa_complete ≡ some complete) → (first : State) → (starts : Starts (its_program config correct input may_give functions specialized ignore_ids is_it) message_main first) → (words : List ℕ) → (its_message : IsBytes words) → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (kernels : Kernels) → (own : String → ℕ → ℕ → Bool) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → (its : ImageHas words at reply c kernels G top m) → (e : V.Locals) → let it : Answers (out config correct input may_give functions specialized ignore_ids is_it).declarations.types (out config correct input may_give functions specialized ignore_ids is_it).declarations.impls (out config correct input may_give functions specialized ignore_ids is_it).declarations.any_trait (out config correct input may_give functions specialized ignore_ids is_it).declarations.thread_locals (out config correct input may_give functions specialized ignore_ids is_it).functions (out config correct input may_give functions specialized ignore_ids is_it).statics (out config correct input may_give functions specialized ignore_ids is_it).system_calls (out config correct input may_give functions specialized ignore_ids is_it).foreign fits its_receive its_complete (safe config correct input may_give functions specialized ignore_ids is_it) first starts words its_message at reply c kernels own G top m its e = verdict_main_twin config correct input may_give functions specialized ignore_ids is_it fits its_receive its_complete first starts words its_message at reply c kernels own G top m its e in ∥ (claim input).ensures 0 (received_log words ++ answered (V.load_value m V.bits32 at) it.status it.sent) ∥₁
+
+@ src/TwinMain.antt main_twin
+(more_types : TypeId → Option TypeDefinition) → (impls : ImplId → Option Impl) → (any_trait : TraitId) → (thread_locals : StaticId → Option ThreadLocal) → (more_functions : FunctionId → Option Function) → (statics : List Static) → (system_calls : String → Option SystemCall) → (foreign : FunctionId → List Value → Concrete → Tree (Op ⊕ Call) Value) → (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign) → (its_receive : system_calls vspa_receive ≡ some receive) → (its_complete : system_calls vspa_complete ≡ some complete) → (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first) → (first : State) → (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first) → (message : List ℕ) → (its_message : Message message) → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (kernels : Kernels) → (own : String → ℕ → ℕ → Bool) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → (its : ImageHas message at reply c kernels G top m) → (e : V.Locals) → Answers more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its e
+
+@ src/TwinMain.antt ImageHas
+record ImageHas (message : List {0} ℕ) (at : ℕ) (reply : ℕ) (c : Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : Mem) : Type 0 where
+  lo : ℕ
+  hi : ℕ
+  whole : ◌≡◌ {0} ℕ (◌%◌ at (\nat 4)) (\nat 0)
+  ends : ◌≤◌ (◌+◌ at (\nat 8320)) (\nat 4294967296)
+  holds : (i : ℕ) → ◌<◌ i (\nat 4160) → ◌≡◌ {0} ℕ (m (◌+◌ (◌/◌ at (\nat 2)) i)) (◌+◌ (nth message (◌*◌ (\nat 2) i)) (◌*◌ (\nat 256) (nth message (◌+◌ (◌*◌ (\nat 2) i) (\nat 1)))))
+  allowed : (i : ℕ) → ◌<◌ i (\nat 4160) → ◌≡◌ {0} Bool (G (◌+◌ (◌/◌ at (\nat 2)) i)) true
+  clear : ◌⊎◌ {0, 0} (◌≤◌ (◌+◌ at (\nat 8320)) lo) (◌≤◌ hi at)
+  above : ◌≤◌ lo (◌+◌ top (\nat 64))
+  fits : ◌≤◌ (◌+◌ (◌+◌ top (\nat 56)) (message_run_need (\string "run"))) hi
+  below : ◌≤◌ hi (\nat 4294967296)
+  even : ◌≡◌ {0} ℕ (◌%◌ top (\nat 4)) (\nat 0)
+  small : (h : ℕ) → ◌<◌ (m h) (\nat 65536)
+  known : (x : List {0} ℕ → List {0} ℕ) × ◌≡◌ {0} (Option {0} (List {0} ℕ → List {0} ℕ)) (kernels c) (some x) × ((request : ℕ) → (status : ℕ) → ◌≡◌ {0} (List {0} ℕ) (x (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) []))))) [])
+  may : (request : ℕ) → (status : ℕ) → ◌≡◌ {0} Bool (c.pre (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) []))))) true
+  writes : (request : ℕ) → (status : ℕ) → (m' : Mem) → ◌≡◌ {0} Bool (all_in G (written (c.sem (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) [])))) m').1)) true
+
+
+@ src/TwinMain.antt Answers
+record Answers (more_types : TypeId → Option {0} TypeDefinition) (impls : ImplId → Option {0} Impl) (any_trait : TraitId) (thread_locals : StaticId → Option {0} ThreadLocal) (more_functions : FunctionId → Option {0} Function) (statics : List {0} Static) (system_calls : String → Option {0} SystemCall) (foreign : FunctionId → List {0} Value → Concrete → Tree (◌⊕◌ Op Call) Value) (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign) (its_receive : ◌≡◌ {0} (Option {0} SystemCall) (system_calls (\string "vspa_receive")) (some receive)) (its_complete : ◌≡◌ {0} (Option {0} SystemCall) (system_calls (\string "vspa_complete")) (some complete)) (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first → Safe (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) first) (first : State) (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first) (message : List {0} ℕ) (its_message : Message message) (at : ℕ) (reply : ℕ) (c : Foreign) (kernels : Kernels) (own : String → ℕ → ℕ → Bool) (G : ℕ → Bool) (top : ℕ) (m : Mem) (its : ImageHas message at reply c kernels G top m) (e : Locals) : Type 0 where
+  fuel : ℕ
+  status : ℕ
+  after_run : Mem
+  word : ◌<◌ status (\nat 4294967296)
+  halves : (h : ℕ) → ◌<◌ (after_run h) (\nat 65536)
+  ends : ◌≡◌ {0} Told (exec_told kernels own (image at reply c) G fuel top (entering at reply c) e m) (inr record {0 = done; 1 = set_l e (\nat 0) (\nat 0); 2 = apply_writes after_run (c.sem (◌∷◌ reply (◌∷◌ (request.@abbrev at m) (◌∷◌ status (◌∷◌ (\nat 0) [])))) after_run).1})
+  sent : List {0} ℕ
+  is_sent : IsSent (\nat 4160) after_run (◌/◌ at (\nat 2)) sent
+  steps : Steps (program.@abbrev more_types impls any_trait thread_locals more_functions statics system_calls foreign) first (halted (returned (int u8 (pos (\nat 0)))) (◌++◌ {0} Event (received_log message) (answered (request.@abbrev at m) status sent)))
+
+
+@ src/TwinMain.antt request
+request.@abbrev : ℕ → Mem → ℕ
+request.@abbrev = λ at m. load_value m bits32 at
+
+request : (more_types : TypeId → Option {0} TypeDefinition) → (impls : ImplId → Option {0} Impl) → (any_trait : TraitId) → (thread_locals : StaticId → Option {0} ThreadLocal) → (more_functions : FunctionId → Option {0} Function) → (statics : List {0} Static) → (system_calls : String → Option {0} SystemCall) → (foreign : FunctionId → List {0} Value → Concrete → Tree (◌⊕◌ Op Call) Value) → Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign → ◌≡◌ {0} (Option {0} SystemCall) (system_calls (\string "vspa_receive")) (some receive) → ◌≡◌ {0} (Option {0} SystemCall) (system_calls (\string "vspa_complete")) (some complete) → ((first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first → Safe (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) first) → (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first → (message : List {0} ℕ) → Message message → (at : ℕ) → (reply : ℕ) → (c : Foreign) → (kernels : Kernels) → (String → ℕ → ℕ → Bool) → (G : ℕ → Bool) → (top : ℕ) → (m : Mem) → ImageHas message at reply c kernels G top m → ℕ
+request = λ more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its. request.@abbrev at m
+
+
+@ src/TwinMain.antt entering
+entering.@abbrev : Stmts
+entering.@abbrev = ◌⸴◌ (call (\nat 0) (fn (\string "main")) []) snil
+
+entering : ℕ → ℕ → Foreign → Stmts
+entering = λ at reply c. entering.@abbrev
+
+
+@ src/MainTwin.antt nth
+nth : List {0} ℕ → ℕ → ℕ
+nth = let nth.@elim : List {0} ℕ → ℕ → ℕ = elim List {0, 0} ℕ (λ x. ℕ → ℕ) (λ x. \nat 0) (λ n rest hrest x. elim ℕ {0} (λ x'. ℕ) n (λ i hi. hrest i) x) in λ x x'. nth.@elim x x'
+
+
+@ src/Sent.antt IsSent
+record IsSent (count : ℕ) (m : Mem) (h : ℕ) (sent : List {0} ℕ) : Type 0 where
+  size : ◌≡◌ {0} ℕ (length {0} Byte (map {0, 0} ℕ Byte letter sent)) (◌*◌ (\nat 2) count)
+  count_is : ◌≡◌ {0} ℕ (length {0} ℕ sent) (◌*◌ (\nat 2) count)
+  bytes : ◌≡◌ {0} Bool (all Byte is_byte (map {0, 0} ℕ Byte letter sent)) true
+  holds : (i : ℕ) → ◌<◌ i count → ◌≡◌ {0} ℕ (m (◌+◌ h i)) (◌+◌ (nth sent (◌*◌ (\nat 2) i)) (◌*◌ (\nat 256) (nth sent (◌+◌ (◌*◌ (\nat 2) i) (\nat 1)))))
+
+
+@ src/MainRuns.antt letter
+letter : ℕ → Byte
+letter = λ n. byte n no_provenance
+
+
+@ src/MainRuns.antt Message
+record Message (message : List {0} ℕ) : Type 0 where
+  size : ◌≡◌ {0} ℕ (length {0} Byte (map {0, 0} ℕ Byte letter message)) (\nat 8320)
+  count : ◌≡◌ {0} ℕ (length {0} ℕ message) (\nat 8320)
+  bytes : ◌≡◌ {0} Bool (all Byte is_byte (map {0, 0} ℕ Byte letter message)) true
+
+
+@ src/MainRuns.antt asks
+asks : SystemRequest
+asks = record {name = \string "vspa_receive"; arguments = ◌∷◌ (\nat 8320) []; sent = []}
+
+
+@ src/MainRuns.antt received_log
+received_log : List {0} ℕ → List {0} Event
+received_log = λ message. ◌∷◌ (requested (\nat 0) asks) (◌∷◌ (replied (\nat 0) record {request = asks; received = ◌∷◌ message []; result = pos (\nat 8320)}) [])
+
+
+@ src/MainRuns.antt answers_with
+answers_with : ℕ → ℕ → List {0} ℕ → SystemRequest
+answers_with = λ request status sent. record {name = \string "vspa_complete"; arguments = ◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) (◌∷◌ (\nat 8320) []))); sent = ◌∷◌ sent []}
+
+
+@ src/MainRuns.antt reply_to
+reply_to : SystemRequest → Exchange
+reply_to = λ request. record {request = request; received = []; result = pos (\nat 0)}
+
+
+@ src/MainRuns.antt answered
+answered : ℕ → ℕ → List {0} ℕ → List {0} Event
+answered = λ request status sent. ◌∷◌ (requested (\nat 0) (answers_with request status sent)) (◌∷◌ (replied (\nat 0) (reply_to (answers_with request status sent))) [])
+
+
+@ src/MessageAnswers.antt Fits
+Fits : (TypeId → Option {0} TypeDefinition) → (ImplId → Option {0} Impl) → TraitId → (StaticId → Option {0} ThreadLocal) → (FunctionId → Option {0} Function) → List {0} Static → (String → Option {0} SystemCall) → (FunctionId → List {0} Value → Concrete → Tree (◌⊕◌ Op Call) Value) → Type 0
+Fits = λ more_types impls any_trait thread_locals more_functions statics system_calls foreign. ◌<◌ (◌+◌ (◌+◌ (statics_room (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) (slack more_types impls any_trait thread_locals more_functions statics system_calls foreign) (rooms more_types impls any_trait thread_locals more_functions statics system_calls foreign) [] statics) (\nat 131072)) (slack more_types impls any_trait thread_locals more_functions statics system_calls foreign)) (address_space vspa2)
+
+
+@ src/WordRoutine.antt cut
+cut : Foreign → Foreign
+cut = λ c. record {sym = c.sym; kinds = c.kinds; sem = λ list m. c.sem (map {0, 0} ℕ ℕ to_word list) (to_halves m); result = c.result; pre = λ x. true}
+
+
+@ src/WordRoutine.antt WordImageHas
+record WordImageHas (message : List {0} ℕ) (at : ℕ) (reply : ℕ) (c : Foreign) (kernels : Kernels) (G : ℕ → Bool) (top : ℕ) (m : Mem) : Type 0 where
+  lo : ℕ
+  hi : ℕ
+  whole : ◌≡◌ {0} ℕ (◌%◌ at (\nat 4)) (\nat 0)
+  ends : ◌≤◌ (◌+◌ at (\nat 8320)) (\nat 4294967296)
+  reply_word : ◌<◌ reply (\nat 4294967296)
+  holds : (i : ℕ) → ◌<◌ i (\nat 4160) → ◌≡◌ {0} ℕ (m (◌+◌ (◌/◌ at (\nat 2)) i)) (◌+◌ (nth message (◌*◌ (\nat 2) i)) (◌*◌ (\nat 256) (nth message (◌+◌ (◌*◌ (\nat 2) i) (\nat 1)))))
+  allowed : (i : ℕ) → ◌<◌ i (\nat 4160) → ◌≡◌ {0} Bool (G (◌+◌ (◌/◌ at (\nat 2)) i)) true
+  clear : ◌⊎◌ {0, 0} (◌≤◌ (◌+◌ at (\nat 8320)) lo) (◌≤◌ hi at)
+  above : ◌≤◌ lo (◌+◌ top (\nat 64))
+  fits : ◌≤◌ (◌+◌ (◌+◌ top (\nat 56)) (message_run_need (\string "run"))) hi
+  below : ◌≤◌ hi (\nat 4294967296)
+  even : ◌≡◌ {0} ℕ (◌%◌ top (\nat 4)) (\nat 0)
+  small : (h : ℕ) → ◌<◌ (m h) (\nat 65536)
+  known : (x : List {0} ℕ → List {0} ℕ) × ◌≡◌ {0} (Option {0} (List {0} ℕ → List {0} ℕ)) (kernels (cut c)) (some x) × ((request : ℕ) → (status : ℕ) → ◌≡◌ {0} (List {0} ℕ) (x (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) []))))) [])
+  writes : (request : ℕ) → (status : ℕ) → ◌<◌ request (\nat 4294967296) → ◌<◌ status (\nat 4294967296) → (m' : Mem) → ((h : ℕ) → ◌<◌ (m' h) (\nat 65536)) → ◌≡◌ {0} Bool (all_in G (written (c.sem (◌∷◌ reply (◌∷◌ request (◌∷◌ status (◌∷◌ (\nat 0) [])))) m').1)) true
+
+
+@ src/WordRoutine.antt cut_image
+(message : List ℕ) → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (kernels : Kernels) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → WordImageHas message at reply c kernels G top m → ImageHas message at reply (cut c) kernels G top m
+
+@ src/WordRoutine.antt words_twin
+(more_types : TypeId → Option TypeDefinition) → (impls : ImplId → Option Impl) → (any_trait : TraitId) → (thread_locals : StaticId → Option ThreadLocal) → (more_functions : FunctionId → Option Function) → (statics : List Static) → (system_calls : String → Option SystemCall) → (foreign : FunctionId → List Value → Concrete → Tree (Op ⊕ Call) Value) → (fits : Fits more_types impls any_trait thread_locals more_functions statics system_calls foreign) → (its_receive : system_calls vspa_receive ≡ some receive) → (its_complete : system_calls vspa_complete ≡ some complete) → (safe : (first : State) → Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first → Safe {program = its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign} first) → (first : State) → (starts : Starts (its_program more_types impls any_trait thread_locals more_functions statics system_calls foreign) message_main first) → (message : List ℕ) → (its_message : Message message) → (at : ℕ) → (reply : ℕ) → (c : V.Foreign) → (kernels : Kernels) → (own : String → ℕ → ℕ → Bool) → (G : ℕ → Bool) → (top : ℕ) → (m : V.Mem) → (its : WordImageHas message at reply c kernels G top m) → (e : V.Locals) → exec_told kernels own (image at reply (cut c)) G (twin more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its e).fuel top (entering at reply (cut c)) e m ≡ inr (V.done, V.set_l e 0 0, V.apply_writes (twin more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its e).after_run (c.sem (reply ∷ V.load_value m V.bits32 at ∷ (twin more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its e).status ∷ 0 ∷ []) (twin more_types impls any_trait thread_locals more_functions statics system_calls foreign fits its_receive its_complete safe first starts message its_message at reply c kernels own G top m its e).after_run).1)
+
+## Lean
+
+def Vspa.Backend.SourceGives : (Mir.Foreign → Mir.Program) →
+  String → EntryCalls.Place → Nat → (List Nat → Vspa.Word → Vspa.Word → List Nat → Prop) → Prop :=
+fun Q name q need Contract =>
+  ∀ (words : List Nat) (c : Mir.Foreign) (G : Nat → Bool) (top : Nat) (m : Nat → Vspa.Half) (lo hi : Nat),
+    ImageHas words q need c G top m lo hi →
+      ∀ (e : Nat → Vspa.Word),
+        ∃ fuel status after sent,
+          HoldsBytes after (q.message / 2) (q.size / 2) sent ∧
+            Contract words (readWord m (q.message / 2)) status sent ∧
+              Mir.execG G (Q c) fuel top [Mir.Stmt.call 0 (Mir.Callee.fn name) []] e m =
+                some
+                  (Mir.Res.done, Mir.setL e 0 0#32,
+                    Mir.applyWrites after
+                      (c.sem [BitVec.ofNat 32 q.reply, readWord m (q.message / 2), status, 0#32] after).snd)
+structure Vspa.Backend.ImageHas (words : List Nat) (q : EntryCalls.Place) (need : Nat) (c : Mir.Foreign)
+  (G : Nat → Bool) (top : Nat) (m : Nat → Vspa.Half) (lo hi : Nat) : Prop
+number of parameters: 9
+fields:
+  Vspa.Backend.ImageHas.whole : q.message % 4 = 0
+  Vspa.Backend.ImageHas.ends : q.message + q.size ≤ 4294967296
+  Vspa.Backend.ImageHas.message : HoldsBytes m (q.message / 2) (q.size / 2) words
+  Vspa.Backend.ImageHas.allowed : ∀ (i : Nat), i < q.size / 2 → G (q.message / 2 + i) = true
+  Vspa.Backend.ImageHas.clear : q.message + q.size ≤ lo ∨ hi ≤ q.message
+  Vspa.Backend.ImageHas.above : lo ≤ top + 64
+  Vspa.Backend.ImageHas.fits : top + need ≤ hi
+  Vspa.Backend.ImageHas.below : hi ≤ 4294967296
+  Vspa.Backend.ImageHas.even : top % 4 = 0
+  Vspa.Backend.ImageHas.reads : ∀ (request status : Vspa.Word) (h : Nat),
+      ¬c.reads [BitVec.ofNat 32 q.reply, request, status, 0#32] h
+  Vspa.Backend.ImageHas.may : ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half),
+      c.pre [BitVec.ofNat 32 q.reply, request, status, 0#32] m'
+  Vspa.Backend.ImageHas.writes : ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half) (w : Nat × Vspa.Half),
+      w ∈ (c.sem [BitVec.ofNat 32 q.reply, request, status, 0#32] m').snd → G w.fst = true
+constructor:
+  Vspa.Backend.ImageHas.mk {words : List Nat} {q : EntryCalls.Place} {need : Nat} {c : Mir.Foreign} {G : Nat → Bool}
+    {top : Nat} {m : Nat → Vspa.Half} {lo hi : Nat} (whole : q.message % 4 = 0) (ends : q.message + q.size ≤ 4294967296)
+    (message : HoldsBytes m (q.message / 2) (q.size / 2) words)
+    (allowed : ∀ (i : Nat), i < q.size / 2 → G (q.message / 2 + i) = true)
+    (clear : q.message + q.size ≤ lo ∨ hi ≤ q.message) (above : lo ≤ top + 64) (fits : top + need ≤ hi)
+    (below : hi ≤ 4294967296) (even : top % 4 = 0)
+    (reads : ∀ (request status : Vspa.Word) (h : Nat), ¬c.reads [BitVec.ofNat 32 q.reply, request, status, 0#32] h)
+    (may :
+      ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half), c.pre [BitVec.ofNat 32 q.reply, request, status, 0#32] m')
+    (writes :
+      ∀ (request status : Vspa.Word) (m' : Nat → Vspa.Half) (w : Nat × Vspa.Half),
+        w ∈ (c.sem [BitVec.ofNat 32 q.reply, request, status, 0#32] m').snd → G w.fst = true) :
+    ImageHas words q need c G top m lo hi
+structure Vspa.Backend.HoldsBytes (m : Nat → Vspa.Half) (h n : Nat) (bs : List Nat) : Prop
+number of parameters: 4
+fields:
+  Vspa.Backend.HoldsBytes.size : bs.length = 2 * n
+  Vspa.Backend.HoldsBytes.bytes : ∀ (b : Nat), b ∈ bs → b < 256
+  Vspa.Backend.HoldsBytes.holds : ∀ (i : Nat),
+      i < n → BitVec.toNat (m (h + i)) = bs.getD (2 * i) 0 + 256 * bs.getD (2 * i + 1) 0
+constructor:
+  Vspa.Backend.HoldsBytes.mk {m : Nat → Vspa.Half} {h n : Nat} {bs : List Nat} (size : bs.length = 2 * n)
+    (bytes : ∀ (b : Nat), b ∈ bs → b < 256)
+    (holds : ∀ (i : Nat), i < n → BitVec.toNat (m (h + i)) = bs.getD (2 * i) 0 + 256 * bs.getD (2 * i + 1) 0) :
+    HoldsBytes m h n bs
+structure Vspa.Backend.Mir.Foreign : Type
+number of parameters: 0
+fields:
+  Vspa.Backend.Mir.Foreign.sym : String
+  Vspa.Backend.Mir.Foreign.kinds : List CArg
+  Vspa.Backend.Mir.Foreign.sem : List Vspa.Word → (Nat → Vspa.Half) → Vspa.Word × List (Nat × Vspa.Half)
+  Vspa.Backend.Mir.Foreign.pre : List Vspa.Word → (Nat → Vspa.Half) → Prop :=
+    fun x x_1 => True
+  Vspa.Backend.Mir.Foreign.reads : List Vspa.Word → Nat → Prop :=
+    fun x x_1 => True
+  Vspa.Backend.Mir.Foreign.result : Bool :=
+    true
+constructor:
+  Vspa.Backend.Mir.Foreign.mk (sym : String) (kinds : List CArg)
+    (sem : List Vspa.Word → (Nat → Vspa.Half) → Vspa.Word × List (Nat × Vspa.Half))
+    (pre : List Vspa.Word → (Nat → Vspa.Half) → Prop) (reads : List Vspa.Word → Nat → Prop) (result : Bool) :
+    Mir.Foreign
+
+## The contract, for `Contract` in Lean
+
+fn main() -> u8
+    always io { specs.Own specs.InOrder io.log }
+    ensures io { specs.Ends result io.log }
+
+abbrev pub word : (message : List ℕ) (index : ℕ) → ℕ
+word message index = get_or message index 0
+
+abbrev pub are_apart : (y x n : ℕ) → Bool
+are_apart y x n = leb (x + n) y || leb (y + n) x
+
+abbrev pub is_inside : (line n : ℕ) → Bool
+is_inside line n = leb 1 line && leb (line + n) 65
+
+abbrev pub may_copy : (y x n : ℕ) → Bool
+may_copy y x n = (is_inside y n && is_inside x n) && are_apart y x n
+
+-- The lines from y on are those from x on, and every other word is as it was.
+abbrev pub copied : (y x n : ℕ) (before : List ℕ) → List ℕ
+copied y x n before =
+    take (32 * y) before ++ (take (32 * n) (drop (32 * x) before) ++ drop (32 * (y + n)) before)
+
+abbrev pub Answers : (before : List ℕ) (status : ℕ) (after : List ℕ) → Type 0
+Answers before status after =
+    let y = word before 1 in
+    let x = word before 2 in
+    let n = word before 3 in
+    cond (may_copy y x n) ((status ≡ 1) × (after ≡ copied y x n before))
+      ((status ≡ 2) × (after ≡ before))
+
+-- It asks for a message once, and answers it at most once. It makes no other call.
+abbrev pub Asked : List Exchange → Type 0
+Asked log = (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 2080)
+
+-- Either there was no message, or the program got one and answered it.
+abbrev pub Declines : List Exchange → Type 0
+Declines log =
+    (asked : Exchange) × (log ≡ [ asked ]) × (asked.request ≡ for_room 2080)
+    × (is_message 2080 asked.result ≡ false)
+
+abbrev pub Serves : List Exchange → Type 0
+Serves log =
+    (asked : Exchange) × (answer : Exchange) × (status : ℕ) × (after : List ℕ)
+    × (log ≡ [ asked, answer ])
+    × (asked.request ≡ for_room 2080)
+    × (length (get_or asked.received 0 []) ≡ 4 * 2080)
+    × Answers (words_in 2080 (get_or asked.received 0 [])) status after
+    × (answer.request ≡ with_answer (word (words_in 2080 (get_or asked.received 0 [])) 0) status 0 after)
+
+abbrev pub InOrder : List Exchange → Type 0
+InOrder log = Asked log ⊎ Serves log
+
+-- By the clause before, its own calls are all that it makes.
+abbrev pub Ends : (code : ℕ) → Log → Type 0
+Ends code log = cond (eqb code 0) (Serves (own_calls log)) (Declines (own_calls log))
+
+## The names of the first part, in full
+
+ℕ = Prim.Native.Nat.ℕ
+◌%◌ = Prim.Native.Nat.◌%◌
+◌*◌ = Prim.Native.Nat.◌*◌
+◌+◌ = Prim.Native.Nat.◌+◌
+◌/◌ = Prim.Native.Nat.◌/◌
+◌<◌ = Prim.Native.Nat.◌<◌
+◌≤◌ = Prim.Native.Nat.◌≤◌
+String = Prim.Native.String.String
+Call = RattleDenotation.Operations.Call
+Op = RattleDenotation.Operations.Op
+Event = RattleDenotation.Platform.Event
+Exchange = RattleDenotation.Platform.Exchange
+SystemCall = RattleDenotation.Platform.SystemCall
+SystemRequest = RattleDenotation.Platform.SystemRequest
+replied = RattleDenotation.Platform.replied
+requested = RattleDenotation.Platform.requested
+pos = RattleIntegers.Integer.pos
+is_byte = RattleLanguage.Layout.Scalars.is_byte
+all = RattleLanguage.Options.all
+Function = RattleLanguage.Syntax.Function
+FunctionId = RattleLanguage.Syntax.FunctionId
+Impl = RattleLanguage.Syntax.Impl
+ImplId = RattleLanguage.Syntax.ImplId
+Static = RattleLanguage.Syntax.Static
+StaticId = RattleLanguage.Syntax.StaticId
+ThreadLocal = RattleLanguage.Syntax.ThreadLocal
+TraitId = RattleLanguage.Syntax.TraitId
+TypeDefinition = RattleLanguage.Syntax.TypeDefinition
+TypeId = RattleLanguage.Syntax.TypeId
+u8 = RattleLanguage.Syntax.u8
+address_space = RattleLanguage.Target.address_space
+Concrete = RattleLanguage.Types.Concrete
+Byte = RattleLanguage.Value.Byte
+Value = RattleLanguage.Value.Value
+byte = RattleLanguage.Value.byte
+int = RattleLanguage.Value.int
+no_provenance = RattleLanguage.Value.no_provenance
+Starts = RattleMachine.Machine.Starts
+State = RattleMachine.Machine.State
+Steps = RattleMachine.Machine.Steps
+halted = RattleMachine.Machine.halted
+returned = RattleMachine.Machine.returned
+◌⊕◌ = RattleTrees.Node.◌⊕◌
+Tree = RattleTrees.Tree.Tree
+complete = RattleVspaHost.Messages.complete
+receive = RattleVspaHost.Messages.receive
+vspa2 = RattleVspaHost.Target.vspa2
+statics_room = VspaTranslation.Calm.statics_room
+Message = VspaTranslation.MainRuns.Message
+answered = VspaTranslation.MainRuns.answered
+answers_with = VspaTranslation.MainRuns.answers_with
+asks = VspaTranslation.MainRuns.asks
+letter = VspaTranslation.MainRuns.letter
+received_log = VspaTranslation.MainRuns.received_log
+reply_to = VspaTranslation.MainRuns.reply_to
+nth = VspaTranslation.MainTwin.nth
+message_run_need = VspaTranslation.Message.message_run_need
+Fits = VspaTranslation.MessageAnswers.Fits
+its_program = VspaTranslation.MessageAnswers.its_program
+message_main = VspaTranslation.MessageAnswers.message_main
+rooms = VspaTranslation.MessageRoom.rooms
+slack = VspaTranslation.MessageRoom.slack
+Foreign = VspaTranslation.Mir.Foreign
+Locals = VspaTranslation.Mir.Locals
+Mem = VspaTranslation.Mir.Mem
+Stmts = VspaTranslation.Mir.Stmts
+all_in = VspaTranslation.Mir.all_in
+apply_writes = VspaTranslation.Mir.apply_writes
+bits32 = VspaTranslation.Mir.bits32
+call = VspaTranslation.Mir.call
+done = VspaTranslation.Mir.done
+fn = VspaTranslation.Mir.fn
+load_value = VspaTranslation.Mir.load_value
+set_l = VspaTranslation.Mir.set_l
+snil = VspaTranslation.Mir.snil
+written = VspaTranslation.Mir.written
+◌⸴◌ = VspaTranslation.Mir.◌⸴◌
+Safe = VspaTranslation.Reached.Safe
+IsSent = VspaTranslation.Sent.IsSent
+Kernels = VspaTranslation.Told.Kernels
+Told = VspaTranslation.Told.Told
+exec_told = VspaTranslation.Told.exec_told
+Answers = VspaTranslation.TwinMain.Answers
+ImageHas = VspaTranslation.TwinMain.ImageHas
+entering = VspaTranslation.TwinMain.entering
+entering.@abbrev = VspaTranslation.TwinMain.entering.@abbrev
+image = VspaTranslation.TwinMain.image
+program.@abbrev = VspaTranslation.TwinMain.program.@abbrev
+request = VspaTranslation.TwinMain.request
+request.@abbrev = VspaTranslation.TwinMain.request.@abbrev
+WordImageHas = VspaTranslation.WordRoutine.WordImageHas
+cut = VspaTranslation.WordRoutine.cut
+to_halves = VspaTranslation.WordRoutine.to_halves
+to_word = VspaTranslation.WordRoutine.to_word
+length = native.List.length
+Bool = std.Bool.Bool
+true = std.Bool.true
+List = std.List.Defs.List
+[] = std.List.Defs.[]
+map = std.List.Defs.map
+◌++◌ = std.List.Defs.◌++◌
+◌∷◌ = std.List.Defs.◌∷◌
+inr = std.Logic.inr
+◌⊎◌ = std.Logic.◌⊎◌
+Option = std.Option.Option
+some = std.Option.some
+◌≡◌ = std.Path.◌≡◌

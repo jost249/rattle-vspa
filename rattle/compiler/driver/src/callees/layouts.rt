@@ -27,6 +27,10 @@ impl<'a> Items<'a> for &'a Finished {
     fn limits(&self) -> CompilationConfig {
         self.limits
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 impl Finished {

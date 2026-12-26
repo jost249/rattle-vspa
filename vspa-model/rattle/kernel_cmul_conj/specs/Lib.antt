@@ -1,0 +1,25 @@
+pub mod Formula
+pub from Rattle.line_kernels.specs use Bytes, LinesReq, Share, lent_at, words_at
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌≤◌
+pub from Rattle.line_kernels.specs use zipped_first, zipped_long
+from native.List use get_or, length, take
+from std.List use List
+pub from vspa.Vspa.Kernels use cmul_conj, cmul_word
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+use vspa.Vspa.Formula as F
+use Rattle.kernel_cmul_conj.specs.Formula as Printed
+
+pub enough : (n : ℕ) {l : ℕ} → l ≡ 32 * (n + 4) → 32 * n ≤ l
+enough n e = omega e
+
+-- The lines past the first `n` are loaded, but make no difference.
+pub cmul_conj_first : (n : ℕ) (a b : List ℕ) → cmul_conj n a b ≡ cmul_conj n (take (32 * n) a) (take (32 * n) b)
+cmul_conj_first n = zipped_first cmul_word (32 * n)
+
+-- The function that is printed from the kernel's formula in Lean is this one.
+pub cmul_word_same : (n : ℕ) (a b : List ℕ) (i : ℕ) → cmul_word (get_or a i 0) (get_or b i 0) ≡ Printed.cmul_conj_word n a b i
+unfolding cmul_word Printed.cmul_conj_word
+cmul_word_same n a b i = rw (F.half_low a i, F.half_high a i, F.half_low b i, F.half_high b i) refl
+
+pub cmul_conj_is : (n : ℕ) (a b : List ℕ) → length a ≡ 32 * (n + 4) → length b ≡ 32 * (n + 4) → cmul_conj n a b ≡ Printed.cmul_conj n a b
+cmul_conj_is n a b la lb = F.zipped_is cmul_word (Printed.cmul_conj_word n a b) (32 * n) 0 a b (λ i. cmul_word_same n a b i ∙ ap (Printed.cmul_conj_word n a b) omega) (enough n la) (enough n lb)

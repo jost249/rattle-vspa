@@ -1,0 +1,16 @@
+# A program that another processor uses by messages, over two line kernels that are proved in Lean: a filter and a correlation. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "detect_message",
+    axioms = ["kernel_fir16::fir16_kernel", "kernel_corr32::corr32_kernel"],
+    cc_deps = ["//rattle/fir_message:fir_c", "//rattle/corr_message:corr_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/kernel_fir16",
+        "//rattle/kernel_corr32",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

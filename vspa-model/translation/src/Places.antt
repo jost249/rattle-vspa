@@ -1,0 +1,452 @@
+-- Places through pointer locals: what Rattle's `address_of` and `load` of `*q` and `(*q)[i]` read
+-- and compute, and how the twin's words stand to them.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, as_number, as_pointer, has_type
+from RattleDenotation.Expressions use offset_by
+from RattleDenotation.Intrinsics use as_word, moved_by
+from RattleIntegers.Integer use modulo, negsuc, ℤ, ◌*ℤ◌, ◌+ℤ◌
+from RattleLanguage.Layout use Layout, layout_within
+from RattleLanguage.Layout.Shapes use Field, elements
+from RattleLanguage.Types use Concrete, Declarations, Environment, concrete_type, scalar
+from RattleLanguage.Target use word_bytes
+from RattleLists.Cases use by_test
+from native.Bool use leb, ltb, ltb-eq-true_iff
+from std.Bool use true, ◌&&◌
+from RattleLanguage.Bytes use Bytes, Range, byte_number, end_of, is_inside, range, read_digits, read_number
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use BlockId, Byte, Pointer, Provenance, Value, byte, ptr
+from RattleMemory.Memory use Block, Memory, block_id, load_bytes
+from RattleMemory.Result use done
+from VspaTranslation.Blocks use load_facts
+from VspaTranslation.Relation use Fits, Low, Map, Mirror, Reach, pair_at, word_layout, word_type
+from RattleIntegers.Integer use pos
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Syntax use Ty, i32, u32
+from RattleLanguage.Target use Target, bits32, int_align, unsigned_word
+from RattleLanguage.Value use from_bits, int
+from VspaTranslation.Values use u32_round
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use Small, Word, i16s, i8s, small_int, smallw, u16s, u8s, mem_word, is_pointer, load_word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Values use IsWord
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from native.List use get_elem?
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- A value that is a pointer is `ptr` of it.
+pub pointer_of : (v : Value) (P : Pointer) → as_pointer v ≡ some P → v ≡ ptr P
+pointer_of (ptr p) P is = ap ptr (some-injective _ _ is)
+pointer_of _ _ never = absurd (none-ne-some _ never)
+
+-- A word that is a pointer is one of `non_null`.
+pub pointer_word : (k : Word) (P : Pointer) (w : ℕ) → IsWord k (ptr P) w → IsWord nnw (ptr P) w
+pointer_word u32w _ _ (never, _) = absurd (cc only never)
+pointer_word i32w _ _ (never, _) = absurd (cc only never)
+pointer_word boolw _ _ (_, never, _) = absurd (cc only never)
+pointer_word usizew _ _ (never, _) = absurd (cc only never)
+pointer_word unitw _ _ (never, _) = absurd (cc only never)
+pointer_word nnw _ _ it = it
+pointer_word raww _ _ it = it
+pointer_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ (never, _) = absurd (cc only never)
+pointer_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ (never, _) = absurd (cc only never)
+pointer_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ (never, _) = absurd (cc only never)
+pointer_word (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ (never, _) = absurd (cc only never)
+
+-- A byte that reads as a number is that number.
+pub digit_of : (b : Byte) (x : ℕ) → byte_number b ≡ some x → (p : Provenance) × (b ≡ byte x p)
+digit_of (byte n p) x is = (p, ap (λ k. byte k p) (some-injective _ _ is))
+digit_of _ _ never = absurd (none-ne-some _ never)
+
+-- Four bytes that read as a number, little-endian.
+pub four_digits : (bytes : Bytes) (n : ℕ) → read_digits 4 bytes ≡ some n
+    → (x0 x1 x2 x3 : ℕ) × (p0 p1 p2 p3 : Provenance)
+      × (bytes 0 ≡ byte x0 p0) × (bytes 1 ≡ byte x1 p1) × (bytes 2 ≡ byte x2 p2) × (bytes 3 ≡ byte x3 p3)
+      × (n ≡ x0 + 256 * (x1 + 256 * (x2 + 256 * x3)))
+four_digits bytes n read =
+    let (x0, d0, r0) = bind_found (byte_number (bytes 0)) _ read in
+    let (h0, rest0, made0) = bind_found (read_digits 3 λ i. bytes (suc i)) _ r0 in
+    let (x1, d1, r1) = bind_found (byte_number (bytes 1)) _ rest0 in
+    let (h1, rest1, made1) = bind_found (read_digits 2 λ i. bytes (suc (suc i))) _ r1 in
+    let (x2, d2, r2) = bind_found (byte_number (bytes 2)) _ rest1 in
+    let (h2, rest2, made2) = bind_found (read_digits 1 λ i. bytes (suc (suc (suc i)))) _ r2 in
+    let (x3, d3, r3) = bind_found (byte_number (bytes 3)) _ rest2 in
+    let (p0, b0) = digit_of (bytes 0) x0 d0 in
+    let (p1, b1) = digit_of (bytes 1) x1 d1 in
+    let (p2, b2) = digit_of (bytes 2) x2 d2 in
+    let (p3, b3) = digit_of (bytes 3) x3 d3 in
+    let e0 : x0 + 256 * h0 ≡ n = some-injective _ _ made0 in
+    let e1 : x1 + 256 * h1 ≡ h0 = some-injective _ _ made1 in
+    let e2 : x2 + 256 * h2 ≡ h1 = some-injective _ _ made2 in
+    let e3 : x3 + 256 * 0 ≡ h2 = some-injective _ _ r3 in
+    (x0, x1, x2, x3, p0, p1, p2, p3, b0, b1, b2, b3, omega (e0, e1, e2, e3))
+
+-- A range inside a range that is inside a third is inside it.
+pub sub_inside : (s a n k : ℕ) (r : Range) → is_inside (range s n) r ≡ true → s ≤ a → a + k ≤ s + n
+    → is_inside (range a k) r ≡ true
+sub_inside s a n k r inside le1 le2 = grind_qf only (inside, le1, le2)
+
+-- The twin's word for a pointer into a block it keeps, at an access of `size` bytes inside the
+-- block: the twin's address of the block's start plus the offset, with no wrap.
+pub twin_at : (bm : Map) (memory : Memory) (P : Pointer) (w size : ℕ) (id : BlockId) (b : Block)
+    → Fits bm memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.live ≡ true
+    → is_inside (range P.address size) b.addresses ≡ true → 0 < size
+    → (rs tb te : ℕ) × (bm id ≡ some (rs, tb, te)) × (w + rs ≡ P.address + tb) × (tb % 4 ≡ rs % 4)
+twin_at bm memory P w size id b fits low reach small has_id has_b live inside nonempty = elim low [
+  | inl (none_id, _) ↦ absurd (cc only (sym none_id ∙ has_id))
+  | inr (inr (id', has', free)) ↦
+      let same : id' ≡ id = some-injective _ _ (sym has' ∙ has_id) in
+      let (b', found, dead) = reach id' has' free in
+      let same_b : b' ≡ b = some-injective _ _ (sym found ∙ subst (λ i. get_elem? memory i ≡ some b) (sym same) has_b) in
+      absurd (cc only (sym dead ∙ ap (λ (x : Block). x.live) same_b ∙ live))
+  | inr (inl (id', rs, tb, te, has', at_bm, modeq)) ↦
+      let same : id' ≡ id = some-injective _ _ (sym has' ∙ has_id) in
+      let at_bm' : bm id ≡ some (rs, tb, te) = subst (λ i. bm i ≡ some (rs, tb, te)) same at_bm in
+      let (b', found, st, al, en0, tp, _) = fits id rs tb te at_bm' in
+      let en : end_of b'.addresses + tb ≤ 4294967296 + rs = omega (en0, tp) in
+      let same_b : b' ≡ b = some-injective _ _ (sym found ∙ has_b) in
+      let st' : b.addresses.start ≡ rs = subst (λ (x : Block). x.addresses.start ≡ rs) same_b st in
+      let en' : end_of b.addresses + tb ≤ 4294967296 + rs =
+        subst (λ (x : Block). end_of x.addresses + tb ≤ 4294967296 + rs) same_b en in
+      let lo : b.addresses.start ≤ P.address = grind_qf only inside in
+      let hi : P.address + size ≤ end_of b.addresses = grind_qf only inside in
+      (rs, tb, te, at_bm', omega (modeq, small, st', en', lo, hi, nonempty), al)
+]
+
+-- A load of four bytes, at an address that is a multiple of 4, from a block the twin keeps: the word
+-- of the twin's memory at the pointer's word.
+pub loaded_word : (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (n : ℕ)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → load_bytes memory P 4 4 ≡ done bytes
+    → read_number little_endian 4 bytes ≡ some n
+    → (n < 4294967296) × (V.load_value m V.bits32 w ≡ n)
+loaded_word bm m memory P w bytes n mirror low reach small loaded read =
+    let (aligned, id, b, (has_id, has_b), at, live, inside) = load_facts memory P 4 4 bytes omega loaded in
+    let (rs, tb, te, at_bm, twin, al) = twin_at bm memory P w 4 id b mirror.0 low reach small has_id has_b live inside omega in
+    let (x0, x1, x2, x3, p0, p1, p2, p3, b0, b1, b2, b3, n_is) = four_digits bytes n read in
+    let a : ℕ = w / 2 in
+    let w4 : w % 4 ≡ 0 = omega (aligned, twin, al) in
+    let lo_t : P.address + tb ≡ 2 * a + rs = omega (twin, w4) in
+    let hi_t : P.address + 2 + tb ≡ 2 * (a + 1) + rs = omega (twin, w4) in
+    let e0 : P.address ≡ P.address + 0 = omega in
+    let e3 : P.address + 2 + 1 ≡ P.address + 3 = omega in
+    let (x0_small, x1_small, m_lo) = pair_at mirror id rs tb te at_bm b has_b live a P.address x0 x1 p0 p1 lo_t
+      (sub_inside P.address P.address 4 2 b.addresses inside omega omega)
+      (ap b.contents e0 ∙ sym (at 0 omega) ∙ b0) (sym (at 1 omega) ∙ b1) in
+    let (x2_small, x3_small, m_hi) = pair_at mirror id rs tb te at_bm b has_b live (a + 1) (P.address + 2) x2 x3 p2 p3 hi_t
+      (sub_inside P.address (P.address + 2) 4 2 b.addresses inside omega omega)
+      (sym (at 2 omega) ∙ b2) (ap b.contents e3 ∙ sym (at 3 omega) ∙ b3) in
+    let even : w / 2 - w / 2 % 2 ≡ a = omega w4 in
+    (omega (n_is, x0_small, x1_small, x2_small, x3_small),
+     rw even (omega (m_lo, m_hi, n_is)))
+
+-- A `u32` is aligned to 4 bytes.
+pub four_aligned : (target : Target) → 4 ≤ min target.int_max_align target.pointer_align → int_align target 4 ≡ 4
+four_aligned target le = omega le
+
+-- A narrow integer of 2 bytes, to 2.
+pub two_aligned : (target : Target) → 4 ≤ min target.int_max_align target.pointer_align → int_align target 2 ≡ 2
+two_aligned target le = omega le
+
+-- One of 1 byte, to 1.
+pub one_aligned : (target : Target) → 4 ≤ min target.int_max_align target.pointer_align → int_align target 1 ≡ 1
+one_aligned target le = omega le
+
+-- What a load of a word that is no pointer reads, from the program's input: the twin's word.
+pub load_is : (target : Target) → target.pointer_size ≡ bits32 → target.endianness ≡ little_endian
+    → 4 ≤ min target.int_max_align target.pointer_align
+    → (k : Word) (bm : Map) (m : V.Mem) (memory : Memory) (P : Pointer) (w : ℕ) (bytes : Bytes) (value : Value)
+    → Mirror bm m memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → load_bytes memory P (word_layout target k).size (word_layout target k).align ≡ done bytes
+    → (word_layout target k).decode bytes ≡ some value
+    → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew)
+    → IsWord k value (V.load_value m V.bits32 w)
+load_is target narrow little aligned u32w bm m memory P w bytes value mirror low reach small_w loaded decoded _ =
+    let loaded4 = rw (four_aligned target aligned) at loaded in
+    let (n, read, made) = bind_found (read_number target.endianness 4 bytes) _ decoded in
+    let (small, is) = loaded_word bm m memory P w bytes n mirror low reach small_w loaded4 (rw little at read) in
+    (sym (some-injective _ _ made) ∙ ap (int u32) (u32_round n small ∙ ap pos (sym is)), rw is small)
+load_is target narrow little aligned i32w bm m memory P w bytes value mirror low reach small_w loaded decoded _ =
+    let loaded4 = rw (four_aligned target aligned) at loaded in
+    let (n, read, made) = bind_found (read_number target.endianness 4 bytes) _ decoded in
+    let (small, is) = loaded_word bm m memory P w bytes n mirror low reach small_w loaded4 (rw little at read) in
+    (sym (some-injective _ _ made) ∙ ap (λ b. int i32 (from_bits i32 b)) (sym is), rw is small)
+load_is target narrow little aligned usizew bm m memory P w bytes value mirror low reach small_w loaded decoded _ =
+    let loaded4 = rw (four_aligned target aligned) at (rw narrow at loaded) in
+    let (n, read, made) = bind_found (read_number target.endianness 4 bytes) _ (rw narrow at decoded) in
+    let (small, is) = loaded_word bm m memory P w bytes n mirror low reach small_w loaded4 (rw little at read) in
+    (sym (some-injective _ _ made) ∙ ap (int u32) (u32_round n small ∙ ap pos (sym is)), rw is small)
+load_is _ _ _ _ boolw _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ boolw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ boolw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ unitw _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ unitw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ unitw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ nnw _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ nnw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ nnw _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ raww _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inl never) = absurd (cc only never)
+load_is _ _ _ _ raww _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inl never)) = absurd (cc only never)
+load_is _ _ _ _ raww _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+load_is _ _ _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ _ _ _ _ _ _ _ _ _ _ _ _ (inr (inr never)) = absurd (cc only never)
+
+-- The types that a load through a pointer takes are words that are no pointer.
+pub load_word_found : (ty : Ty) (k : Word) → load_word ty ≡ some k
+    → (ty ≡ word_type k) × ((k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew))
+load_word_found (Ty.int u32) k is =
+    subst (λ j. (Ty.int u32 ≡ word_type j) × ((j ≡ u32w) ⊎ (j ≡ i32w) ⊎ (j ≡ usizew)))
+      (some-injective _ _ is) (refl, inl refl)
+load_word_found (Ty.int i32) k is =
+    subst (λ j. (Ty.int i32 ≡ word_type j) × ((j ≡ u32w) ⊎ (j ≡ i32w) ⊎ (j ≡ usizew)))
+      (some-injective _ _ is) (refl, inr (inl refl))
+load_word_found Ty.usize k is =
+    subst (λ j. (Ty.usize ≡ word_type j) × ((j ≡ u32w) ⊎ (j ≡ i32w) ⊎ (j ≡ usizew)))
+      (some-injective _ _ is) (refl, inr (inr refl))
+load_word_found _ _ never = absurd (none-ne-some _ never)
+
+pub plain_load : (k : Word) → (k ≡ u32w) ⊎ (k ≡ i32w) ⊎ (k ≡ usizew) → is_pointer k ≡ false
+plain_load _ (inl is) = subst⁻¹ (λ j. is_pointer j ≡ false) is refl
+plain_load _ (inr (inl is)) = subst⁻¹ (λ j. is_pointer j ≡ false) is refl
+plain_load _ (inr (inr is)) = subst⁻¹ (λ j. is_pointer j ≡ false) is refl
+
+-- An `i32` is no index.
+no_i32 : (z : ℤ) (n : ℕ) → as_number u32 (int i32 z) ≡ some n → ⊥
+no_i32 (pos _) _ never = cc only never
+no_i32 (negsuc _) _ never = cc only never
+
+no_small : (s : Small) (z : ℤ) (n : ℕ) → as_number u32 (int (small_int s) z) ≡ some n → ⊥
+no_small u16s (pos _) _ never = cc only never
+no_small u8s (pos _) _ never = cc only never
+no_small u16s (negsuc _) _ never = cc only never
+no_small u8s (negsuc _) _ never = cc only never
+no_small i16s (pos _) _ never = cc only never
+no_small i8s (pos _) _ never = cc only never
+no_small i16s (negsuc _) _ never = cc only never
+no_small i8s (negsuc _) _ never = cc only never
+
+-- An index that Rattle reads as a `usize` is the twin's word.
+pub index_is : (target : Target) → target.pointer_size ≡ bits32 → (k : Word) (v : Value) (w idx : ℕ)
+    → IsWord k v w → as_number (unsigned_word target) v ≡ some idx → idx ≡ w
+index_is target narrow u32w v w idx (is, _) found = sym (some-injective _ _ (rw (narrow, is) at found))
+index_is target narrow usizew v w idx (is, _) found = sym (some-injective _ _ (rw (narrow, is) at found))
+index_is target narrow i32w v w idx (is, _) found = absurd (no_i32 _ idx (rw (narrow, is) at found))
+index_is target narrow boolw v w idx (_, is, _) found = absurd (cc only (rw (narrow, is) at found))
+index_is target narrow unitw v w idx (is, _) found = absurd (cc only (rw (narrow, is) at found))
+index_is target narrow nnw v w idx (_, is, _) found = absurd (cc only (rw (narrow, is) at found))
+index_is target narrow raww v w idx (_, is, _) found = absurd (cc only (rw (narrow, is) at found))
+index_is target narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v w idx (is, _) found = absurd (no_small u16s (pos w) idx (rw (narrow, is) at found))
+index_is target narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v w idx (is, _) found = absurd (no_small u8s (pos w) idx (rw (narrow, is) at found))
+index_is target narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v w idx (is, _) found = absurd (no_small i16s (from_bits i32 w) idx (rw (narrow, is) at found))
+index_is target narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v w idx (is, _) found = absurd (no_small i8s (from_bits i32 w) idx (rw (narrow, is) at found))
+
+signed_count : (w a : ℕ) → w < 4294967296
+    → modulo (pos a +ℤ (from_bits i32 w *ℤ pos 4)) 4294967296 ≡ (a + w * 4) % 4294967296
+signed_count w a small = grind
+
+-- The address `a` moved on by a count of words of 4 bytes, which Rattle takes as an integer of either
+-- sign, modulo 2^32: by the twin's word of the count.
+pub count_is : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (k : Word) (v : Value) (w : ℕ) (n : ℤ) → IsWord k v w → as_word context v ≡ some n
+    → (a : ℕ) → modulo (pos a +ℤ (n *ℤ pos 4)) 4294967296 ≡ (a + w * 4) % 4294967296
+count_is context narrow u32w v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 4)) 4294967296 ≡ (a + w * 4) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_is context narrow usizew v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 4)) 4294967296 ≡ (a + w * 4) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_is context narrow i32w v w n (is, small) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 4)) 4294967296 ≡ (a + w * 4) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) (signed_count w a small)
+count_is context narrow boolw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_is context narrow unitw v w n (is, _) found a = absurd (cc only (rw is at found))
+count_is context narrow nnw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_is context narrow raww v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_is context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_is context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_is context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_is context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+
+-- The same for half words.
+signed_half : (w a : ℕ) → w < 4294967296
+    → modulo (pos a +ℤ (from_bits i32 w *ℤ pos 2)) 4294967296 ≡ (a + w * 2) % 4294967296
+signed_half w a small = grind
+
+-- The address `a` moved on by a count of half words, which Rattle takes as an integer of either
+-- sign, modulo 2^32: by the twin's word of the count.
+pub count_half : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (k : Word) (v : Value) (w : ℕ) (n : ℤ) → IsWord k v w → as_word context v ≡ some n
+    → (a : ℕ) → modulo (pos a +ℤ (n *ℤ pos 2)) 4294967296 ≡ (a + w * 2) % 4294967296
+count_half context narrow u32w v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 2)) 4294967296 ≡ (a + w * 2) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_half context narrow usizew v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 2)) 4294967296 ≡ (a + w * 2) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_half context narrow i32w v w n (is, small) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos 2)) 4294967296 ≡ (a + w * 2) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) (signed_half w a small)
+count_half context narrow boolw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_half context narrow unitw v w n (is, _) found a = absurd (cc only (rw is at found))
+count_half context narrow nnw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_half context narrow raww v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_half context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_half context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_half context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_half context narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+
+-- The same for elements of any size.
+signed_any : (w a sz : ℕ) → w < 4294967296
+    → modulo (pos a +ℤ (from_bits i32 w *ℤ pos sz)) 4294967296 ≡ (a + w * sz) % 4294967296
+signed_any w a sz small = grind (parts, whole)
+  where
+    split : (x y s : ℕ) → (x + y) * s ≡ x * s + y * s
+    split x y s = grind
+    parts : w * sz + (4294967296 - w) * sz ≡ (w + (4294967296 - w)) * sz
+    parts = sym (split w (4294967296 - w) sz)
+    whole : (w + (4294967296 - w)) * sz ≡ 4294967296 * sz
+    whole = ap (λ x. x * sz) (omega small)
+
+pub count_any : (context : Context) (sz : ℕ) → context.declarations.target.pointer_size ≡ bits32
+    → (k : Word) (v : Value) (w : ℕ) (n : ℤ) → IsWord k v w → as_word context v ≡ some n
+    → (a : ℕ) → modulo (pos a +ℤ (n *ℤ pos sz)) 4294967296 ≡ (a + w * sz) % 4294967296
+count_any context sz narrow u32w v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos sz)) 4294967296 ≡ (a + w * sz) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_any context sz narrow usizew v w n (is, _) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos sz)) 4294967296 ≡ (a + w * sz) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) refl
+count_any context sz narrow i32w v w n (is, small) found a =
+    subst (λ z. modulo (pos a +ℤ (z *ℤ pos sz)) 4294967296 ≡ (a + w * sz) % 4294967296)
+      (some-injective _ _ (rw (narrow, is) at found)) (signed_any w a sz small)
+count_any context sz narrow boolw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_any context sz narrow unitw v w n (is, _) found a = absurd (cc only (rw is at found))
+count_any context sz narrow nnw v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_any context sz narrow raww v w n (_, is, _) found a = absurd (cc only (rw is at found))
+count_any context sz narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_any context sz narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_any context sz narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+count_any context sz narrow (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) v w n (is, _) found a = absurd (cc only (rw (narrow, is) at found))
+
+-- The elements of an array lie one after the other.
+pub elements_at : (L : Layout) (start count i : ℕ) (fld : Field)
+    → get_elem? (elements L start count) i ≡ some fld → fld.offset ≡ start + i * L.size
+elements_at _ _ zero _ _ never = absurd (cc only never)
+elements_at L start (suc count) zero fld is =
+    ap (λ (x : Field). x.offset) (sym (some-injective _ _ is)) ∙ omega
+elements_at L start (suc count) (suc i) fld is =
+    elements_at L (start + L.size) count i fld is ∙ omega
+
+-- Only an index below the count finds an element.
+pub elements_within : (L : Layout) (start count i : ℕ) (fld : Field)
+    → get_elem? (elements L start count) i ≡ some fld → i < count
+elements_within _ _ zero _ _ never = absurd (cc only never)
+elements_within L start (suc count) zero fld is = omega
+elements_within L start (suc count) (suc i) fld is = omega (elements_within L (start + L.size) count i fld is)
+
+-- The words that are one in memory have 4 bytes.
+pub elem_size : (declarations : Declarations) → declarations.target.pointer_size ≡ bits32
+    → (env : Environment) (ty : Ty) → mem_word ty ≡ true
+    → (C : Concrete) → concrete_type declarations.target env ty ≡ some C
+    → (d : ℕ) (L : Layout) → layout_within declarations d C ≡ some L → L.size ≡ 4
+elem_size _ _ _ _ _ _ _ zero _ never = absurd (cc only never)
+elem_size declarations narrow env (Ty.int u32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at))
+elem_size declarations narrow env (Ty.int i32) _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    ap (λ (x : Layout). x.size) (sym (some-injective _ _ at))
+elem_size declarations narrow env Ty.usize _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    rw narrow at (ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)))
+elem_size declarations narrow env Ty.non_null _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    rw narrow at (ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)))
+elem_size declarations narrow env Ty.raw_pointer _ C is (suc d) L lay =
+    let at = subst (λ x. layout_within declarations (suc d) x ≡ some L) (sym (some-injective _ _ is)) lay in
+    rw narrow at (ap (λ (x : Layout). x.size) (sym (some-injective _ _ at)))
+elem_size _ _ _ _ never _ _ _ _ _ = absurd (cc only never)
+
+-- A pointer that a local of a word type takes is below 2^32, and it is a word of that type.
+pub ptr_typed : (context : Context) → context.declarations.target.pointer_size ≡ bits32
+    → (j : Word) (p : Pointer) → has_type context (ptr p) (word_type j) ≡ true
+    → (p.address < 4294967296) × ((w : ℕ) → w < 4294967296 → IsWord j (ptr p) w)
+ptr_typed context narrow nnw p has =
+    by_test (leb 1 p.address && ltb p.address (256 ^ word_bytes context.declarations.target))
+      (λ yes.
+        let lt : p.address < 4294967296 = grind_qf only (rw narrow at yes) in
+        (lt, λ w small. (p, refl, small)))
+      (λ no. absurd (cc only (rw no at has)))
+ptr_typed context narrow raww p has =
+    by_test (leb 0 p.address && ltb p.address (256 ^ word_bytes context.declarations.target))
+      (λ yes.
+        let lt : p.address < 4294967296 = grind_qf only (rw narrow at yes) in
+        (lt, λ w small. (p, refl, small)))
+      (λ no. absurd (cc only (rw no at has)))
+ptr_typed _ _ u32w _ never = absurd (cc only never)
+ptr_typed _ _ i32w _ never = absurd (cc only never)
+ptr_typed _ _ boolw _ never = absurd (cc only never)
+ptr_typed _ _ usizew _ never = absurd (cc only never)
+ptr_typed _ _ unitw _ never = absurd (cc only never)
+ptr_typed _ _ (smallw u16s) _ never = absurd (cc only never)
+ptr_typed _ _ (smallw u8s) _ never = absurd (cc only never)
+ptr_typed _ _ (smallw i16s) _ never = absurd (cc only never)
+ptr_typed _ _ (smallw i8s) _ never = absurd (cc only never)
+
+-- A pointer moved on by `n` bytes, and its word moved on by `n` modulo 2^32: their blocks and the
+-- twin's addresses agree as before.
+pub low_moved : (bm : Map) (P : Pointer) (n w w' : ℕ) → Low bm (ptr P) w
+    → w' ≡ (w + n) % 4294967296 → P.address + n < 4294967296
+    → Low bm (ptr (offset_by P n)) w'
+low_moved bm P n w w' low moved fits = elim low [
+  | inl (none_id, addr) ↦ inl (none_id, omega (addr, moved, fits))
+  | inr (inl (id, rs, tb, te, has, at, modeq)) ↦ inr (inl (id, rs, tb, te, has, at, omega (modeq, moved)))
+  | inr (inr it) ↦ inr (inr it)
+]
+
+-- The twin's address `a + (i << 2)` of an element: `a + 4 i` modulo 2^32.
+pub element_word : (a i : ℕ)
+    → V.apply V.add a (V.apply V.shift_left i 2) ≡ (a + i * 4) % 4294967296
+element_word a i = omega
+
+-- The twin's bytes of an access inside a live block it keeps lie in the block's twin range.
+pub twin_range : (bm : Map) (memory : Memory) (P : Pointer) (w size : ℕ) (id : BlockId) (b : Block)
+    → Fits bm memory → Low bm (ptr P) w → Reach bm memory (ptr P) → w < 4294967296
+    → block_id P ≡ some id → get_elem? memory id ≡ some b → b.live ≡ true
+    → is_inside (range P.address size) b.addresses ≡ true → 0 < size
+    → (rs tb te : ℕ) × (bm id ≡ some (rs, tb, te)) × (tb ≤ w) × (w + size ≤ te)
+twin_range bm memory P w size id b fits low reach small has_id has_b live inside nonempty =
+    let (rs, tb, te, at_bm, twin, _) = twin_at bm memory P w size id b fits low reach small has_id has_b live inside nonempty in
+    let (b', has', start, _, end, _, _) = fits id rs tb te at_bm in
+    let same : b' ≡ b = some-injective _ _ (sym has' ∙ has_b) in
+    let start' : b.addresses.start ≡ rs = subst (λ (x : Block). x.addresses.start ≡ rs) same start in
+    let end' : end_of b.addresses + tb ≤ te + rs = subst (λ (x : Block). end_of x.addresses + tb ≤ te + rs) same end in
+    let lo : b.addresses.start ≤ P.address = grind_qf only (inside) in
+    let hi : P.address + size ≤ end_of b.addresses = grind_qf only (inside) in
+    (rs, tb, te, at_bm, omega (twin, start', lo), omega (twin, end', hi))
+
+-- A pointer moved on by a count of words of 4 bytes, modulo 2^32, and its word moved on alike: their
+-- blocks and the twin's addresses agree as before.
+pub low_further : (context : Context) (bm : Map) (P : Pointer) (z : ℤ) (n w w' : ℕ) → Low bm (ptr P) w
+    → (moved_by context P z).address ≡ (P.address + n) % 4294967296
+    → w' ≡ (w + n) % 4294967296
+    → Low bm (ptr (moved_by context P z)) w'
+low_further context bm P z n w w' low at moved = elim low [
+  | inl (none_id, addr) ↦ inl (none_id, omega (addr, moved, at))
+  | inr (inl (id, rs, tb, te, has, at_bm, modeq)) ↦ inr (inl (id, rs, tb, te, has, at_bm, omega (modeq, moved, at)))
+  | inr (inr it) ↦ inr (inr it)
+]

@@ -21,7 +21,7 @@ ghost { from Rattle.specializer.specs.Internal.Terms.Table use HasNoCallee, IsTa
 ghost { from Rattle.specializer.types use code-Op as Kind };
 ghost { from Rattle.specializer_rules.specs.Building use can_be_read };
 ghost { from Rattle.specializer_rules.specs.Moves use Assigned, Computed, Gets, Sets };
-ghost { from RattleLanguage.Target use x86_64 };
+ghost { from Rattle.layout.specs.Word use target_of };
 ghost { from RattleLanguage.Types use Declarations };
 ghost { from RattleLemmas.Options use MatchOption };
 ghost { from RattleTables.Table use IsIn };
@@ -87,10 +87,10 @@ pub struct Arms {
 
 impl<'a> Builder<'a> {
     #[never_panics]
-    pub fn new(limits: CompilationConfig) -> Self
+    pub fn new(limits: CompilationConfig, word: layout::Word) -> Self
         ensures table {
             (declarations : Declarations)
-            → declarations.target ≡ x86_64
+            → declarations.target ≡ target_of word
             → declarations.limits ≡ limits
             → IsTable declarations result.terms
         }
@@ -99,7 +99,7 @@ impl<'a> Builder<'a> {
     {
         Builder {
             store: Store::new(),
-            terms: Terms::new(limits),
+            terms: Terms::new(limits, word),
             out: Table::new(),
             variables: Table::new(),
             trail: Table::new(),

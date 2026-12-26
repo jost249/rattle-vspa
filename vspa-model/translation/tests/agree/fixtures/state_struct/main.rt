@@ -1,0 +1,100 @@
+// The crate of this fixture: a state machine that keeps its state in a struct of its own.
+#![targets("x86_64-linux", "vspa2")]
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Idle,
+    Run,
+    Stop,
+}
+
+pub struct Machine {
+    ticks: u32,
+    on: bool,
+    mode: Mode,
+}
+
+/// Bytes only: alignment 1.
+pub struct Flags {
+    on: bool,
+    mode: Mode,
+}
+
+#[inline(never)]
+pub fn next(m: Mode, x: u32) -> Mode {
+    match m {
+        Mode::Idle => Mode::Run,
+        Mode::Run => {
+            if x > 9 { Mode::Stop } else { Mode::Run }
+        }
+        Mode::Stop => Mode::Idle,
+    }
+}
+
+/// The struct as a value: built, copied, its fields read.
+#[inline(never)]
+pub fn settle(m: Mode, x: u32) -> u32 {
+    let p = Machine { ticks: x, on: x > 3, mode: next(m, x) };
+    let q = p;
+    let r = if q.on { q.ticks } else { 7 };
+    match q.mode {
+        Mode::Idle => r,
+        Mode::Run => r ^ 1,
+        Mode::Stop => 0,
+    }
+}
+
+/// The whole struct stored behind a reference.
+#[inline(never)]
+pub fn reset(p: &mut Machine, x: u32) {
+    *p = Machine { ticks: x, on: false, mode: Mode::Idle };
+}
+
+#[inline(never)]
+pub fn step(p: &mut Machine, x: u32) -> u32 {
+    let m = p.mode;
+    p.mode = next(m, x);
+    p.ticks = p.ticks.wrapping_add(1);
+    match m {
+        Mode::Idle => 0,
+        Mode::Run => x,
+        Mode::Stop => p.ticks,
+    }
+}
+
+/// The goal: the struct is a local whose address is handed on.
+#[inline(never)]
+pub fn run_machine(a: u32) -> u32 {
+    let mut p = Machine { ticks: 0, on: true, mode: Mode::Idle };
+    let mut i: u32 = 0;
+    let mut sum: u32 = 0;
+    while i < 5 {
+        sum = sum.wrapping_add(step(&mut p, (a >> i) & 15));
+        i += 1;
+    }
+    if p.on {
+        reset(&mut p, sum);
+    }
+    match p.mode {
+        Mode::Idle => sum ^ p.ticks,
+        Mode::Run => p.ticks,
+        Mode::Stop => sum,
+    }
+}
+
+#[inline(never)]
+pub fn turn(p: &mut Flags, x: u32) {
+    p.on = x < 9;
+    p.mode = Mode::Stop;
+}
+
+#[inline(never)]
+pub fn run_flags(a: u32) -> u32 {
+    let mut p = Flags { on: a > 5, mode: Mode::Run };
+    turn(&mut p, a);
+    if p.on { 1 } else { a }
+}
+
+fn main() -> u8 {
+    ((run_machine(3) ^ settle(Mode::Run, 4) ^ run_flags(2)) & 0xff) as u8
+}

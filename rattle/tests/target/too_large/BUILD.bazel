@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A type of 5 GB fits x86-64, but not a target whose pointers have 32 bits, so with
+# `--//bazel:target=vspa2` its MIR doesn't build.
+
+load("//bazel:rules.bzl", "rattle_binary")
+load("//tests:defs.bzl", "interpreter_test")
+
+rattle_binary(
+    name = "too_large",
+    const_eval = True,
+    proved = False,
+    tags = ["manual"],
+    deps = ["//library/std"],
+)
+
+interpreter_test(
+    name = "too_large_interpreter_test",
+    size = "small",
+    output = "expected.txt",
+    program = ":too_large",
+    tags = ["manual"],
+)

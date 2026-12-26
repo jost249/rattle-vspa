@@ -92,6 +92,10 @@ impl<'a> Items<'a> for Built<'a> {
     fn limits(&self) -> CompilationConfig {
         self.session.passes.limits
     }
+    #[total]
+    fn word(&self) -> layout::Word {
+        layout::Word::Bits64
+    }
 }
 
 impl<'a> Context<'a> for Built<'a> {

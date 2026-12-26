@@ -1,0 +1,328 @@
+-- How Rattle lays out an enum whose variants' fields are words (`enum_words`): what its layout reads is a variant, from the
+-- tag's bytes, and that variant's fields, each at an offset that Rattle's rules choose. Where the tag lies, and whether it
+-- lies in a field's niche, nothing here says; it has a byte at least (`EnumTags.tag_there`).
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Bytes use Bytes, from_offset
+from RattleLanguage.Layout use Layout, arrange, extent_of, layout_of, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use Case, Extent, Slot, arrangement_of, case_of, cases_from, place_in_order
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use
+    Field, Shape, aggregate_layout, decode_fields, encode_fields, encode_variant, read_variant, tag_of_variant
+from RattleLanguage.Options use any, bind, only_if, pair_up, traverse
+from RattleLanguage.Proofs.EveryLayout use decoded
+from RattleLanguage.Proofs.Layout use Covered, GoodShape, GoodVariant, layout_sound, same_type_found, shape_is_good
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Proofs.Usable.Conditions use Each, In, IsProper
+from RattleLanguage.Proofs.Usable.Fields use placed_extents
+from RattleLanguage.Proofs.Usable.Inputs use supported_by_test
+from RattleLanguage.Proofs.Usable.Layouts use is_proper_within
+from RattleLanguage.Proofs.Usable.Lists use map_at, map_found
+from RattleLanguage.Syntax use Function, Repr, Term, Ty, TypeDefinition, named_term
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use
+    Concrete, Declarations, Environment, GenericArgs, add_terms, concrete_type, from_args, instance_of, instantiate, lookup, to_args,
+    variants_of
+from RattleLanguage.Value use Value, Values, aggregate
+from VspaTranslation.EnumTags use Filled, tag_there
+from VspaTranslation.Resolve use resolve_sound, term_at0
+from VspaTranslation.StructLayout use
+    TypesOK, WordFields, Written, args_back, at_depth, field_types, instance_layout, length_map, made_field, named_found, nth_map,
+    traverse_nth, untagged, word_at_depth, word_concrete, word_fields, write_fields
+from VspaTranslation.Translate use TypeDefs, Word, enum_words, field_words, named_def, resolve, variant_words
+from VspaTranslation.Words use word_layout
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌, ◌++◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The declared types
+
+abbrev pub Kinds : Target → List (List Word) → List (List Concrete)
+Kinds target vs = map (map (word_concrete target)) vs
+
+-- What an enum type of these words is in Rattle: an instance of a definition with these variants, two or more.
+abbrev pub EnumDeclared : Declarations → List (List Word) → Concrete → Type 0
+EnumDeclared declarations vs own =
+    (id : ℕ) × (args : GenericArgs) × (own ≡ instance_of id args) × (1 < length vs)
+    × ((types : List (List Concrete)) → variants_of declarations own ≡ some types → types ≡ Kinds declarations.target vs)
+
+mod _ (declarations : Declarations) (terms : List Term) where
+  abbrev target : Target
+  target = declarations.target
+
+  abbrev part : Concrete → ℕ → Option Concrete
+  part = RattleLanguage.Types.part_of declarations declarations.limits.max_type_depth
+
+  abbrev env : Environment
+  env = add_terms target part terms []
+
+  variant_types : (front back : Environment) → env ≡ front ++ back → (idx : List ℕ) (Cs : List Concrete)
+      → traverse (lookup front) idx ≡ some Cs → (own_terms : List Term)
+      → (tyss : List (List Ty)) (vs : List (List Word)) (Ds : List (List Concrete)) → variant_words terms idx tyss ≡ some vs
+      → traverse (traverse (concrete_type target (add_terms target part own_terms (map some Cs)))) tyss ≡ some Ds → Ds ≡ Kinds target vs
+  variant_types front back whole idx Cs args own_terms [] vs Ds is found =
+      sym (some-injective _ _ found) ∙ ap (Kinds target) (some-injective _ _ is)
+  variant_types front back whole idx Cs args own_terms (tys ∷ tyss) vs Ds is found =
+      let (ks, ks_is, r1) = bind_found (field_words terms idx tys) _ is in
+      let (vs', vs_is, made) = bind_found (variant_words terms idx tyss) _ r1 in
+      let (D, D_is, r2) = bind_found (traverse (concrete_type target (add_terms target part own_terms (map some Cs))) tys) _ found in
+      let (Ds', Ds_is, made') = bind_found (traverse _ tyss) _ r2 in
+      sym (some-injective _ _ made')
+        ∙ ap₂ (λ a b. a ∷ b) (field_types declarations terms front back whole idx Cs args own_terms tys ks D ks_is D_is)
+            (variant_types front back whole idx Cs args own_terms tyss vs' Ds' vs_is Ds_is)
+        ∙ ap (Kinds target) (some-injective _ _ made)
+
+  pub enum_declared : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (vs : List (List Word)) (own : Concrete)
+      → enum_words types terms ty ≡ some vs → concrete_type target env ty ≡ some own → EnumDeclared declarations vs own
+  enum_declared types ok ty vs own is found =
+      let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+      let (k, id, resolved, term, defined) = named_found declarations terms types ty da.0 da.1 named in
+      let (_, r2) = guard _ _ r1 in
+      let (vs', words, r4) = bind_found (variant_words terms da.1 da.0.variants) _ r2 in
+      let (tests, vs_is) = only_if_found _ _ r4 in
+      let at_k : lookup env k ≡ some own =
+        subst (λ t. concrete_type target env t ≡ some own) resolved (resolve_sound target part terms 8 ty own found) in
+      let (front, back, whole, at) = term_at0 target part terms k (named_term id da.1) term in
+      let (Cs, args, made) = bind_found (traverse (lookup front) da.1) (λ arguments. some (instance_of id (to_args arguments))) (sym at ∙ at_k) in
+      (id, to_args Cs, sym (some-injective _ _ made), subst (λ (l : List (List Word)). 1 < length l) vs_is (grind_qf only tests), λ Vs Vs_is.
+        let Vs_is' : variants_of declarations (instance_of id (to_args Cs)) ≡ some Vs =
+          subst⁻¹ (λ o. variants_of declarations o ≡ some Vs) (some-injective _ _ made) Vs_is in
+        let (d', d_is, s1) = bind_found (declarations.types id) _ Vs_is' in
+        let d_same : d' ≡ da.0 = some-injective _ _ (sym d_is ∙ ok id da.0 defined) in
+        let (env', inst, s2) = bind_found (instantiate declarations d'.generics (from_args (to_args Cs))) _ s1 in
+        let env_is : add_terms target part d'.generics.terms (map some Cs) ≡ env' =
+          ap (λ l. add_terms target part d'.generics.terms (map some l)) (sym (args_back Cs)) ∙ (only_if_found _ _ inst).1 in
+        let s3 : traverse (traverse (concrete_type target (add_terms target part d'.generics.terms (map some Cs)))) da.0.variants ≡ some Vs =
+          subst⁻¹ (λ (e : Environment). traverse (traverse (concrete_type target e)) da.0.variants ≡ some Vs) env_is
+            (subst (λ l. traverse (traverse (concrete_type target env')) l ≡ some Vs) (ap (λ (d : TypeDefinition). d.variants) d_same) s2) in
+        variant_types front back whole da.1 Cs args d'.generics.terms da.0.variants vs' Vs words s3 ∙ ap (Kinds target) vs_is)
+    where
+      guard : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+      guard true x is = (refl, is)
+      guard false x never = absurd (none-ne-some _ never)
+
+-- What a body's context knows of its enum types.
+abbrev pub EnumsOK : Context → (Ty → Option (List (List Word))) → Type 0
+EnumsOK context enums =
+    (ty : Ty) (vs : List (List Word)) (own : Concrete) → enums ty ≡ some vs → concrete context ty ≡ some own
+    → EnumDeclared context.declarations vs own
+
+pub context_enums : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → context_of declarations fd [] ≡ some ctx → EnumsOK ctx (enum_words types fd.generics.terms)
+context_enums declarations types fd ctx ok found =
+    let (en, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = en }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). EnumsOK it (enum_words types fd.generics.terms)) same
+      (subst (λ e. EnumsOK (record { declarations = declarations; environment = e }) (enum_words types fd.generics.terms)) env_is
+        (enum_declared declarations fd.generics.terms types ok))
+
+-- ## The layout
+
+-- What Rattle does with an enum type `generic j` of the words `vs`, wherever it has a layout.
+pub record EnumLaid (context : Context) (j : ℕ) (vs : List (List Word)) (own : Concrete) (L : Layout) (S : Shape) : Type 0 where
+  pub is_own : concrete context (Ty.generic j) ≡ some own
+  pub is_layout : layout_of context.declarations own ≡ some L
+  pub is_shape : shape_of context.declarations own ≡ some S
+  pub types : (Vs : List (List Concrete)) → variants_of context.declarations own ≡ some Vs → Vs ≡ Kinds context.declarations.target vs
+  pub words : (v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs
+      → (ks : List Word) × (get_elem? vs v ≡ some ks) × WordFields context.declarations.target fs ks
+  pub inside : (v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs → (i : ℕ) → Covered context.declarations.target fs i → i < L.size
+  pub tag_inside : S.tag.start + S.tag.size ≤ L.size
+  pub tagged : 1 ≤ S.tag.size
+  pub decodes : (b : Bytes) (x : Value) → L.decode b ≡ some x
+      → (v : ℕ) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own v vals)
+        × (read_variant S context.declarations.target (from_offset S.tag.start b) ≡ some v)
+        × (get_elem? S.variants v ≡ some fs) × (decode_fields fs b ≡ some vals)
+  -- What the layout writes of a value: its variant's fields, and bytes that read as the variant.
+  pub encodes : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+      → (own' : Concrete) × (v : ℕ) × (vals : Values) × (fs : List Field) × (ks : List Word) × (x ≡ aggregate own' v vals)
+        × (get_elem? S.variants v ≡ some fs) × (get_elem? vs v ≡ some ks) × WordFields context.declarations.target fs ks
+        × Written context.declarations.target fs ks vals B
+        × (read_variant S context.declarations.target (from_offset S.tag.start B) ≡ some v)
+
+pair_up_found : {A B C : Type 0} (f : A → B → C) (xs : List A) (ys : List B) (i : ℕ) (z : C) → get_elem? (pair_up f xs ys) i ≡ some z
+    → (x : A) × (y : B) × (get_elem? xs i ≡ some x) × (get_elem? ys i ≡ some y) × (f x y ≡ z)
+pair_up_found f (x ∷ xs) (y ∷ ys) zero z is = (x, y, refl, refl, some-injective _ _ is)
+pair_up_found f (_ ∷ xs) (_ ∷ ys) (suc i) z is = pair_up_found f xs ys i z is
+pair_up_found f [] _ _ _ never = absurd (none-ne-some _ never)
+pair_up_found f (_ ∷ _) [] _ _ never = absurd (none-ne-some _ never)
+
+traverse_back : {A B : Type 0} (f : A → Option B) (xs : List A) (ys : List B) (i : ℕ) (y : B) → traverse f xs ≡ some ys
+    → get_elem? ys i ≡ some y → (x : A) × (get_elem? xs i ≡ some x) × (f x ≡ some y)
+traverse_back f [] ys i y is at = absurd (none-ne-some _ (subst⁻¹ (λ l. get_elem? l i ≡ some y) (some-injective _ _ is) at))
+traverse_back f (x ∷ xs) ys zero y is at =
+    let (y0, y0_is, r) = bind_found (f x) _ is in
+    let (more, _, made) = bind_found (traverse f xs) _ r in
+    (x, refl, y0_is ∙ subst⁻¹ (λ l. get_elem? l zero ≡ some y) (some-injective _ _ made) at)
+traverse_back f (x ∷ xs) ys (suc i) y is at =
+    let (y0, _, r) = bind_found (f x) _ is in
+    let (more, more_is, made) = bind_found (traverse f xs) _ r in
+    traverse_back f xs more i y more_is (subst⁻¹ (λ l. get_elem? l (suc i) ≡ some y) (some-injective _ _ made) at)
+
+traverse_length : {A B : Type 0} (f : A → Option B) (xs : List A) (ys : List B) → traverse f xs ≡ some ys → length ys ≡ length xs
+traverse_length f [] ys is = ap length (sym (some-injective _ _ is))
+traverse_length f (x ∷ xs) ys is =
+    let (y0, _, r) = bind_found (f x) _ is in
+    let (more, more_is, made) = bind_found (traverse f xs) _ r in
+    ap length (sym (some-injective _ _ made)) ∙ ap suc (traverse_length f xs more more_is)
+
+word_filled : (target : Target) (k : Word) → (word_layout target k).inhabited ≡ true
+word_filled _ VspaTranslation.Translate.u32w = refl
+word_filled _ VspaTranslation.Translate.i32w = refl
+word_filled _ VspaTranslation.Translate.boolw = refl
+word_filled _ VspaTranslation.Translate.usizew = refl
+word_filled _ VspaTranslation.Translate.unitw = refl
+word_filled _ VspaTranslation.Translate.nnw = refl
+word_filled _ VspaTranslation.Translate.raww = refl
+word_filled _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+word_filled _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+word_filled _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+word_filled _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+mod _ (declarations : Declarations) (depth : ℕ) where
+  abbrev at_d : Concrete → Option Layout
+  at_d = at_depth declarations depth
+
+  row_filled : (ks : List Word) (ls : List Layout) → traverse at_d (map (word_concrete declarations.target) ks) ≡ some ls
+      → any (λ (extent : Extent). not extent.inhabited) (map extent_of ls) ≡ false
+  row_filled [] ls is = subst (λ l. any (λ (extent : Extent). not extent.inhabited) (map extent_of l) ≡ false) (some-injective _ _ is) refl
+  row_filled (k ∷ ks) ls is =
+      let (l, l_is, r) = bind_found (at_d (word_concrete declarations.target k)) _ is in
+      let (more, more_is, made) = bind_found (traverse at_d (map (word_concrete declarations.target) ks)) _ r in
+      let here : l.inhabited ≡ true = ap (λ (it : Layout). it.inhabited) (word_at_depth declarations depth k l l_is) ∙ word_filled declarations.target k in
+      let there = row_filled ks more more_is in
+      subst (λ x. any (λ (extent : Extent). not extent.inhabited) (map extent_of x) ≡ false) (some-injective _ _ made)
+        (rw here there)
+
+  -- The shape of an instance with these variants.
+  enum_shape : (id : ℕ) (args : GenericArgs) (vs : List (List Word)) (S : Shape) → 1 < length vs
+      → ((types : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some types → types ≡ Kinds declarations.target vs)
+      → shape_by declarations at_d (instance_of id args) ≡ some S
+      → ((v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs
+          → (ks : List Word) × (get_elem? vs v ≡ some ks) × WordFields declarations.target fs ks)
+        × GoodShape declarations.target S × (1 ≤ S.tag.size)
+  enum_shape id args vs S two typed found =
+      let (definition, _, r1) = bind_found (declarations.types id) _ found in
+      let (types, types_is, r2) = bind_found (variants_of declarations (instance_of id args)) _ r1 in
+      let (Ls, Ls_is, r3) = bind_found (traverse (traverse at_d) types) _ r2 in
+      let extents = map (map extent_of) Ls in
+      let arranged = arrangement_of declarations.target definition.repr extents in
+      let (passes, S_is) = only_if_found _ _ r3 in
+      let rows = subst (λ v. traverse (traverse at_d) v ≡ some Ls) (typed types types_is) Ls_is in
+      let good : GoodShape declarations.target S =
+        (shape_is_good (λ _. Unit) declarations at_d (λ _ _ _. tt) (is_proper_within declarations depth) (instance_of id args) S found).0 in
+      let row : (v : ℕ) (ls : List Layout) → get_elem? Ls v ≡ some ls
+          → (ks : List Word) × (get_elem? vs v ≡ some ks) × (traverse at_d (map (word_concrete declarations.target) ks) ≡ some ls) = λ v ls at.
+        let (row_types, at_types, is_row) = traverse_back (traverse at_d) (Kinds declarations.target vs) Ls v ls rows at in
+        let (ks, ks_at, same) = map_found (map (word_concrete declarations.target)) vs v row_types at_types in
+        (ks, ks_at, subst⁻¹ (λ t. traverse at_d t ≡ some ls) same is_row) in
+      let proper : Each (Each IsProper) extents = λ es (v, at) e (i, e_at).
+        let (ls, ls_at, es_is) = map_found (map extent_of) Ls v es at in
+        let (ks, _, ls_is) = row v ls ls_at in
+        let (l, l_at, e_is) = map_found extent_of ls i e (subst⁻¹ (λ x. get_elem? x i ≡ some e) es_is e_at) in
+        let (C, _, C_is) = traverse_back at_d (map (word_concrete declarations.target) ks) ls i l ls_is l_at in
+        subst IsProper e_is (is_proper_within declarations depth C l C_is).0 in
+      let filled : Filled extents = λ es (v, at).
+        let (ls, ls_at, es_is) = map_found (map extent_of) Ls v es at in
+        let (ks, _, ls_is) = row v ls ls_at in
+        subst (λ x. any (λ (extent : Extent). not extent.inhabited) x ≡ false) es_is (row_filled ks ls ls_is) in
+      let supported = supported_by_test declarations.target definition.repr types (shape_from arranged Ls)
+        (both _ _ passes).1 in
+      let many : 1 < length extents = omega (two, length_map declarations depth (map extent_of) Ls, traverse_length (traverse at_d) (Kinds declarations.target vs) Ls rows,
+        length_map declarations depth (map (word_concrete declarations.target)) vs) in
+      (λ v fs at.
+         let at' = subst⁻¹ (λ (s : Shape). get_elem? s.variants v ≡ some fs) S_is at in
+         let (os, ls, os_at, ls_at, fs_is) = pair_up_found (pair_up made_field) arranged.offsets Ls v fs at' in
+         let (ks, ks_at, ls_is) = row v ls ls_at in
+         (ks, ks_at, subst (λ x. WordFields declarations.target x ks) fs_is
+           (word_fields declarations depth os ls ks (offsets_len definition.repr Ls v os ls os_at ls_at) ls_is)),
+       good,
+       subst (λ (s : Shape). 1 ≤ s.tag.size) S_is (by_two definition.repr extents many proper supported.align filled))
+    where
+      both : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+      both _ _ is = grind_qf only is
+      by_two : (repr : Repr) (es : List (List Extent)) → 1 < length es → Each (Each IsProper) es
+          → RattleLanguage.Proofs.Usable.Conditions.IsPowerOfTwo (max 1 repr.align) → Filled es
+          → 1 ≤ (arrangement_of declarations.target repr es).tag.size
+      by_two repr (a ∷ b ∷ rest) _ proper power filled = tag_there declarations.target repr a b rest proper power filled
+      by_two repr [] never _ _ _ = absurd (omega never)
+      by_two repr (_ ∷ []) never _ _ _ = absurd (omega never)
+      offsets_len : (repr : Repr) (Ls : List (List Layout)) (v : ℕ) (os : List ℕ) (ls : List Layout)
+          → get_elem? (arrangement_of declarations.target repr (map (map extent_of) Ls)).offsets v ≡ some os → get_elem? Ls v ≡ some ls
+          → length os ≡ length ls
+      offsets_len repr Ls v os ls os_at ls_at =
+          let (case, case_at, os_is) = map_found _ (cases_from repr 0 (map (map extent_of) Ls)) v os os_at in
+          let (es, es_at, case_is) = RattleLanguage.Proofs.Usable.Cases.cases_found repr (map (map extent_of) Ls) 0 v case case_at v omega in
+          let es_is : map extent_of ls ≡ es = some-injective _ _ (sym (map_at (map extent_of) Ls v ls ls_at) ∙ es_at) in
+          ap length (sym os_is) ∙ length_map declarations depth (λ (field : Slot). field.offset) _
+            ∙ sym (length_map declarations depth (λ (slot : Slot). slot.extent) _) ∙ ap length (placed_extents case.order case.extents _)
+            ∙ ap (λ (c : Case). length c.extents) (sym case_is) ∙ ap length (sym es_is) ∙ length_map declarations depth extent_of ls
+
+-- Wherever Rattle has a layout for an enum type of words, it is laid out so.
+pub enum_laid : (context : Context) (j : ℕ) (vs : List (List Word)) (own : Concrete) (L : Layout)
+    → EnumDeclared context.declarations vs own → concrete context (Ty.generic j) ≡ some own → layout_of context.declarations own ≡ some L
+    → (S : Shape) × EnumLaid context j vs own L S
+enum_laid context j vs own L (id, args, own_is, two, typed) found lay =
+    let decl = context.declarations in
+    let d : ℕ = decl.limits.max_type_depth in
+    let lay' : layout_within decl (suc d) (instance_of id args) ≡ some L = subst (λ o. layout_of decl o ≡ some L) own_is lay in
+    let typed' = subst (λ o. (types : List (List Concrete)) → variants_of decl o ≡ some types → types ≡ Kinds decl.target vs) own_is typed in
+    let (S, S_is, size_is, reads, writes) = instance_layout decl d id args L lay' in
+    let (words, good, tagged) = enum_shape decl d id args vs S two typed' S_is in
+    let reading : (b : Bytes) (x : Value) → L.decode b ≡ some x
+        → (v : ℕ) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own v vals)
+          × (read_variant S decl.target (from_offset S.tag.start b) ≡ some v)
+          × (get_elem? S.variants v ≡ some fs) × (decode_fields fs b ≡ some vals) = λ b x is.
+      let it = decoded decl.target (instance_of id args) S b x (reads b x is) in
+      (it.variant, it.fields, it.values, sym it.is_value ∙ ap (λ o. aggregate o it.variant it.values) (sym own_is),
+       ap (λ n. bind n (RattleLanguage.Layout.Shapes.variant_of_tag S)) it.has_tag ∙ it.has_variant, it.has_fields, it.has_values) in
+    (S, record {
+      is_own = found;
+      is_layout = lay;
+      is_shape = subst⁻¹ (λ o. shape_of decl o ≡ some S) own_is S_is;
+      types = typed;
+      words = words;
+      inside = λ v fs at i it. omega ((good.variant v fs at).inside i it, size_is);
+      tag_inside = omega (good.tag_inside, size_is);
+      tagged = tagged;
+      decodes = reading;
+      encodes = λ z x B is. of_variant decl.target S words good reading z x B is (writes z x B is)
+        (((layout_sound decl own L lay).round_trip x z B B is (λ _ _. refl)).0);
+    })
+  where
+    of_variant : (target : Target) (S : Shape) → ((v : ℕ) (fs : List Field) → get_elem? S.variants v ≡ some fs
+            → (ks : List Word) × (get_elem? vs v ≡ some ks) × WordFields target fs ks)
+        → GoodShape target S
+        → ((b : Bytes) (x : Value) → L.decode b ≡ some x
+          → (v : ℕ) × (fs : List Field) × (vals : Values) × (x ≡ aggregate own v vals)
+            × (read_variant S target (from_offset S.tag.start b) ≡ some v)
+            × (get_elem? S.variants v ≡ some fs) × (decode_fields fs b ≡ some vals))
+        → (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+        → (aggregate_layout target (instance_of id args) S).encode z x ≡ some B → L.decode B ≡ some x
+        → (own' : Concrete) × (v : ℕ) × (vals : Values) × (fs : List Field) × (ks : List Word) × (x ≡ aggregate own' v vals)
+          × (get_elem? S.variants v ≡ some fs) × (get_elem? vs v ≡ some ks) × WordFields target fs ks
+          × Written target fs ks vals B × (read_variant S target (from_offset S.tag.start B) ≡ some v)
+    of_variant target S words good reading z (aggregate own' v vals) B _ is back =
+        let (_, of_index) = same_type_found target own' (instance_of id args) (encode_variant target (instance_of id args) S z v vals) B is in
+        let (fs, at, r1) = bind_found (get_elem? S.variants v) _ of_index in
+        let (plain, plain_is, tag_put) = bind_found (encode_fields z fs vals) _ r1 in
+        let (ks, ks_at, is_words) = words v fs at in
+        let variant : GoodVariant target S v fs = good.variant v fs at in
+        let (v', _, _, x_is, read_is, _, _) = reading B (aggregate own' v vals) back in
+        let same_v : v ≡ v' = ap variant_number x_is in
+        (own', v, vals, fs, ks, refl, at, ks_at, is_words,
+         write_fields target z fs ks vals plain B variant.apart is_words plain_is
+           (untagged target (instance_of id args) v S fs plain B (tag_of_variant S v) variant.recognized tag_put),
+         read_is ∙ ap some (sym same_v))
+      where
+        variant_number : Value → ℕ
+        variant_number (aggregate _ n _) = n
+        variant_number _ = 0
+    of_variant _ _ _ _ _ _ _ B _ never _ = absurd (none-ne-some B never)

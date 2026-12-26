@@ -1,0 +1,122 @@
+-- `switch t { k₁ | k₂ => a, … , _ => z }` for a `u32` local `t` (`Translate.arms_code`): the tests of an arm's keys leave in a temporary whether `t`
+-- is one of them, and `Sound.arms_at` goes on in the arm that Rattle's `run_arms` takes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context, as_bits
+from RattleDenotation.Denotation use Flow, run_statement
+from RattleDenotation.Expressions use Locals, read
+from RattleDenotation.Program use Program
+from RattleLanguage.Options use bind, find, is_some
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Local
+use RattleLanguage.Syntax as R
+from RattleLists.Cases use by_test
+from RattleMemory.Memory use Memory
+from VspaTranslation.Kept use Outcomes, watch_of
+from VspaTranslation.Loops use set_other, set_same
+from VspaTranslation.MirFacts use exec_le
+from VspaTranslation.Relation use Frame, Map, Rel, base_of
+from VspaTranslation.Translate use Cx, bin, is_u32w, key_tests, kind_of, u32w, i32w, boolw, usizew, unitw, nnw, raww, Word
+from VspaTranslation.Trees use Claim, Gives, after_found
+from VspaTranslation.Values use IsWord
+use VspaTranslation.Mir as V
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from VspaTranslation.Mir use ◌⸴◌
+
+pub is_u32 : (k : Word) → is_u32w k ≡ true → k ≡ u32w
+is_u32 u32w _ = refl
+is_u32 i32w never = absurd (cc only never)
+is_u32 boolw never = absurd (cc only never)
+is_u32 usizew never = absurd (cc only never)
+is_u32 unitw never = absurd (cc only never)
+is_u32 nnw never = absurd (cc only never)
+is_u32 raww never = absurd (cc only never)
+is_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) never = absurd (cc only never)
+is_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) never = absurd (cc only never)
+is_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) never = absurd (cc only never)
+is_u32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) never = absurd (cc only never)
+
+-- Whether an arm with these keys takes `w`.
+abbrev pub hits : (w : ℕ) → List ℕ → Bool
+hits w ks = is_some (find (eqb w) ks)
+
+pub hits_more : (w k : ℕ) (ks : List ℕ) → hits w (k ∷ ks) ≡ eqb w k || hits w ks
+hits_more w k ks = by_test (eqb w k) (λ yes. rw yes refl) (λ no. rw no refl)
+
+bits_or : (a b : Bool) → V.apply V.lor (V.bit a) (V.bit b) ≡ V.bit (a || b)
+bits_or true true = refl
+bits_or true false = refl
+bits_or false true = refl
+bits_or false false = refl
+
+or_assoc : (a b c : Bool) → (a || b) || c ≡ a || (b || c)
+or_assoc true _ _ = refl
+or_assoc false _ _ = refl
+
+mod _ {chk : VspaTranslation.Mir.Mode} (prog : V.Program) (f ftop : ℕ) where
+  -- `t := a op b`, then the rest, at the same fuel.
+  pub next_bin : (t : ℕ) (op : V.Binary) (a b : V.Operand) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out)
+      → V.exec_with chk prog (suc f) ftop (bin t op a b ⸴ rest) e m ≡ some o
+      → (v : ℕ) × (V.eval_rvalue e m ftop (V.binary op a b) ≡ some v) × (V.exec_with chk prog (suc f) ftop rest (V.set_l e t v) m ≡ some o)
+  next_bin t op a b rest e m o h =
+      let (v, ev, r) = bind_found (V.eval_rvalue e m ftop (V.binary op a b)) _ h in
+      (v, ev, exec_le prog f (suc f) omega ftop rest (V.set_l e t v) m o r)
+
+  -- The tests of the further keys.
+  pub keys_run : (t l : ℕ) (ks : List ℕ) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) (b : Bool) → l < t → e t ≡ V.bit b
+      → V.exec_with chk prog (suc f) ftop (V.sappend (key_tests t l ks) rest) e m ≡ some o
+      → (e' : V.Locals) × (e' t ≡ V.bit (b || hits (e l) ks)) × ((i : ℕ) → i < t → e' i ≡ e i)
+        × (V.exec_with chk prog (suc f) ftop rest e' m ≡ some o)
+  keys_run t l [] rest e m o b _ is h = (e, is ∙ ap V.bit (or_none b), λ _ _. refl, h)
+    where
+      or_none : (b : Bool) → b ≡ b || false
+      or_none true = refl
+      or_none false = refl
+  keys_run t l (k ∷ ks) rest e m o b lt is h =
+      let (v, ev, h1) = next_bin (t + 1) V.is_equal (V.loc l) (V.const k) _ e m o h in
+      let e1 : V.Locals = V.set_l e (t + 1) v in
+      let v_is : e1 (t + 1) ≡ V.bit (eqb (e l) k) = set_same e (t + 1) v ∙ sym (some-injective _ _ ev) in
+      let t_is : e1 t ≡ V.bit b = set_other e (t + 1) v t (λ is. omega is) ∙ is in
+      let (w, ew, h2) = next_bin t V.lor (V.loc t) (V.loc (t + 1)) _ e1 m o h1 in
+      let e2 : V.Locals = V.set_l e1 t w in
+      let w_is : e2 t ≡ V.bit (b || eqb (e l) k) =
+        set_same e1 t w ∙ sym (some-injective _ _ ew) ∙ (λ i. V.apply V.lor (t_is i) (v_is i)) ∙ bits_or b (eqb (e l) k) in
+      let keep : (i : ℕ) → i < t → e2 i ≡ e i = λ i lt_i. set_other e1 t w i (λ is. omega (is, lt_i)) ∙ set_other e (t + 1) v i (λ is. omega (is, lt_i)) in
+      let (e', hit, same, ran) = keys_run t l ks rest e2 m o (b || eqb (e l) k) lt w_is h2 in
+      (e', hit ∙ ap (λ (x : ℕ). V.bit ((b || eqb (e l) k) || hits x ks)) (keep l lt) ∙ ap V.bit (or_assoc b (eqb (e l) k) (hits (e l) ks))
+         ∙ ap (λ (x : Bool). V.bit (b || x)) (sym (hits_more (e l) k ks)),
+       λ i lt_i. same i lt_i ∙ keep i lt_i, ran)
+
+  -- An arm's tests.
+  pub tests_run : (t l k : ℕ) (ks : List ℕ) (rest : V.Stmts) (e : V.Locals) (m : V.Mem) (o : V.Out) → l < t
+      → V.exec_with chk prog (suc f) ftop (bin t V.is_equal (V.loc l) (V.const k) ⸴ V.sappend (key_tests t l ks) rest) e m ≡ some o
+      → (e' : V.Locals) × (e' t ≡ V.bit (hits (e l) (k ∷ ks))) × ((i : ℕ) → i < t → e' i ≡ e i)
+        × (V.exec_with chk prog (suc f) ftop rest e' m ≡ some o)
+  tests_run t l k ks rest e m o lt h =
+      let (v, ev, h1) = next_bin t V.is_equal (V.loc l) (V.const k) _ e m o h in
+      let e1 : V.Locals = V.set_l e t v in
+      let v_is : e1 t ≡ V.bit (eqb (e l) k) = set_same e t v ∙ sym (some-injective _ _ ev) in
+      let keep : (i : ℕ) → i < t → e1 i ≡ e i = λ i lt_i. set_other e t v i (λ is. omega (is, lt_i)) in
+      let (e', hit, same, ran) = keys_run t l ks rest e1 m o (eqb (e l) k) lt v_is h1 in
+      (e', hit ∙ ap (λ (x : ℕ). V.bit (eqb (e l) k || hits x ks)) (keep l lt) ∙ ap V.bit (sym (hits_more (e l) k ks)),
+       λ i lt_i. same i lt_i ∙ keep i lt_i, ran)
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) where
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- The switch asks for the word that the twin's local holds.
+  pub switch_step : {c : Cx} {locals : Locals} {memory : Memory} {e : V.Locals} (t : Local) (arms : R.Arms) (Post : Claim Flow)
+      → Rel context bm (base_of frame) c locals memory e → kind_of c t ≡ some u32w
+      → Gives W (RattleDenotation.Denotation.run_arms context c.tys arms (e t) locals) memory Post
+      → Gives W (run_statement context c.tys (R.switch (R.copy t) arms) locals) memory Post
+  switch_step {c} {locals} {memory} {e} t arms Post rel kind goes =
+      after_found W (bind (read context locals (R.copy t)) as_bits) λ bits found.
+        let (x, at_t, as_b) = bind_found (locals t) as_bits found in
+        let (is_x, small) = (rw at_t at (rel.words t u32w kind)).0 in
+        let bits_is : bits ≡ e t = some-injective _ _ (sym as_b ∙ ap as_bits is_x) ∙ native.Nat.mod-eq_of_lt small in
+        subst⁻¹ (λ b. Gives W (RattleDenotation.Denotation.run_arms context c.tys arms b locals) memory Post) bits_is goes

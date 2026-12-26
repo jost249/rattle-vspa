@@ -7,7 +7,7 @@ use crate::Orders;
 use crate::sorting::{Field, looks_smaller};
 use crate::third_party::field_order::sorting::{Start, sort};
 use base::ItemId;
-use layout::{ItemMap, Layout, Types};
+use layout::{ItemMap, Layout, Types, Word};
 use limits::CompilationConfig;
 use mir::{Declaration, Generics, List, Repr, Term, TermBuf, TypeDefinition, VariantBuf};
 use std::collections::HashSet;
@@ -254,7 +254,7 @@ impl SimpleTypes {
         let concrete = types
             .instantiate(&closed(terms), &[])
             .ok()?
-            .resolve(ty)
+            .resolve(ty, Word::Bits64)
             .ok()?;
         if !types.owns(concrete) {
             return None;

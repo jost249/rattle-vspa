@@ -1,0 +1,190 @@
+-- A call that settles comes to its return: a proof that it does (`Ending.SettlesIn`, what the soundness theorems give) is walked forward, for
+-- a program that never faults and a call that writes only numbers to one block (`Inked`), up to where the thread is back at its caller
+-- (`arrives`), through the calls that it makes itself. In the proof that caller is a `probe`, in the run it is any, so what the proof says of the probe holds of the state in which the call returns.
+-- The walk puts each stack block at a multiple of 4096, so it is also a run for a proof that wants them at multiples of 4 (`Kept.at_fours`).
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌
+from RattleDenotation.Program use Program, enter
+from RattleLanguage.Syntax use AbortKind, heap_overflow, stack_overflow, table_overflow, type_overflow, user_abort
+from RattleLanguage.MemoryOp use MemoryOp, allocate_stack, find_static, free_stack, load, store
+from RattleLanguage.Value use Pointer, Value
+from RattleLanguage.Bytes use Bytes
+from RattleMemory.Memory use MemoryChoice
+from RattleMachine.Machine use State, Step, Steps, aborted, faulted, first_step, halts, moves, no_steps, performs, running
+from RattleMachine.Thread use Caller, Computation, at_node, calls, chooses, reserves, returns
+from RattleMachine.World use World
+from RattleDenotation.Operations use Call, Op, abort, plain
+from RattleDenotation.Platform use Event
+from RattleMemory.Memory use Memory, perform_memory
+from RattleMemory.Result use done
+from RattleTrees.Node use Node, fault, fin, op, ω, ◌⊕◌
+from RattleTrees.Tree use root
+from VspaTranslation.Ending use Asks, Meets, Rules, SettlesIn, Takes, aborts, any_run, by_fours, enters, faults, gives_value, goes_back, has_room, late, performed, picks, remembers, rules_of, still_free
+from VspaTranslation.Inked use Inks, Numbers, elsewhere_new, numbers_kept
+from VspaTranslation.Kept use at_fours, strict, watch_of
+from VspaTranslation.Walk use Answers, Fine, NeverFaults, awake, dead, ends_there, first, gives_one, never_later, next_state, remembering, turn
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, none-ne-some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- What a thread that settles may do: return with one of these values. `four`: the proof is of the runs whose stack blocks lie at multiples of 4.
+abbrev pub returning_rules : (four : Bool) → Program → (Value → Type 0) → Rules
+returning_rules four program Returns = rules_of (watch_of program (at_fours four (strict Returns)))
+
+-- An address at a multiple of 4096 meets the wish.
+met_there : (four : Bool) (size align : ℕ) (asks : Asks (by_fours four any_run) (allocate_stack size align)) (address : ℕ) → address % 4096 ≡ 0
+    → Meets (by_fours four any_run) (allocate_stack size align) asks address
+met_there true _ _ _ _ is = omega is
+met_there false _ _ _ _ _ = tt
+
+-- Every other choice does.
+met_load : (four : Bool) (pointer : Pointer) (size align : ℕ) (asks : Asks (by_fours four any_run) (load pointer size align)) (choice : MemoryChoice (load pointer size align))
+    → Meets (by_fours four any_run) (load pointer size align) asks choice
+met_load true _ _ _ _ _ = tt
+met_load false _ _ _ _ _ = tt
+
+met_store : (four : Bool) (pointer : Pointer) (size align : ℕ) (bytes : Bytes) (asks : Asks (by_fours four any_run) (store pointer size align bytes))
+    (choice : MemoryChoice (store pointer size align bytes)) → Meets (by_fours four any_run) (store pointer size align bytes) asks choice
+met_store true _ _ _ _ _ _ = tt
+met_store false _ _ _ _ _ _ = tt
+
+met_free : (four : Bool) (pointer : Pointer) (size : ℕ) (asks : Asks (by_fours four any_run) (free_stack pointer size)) (choice : MemoryChoice (free_stack pointer size))
+    → Meets (by_fours four any_run) (free_stack pointer size) asks choice
+met_free true _ _ _ _ = tt
+met_free false _ _ _ _ = tt
+
+met_static : (four : Bool) (static : ℕ) (asks : Asks (by_fours four any_run) (find_static static)) (choice : MemoryChoice (find_static static)) → Meets (by_fours four any_run) (find_static static) asks choice
+met_static true _ _ _ = tt
+met_static false _ _ _ = tt
+
+mod _ (four : Bool) (program : Program) (Returns : Value → Type 0) (probe : Caller) (caller : Caller) (callers : List Caller) (size id a : ℕ) (trace : List Event) where
+  abbrev its_rules : Rules
+  its_rules = returning_rules four program Returns
+
+  -- The state in which the call returns: the trace is as it was, and so is it that the storage holds numbers.
+  pub record Arrival (before : State) : Type 0 where
+    pub value : Value
+    pub world : World
+    pub still : awake program world
+    pub settles : SettlesIn its_rules none (at_node (root (probe value)) []) world.memory
+    pub steps : Steps program before (running [ at_node (root (caller value)) callers ] world)
+    pub traced : world.trace ≡ trace
+    pub numbers : Numbers size id a world.memory
+
+  before_it : {before after : State} → Step program before after → Arrival after → Arrival before
+  before_it step it = record { value = it.value; world = it.world; still = it.still; settles = it.settles; steps = first_step step it.steps; traced = it.traced; numbers = it.numbers }
+
+  none_taken : (kind : AbortKind) → Takes its_rules kind → Fine (aborted kind) → ⊥
+  none_taken user_abort never _ = never
+  none_taken heap_overflow never _ = never
+  none_taken stack_overflow never _ = never
+  none_taken table_overflow never _ = never
+  none_taken type_overflow _ never = never
+
+  -- The calls that wait within the call, before its caller.
+  abbrev stack : List Caller → List Caller
+  stack inner = inner ++ (caller ∷ callers)
+
+  abbrev here : List Caller → Node (Op ⊕ Call) Value Computation → World → State
+  here inner node world = running [ at_node node (stack inner) ] world
+
+  -- What each of them does writes only numbers too.
+  abbrev CallersInk : List Caller → Type 0
+  CallersInk [] = Unit
+  CallersInk (c ∷ inner) = ((n : ℕ) (value : Value) → Inks program id n (λ _. Unit) (root (c value))) × CallersInk inner
+
+  abbrev first_of : List Caller → Caller
+  first_of [] = probe
+  first_of (k ∷ _) = k
+
+  abbrev rest_of : List Caller → List Caller
+  rest_of [] = []
+  rest_of (_ ∷ ks) = ks
+
+  -- An abort of its own ends the program, and no outcome but a value is fine.
+  walks : {left : Option ℕ} {node : Node (Op ⊕ Call) Value Computation} {threads : List Caller} {memory : Memory} → left ≡ none → SettlesIn its_rules left (at_node node threads) memory
+      → (inner : List Caller) → threads ≡ inner ++ [ probe ] → ((n : ℕ) → Inks program id n (λ _. Unit) node) → CallersInk inner
+      → (world : World) → awake program world → world.memory ≡ memory → world.trace ≡ trace → Numbers size id a world.memory
+      → NeverFaults program (here inner node world) → Arrival (here inner node world)
+  walks free (late is) _ _ _ _ _ _ _ _ _ _ = absurd (none-ne-some _ (sym free ∙ is))
+  walks _ (gives_value _) [] never _ _ _ _ _ _ _ _ = absurd (cc only never)
+  walks _ (gives_value _) (_ ∷ _) never _ _ _ _ _ _ _ _ = absurd (cc only never)
+  -- It is back at the caller, whose place the probe has in the proof.
+  walks {left} free (goes_back {value} {caller = k} {callers = ks} {memory = memory} rest) [] whole _ _ world no_sleeper same traced numbers _ = record {
+    value = value; world = world; still = no_sleeper;
+    settles = subst (λ left. SettlesIn its_rules left (at_node (root (probe value)) []) world.memory) free
+      (subst (λ (it : List Caller). SettlesIn its_rules left (at_node (root (first_of it value)) (rest_of it)) world.memory) whole
+        (subst⁻¹ (SettlesIn its_rules left (at_node (root (k value)) ks)) same rest));
+    steps = first_step (turn program _ world no_sleeper (moves (returns _ _ _))) (no_steps _);
+    traced = traced; numbers = numbers
+  }
+  -- It is back at a call within the call.
+  walks free (goes_back {value} {caller = k} {callers = ks} {memory = memory} rest) (c ∷ inner) whole _ (c_inks, callers_ink) world no_sleeper same traced numbers fine =
+      let is_c : k ≡ c = ap first_of whole in
+      let step = turn program _ world no_sleeper (moves (returns value c (stack inner))) in
+      before_it step (subst (λ (k : Caller). NeverFaults program (here inner (root (k value)) world) → Arrival (here inner (root (k value)) world)) is_c
+        (walks {node = root (k value)} {memory = memory} free rest inner (ap rest_of whole) (λ n. subst⁻¹ (λ (k : Caller). Inks program id n (λ _. Unit) (root (k value))) is_c (c_inks n value))
+          callers_ink world no_sleeper same traced numbers) (never_later program step fine))
+  walks _ faults inner _ _ _ world no_sleeper _ _ _ fine = absurd (ends_there program fine (turn program (at_node fault (stack inner)) world no_sleeper (halts _ faulted refl)))
+  walks free (picks on (fin n) next {memory = memory} each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let step = turn program _ world no_sleeper (moves (chooses (fin n) next (stack inner) (first program))) in
+      before_it step (walks {node = root (next (first program))} {memory = memory} (still_free free on) (each (first program)) inner whole (λ n. inks (suc n) (first program)) callers_ink
+        world no_sleeper same traced numbers (never_later program step fine))
+  walks free (picks on ω next {memory = memory} each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let step = turn program _ world no_sleeper (moves (chooses ω next (stack inner) 0)) in
+      before_it step (walks {node = root (next 0)} {memory = memory} (still_free free on) (each 0) inner whole (λ n. inks (suc n) 0) callers_ink
+        world no_sleeper same traced numbers (never_later program step fine))
+  -- A call: the way goes on in the callee, and what comes after the call waits.
+  walks free (enters on invocation next {memory = memory} rest) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let step = turn program _ world no_sleeper (moves (calls invocation next (stack inner))) in
+      before_it step (walks {node = root (enter program invocation)} {memory = memory} (still_free free on) rest (next ∷ inner) (ap (λ ks. next ∷ ks) whole) (λ n. (inks (suc n)).0)
+        (λ n value. (inks (suc n)).1 value, callers_ink) world no_sleeper same traced numbers (never_later program step fine))
+  walks _ (aborts kind next taken) inner _ _ _ world no_sleeper _ _ _ fine =
+      absurd (none_taken kind taken (ends_there program fine (turn program (at_node (op (inl (abort kind)) next) (stack inner)) world no_sleeper (halts _ (aborted kind) refl))))
+  walks free (has_room room next {memory = memory} rest) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let step = turn program _ world no_sleeper (moves (reserves room next (stack inner))) in
+      before_it step (walks {node = root (next tt)} {memory = memory} free rest inner whole (λ n. inks (suc n)) callers_ink world no_sleeper same traced numbers (never_later program step fine))
+  walks free (remembers (allocate_stack size align) next {memory = memory} silent asks _ each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let o : MemoryOp = allocate_stack size align in
+      let (address, there, _, _, place) = fine.1 _ (no_steps _) 0 grind in
+      let (answer, after, is, awake', fine', performed_it) = remembering program o next (stack inner) world address silent no_sleeper (subst⁻¹ Answers place gives_one) fine in
+      before_it (turn program _ world no_sleeper (performs (plain o) next (stack inner) address answer after performed_it))
+        (walks {node = root (next answer)} {memory = after.memory} free (each address answer after.memory (met_there four size align asks address there) (subst (λ mm. perform_memory program.declarations.target o address mm ≡ done (answer, after.memory)) same is)) inner whole
+          (λ n. inks (suc n) answer (elsewhere_new program.declarations.target size align address world.memory answer after.memory is numbers)) callers_ink after awake' refl ((performed (dead program) o address world answer after tt performed_it).2 ∙ traced)
+          (numbers_kept program.declarations.target o address world.memory answer after.memory tt is numbers) fine')
+  walks free (remembers (load pointer size align) next {memory = memory} _ asks _ each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let o : MemoryOp = load pointer size align in
+      let (choice, answer, after, is, awake', fine', performed_it) = next_state program o next (stack inner) tt tt world no_sleeper refl fine in
+      before_it (turn program _ world no_sleeper (performs (plain o) next (stack inner) choice answer after performed_it))
+        (walks {node = root (next answer)} {memory = after.memory} free (each choice answer after.memory (met_load four pointer size align asks choice) (subst (λ mm. perform_memory program.declarations.target o choice mm ≡ done (answer, after.memory)) same is)) inner whole
+          (λ n. (inks (suc n)) answer) callers_ink after awake' refl ((performed (dead program) o choice world answer after tt performed_it).2 ∙ traced)
+          (numbers_kept program.declarations.target o choice world.memory answer after.memory (tt) is numbers) fine')
+  walks free (remembers (store pointer size align bytes) next {memory = memory} _ asks _ each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let o : MemoryOp = store pointer size align bytes in
+      let (choice, answer, after, is, awake', fine', performed_it) = next_state program o next (stack inner) tt tt world no_sleeper refl fine in
+      before_it (turn program _ world no_sleeper (performs (plain o) next (stack inner) choice answer after performed_it))
+        (walks {node = root (next answer)} {memory = after.memory} free (each choice answer after.memory (met_store four pointer size align bytes asks choice) (subst (λ mm. perform_memory program.declarations.target o choice mm ≡ done (answer, after.memory)) same is)) inner whole
+          (λ n. (inks (suc n)).1 answer) callers_ink after awake' refl ((performed (dead program) o choice world answer after tt performed_it).2 ∙ traced)
+          (numbers_kept program.declarations.target o choice world.memory answer after.memory ((inks 1).0) is numbers) fine')
+  walks free (remembers (free_stack pointer size) next {memory = memory} _ asks _ each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let o : MemoryOp = free_stack pointer size in
+      let (choice, answer, after, is, awake', fine', performed_it) = next_state program o next (stack inner) tt tt world no_sleeper refl fine in
+      before_it (turn program _ world no_sleeper (performs (plain o) next (stack inner) choice answer after performed_it))
+        (walks {node = root (next answer)} {memory = after.memory} free (each choice answer after.memory (met_free four pointer size asks choice) (subst (λ mm. perform_memory program.declarations.target o choice mm ≡ done (answer, after.memory)) same is)) inner whole
+          (λ n. inks (suc n) answer) callers_ink after awake' refl ((performed (dead program) o choice world answer after tt performed_it).2 ∙ traced)
+          (numbers_kept program.declarations.target o choice world.memory answer after.memory (tt) is numbers) fine')
+  walks free (remembers (find_static static) next {memory = memory} _ asks _ each) inner whole inks callers_ink world no_sleeper same traced numbers fine =
+      let o : MemoryOp = find_static static in
+      let (choice, answer, after, is, awake', fine', performed_it) = next_state program o next (stack inner) tt tt world no_sleeper refl fine in
+      before_it (turn program _ world no_sleeper (performs (plain o) next (stack inner) choice answer after performed_it))
+        (walks {node = root (next answer)} {memory = after.memory} free (each choice answer after.memory (met_static four static asks choice) (subst (λ mm. perform_memory program.declarations.target o choice mm ≡ done (answer, after.memory)) same is)) inner whole
+          (λ n. inks (suc n) answer) callers_ink after awake' refl ((performed (dead program) o choice world answer after tt performed_it).2 ∙ traced)
+          (numbers_kept program.declarations.target o choice world.memory answer after.memory (tt) is numbers) fine')
+  walks _ (remembers _ _ never _ _ _) _ _ _ _ _ _ _ _ _ _ = absurd never
+
+  pub arrives : {node : Node (Op ⊕ Call) Value Computation} {memory : Memory} → SettlesIn its_rules none (at_node node [ probe ]) memory
+      → ((n : ℕ) → Inks program id n (λ _. Unit) node) → (world : World) → awake program world → world.memory ≡ memory → world.trace ≡ trace → Numbers size id a world.memory
+      → NeverFaults program (running [ at_node node (caller ∷ callers) ] world) → Arrival (running [ at_node node (caller ∷ callers) ] world)
+  arrives settles inks = walks refl settles [] refl inks tt

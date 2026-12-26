@@ -127,8 +127,7 @@ vector_type {it} fits ty lanes is =
       lane = lane;
       layout = layout;
       is_vector =
-          ap (λ target. concrete_type target it.context.environment (ty_of ty)) (is_for_x86 it)
-          ∙ is_whole
+          is_whole
           ∙ ap some (is_simd ∙ ap (λ one. simd_of one lanes.count) is_lane);
       laid_out = laid_out;
       has_size = size;

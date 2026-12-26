@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two calls for messages do what their signatures say.
+
+from RattleDenotation.Platform use Exchange
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLinuxSignatures.Signatures use named
+from RattleSpecs.SystemCalls use
+    Argument, HasCallAs, IsAnswer, filling, fills_bytes, footprint_of, operands_of, parameter_of,
+    sending, sends_bytes, takes_u32, with_u32
+from RattleVspaHost.Inputs use vspa2_calls
+from RattleVspaHost.Messages use complete, fills_all, is_zero, its_answer, its_room, receive
+from RattleVspaHost.Target use vspa2
+from std.Bool use false, true
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+has_its_room : (arguments : List Argument)
+    → map parameter_of arguments ≡ [ fills_bytes ]
+    → its_room (operands_of vspa2 arguments) ≡ some (footprint_of arguments)
+has_its_room [ filling _ _ ] _ = refl
+has_its_room _ fits = absurd (cc only fits)
+
+fills_it : (call : Exchange) (result : ℤ)
+    → fills_all call result ≡ true
+    → IsAnswer (named "vspa_receive") call result
+fills_it call (pos _) it = (grind only it, tt)
+fills_it _ (negsuc _) it = grind only it
+
+pub can_receive : HasCallAs false vspa2 vspa2_calls "vspa_receive" (named "vspa_receive")
+can_receive = record {
+  row = receive;
+  listed = refl;
+  kind = refl;
+  loads = λ _ _. (refl, refl);
+  has_footprint = λ arguments fits _ _ _ _. has_its_room arguments fits;
+  accepts = λ _ _. refl;
+  stops = refl;
+  answers = λ _ call. fills_it call call.result;
+}
+
+has_its_answer : (arguments : List Argument)
+    → map parameter_of arguments ≡ [ takes_u32, takes_u32, takes_u32, sends_bytes ]
+    → its_answer (operands_of vspa2 arguments) ≡ some (footprint_of arguments)
+has_its_answer [ with_u32 _, with_u32 _, with_u32 _, sending _ _ ] _ = refl
+has_its_answer _ fits = absurd (cc only fits)
+
+counts_none : (call : Exchange) (result : ℤ)
+    → is_zero result ≡ true
+    → IsAnswer (named "vspa_complete") call result
+counts_none _ (pos _) it = (grind only it, tt)
+counts_none _ (negsuc _) never = let clash : false ≡ true = never in absurd (cc only clash)
+
+pub can_complete : HasCallAs false vspa2 vspa2_calls "vspa_complete" (named "vspa_complete")
+can_complete = record {
+  row = complete;
+  listed = refl;
+  kind = refl;
+  loads = λ _ _. (refl, refl);
+  has_footprint = λ arguments fits _ _ _ _. has_its_answer arguments fits;
+  accepts = λ _ _. refl;
+  stops = refl;
+  answers = λ _ call. counts_none call call.result;
+}

@@ -5,11 +5,14 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.codegen.specs.Lemmas.Lists use map_both
-from Rattle.layout.specs.Internal.Functions use Denotes, IsRightIn
+from Rattle.layout.specs.Internal.Functions use Denotes, IsRightIn, word_of
+from Rattle.layout.specs.Word use target_of
+from Rattle.layout.types use word-Word as Word
 from Rattle.mir.specs.Meaning use term_of
 from Rattle.mir.specs.Types.TyTerm use Term
 from Rattle.specializer.specs.Internal.Terms.Meaning use
-    Graph, Head, as_value, built, closed, counted, is_value, of_value, scalars, value_in, valued
+    Graph, Head, as_value, built, closed, counted, is_value, joined, of_value, scalars, value_in,
+    valued
 from Rattle.specializer.specs.Internal.Terms.Steps use
     Clears, Grows, HasOutput, IsBefore, IsWrittenType, Notes, Steps, Writes, WritesAs, applied_term,
     arity
@@ -34,7 +37,7 @@ from RattleGenerated.Prelude use ⊤
 from RattleLanguage.Layout use scalar_layout
 from RattleLanguage.Options use all, is_some, traverse, ◌>>=◌
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Target use x86_64
+from RattleLanguage.Target use Target, address_space, x86_64
 from RattleLanguage.Types use
     Concrete, Declarations, Environment, a_const, add_terms, array_of, concrete_term, concrete_type,
     fits_usize, instance_of, lookup, maybe_uninit_of, part_of, scalar, simd_of, to_args, witness_of
@@ -199,6 +202,7 @@ mod _ (declarations : Declarations) where
             denote = λ handle ty.
                 subst (λ it. Denotes it declarations handle ty) (sym λ i. (same i).layouts);
             can_load = subst (λ it. IsRightIn it declarations) (sym λ i. (same i).layouts);
+            same_word = λ i. word_of (same i).layouts;
             handles =
                 subst₂ (AreHandles declarations (graph_of new)) (sym λ i. (same i).layouts)
                   (sym λ i. (same i).handles);
@@ -479,16 +483,16 @@ graph_stays it = rw (it.nodes, it.arguments, it.items)
 
 -- ## Every value can be written
 
-plain_writes : (ty : Mir.Ty) (value : Concrete)
+plain_writes : (target : Target) (ty : Mir.Ty) (value : Concrete)
     → is_plain ty ≡ true
     → concrete_type x86_64 [] ty ≡ some value
-    → CanWrite x86_64 value
-plain_writes (Mir.generic _) _ never _ = absurd (true≢false (sym never))
-plain_writes (Mir.array _ _) _ never _ = absurd (true≢false (sym never))
-plain_writes (Mir.simd _ _) _ never _ = absurd (true≢false (sym never))
-plain_writes (Mir.maybe_uninit _) _ never _ = absurd (true≢false (sym never))
-plain_writes (Mir.named _) _ never _ = absurd (true≢false (sym never))
-plain_writes _ _ _ p = subst (CanWrite x86_64) (same_some p) (refl, refl)
+    → CanWrite target value
+plain_writes _ (Mir.generic _) _ never _ = absurd (true≢false (sym never))
+plain_writes _ (Mir.array _ _) _ never _ = absurd (true≢false (sym never))
+plain_writes _ (Mir.simd _ _) _ never _ = absurd (true≢false (sym never))
+plain_writes _ (Mir.maybe_uninit _) _ never _ = absurd (true≢false (sym never))
+plain_writes _ (Mir.named _) _ never _ = absurd (true≢false (sym never))
+plain_writes target _ _ _ p = subst (CanWrite target) (same_some p) (refl, refl)
 
 plain_form : (ty : Mir.Ty) (value : Concrete)
     → is_plain ty ≡ true
@@ -511,75 +515,101 @@ scalar_form index value p = elim (by_cases (get_elem? scalars index)) [
         (sym (as_valued _) ∙ ap (λ it. it >>= as_value) (rw there at p))
 ]
 
-pub all_write : (f : ℕ → Option Concrete) (terms : List ℕ) (values : List Concrete)
+pub all_write : (target : Target) (f : ℕ → Option Concrete) (terms : List ℕ) (values : List Concrete)
     → ((term : ℕ) (value : Concrete)
         → IsIn term terms
         → f term ≡ some value
-        → CanWrite x86_64 value)
+        → CanWrite target value)
     → traverse f terms ≡ some values
-    → CanWriteAll x86_64 (to_args values)
-all_write _ [] _ _ p = rw (← same_some p) tt
-all_write f (term ∷ rest) _ each p =
+    → CanWriteAll target (to_args values)
+all_write _ _ [] _ _ p = rw (← same_some p) tt
+all_write target f (term ∷ rest) _ each p =
     let (value, later, first, others, all) = traversed f term rest p in
     rw all (each term value (inl refl) first,
-      all_write f rest later (λ other own is_in. each other own (inr is_in)) others)
+      all_write target f rest later (λ other own is_in. each other own (inr is_in)) others)
 
 fits_x86 : (number : ℕ) → number < 2 ^ 64 → fits_usize x86_64 number ≡ true
 fits_x86 number small =
     ap (λ test. ltb number 0x100000000 || test) (ltb_of_lt number (2 ^ 64) small)
     ∙ or-true (ltb number 0x100000000)
 
-pub built_writes : (head : Head) (values : List Concrete) (value : Concrete)
+-- A number below 2^32 fits in a word of any target.
+narrow_fits : (target : Target) (number : ℕ) → number < 2 ^ 32 → fits_usize target number ≡ true
+narrow_fits target number small =
+    ap (λ test. test || ltb number (address_space target)) (ltb_of_lt number (2 ^ 32) small)
+
+-- Where words have 32 bits, a constant has no high half, so it is its low one.
+const_writes : (word : Word) (low : ℕ) (values : List Concrete) (value : Concrete)
+    → low < 2 ^ 32
+    → (word ≡ Word.Bits32 → values ≡ [])
+    → valued (joined low values) ≡ some (of_value value)
+    → CanWrite (target_of word) value
+const_writes Word.Bits64 low values value small _ p =
+    let (high, below, same, _) = joined_is_const low values value p in
+    rw same (fits_x86 (low + 2 ^ 32 * high) (omega only (small, below)))
+const_writes Word.Bits32 low values value small alone p =
+    let (high, _, same, form) = joined_is_const low values value p in
+    let zero : high ≡ 0 = elim form [
+      | inl (_, it) ↦ it
+      | inr there ↦ absurd (not_none (rw (alone refl) at there))
+    ] in
+    rw same (narrow_fits (target_of Word.Bits32) (low + 2 ^ 32 * high) (omega only (small, zero)))
+
+pub built_writes : (word : Word) (head : Head) (values : List Concrete) (value : Concrete)
     → head.payload < 2 ^ 32
-    → CanWriteAll x86_64 (to_args values)
+    → (word ≡ Word.Bits32 → head.kind ≡ Kind.Const → values ≡ [])
+    → CanWriteAll (target_of word) (to_args values)
     → built head values ≡ some (of_value value)
-    → CanWrite x86_64 value
-built_writes head values value small each =
-    elim head.kind
-      as (λ kind.
-        built (record head { kind = kind }) values ≡ some (of_value value)
-        → CanWrite x86_64 value) [
-          | Kind.Scalar ↦ λ p. elim (by_cases (get_elem? scalars head.payload)) [
-            | inl missing ↦ absurd (not_none (rw missing at p))
-            | inr (ty, there) ↦
-                plain_writes ty value (plain_at scalars head.payload ty refl there)
-                  (sym (as_valued _) ∙ ap (λ it. it >>= as_value) (rw there at p))
-          ]
-          | Kind.Const ↦ λ p.
-              let (high, low, same, _) = joined_is_const head.payload values value p in
-              rw same (fits_x86 (head.payload + 2 ^ 32 * high) (omega only (small, low)))
-          | Kind.MaybeUninit ↦
-              (elim values
-                  as (λ all.
-                    CanWriteAll x86_64 (to_args all)
-                    → valued (get_elem? all 0 >>= λ inner. some (maybe_uninit_of inner))
-                      ≡ some (of_value value)
-                    → CanWrite x86_64 value) [
-                      | [] ↦ λ _ p. absurd (not_none p)
-                      | inner ∷ _ ↦ λ can p.
-                          let same : maybe_uninit_of inner ≡ value = cc only p in rw (← same) can.0
-                    ])
-                each
-          | Kind.Array ↦ λ p.
-              let (_, _, all, same) = counted_parts array_of values value p in
-              rw same (rw all at each).0
-          | Kind.Simd ↦ λ p.
-              let (_, _, all, same) = counted_parts simd_of values value p in
-              rw same (rw all at each).0
-          | Kind.Named ↦ λ p.
-              let same : instance_of head.item (to_args values) ≡ value = cc only p in
-              rw (← same) each
-          | Kind.Impl ↦ λ p.
-              let same : witness_of head.item (to_args values) ≡ value = cc only p in
-              rw (← same) each
-          | _ ↦ λ p. absurd (cc only p)
-        ]
+    → CanWrite (target_of word) value
+built_writes word head values value small alone each =
+    by_kind head.kind alone
+  where
+    by_kind : (kind : Kind)
+        → (word ≡ Word.Bits32 → kind ≡ Kind.Const → values ≡ [])
+        → built (record head { kind = kind }) values ≡ some (of_value value)
+        → CanWrite (target_of word) value
+    by_kind Kind.Scalar _ p = elim (by_cases (get_elem? scalars head.payload)) [
+      | inl missing ↦ absurd (not_none (rw missing at p))
+      | inr (ty, there) ↦
+          plain_writes (target_of word) ty value (plain_at scalars head.payload ty refl there)
+            (sym (as_valued _) ∙ ap (λ it. it >>= as_value) (rw there at p))
+    ]
+    by_kind Kind.Const alone p =
+        const_writes word head.payload values value small (λ b. alone b refl) p
+    by_kind Kind.MaybeUninit _ p =
+        (elim values
+            as (λ all.
+              CanWriteAll (target_of word) (to_args all)
+              → valued (get_elem? all 0 >>= λ inner. some (maybe_uninit_of inner))
+                ≡ some (of_value value)
+              → CanWrite (target_of word) value) [
+                | [] ↦ λ _ p. absurd (not_none p)
+                | inner ∷ _ ↦ λ can p.
+                    let same : maybe_uninit_of inner ≡ value = cc only p in rw (← same) can.0
+              ])
+          each p
+    by_kind Kind.Array _ p =
+        let (_, _, all, same) = counted_parts array_of values value p in
+        rw same (rw all at each).0
+    by_kind Kind.Simd _ p =
+        let (_, _, all, same) = counted_parts simd_of values value p in
+        rw same (rw all at each).0
+    by_kind Kind.Named _ p =
+        let same : instance_of head.item (to_args values) ≡ value = cc only p in
+        rw (← same) each
+    by_kind Kind.Impl _ p =
+        let same : witness_of head.item (to_args values) ≡ value = cc only p in
+        rw (← same) each
+    by_kind _ _ p = absurd (cc only p)
 
 mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declarations terms) where
+  abbrev word : Word
+  word = terms.noted.library.word
+
   writes_below : (limit term : ℕ) (value : Concrete)
       → term < limit
       → value_of terms term ≡ some value
-      → CanWrite x86_64 value
+      → CanWrite (target_of word) value
   writes_below zero _ _ never _ = absurd (omega only never)
   writes_below (suc limit) term value inside has =
       let (node, there) =
@@ -588,8 +618,12 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
       let head = head_of terms node in
       let place = head_at terms term there in
       let (values, found, made) = meant_parts table.is_graph term head place (value_means _ has) in
-      built_writes head values value (table.are_placed node (in_at terms.nodes term there)).fits
-        (all_write (value_of terms) head.arguments values
+      let alone : word ≡ Word.Bits32 → head.kind ≡ Kind.Const → values ≡ [] = λ narrow kind.
+        let bare = table.is_graph.alone (table.graph_word ∙ narrow) term head place kind in
+        sym (same_some (rw bare at found)) in
+      built_writes word head values value (table.are_placed node (in_at terms.nodes term there)).fits
+        alone
+        (all_write (target_of word) (value_of terms) head.arguments values
           (λ argument own is_in.
             writes_below limit argument own
               (omega only (inside, (table.is_graph.each term head place).follows argument is_in)))
@@ -600,4 +634,4 @@ mod _ {declarations : Declarations} (terms : Terms) (table : IsTable declaration
       → value_of terms term ≡ some value
       → CanWrite declarations.target value
   can_write term value has =
-      rw table.lists.is_for_x86 (writes_below (suc term) term value omega has)
+      rw table.lists.is_for_target (writes_below (suc term) term value omega has)

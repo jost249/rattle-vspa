@@ -1,0 +1,12 @@
+# One kernel in a crate of its own: a program's verdict asks for an axiom of every kernel in a crate that it depends on. At vspa2 there is only `kernel_corr32.dev`.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "kernel_corr32",
+    logic = "//rattle/c_kernels:logic",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rattle/kernel_words",
+        "//rattle/line_kernels",
+    ],
+)

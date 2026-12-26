@@ -1,0 +1,21 @@
+# A program that another processor uses by messages, over the Fourier transform of 128 samples, three line kernels that are proved in Lean. Only for vspa2, which alone has the two system calls.
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "pass_c",
+    srcs = ["c/pass.c"],
+)
+
+rattle_binary(
+    name = "spectrum_message",
+    axioms = ["kernel_fft128_1::fft128_1_kernel", "kernel_fft128_2::fft128_2_kernel", "kernel_fft128_3::fft128_3_kernel"],
+    cc_deps = [":pass_c"],
+    logic = "//rattle/c_kernels:logic",
+    tags = ["manual"],
+    deps = [
+        "//rattle/fft128",
+        "//rattle/line_kernels",
+        "@rattle//library/vspa_host",
+    ],
+)

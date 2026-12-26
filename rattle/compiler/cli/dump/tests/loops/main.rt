@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The three loops that the VSPA backend takes from the specializer: ../loops.txt has their MIR.
+
+#![targets("x86_64-linux", "vspa2")]
+
+fn sum_line(line: &[u32; 32]) -> u32 {
+    let mut acc: u32 = 0;
+    for &w in line {
+        acc += w & 0x7FFF;
+    }
+    acc + acc
+}
+
+fn sum_slice(xs: &[u32]) -> u32 {
+    let mut acc: u32 = 0;
+    for &w in xs {
+        acc += w & 0x7FFF;
+    }
+    acc
+}
+
+fn sum_range(n: u32) -> u32 {
+    let mut acc: u32 = 0;
+    for i in 0..n {
+        acc += i & 0xFF;
+    }
+    acc
+}
+
+fn main() {
+    let line = [3u32; 32];
+    let _ = sum_line(&line);
+    let _ = sum_slice(&line);
+    let _ = sum_range(7);
+}

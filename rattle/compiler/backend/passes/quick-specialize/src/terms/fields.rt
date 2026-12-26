@@ -4,6 +4,7 @@
 //! The fields and sizes of closed types.
 
 ghost { from Rattle.layout.specs.Internal.Functions use Denotes, StandsFor };
+ghost { from Rattle.layout.specs.Word use target_of };
 ghost { from Rattle.limits.specs.TheConstants use MAX_EVALUATION_DEPTH };
 ghost { from Rattle.specializer.specs.Internal.Terms.Meaning use is_type };
 ghost { from Rattle.specializer.specs.Internal.Terms.Offsets use HasOffset };
@@ -20,6 +21,7 @@ ghost {
     FitsIf, IsBounded, IsClosedFunction, IsTable, graph_of, no_index, value_of, within
 };
 ghost { from RattleLanguage.Layout use layout_of };
+ghost { from RattleLanguage.Target use max_type_size };
 ghost { from RattleLanguage.Options use is_some };
 ghost { use RattleLanguage.Types };
 ghost { from RattleLanguage.Types use Declarations };
@@ -66,6 +68,10 @@ impl<'a> Items<'a> for Noted<'a> {
     #[total]
     fn limits(&self) -> CompilationConfig {
         self.library.limits()
+    }
+    #[total]
+    fn word(&self) -> layout::Word {
+        self.library.word
     }
 }
 
@@ -237,10 +243,23 @@ fn can_be_held(terms: &mut Terms<'_>, ty: TermId) -> bool
         return false;
     }
     let most = terms.max_type_depth();
-    if (found.room != NONE) & (found.height <= most) {
+    let word = terms.noted.library.word();
+    if (found.room != NONE) & (found.height <= most) & is_small_room(found.room, word) {
         return true;
     }
     laid_out(terms, ty).is_some()
+}
+
+/// Whether a type whose layout takes at most this many times 16 bytes is small enough for the
+/// target. Every such type is on x86-64; on a target with 32-bit words, sizes stay below 2^31.
+#[total]
+fn is_small_room(room: u32, word: layout::Word) -> bool
+    ensures { IsTrue result → 16 * room ≤ max_type_size (target_of word) }
+{
+    match word {
+        layout::Word::Bits32 => room < 0x0800_0000,
+        layout::Word::Bits64 => true,
+    }
 }
 
 /// A search that gives up may have met too many repeats. It can't meet too many different types in

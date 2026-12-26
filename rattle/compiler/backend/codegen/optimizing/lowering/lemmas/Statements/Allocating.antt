@@ -408,7 +408,7 @@ allocates_storage old new middle pointer ty shape size align word has_shape exte
           let deeper : (old.out.depth < new.out.depth) × (new.out.depth ≤ it.call.scene.area) =
             omega only (level, total.0, reserved.is_above, reserved.is_below, within, area) in
           let at_sixteen = it.call.is_placed.is_aligned (omega only deeper) in
-          let is_concrete : concrete it.context (ty_of ty) ≡ some own = rw (is_for_x86 it) is_own in
+          let is_concrete : concrete it.context (ty_of ty) ≡ some own = is_own in
           (tt, layout, start, rw is_concrete has_layout, λ never. absurd (cc only never),
             subst⁻¹ (λ power. start % power ≡ 0) is_power
               (is_aligned first size log few (omega only (at_sixteen, reserved.is_aligned.0),

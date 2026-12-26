@@ -1,0 +1,305 @@
+-- The site of `fuseTemps` (docs/TRANSLATION.md, "Array values, the fused temporary"):
+-- `with_storage T τ (pre; v := [x; n]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable })`, which
+-- the twin runs as `pre; *D := [x; n]`. `T`'s block is one the twin does not keep (no entry of the
+-- map), as a slot's; it lives only inside the site.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_pointer, concrete, gives, has_type, performs, type_layout, with_layout
+from RattleDenotation.Denotation use Flow, exiting, normally, or_fault, returning, run_action, run_body, run_statement, write
+from RattleDenotation.Expressions use Locals, end_storage, read, update
+from RattleDenotation.Operations use on_memory
+from RattleDenotation.Program use Program
+from RattleLanguage.Bytes use range
+from RattleLanguage.Layout use Layout
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, load
+from RattleLanguage.Options use bind, repeat
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Body, Local, Statement, Ty, skip, ◌⨾◌
+use RattleLanguage.Syntax as R
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use BlockId, Pointer, Value, ptr, uninit, unit
+from RattleLists.Cases use by_test, none_or_some, same_found
+from RattleMemory.Memory use Block, Memory, block_id, deallocate, is_stack, new_block, pointer_into, stack
+from RattleMemory.Result use done
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Node use ret
+from VspaTranslation.Blocks use Changes, after_allocate, after_free, freed_live
+from VspaTranslation.Ending use any_ask, done_first, same_done
+from VspaTranslation.FillStep use rel_other
+from VspaTranslation.Kept use NoOwn, Outcomes, kept_changed, watch_of
+from VspaTranslation.Arrays use rel_freed
+from VspaTranslation.Operands use dest_found, operand_reads
+from VspaTranslation.Relation use unpacked
+from VspaTranslation.Relation use Base, Frame, base_of, NoBlock, wide_kept
+from VspaTranslation.Relation use DeadKept, Good, field_kept, slot_map, assigned, kind_typed, pins_other, word_ty_found, between_of, dead_kept_appended, fits_fresh, keeps_appended, Map, Rel, called, reach_kept, retype
+from VspaTranslation.Steps use Ends, Sane, ends_own, ret_changed, sane_allocated, sane_changed
+from VspaTranslation.Held use Held, held_update
+from VspaTranslation.Translate use Slotted
+from VspaTranslation.Translate use Cx, dest_of, is_assign, operand_of, same_ty, stmt_count, temp_site, temp_tail, word_ty, kind_of
+from VspaTranslation.Trees use Acts, Claim, Gives, Run, Runs, acting, acts_on, acts_with_layout, after_found, at_once, by_action, weaker, finishes, in_turn, runs_seq
+use VspaTranslation.Mir as V
+from native.Bool use eqb, eqb-eq-true_iff
+from native.List use get_elem?, length
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The site's statements before the fill do not mention `T`: `temp_site` takes a statement there only
+-- if it is an assignment and `stmt_count T` of it is 0, and refuses the site otherwise.
+pub site_pre_clean : (o : Body) (T : Local) (t : Ty) (a b d g : Statement) (rest F : Body)
+    → temp_site o T t (a ⨾ (b ⨾ (d ⨾ (g ⨾ rest)))) ≡ some F
+    → (is_assign a ≡ true) × (stmt_count T a ≡ 0)
+site_pre_clean o T t a b d g rest F h = by_test (is_assign a && eqb (stmt_count T a) 0)
+    (λ yes.
+      let (isa, none0) = and_both (is_assign a) (eqb (stmt_count T a) 0) yes in
+      (isa, (eqb-eq-true_iff (stmt_count T a) 0).0 none0))
+    (λ no. absurd (none-ne-some _ (rw no at h)))
+  where
+    and_both : (x y : Bool) → x && y ≡ true → (x ≡ true) × (y ≡ true)
+    and_both true true _ = (refl, refl)
+    and_both false _ never = absurd (cc only never)
+    and_both true false never = absurd (cc only never)
+
+-- `same_ty` (fuseTemps' test that two types are one type parameter) is equality.
+pub same_ty_eq : (a b : Ty) → same_ty a b ≡ true → a ≡ b
+same_ty_eq (R.generic i) (R.generic j) h = ap R.generic ((eqb-eq-true_iff i j).0 h)
+same_ty_eq _ _ never = absurd (cc only never)
+
+-- What `temp_tail` and `temp_site` give: two statements at least.
+pub tail_two : (o : Body) (T : Local) (t : Ty) (a st mv : Statement) (F : Body) → temp_tail o T t a st mv ≡ some F
+    → (f1 f2 : Statement) × (F ≡ f1 ⨾ (f2 ⨾ skip))
+tail_two o T t (R.assign v (R.intrinsic (R.repeat r) xs)) (R.store (R.deref (R.copy T1) t1) (R.copy v1))
+    (R.block ((R.block ((R.assign w (R.load (R.deref (R.copy T2) t2)))
+      ⨾ ((R.store (R.deref (R.copy D) t3) (R.copy w1)) ⨾ ((R.exit k) ⨾ skip)))) ⨾ (R.unreachable ⨾ skip))) F h =
+    let (_, F_is) = only_if_found _ _ h in (_, _, sym F_is)
+tail_two _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+
+pub site_two : (o : Body) (T : Local) (t : Ty) (S F : Body) → temp_site o T t S ≡ some F
+    → (f1 f2 : Statement) × (fr : Body) × (F ≡ f1 ⨾ (f2 ⨾ fr))
+site_two o T t (a ⨾ (st ⨾ (mv ⨾ skip))) F h = let (f1, f2, is) = tail_two o T t a st mv F h in (f1, f2, skip, is)
+site_two o T t (a ⨾ (b ⨾ (d ⨾ (g ⨾ rest)))) F h = by_test (is_assign a && eqb (stmt_count T a) 0)
+    (λ yes.
+      let h1 : bind (temp_site o T t (b ⨾ (d ⨾ (g ⨾ rest)))) (λ x. some (a ⨾ x)) ≡ some F = rw yes at h in
+      let (F', ts, made) = bind_found (temp_site o T t (b ⨾ (d ⨾ (g ⨾ rest)))) _ h1 in
+      let (g1, g2, gr, F'_is) = site_two o T t (b ⨾ (d ⨾ (g ⨾ rest))) F' ts in
+      (a, g1, g2 ⨾ gr, sym (some-injective _ _ made) ∙ ap (λ X. a ⨾ X) F'_is))
+    (λ no. absurd (none-ne-some _ (rw no at h)))
+site_two _ _ _ skip _ never = absurd (none-ne-some _ never)
+site_two _ _ _ (_ ⨾ skip) _ never = absurd (none-ne-some _ never)
+site_two _ _ _ (_ ⨾ (_ ⨾ skip)) _ never = absurd (none-ne-some _ never)
+
+-- What the site's last three statements are: `v := [x; n]; *T := v; { { w := *T; *D := w; exit 1 }; unreachable }`.
+abbrev pub TailBody : Local → Local → Local → Local → Ty → Ty → Ty → Ty → List R.Operand → Body
+TailBody v T D w r t1 t2 t3 xs =
+    R.assign v (R.intrinsic (R.repeat r) xs)
+    ⨾ (R.store (R.deref (R.copy T) t1) (R.copy v)
+    ⨾ (R.block (R.block (R.assign w (R.load (R.deref (R.copy T) t2))
+                   ⨾ (R.store (R.deref (R.copy D) t3) (R.copy w) ⨾ (R.exit 1 ⨾ skip)))
+                ⨾ (R.unreachable ⨾ skip))
+    ⨾ skip))
+
+-- The blocks of the slots in scope lie below `t` (the temporary's block is `t`, which came after them).
+abbrev pub SlotsBelow : Cx → Locals → ℕ → Type 0
+SlotsBelow c L t = (p : Local) (sp : ℕ × Slotted) → c.storage p ≡ some sp → (a : Pointer) → L p ≡ some (ptr a)
+    → (id : BlockId) → block_id a ≡ some id → id < t
+
+pub slots_below_update : {c : Cx} {L : Locals} {t : ℕ} (l : Local) (x : Value) → SlotsBelow c L t
+    → c.storage l ≡ none → SlotsBelow c (update L l x) t
+slots_below_update {c} {L} {t} l x below free p sp at a la id hid = by_test (eqb p l)
+    (λ yes.
+      let same : p ≡ l = (eqb-eq-true_iff p l).0 yes in
+      absurd (cc only (sym free ∙ subst (λ i. c.storage i ≡ some sp) same at)))
+    (λ no. below p sp at a (sym (rw no refl) ∙ la) id hid)
+
+mod _ (context : Context) where
+  pub slots_below_of : {bm : Map} {base : Base} {c : Cx} {L : Locals} {memory : Memory} {e : V.Locals}
+      → Rel context bm base c L memory e → SlotsBelow c L (length memory)
+  slots_below_of {bm} {base} {c} {L} {memory} {e} rel p t at a la id hid =
+      let s = rel.slots p t at in
+      let same_v : ptr a ≡ ptr s.pointer = some-injective _ _ (sym la ∙ s.is_pointer) in
+      let same_p : a ≡ s.pointer = some-injective _ _ (ap as_pointer same_v) in
+      let at_id : id ≡ s.id = same_found hid (subst⁻¹ (λ q. block_id q ≡ some s.id) same_p s.has_id) in
+      omega (at_id, s.in_memory)
+
+  -- `called`, for a memory whose blocks below `t` that the map does not keep are as they were.
+  pub called_below : {bm : Map} {base : Base} {c : Cx} {L : Locals} {memory later : Memory} {e : V.Locals} {t : ℕ}
+      → Rel context bm base c L memory e → SlotsBelow c L t
+      → length memory ≤ length later
+      → ((id : ℕ) → bm id ≡ none → id < t → get_elem? later id ≡ get_elem? memory id)
+      → DeadKept memory later
+      → Rel context bm base c L later e
+  called_below {bm} {base} {c} {L} {memory} {later} {e} {t} rel below longer same dead = record {
+    words = rel.words;
+    reach = λ l k is y at. reach_kept y dead (rel.reach l k is y at);
+    slots = λ p s sp.
+      let sl = rel.slots p s sp in
+      slot_map context sl refl (omega (sl.in_memory, longer))
+        (λ id block (has_id, has_block).
+          let at : id ≡ sl.id = same_found has_id sl.has_id in
+          let lt : id < t = omega (at, below p s sp sl.pointer sl.is_pointer sl.id sl.has_id) in
+          let free : bm id ≡ none =
+            subst⁻¹ (λ i. bm i ≡ none) at (rel.unmapped p s sp sl.pointer sl.is_pointer sl.id sl.has_id) in
+          sl.stores id block (has_id, sym (same id free lt) ∙ has_block))
+        λ i k x _. field_kept context dead refl;
+    blocks_apart = rel.blocks_apart;
+    above = rel.above;
+    unmapped = rel.unmapped;
+    wides = λ l ws at. wide_kept ws (unpacked (c.trees l) (L l)) dead (λ _ _. refl) (rel.wides l ws at);
+    pins = rel.pins;
+    base_in = omega (rel.base_in, longer);
+    narrow = rel.narrow;
+    little = rel.little;
+    aligned = rel.aligned;
+    out_same = rel.out_same;
+  }
+
+mod _ (program : Program) (Returns : Outcomes) (context : Context) (frame : Frame) (bm : Map) (ftop : ℕ) where
+  abbrev target : Target
+  target = context.declarations.target
+
+  abbrev base : Base
+  base = base_of frame
+
+  abbrev Sane' : V.Mem → Memory → Type 0
+  Sane' = Sane program Returns context frame bm ftop
+
+  abbrev W : VspaTranslation.Ending.Watch
+  W = watch_of program Returns
+
+  -- What the body left, after the free of the temporary's block (none of the map's).
+  ends_unmapped : (c : Cx) {P : Pointer} {size : ℕ} {later freed : Memory}
+      → (it : Changes later P size freed (λ old new. new.contents ≡ old.contents))
+      → base.0 ≤ it.id → bm it.id ≡ none → it.old.live ≡ true
+      → (o : V.Out) (flow : Flow)
+      → Ends program Returns context frame bm ftop c o flow later
+      → Ends program Returns context frame bm ftop c o flow freed
+  ends_unmapped c it above free live (V.done, _, m) (normally _) (rel, sane, held) =
+      (rel_freed rel it live, sane_changed program Returns context frame bm ftop it above free sane, held)
+  ends_unmapped c it above free live (V.exits _, _, m) (exiting _ _) (same, rel, sane, held) =
+      (same, rel_freed rel it live, sane_changed program Returns context frame bm ftop it above free sane, held)
+  ends_unmapped c it above free live (V.returns w, e, m) (returning x) left =
+      ret_changed program Returns context frame bm ftop c.out c.tag w e m x it above free live left
+  ends_unmapped _ _ _ _ _ (V.done, _, _) (exiting _ _) never = never
+  ends_unmapped _ _ _ _ _ (V.done, _, _) (returning _) never = never
+  ends_unmapped _ _ _ _ _ (V.exits _, _, _) (normally _) never = never
+  ends_unmapped _ _ _ _ _ (V.exits _, _, _) (returning _) never = never
+  ends_unmapped _ _ _ _ _ (V.returns _, _, _) (normally _) never = never
+  ends_unmapped _ _ _ _ _ (V.returns _, _, _) (exiting _ _) never = never
+  ends_unmapped _ _ _ _ _ (V.aborts, _, _) _ never = never
+
+  -- `with_storage T: τ { S }` of the temporary: Rattle allocates `T`'s block, which no map entry
+  -- gets, runs `S` with `T` pointing at it, and frees it.
+  pub temp_storage : {c : Cx} {next : ℕ} {locals : Locals} {memory : Memory} {e : V.Locals}
+      (T : Local) (t : Ty) (S : Body) (m : V.Mem) (o : V.Out)
+      → Good c next → Rel context bm base c locals memory e → Sane' m memory
+      → c.storage T ≡ none → kind_of c T ≡ none → NoBlock c T → Held c ftop bm locals m
+      → ((P : Pointer) (tid : BlockId) (L1 : Locals) (mem1 : Memory) → Rel context bm base c L1 mem1 e → Sane' m mem1
+          → SlotsBelow c L1 tid → L1 T ≡ some (ptr P) → block_id P ≡ some tid → bm tid ≡ none → base.0 ≤ tid
+          → Held c ftop bm L1 m
+          → Runs W context c.tys S L1 mem1 (Ends program Returns context frame bm ftop c o))
+      → Gives W (run_statement context c.tys (R.with_storage T t S) locals) memory (Ends program Returns context frame bm ftop c o)
+  temp_storage {c} {next} {locals} {memory} {e} T t S m o good rel kept free plain nT hd body =
+      let Ends' : Claim Flow = Ends program Returns context frame bm ftop c o in
+      let Rest : Value → Run Flow = λ pointer.
+        or_fault (write context c.tys locals T pointer) >>= λ inner.
+        run_body context c.tys S inner >>= λ flow.
+        run_action (end_storage context t pointer) >>= λ _. pure flow in
+      let Post1 : Claim Value = λ pointer later. Gives W (Rest pointer) later Ends' in
+      let F : Layout → Option Action = λ lay.
+        performs (on_memory (allocate_stack lay.size lay.align)) λ pointer. some (ptr pointer) in
+      in_turn W (by_action W
+        (acts_on W (concrete context t) (λ own. with_layout context own F) λ own own_is.
+          acts_with_layout W context own F λ layout lay_is.
+            acting W (F layout) (any_ask W.seeks (allocate_stack layout.size layout.align), λ address answer later met performed.
+              let new : Block = new_block stack (range address layout.size) λ _. uninit in
+              let made = after_allocate program.declarations.target new layout.align memory (answer, later) performed in
+              let kept1 = sane_allocated program Returns context frame bm ftop memory new refl rel.base_in kept in
+              subst (λ (it : Pointer × Memory).
+                  NoOwn it.1 × ((value : Value) → some (ptr it.0) ≡ some value → Post1 value it.1))
+                made
+                (kept1.0, λ value is_value.
+                  subst (λ v. Post1 v (memory ++ [ new ])) (some-injective _ _ is_value)
+                    (opened address layout new refl kept1)))))
+    where
+      closing : (P : Pointer) (tid : BlockId) → block_id P ≡ some tid → bm tid ≡ none → base.0 ≤ tid
+          → (flow : Flow) (later : Memory) → Ends program Returns context frame bm ftop c o flow later
+          → Gives W (run_action (end_storage context t (ptr P)) >>= λ _. pure flow) later
+              (Ends program Returns context frame bm ftop c o)
+      closing P tid tid_is free_t above flow later ends =
+          let Post3 : Claim Value = λ _ later'. Gives W (pure flow) later' (Ends program Returns context frame bm ftop c o) in
+          let G : Layout → Option Action = λ lay.
+            bind (as_pointer (ptr P)) λ pointer.
+              performs (on_memory (free_stack pointer lay.size)) λ _. some unit in
+          in_turn W (by_action W (elim (none_or_some (type_layout context t)) [
+            | inl at ↦ subst⁻¹ (λ tl. Acts W (bind tl G) later Post3) at (acting W none tt)
+            | inr (layout, at) ↦
+                subst⁻¹ (λ tl. Acts W (bind tl G) later Post3) at
+                  (acting W (G layout) (tt, λ choice answer freed_memory performed.
+                    let (changed, freed, back) =
+                      done_first (deallocate later P layout.size is_stack) (λ ch. done (tt, ch)) performed in
+                    let at_m : changed ≡ freed_memory = ap (λ (it : Unit × Memory). it.1) (same_done back) in
+                    let it = after_free later P layout.size is_stack changed freed in
+                    let id_is : it.id ≡ tid = same_found it.is_in.0 tid_is in
+                    let live = freed_live later P layout.size is_stack changed freed in
+                    let own = ends_own program Returns context frame bm ftop c o flow later ends in
+                    subst (λ m3. NoOwn m3 × ((value : Value) → some unit ≡ some value → Post3 value m3)) at_m
+                      (kept_changed it own,
+                       λ _ _. at_once W flow
+                         (ends_unmapped c it (subst⁻¹ (λ i. base.0 ≤ i) id_is above)
+                           (subst⁻¹ (λ i. bm i ≡ none) id_is free_t) live o flow ends))))
+          ]))
+
+      opened : (address : ℕ) (layout : Layout) (new : Block) → new ≡ new_block stack (range address layout.size) (λ _. uninit)
+          → Sane' m (memory ++ [ new ])
+          → Gives W
+              (or_fault (write context c.tys locals T (ptr (pointer_into (length memory) address))) >>= λ inner.
+                run_body context c.tys S inner >>= λ flow.
+                run_action (end_storage context t (ptr (pointer_into (length memory) address))) >>= λ _. pure flow)
+              (memory ++ [ new ]) (Ends program Returns context frame bm ftop c o)
+      opened address layout new new_is kept1 =
+          let P : Pointer = pointer_into (length memory) address in
+          after_found W (write context c.tys locals T (ptr P)) λ inner is_inner.
+            let (ty', ty_is, only) = bind_found (get_elem? c.tys T) _ is_inner in
+            let (typed, at_inner) = only_if_found _ _ only in
+            let rel_b : Rel context bm base c locals (memory ++ [ new ]) e =
+              called context rel (between_of (keeps_appended (length memory) memory new omega))
+                (dead_kept_appended memory new) in
+            let below0 : SlotsBelow c locals (length memory) = slots_below_of context rel in
+            let rel_c = rel_other program Returns context frame bm ftop T (ptr P) free plain nT.1 good rel_b in
+            let tt' : eqb T T ≡ true = (eqb-eq-true_iff T T).1 refl in
+            let at_T : update locals T (ptr P) T ≡ some (ptr P) = rw tt' refl in
+            let runs = body P (length memory) (update locals T (ptr P)) (memory ++ [ new ]) rel_c kept1
+              (slots_below_update {c = c} {L = locals} {t = length memory} T (ptr P) below0 free) at_T refl
+              (fits_fresh kept.2.0) (omega rel.base_in) (held_update c ftop bm locals m T (ptr P) hd nT.0) in
+            subst (λ (L : Locals). Gives W
+                (run_body context c.tys S L >>= λ flow.
+                  run_action (end_storage context t (ptr P)) >>= λ _. pure flow)
+                (memory ++ [ new ]) (Ends program Returns context frame bm ftop c o))
+              at_inner
+              (in_turn W (weaker W runs.gives (λ flow later ends.
+                closing P (length memory) refl (fits_fresh kept.2.0) (omega rel.base_in) flow later ends)))
+
+  -- `l := src` before the site's fill, `l` a twin local: the twin's `d := src`.
+  pub pre_step : {c : Cx} {next : ℕ} {L : Locals} {memory : Memory} {e : V.Locals}
+      (l : Local) (src : R.Operand) (d : ℕ) (av : V.Operand) (m : V.Mem) (rest : Body) (Post : Claim Flow)
+      → Good c next → Rel context bm base c L memory e → Sane' m memory
+      → dest_of c l ≡ some d → operand_of c src ≡ some av
+      → ((x : Value) → Rel context bm base c (update L l x) memory (V.set_l e d (V.val e av))
+          → Runs W context c.tys rest (update L l x) memory Post)
+      → Runs W context c.tys (R.assign l (R.operand src) ⨾ rest) L memory Post
+  pre_step {c} {next} {L} {memory} {e} l src d av m rest Post good rel kept local operand more =
+      let (same, k, kind, free) = dest_found c l d local in
+      runs_seq W context c.tys _ _
+        (in_turn W (by_action W (acts_on W (read context L src) gives λ x found.
+          let (kz, is, low, reach) = operand_reads context target src av operand rel x found in
+          acting W (some (ret x)) (finishes W context c.tys L l x λ (ty, has, typed).
+            let (j, has_ty, kind_ty) = bind_found (get_elem? c.tys l) word_ty (kind_typed c l k kind).1 in
+            let same_ty : ty ≡ j = some-injective _ _ (sym has ∙ has_ty) in
+            let as_word = word_ty_found j k kind_ty in
+            let rel' = assigned context l k x (V.val e av) good rel kind
+              (retype context rel.narrow kz k x (V.val e av) is
+                (subst (λ t. has_type context x t ≡ true) (same_ty ∙ as_word) typed))
+              low reach (pins_other {c = c} {locals = L} l x free rel.pins) in
+            more x (subst⁻¹ (λ i. Rel context bm base c (update L l x) memory (V.set_l e i (V.val e av))) same rel')))))

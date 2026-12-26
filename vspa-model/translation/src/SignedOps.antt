@@ -1,0 +1,316 @@
+-- Signed operators of the twin beyond `Arith.antt`: the product of two `i32` with its overflow check, and the shifts of an `i32`.
+-- The check takes no 64 bit product: with the magnitudes `x` and `y` and the largest magnitude `l` that the result may have, 2^31 if the
+-- signs differ and 2^31 - 1 if not, the product fits iff `y ≤ l / x`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use floor_div, negsuc, pos, ℤ, ◌*ℤ◌
+from RattleIntegers.Proofs.Modulo use modulo-mul
+from RattleLanguage.Proofs.Value use to_bits-from_bits
+from RattleLanguage.Operators use binary_value, wrap
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use i32, strict, wrapping
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits
+from RattleLists.Cases use by_test
+from VspaTranslation.Arith use amount_i32, mod_bound
+use VspaTranslation.Mir as V
+from VspaTranslation.Translate use Word, boolw, i32w, nnw, raww, u32w, unitw, usizew
+from VspaTranslation.Values use IsWord, i32_round, sar_by, shift_amount_i32
+from native.Bool use eqb, ltb
+from std.Bool use false, true
+from std.Option use none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The product
+
+product_bits : (a b : ℕ) → a < 4294967296 → b < 4294967296 → to_bits i32 (from_bits i32 a *ℤ from_bits i32 b) ≡ (a * b) % 4294967296
+product_bits a b la lb =
+    modulo-mul 4294967296 (native.Bits.two-pow-pos 32) (from_bits i32 a) (from_bits i32 b)
+      ∙ rw (to_bits-from_bits i32 a la, to_bits-from_bits i32 b lb) refl
+
+fits_back : (n : ℤ) → fits i32 n ≡ true → from_bits i32 (to_bits i32 n) ≡ n
+fits_back n fit = grind
+
+pub muls_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.mul strict) x y ≡ some z → IsWord i32w z (V.apply V.multiply a b)
+muls_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : only_if (fits i32 (from_bits i32 a *ℤ from_bits i32 b)) (int i32 (from_bits i32 a *ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, made) = only_if_found _ _ h1 in
+    (sym made ∙ ap (int i32) (sym (fits_back _ fit) ∙ ap (from_bits i32) (product_bits a b la lb)), mod_bound (a * b))
+muls_i32 u32w a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 usizew a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- What the twin's check computes from the two words.
+abbrev pub sign : ℕ → ℕ
+sign a = V.apply V.shift_right a 31
+
+abbrev pub magnitude : ℕ → ℕ
+magnitude a = V.apply V.multiply a (V.apply V.subtract 1 (V.apply V.add (sign a) (sign a)))
+
+abbrev pub largest : (a b : ℕ) → ℕ
+largest a b = V.apply V.subtract 2147483648 (V.apply V.is_equal (sign a) (sign b))
+
+-- A divisor that is not 0.
+abbrev pub not_zero : ℕ → ℕ
+not_zero x = V.apply V.add x (V.apply V.is_equal x 0)
+
+abbrev pub too_large : (a b : ℕ) → ℕ
+too_large a b = V.apply V.is_below (V.apply V.divide (largest a b) (not_zero (magnitude a))) (magnitude b)
+
+pub magnitude_low : (a : ℕ) → a < 2147483648 → (sign a ≡ 0) × (magnitude a ≡ a) × (from_bits i32 a ≡ pos a)
+magnitude_low a low =
+    let s : sign a ≡ 0 = omega low in
+    (s, rw s (omega low), grind)
+
+pub magnitude_high : (a : ℕ) → 2147483648 ≤ a → a < 4294967296
+    → (sign a ≡ 1) × (magnitude a ≡ 4294967296 - a) × (from_bits i32 a ≡ negsuc (4294967295 - a))
+magnitude_high a high la =
+    let s : sign a ≡ 1 = omega (high, la) in
+    (s, rw s (omega (high, la)), grind)
+
+-- The check passes if the product of the magnitudes is at most `l`.
+passes : (x y l : ℕ) → x < 4294967295 → x * y ≤ l → y ≤ l → V.apply V.is_below (V.apply V.divide l (not_zero x)) y ≡ 0
+passes x y l lx le le' =
+    by_test (eqb x 0)
+      (λ zero_x.
+        let x_is : x ≡ 0 = (native.Bool.eqb-eq-true_iff x 0).0 zero_x in
+        let one : not_zero x ≡ 1 = rw x_is refl in
+        rw one (ap V.bit ((native.Bool.ltb-eq-false_iff (l / 1) y).1 (omega le'))))
+      (λ other.
+        let x_not : x ≡ 0 → ⊥ = (native.Bool.eqb-eq-false_iff x 0).0 other in
+        let same : not_zero x ≡ x = rw other (omega lx) in
+        let up : y ≤ l / x = (native.Nat.le-div_iff_mul-le (omega x_not)).1 (subst (λ u. u ≤ l) (native.Nat.mul_comm x y) le) in
+        rw same (ap V.bit ((native.Bool.ltb-eq-false_iff (l / x) y).1 (omega up))))
+
+same_bits : (a b l : ℕ) → largest a b ≡ l → V.apply V.is_below (V.apply V.divide l (not_zero (magnitude a))) (magnitude b) ≡ 0 → too_large a b ≡ 0
+same_bits a b l is zero_l = rw is zero_l
+
+smaller : (p q l : ℕ) → 1 ≤ p → p * q ≤ l → q ≤ l
+smaller p q l some_p le = let up : q ≤ q * p = native.Nat.le-mul_of_pos_right q some_p in omega (up, le, native.Nat.mul_comm p q)
+
+-- A product that fits passes.
+fitting : (a b : ℕ) → a < 4294967296 → b < 4294967296 → fits i32 (from_bits i32 a *ℤ from_bits i32 b) ≡ true → too_large a b ≡ 0
+fitting a b la lb fit =
+    by_test (ltb a 2147483648)
+      (λ low_a.
+        let (sa, ma, fa) = magnitude_low a ((native.Bool.ltb-eq-true_iff a _).0 low_a) in
+        by_test (ltb b 2147483648)
+          (λ low_b.
+            let (sb, mb, fb) = magnitude_low b ((native.Bool.ltb-eq-true_iff b _).0 low_b) in
+            let le : a * b ≤ 2147483647 = let f = rw (fa, fb) at fit in grind only f in
+            same_bits a b 2147483647 (rw (sa, sb) refl) (rw (ma, mb) (passes a b 2147483647 (omega la) le
+              (omega ((native.Bool.ltb-eq-true_iff b _).0 low_b)))))
+          (λ high_b.
+            let hb = (native.Bool.ltb-eq-false_iff b _).0 high_b in
+            let (sb, mb, fb) = magnitude_high b (omega hb) lb in
+            let le : a * (4294967296 - b) ≤ 2147483648 = opposite a b lb (rw (fa, fb) at fit) in
+            same_bits a b 2147483648 (rw (sa, sb) refl) (rw (ma, mb) (passes a (4294967296 - b) 2147483648 (omega la) le (omega hb)))))
+      (λ high_a.
+        let ha = (native.Bool.ltb-eq-false_iff a _).0 high_a in
+        let (sa, ma, fa) = magnitude_high a (omega ha) la in
+        by_test (ltb b 2147483648)
+          (λ low_b.
+            let (sb, mb, fb) = magnitude_low b ((native.Bool.ltb-eq-true_iff b _).0 low_b) in
+            let le : (4294967296 - a) * b ≤ 2147483648 = opposite' a b la (rw (fa, fb) at fit) in
+            same_bits a b 2147483648 (rw (sa, sb) refl) (rw (ma, mb) (passes (4294967296 - a) b 2147483648 (omega ha) le
+              (omega ((native.Bool.ltb-eq-true_iff b _).0 low_b)))))
+          (λ high_b.
+            let hb = (native.Bool.ltb-eq-false_iff b _).0 high_b in
+            let (sb, mb, fb) = magnitude_high b (omega hb) lb in
+            let le : (4294967296 - a) * (4294967296 - b) ≤ 2147483647 = both_below a b la lb (rw (fa, fb) at fit) in
+            let some_a : 1 ≤ 4294967296 - a = omega la in
+            same_bits a b 2147483647 (rw (sa, sb) refl) (rw (ma, mb) (passes (4294967296 - a) (4294967296 - b) 2147483647 (omega ha) le
+              (smaller (4294967296 - a) (4294967296 - b) 2147483647 some_a le)))))
+  where
+    opposite : (a b : ℕ) → b < 4294967296 → fits i32 (pos a *ℤ negsuc (4294967295 - b)) ≡ true → a * (4294967296 - b) ≤ 2147483648
+    opposite a b lb fit = grind
+    opposite' : (a b : ℕ) → a < 4294967296 → fits i32 (negsuc (4294967295 - a) *ℤ pos b) ≡ true → (4294967296 - a) * b ≤ 2147483648
+    opposite' a b la fit = grind
+    both_below : (a b : ℕ) → a < 4294967296 → b < 4294967296 → fits i32 (negsuc (4294967295 - a) *ℤ negsuc (4294967295 - b)) ≡ true
+        → (4294967296 - a) * (4294967296 - b) ≤ 2147483647
+    both_below a b la lb fit = grind
+
+pub muls_i32_never : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → (too_large a b ≡ 0 → ⊥) → binary_value (R.mul strict) x y ≡ some z → ⊥
+muls_i32_never i32w a b x y z (is_x, la) (is_y, lb) nz h =
+    let h1 : only_if (fits i32 (from_bits i32 a *ℤ from_bits i32 b)) (int i32 (from_bits i32 a *ℤ from_bits i32 b)) ≡ some z = rw (is_x, is_y) at h in
+    let (fit, _) = only_if_found _ _ h1 in
+    nz (fitting a b la lb fit)
+muls_i32_never u32w a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never usizew a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+muls_i32_never (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+
+-- ## Shifts of an `i32`
+
+-- The bits of `a · 2^k`.
+pub left_bits : (a k : ℕ) → a < 4294967296 → to_bits i32 (from_bits i32 a *ℤ pos (2 ^ k)) ≡ (a * 2 ^ k) % 4294967296
+left_bits a k la =
+    modulo-mul 4294967296 (native.Bits.two-pow-pos 32) (from_bits i32 a) (pos (2 ^ k))
+      ∙ rw (to_bits-from_bits i32 a la) (times_low a (2 ^ k))
+  where
+    times_low : (a m : ℕ) → (a * (m % 4294967296)) % 4294967296 ≡ (a * m) % 4294967296
+    times_low a m = grind
+
+shl_by : (a b amt : ℕ) (v : Value) → a < 4294967296 → b ≡ amt → amt < 32
+    → v ≡ int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ amt))) → IsWord i32w v (V.apply V.shift_left a b)
+shl_by a b amt v la same small is_v =
+    let mod_b : b % 32 ≡ amt = omega (same, small) in
+    (is_v ∙ ap (λ n. int i32 (from_bits i32 n)) (left_bits a amt la) ∙ rw mod_b refl, mod_bound (a * 2 ^ (b % 32)))
+
+pub shl_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.shl strict) x y ≡ some z → IsWord i32w z (V.apply V.shift_left a b)
+shl_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb in
+    shl_by a b amt z la (omega (bits, small)) small is_v
+shl_i32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    shl_by a b amt z la (cc only is_amt) small is_v
+shl_i32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    shl_by a b amt z la (cc only is_amt) small is_v
+shl_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    shl_by a b amt z la (cc only is_amt) small is_v
+shl_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    shl_by a b amt z la (cc only is_amt) small is_v
+shl_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    shl_by a b amt z la (omega (bits, small)) small is_v
+shl_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, is_v) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    shl_by a b amt z la (omega (bits, small)) small is_v
+
+pub shl_never_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → ltb b 32 ≡ false → binary_value (R.shl strict) x y ≡ some z → ⊥
+shl_never_i32 i32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb in
+    omega (bits, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 u32w a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 usizew a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 boolw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never_i32 unitw a b x y z (is_x, _) (is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never_i32 nnw a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never_i32 raww a b x y z (is_x, _) (_, is_y, _) _ h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shl_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 (pos b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let same : b ≡ amt = cc only is_amt in
+    omega (same, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    omega (bits, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+shl_never_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) fail h =
+    let h' : RattleLanguage.Operators.shift strict i32 (from_bits i32 b) (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) ≡ some z = rw (is_x, is_y) at h in
+    let (amt, is_amt, small, _) = shift_amount_i32 _ (λ amount. wrap i32 (from_bits i32 a *ℤ pos (2 ^ amount))) z h' in
+    let bits : to_bits i32 (pos amt) ≡ b = ap (to_bits i32) (sym is_amt) ∙ i32_round b lb.below in
+    omega (bits, small, (native.Bool.ltb-eq-false_iff b 32).0 fail)
+
+pub shlw_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.shl wrapping) x y ≡ some z → IsWord i32w z (V.apply V.shift_left a b)
+shlw_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (amount_i32 b lb) at h1 in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))
+shlw_i32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shlw_i32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shlw_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shlw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shlw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shlw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (amount_i32 b lb.below) at h1 in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))
+shlw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32)))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (wrap i32 (from_bits i32 a *ℤ pos (2 ^ (b % 32))))) ≡ some z = rw (amount_i32 b lb.below) at h1 in
+    subst (λ k. IsWord i32w z ((a * 2 ^ k) % 4294967296)) (native.Nat.mod-mod b 32) (shl_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))
+
+pub shrw_i32 : (ky : Word) (a b : ℕ) (x y z : Value) → IsWord i32w x a → IsWord ky y b
+    → binary_value (R.shr wrapping) x y ≡ some z → IsWord i32w z (V.apply V.shift_right_signed a b)
+shrw_i32 i32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (amount_i32 b lb) at h1 in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))
+shrw_i32 u32w a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shrw_i32 usizew a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shrw_i32 boolw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_i32 unitw a b x y z (is_x, _) (is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_i32 nnw a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_i32 raww a b x y z (is_x, _) (_, is_y, _) h = absurd (none-ne-some z (rw (is_x, is_y) at h))
+shrw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shrw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (is_x, is_y) at h in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h1)))
+shrw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (amount_i32 b lb.below) at h1 in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))
+shrw_i32 (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) a b x y z (is_x, la) (is_y, lb) h =
+    let h1 : some (int i32 (floor_div (from_bits i32 a) (2 ^ RattleIntegers.Integer.modulo (from_bits i32 b) 32))) ≡ some z = rw (is_x, is_y) at h in
+    let h2 : some (int i32 (floor_div (from_bits i32 a) (2 ^ (b % 32)))) ≡ some z = rw (amount_i32 b lb.below) at h1 in
+    subst (λ k. IsWord i32w z (V.shift_signed a k)) (native.Nat.mod-mod b 32) (sar_by a (b % 32) (b % 32) z la refl omega (sym (some-injective _ _ h2)))

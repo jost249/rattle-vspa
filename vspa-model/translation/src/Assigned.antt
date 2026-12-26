@@ -1,0 +1,74 @@
+-- What an assignment and a store do where nothing of them `panics` (`Panics.antt`). In Rattle's semantics they do so everywhere (`assigned`, `stored`).
+-- `tools/panicking.sh` puts another file in place of this one, where such a statement aborts, and the two lemmas need to know that the
+-- twin's run ended in a panic.
+
+from Prim.Native.String use String
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use Flow, aborting, choose_nans, finish_with, normally, run_action, run_rvalue, run_statement
+from RattleDenotation.Expressions use Locals, evaluate, read, store_action
+from RattleLanguage.Syntax use Function, FunctionId, Local, Operand, Place, Rvalue, Ty, assign, store, user_abort
+from RattleMemory.Memory use Memory
+from RattleTrees.Tree use pure, ◌>>=◌
+from VspaTranslation.Ending use Takes, Watch, rules_of
+use VspaTranslation.Mir as V
+from VspaTranslation.Panics use panics, place_panics
+from VspaTranslation.Translate use Decls, Res, fn_cx
+from VspaTranslation.Trees use Claim, Gives, Run
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Option use Option
+from std.Path use ◌≡◌
+
+abbrev pub plain_assign : Context → List Ty → Local → Rvalue → Locals → Run Flow
+plain_assign context types target rvalue locals =
+    run_rvalue context.declarations.target rvalue (evaluate context locals rvalue) >>= finish_with context types locals target
+
+abbrev pub plain_store : Context → List Ty → Place → Operand → Locals → Run Flow
+plain_store context types place source locals = choose_nans (read context locals source) >>= λ nans.
+    run_action (store_action context locals place source nans) >>= λ _. pure (normally locals)
+
+-- What has to hold of a program without checks (`Decls.bare`): nothing.
+abbrev pub Suits : Bool → Type 0
+Suits _ = Unit
+
+pub suits_checked : Suits false
+suits_checked = tt
+
+-- The context of a function's body is one.
+pub entry_suits : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String) (out : Option Res) (f : Function)
+    → Suits (fn_cx types foreigns names out f).bare
+entry_suits _ _ _ _ _ = tt
+
+pub assigned : (watch : Watch) (context : Context) (types : List Ty) (target : Local) (rvalue : Rvalue) (locals : Locals) {memory : Memory} {Post : Claim Flow}
+    {bare : Bool} → Suits bare → (bare ≡ false → panics context locals rvalue ≡ true → Takes (rules_of watch) user_abort)
+    → Gives watch (plain_assign context types target rvalue locals) memory Post
+    → Gives watch (run_statement context types (assign target rvalue) locals) memory Post
+assigned _ _ _ _ _ _ _ _ it = it
+
+pub stored : (watch : Watch) (context : Context) (types : List Ty) (place : Place) (source : Operand) (locals : Locals) {memory : Memory} {Post : Claim Flow}
+    {bare : Bool} → Suits bare → (bare ≡ false → place_panics context locals place ≡ true → Takes (rules_of watch) user_abort)
+    → Gives watch (plain_store context types place source locals) memory Post
+    → Gives watch (run_statement context types (store place source) locals) memory Post
+stored _ _ _ _ _ _ _ _ it = it
+
+-- The same assignment with other names (`SplitSound.antt`).
+pub same_assigned : (f : Flow → Flow) (context : Context) (types types' : List Ty) (l l' : Local) (rvalue rvalue' : Rvalue) (locals locals' : Locals)
+    → panics context locals rvalue ≡ panics context locals' rvalue'
+    → plain_assign context types l rvalue locals ≡ (plain_assign context types' l' rvalue' locals' >>= λ flow. pure (f flow))
+    → run_statement context types (assign l rvalue) locals ≡ (run_statement context types' (assign l' rvalue') locals' >>= λ flow. pure (f flow))
+same_assigned _ _ _ _ _ _ _ _ _ _ _ it = it
+
+pub same_stored : (f : Flow → Flow) (context : Context) (types types' : List Ty) (place place' : Place) (source source' : Operand) (locals locals' : Locals)
+    → place_panics context locals place ≡ place_panics context locals' place'
+    → plain_store context types place source locals ≡ (plain_store context types' place' source' locals' >>= λ flow. pure (f flow))
+    → run_statement context types (store place source) locals ≡ (run_statement context types' (store place' source') locals' >>= λ flow. pure (f flow))
+same_stored _ _ _ _ _ _ _ _ _ _ _ it = it
+
+-- Whatever holds of an abort and of the statement without its checks holds of the statement.
+pub assign_by : (P : Run Flow → Type 0) (context : Context) (types : List Ty) (target : Local) (rvalue : Rvalue) (locals : Locals)
+    → P (aborting user_abort) → P (plain_assign context types target rvalue locals) → P (run_statement context types (assign target rvalue) locals)
+assign_by _ _ _ _ _ _ _ it = it
+
+pub store_by : (P : Run Flow → Type 0) (context : Context) (types : List Ty) (place : Place) (source : Operand) (locals : Locals)
+    → P (aborting user_abort) → P (plain_store context types place source locals) → P (run_statement context types (store place source) locals)
+store_by _ _ _ _ _ _ _ it = it

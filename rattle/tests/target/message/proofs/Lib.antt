@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Lists
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.message.crate.needs use
+    copy_lines-loop-i-preserved-goal, copy_lines-returns-goal, run-returns-goal
+from Rattle.message.crate.proofs.Lists use
+    copied_down, copied_up, next_copied, read_is
+from native.List use drop, length-set, set, take, take_of_length-le
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.message.specs use Answers, copied, may_copy, word
+from std.Bool use cond, true
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+done : (old new : List ℕ) (y x n : ℕ)
+    → word old 1 ≡ y → word old 2 ≡ x → word old 3 ≡ n
+    → may_copy y x n ≡ true
+    → new ≡ copied y x n old
+    → Answers old 1 new
+done old new y x n y_is x_is n_is may is =
+    let Holds : (y x n : ℕ) → Type 0 = λ y x n.
+      cond (may_copy y x n) (◌≡◌ {A = ℕ} 1 1 × (new ≡ copied y x n old)) (◌≡◌ {A = ℕ} 1 2 × (new ≡ old)) in
+    let here : Holds y x n =
+      subst (λ b. cond b (◌≡◌ {A = ℕ} 1 1 × (new ≡ copied y x n old)) (◌≡◌ {A = ℕ} 1 2 × (new ≡ old))) (sym may)
+        (refl, is) in
+    subst (λ k. Holds k (word old 2) (word old 3)) (sym y_is)
+      (subst (λ k. Holds y k (word old 3)) (sym x_is) (subst (Holds y x) (sym n_is) here))
+
+pub copy_lines-loop-i-preserved {𝓁} : copy_lines-loop-i-preserved-goal {𝓁}
+copy_lines-loop-i-preserved known =
+    let now = known.loop-i in
+    let is = now.invariant in
+    let test = known.loop-i-test.is in
+    let from = known.args.x.now in
+    let value = known.element-x.value in
+    (ap (λ n. take n (set now.y now.i value)) known.i.is
+        ∙ next_copied now.y from now.i value (omega only (is, test)) (omega only (is, test))
+            (read_is from now.i value known.element-x.is) is.0
+        ∙ ap (λ n. take n from) (sym known.i.is),
+      omega only (known.i.is, test), is.2, omega only (length-set now.y now.i value, is))
+
+pub copy_lines-returns {𝓁} : copy_lines-returns-goal {𝓁}
+copy_lines-returns known =
+    let now = known.loop-i in
+    let is = now.invariant in
+    let test = known.loop-i-test.is in
+    known.end-y
+    ∙ sym (take_of_length-le now.y (omega only (is, test)))
+    ∙ is.0
+    ∙ take_of_length-le known.args.x.now (omega only (is, test))
+
+pub run-returns {𝓁} : run-returns-goal {𝓁}
+run-returns known =
+    let old = known.args.message.old in
+    let y = known.y.result in
+    let x = known.x.result in
+    let n = known.n.result in
+    let y_is = read_is old 1 _ known.element-message.is ∙ sym known.y.is in
+    let x_is = read_is old 2 _ known.element-message-2.is ∙ sym known.x.is in
+    let n_is = read_is old 3 _ known.element-message-3.is ∙ sym known.n.is in
+    let is_copied : known.args.message.new ≡ copied y x n old =
+      elim known.if-x-y.branch as (λ _. known.args.message.new ≡ copied y x n old) [
+        | inl way ↦
+          let halves = way.split_at_mut-before in
+          let words = known.words.is in
+          let part = way.index-then-x-y.result.now in
+          let part_is : part ≡ drop (32 * x) (take (32 * x + 32 * n) (take (32 * y) old)) =
+            way.index-then-x-y.ensures.value
+            ∙ λ i. drop (32 * x) (take (32 * x + words i) (halves.ensures.front i)) in
+          let filled = way.end-value ∙ way.copy_lines.ensures.value in
+          let rest = way.end-after ∙ way.index.ensures.value.1
+            ∙ λ i. filled i ++ drop (words i) (halves.ensures.rest i) in
+          halves.ensures.writes_back
+          ∙ (λ i. (way.end-before ∙ halves.ensures.front) i ++ rest i)
+          ∙ copied_up y x n old part way.if-x-y.is part_is
+        | inr way ↦
+          let halves = way.split_at_mut-before-then-y-x in
+          let words = known.words.is in
+          let part = way.index-then-y-x-2.result.now in
+          let part_is : part ≡ take (32 * n) (drop (32 * x) old) =
+            way.index-then-y-x-2.ensures.value ∙ λ i. take (words i) (halves.ensures.rest i) in
+          let filled = way.end-value ∙ way.copy_lines-then-y-x.ensures.value in
+          let front = way.end-before ∙ way.index-then-y-x.ensures.value.1
+            ∙ λ i. (take (32 * y) (take (32 * y + words i) (halves.ensures.front i)) ++ filled i)
+              ++ drop (32 * y + words i) (halves.ensures.front i) in
+          halves.ensures.writes_back
+          ∙ (λ i. front i ++ (way.end-after ∙ halves.ensures.rest) i)
+          ∙ copied_down y x n old part way.if-y-x.is part_is
+      ] in
+    let may : may_copy y x n ≡ true = grind in
+    done old known.args.message.new y x n y_is x_is n_is may is_copied

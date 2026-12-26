@@ -1,0 +1,262 @@
+-- Expressions that never want for a layout: a check that is computed on a program's own types (`place_type`, `rvalue_calm`), and that
+-- what it accepts asks for no abort (`Act`).
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleDenotation.Context use Action, Context, as_usize, concrete, gives, with_layout
+from RattleDenotation.Expressions use Locals, cast_by, evaluate, gives_in, holds_of, read, read_as, store_action, with_field, with_place
+from RattleLanguage.Operators use
+    binary_mode, binary_value, cast_value, mul_add_value, reinterpreted_value, rounded_value, saturated_value, truncated_value, unary_mode,
+    unary_value
+from RattleDenotation.Intrinsics use intrinsic_action, moved_by
+from RattleLanguage.Target use has_intrinsic
+from RattleIntegers.Integer use pos, ◌*ℤ◌
+from RattleDenotation.Operations use abort, on_world, plain, system_call
+from RattleLanguage.Layout use layout_of, shape_of
+from RattleLanguage.MemoryOp use find_static, load, store
+from RattleLanguage.Options use bind, is_some, only_if, repeat, traverse
+from RattleLanguage.Syntax use
+    Mode, Operand, Place, Rvalue, align_of, address_of, any_nan, binary, bit_cast, cast, choose_bits, const_value, construct, deref, element_of,
+    extract, field_of, further, intrinsic, load as load_place, mul_add, operand, rounding_cast, saturating_cast, size_of, static_pointer,
+    truncating_cast, unaligned, unary, variant_at, variant_of
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Concrete, array_of, as_const, lookup, simd_of, variants_of
+from RattleLanguage.Value use Pointer, Value, aggregate, from_values, int, maybe_nan, to_values
+from RattleLists.Cases use same_some
+from RattleTrees.Node use choose, fault, op, ret
+from VspaTranslation.Bounded use Tame
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from native.Bool use eqb
+from std.Logic use inl
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- An action that asks for no abort but a tame one: it gives a value, faults, chooses, or performs one of a few operations.
+abbrev pub Act : Option Action → Type 0
+Act none = Unit
+Act (some (ret _)) = Unit
+Act (some fault) = Unit
+Act (some (choose _ _)) = Unit
+Act (some (op (inl (abort kind)) _)) = Tame kind
+Act (some (op (inl (system_call _ _)) _)) = Unit
+Act (some (op (inl (on_world (plain (load _ _ _)))) _)) = Unit
+Act (some (op (inl (on_world (plain (store _ _ _ _)))) _)) = Unit
+Act (some (op (inl (on_world (plain (find_static _)))) _)) = Unit
+Act (some _) = ⊥
+
+abbrev pub Holds : {A : Type 0} → Option A → (A → Bool) → Type 0
+Holds found test = holds_of found test ≡ true
+
+pub bound : {A : Type 0} (found : Option A) {next : A → Option Action} → ((a : A) → found ≡ some a → Act (next a)) → Act (bind found next)
+bound none _ = tt
+bound (some a) each = each a refl
+
+pub holds_at : {A : Type 0} {found : Option A} (test : A → Bool) {a : A} → holds_of found test ≡ true → found ≡ some a → test a ≡ true
+holds_at test holds is = subst (λ it. holds_of it test ≡ true) is holds
+
+pub is_there : {A : Type 0} (found : Option A) → is_some found ≡ true → (a : A) × (found ≡ some a)
+is_there (some a) _ = (a, refl)
+is_there none never = absurd (cc only never)
+
+pub found_bind : {A B : Type 0} (found : Option A) (next : A → Option B) {b : B} → bind found next ≡ some b → (a : A) × (found ≡ some a) × (next a ≡ some b)
+found_bind (some a) next is = (a, refl, is)
+found_bind none next never = absurd (cc only never)
+
+pub when : {A : Type 0} (test : Bool) {a b : A} → only_if test a ≡ some b → (test ≡ true) × (a ≡ b)
+when true is = (refl, same_some is)
+when false never = absurd (cc only never)
+
+pub holds_some : {A : Type 0} (found : Option A) {test : A → Bool} → holds_of found test ≡ true → (a : A) × (found ≡ some a)
+holds_some (some a) _ = (a, refl)
+holds_some none never = absurd (cc only never)
+
+in_repeat : {A : Type 0} (count : ℕ) (a b : A) (index : ℕ) → get_elem? (repeat count a) index ≡ some b → a ≡ b
+in_repeat zero a b index never = absurd (cc only never)
+in_repeat (suc count) a b zero is = same_some is
+in_repeat (suc count) a b (suc index) is = in_repeat count a b index is
+
+mod _ (context : Context) where
+  abbrev pub has_layout : Concrete → Bool
+  has_layout own = is_some (layout_of context.declarations own)
+
+  abbrev pub is_laid_out : M.Ty → Bool
+  is_laid_out ty = holds_of (concrete context ty) has_layout
+
+  -- The type of a field, by the type's definition.
+  abbrev pub field_type : (variant index : ℕ) → Concrete → Option Concrete
+  field_type variant index own =
+      bind (variants_of context.declarations own) λ variants. bind (get_elem? variants variant) λ types. get_elem? types index
+
+  abbrev pub element_type : Concrete → Option Concrete
+  element_type (array_of element _) = some element
+  element_type (simd_of lane _) = some lane
+  element_type _ = none
+
+  -- The type of what is at a place, if each type that is looked into on the way has a layout.
+  abbrev pub place_type : Place → Option Concrete
+  place_type (deref _ ty) = concrete context ty
+  place_type (field_of place variant index) = bind (place_type place) λ own. bind (only_if (has_layout own) own) (field_type variant index)
+  place_type (element_of place _) = bind (place_type place) λ own. bind (only_if (has_layout own) own) element_type
+  place_type (further place _) = bind (place_type place) λ own. only_if (has_layout own) own
+  place_type (unaligned place) = place_type place
+
+  -- Which expressions never want for a layout. (A `method` or a table's part can be too deep, so an expression that names one is refused,
+  -- and so is each intrinsic but a system call and `[a; n]`.)
+  abbrev pub rvalue_calm : Rvalue → Bool
+  rvalue_calm (load_place place) = holds_of (place_type place) has_layout
+  rvalue_calm (address_of place) = is_some (place_type place)
+  rvalue_calm (variant_at place) = holds_of (place_type place) has_layout
+  rvalue_calm (size_of ty) = is_laid_out ty
+  rvalue_calm (align_of ty) = is_laid_out ty
+  rvalue_calm (intrinsic (M.system_call _) _) = true
+  rvalue_calm (intrinsic (M.repeat _) _) = true
+  rvalue_calm (intrinsic _ _) = false
+  rvalue_calm (M.size_from _) = false
+  rvalue_calm (M.align_from _) = false
+  rvalue_calm (M.function_pointer _) = false
+  rvalue_calm (M.table_pointer _) = false
+  rvalue_calm (M.thread_local_pointer _) = false
+  rvalue_calm (M.is_same _ _) = false
+  rvalue_calm _ = true
+
+  pub laid : (own : Concrete) {next : _ → Option Action} → has_layout own ≡ true
+      → ((layout : _) → layout_of context.declarations own ≡ some layout → Act (next layout)) → Act (with_layout context own next)
+  laid own {next} holds each =
+      let (layout, is) = is_there (layout_of context.declarations own) holds in
+      rw is (each layout is)
+
+  mod _ (locals : Locals) where
+    at_field : (variant index : ℕ) (next : Pointer → Concrete → Option Action) (pointer : Pointer) (own inner : Concrete)
+        → has_layout own ≡ true → ((found : Concrete) → field_type variant index own ≡ some found → found ≡ inner)
+        → ((pointer : Pointer) → Act (next pointer inner)) → Act (with_field context locals variant index next pointer own)
+    at_field variant index next pointer own inner holds only each = laid own holds λ _ _.
+        bound (shape_of context.declarations own) λ shape _.
+        bound (bind (get_elem? shape.variants variant) λ fields. get_elem? fields index) λ field _.
+        bound (variants_of context.declarations own) λ variants variants_is.
+        bound (bind (get_elem? variants variant) λ types. get_elem? types index) λ found found_is.
+        let its : field_type variant index own ≡ some found = rw variants_is found_is in
+        subst⁻¹ (λ ty. Act (next _ ty)) (only found its) (each _)
+
+    at_element : (index : ℕ) (next : Pointer → Concrete → Option Action) (pointer : Pointer) (own inner : Concrete)
+        → has_layout own ≡ true → element_type own ≡ some inner → ((pointer : Pointer) → Act (next pointer inner))
+        → Act (elim own [
+            | array_of element count ↦ with_field context locals 0 index next pointer (array_of element count)
+            | simd_of lane count ↦ with_field context locals 0 index next pointer (simd_of lane count)
+            | _ ↦ none
+          ])
+    at_element index next pointer (array_of element count) inner holds is each =
+        at_field 0 index next pointer (array_of element count) inner holds
+          (λ found there. sym (in_repeat count element found index there) ∙ same_some is) each
+    at_element index next pointer (simd_of lane count) inner holds is each =
+        at_field 0 index next pointer (simd_of lane count) inner holds
+          (λ found there. sym (in_repeat count lane found index there) ∙ same_some is) each
+    at_element _ _ _ _ _ _ _ _ = tt
+
+    -- What goes on from a place gets a pointer, and the type that was computed.
+    pub at_place : (place : Place) (next : Pointer → Concrete → Option Action) (own : Concrete) → place_type place ≡ some own
+        → ((pointer : Pointer) → Act (next pointer own)) → Act (with_place context locals place next)
+    at_place (deref source ty) next own is each = bound _ λ pointer _. bound (concrete context ty) λ found found_is.
+        subst (λ ty. Act (next pointer ty)) (same_some (sym is ∙ found_is)) (each pointer)
+    at_place (field_of place variant index) next own is each =
+        let (outer, outer_is, rest) = found_bind (place_type place) _ is in
+        let (same, looked, field) = found_bind (only_if (has_layout outer) outer) _ rest in
+        let (holds, outer_same) = when (has_layout outer) looked in
+        at_place place (with_field context locals variant index next) outer outer_is λ pointer.
+          at_field variant index next pointer outer own holds
+            (λ found found_is. same_some (sym found_is ∙ ap (field_type variant index) outer_same ∙ field)) each
+    at_place (element_of place source) next own is each =
+        let (outer, outer_is, rest) = found_bind (place_type place) _ is in
+        let (same, looked, inner) = found_bind (only_if (has_layout outer) outer) _ rest in
+        let (holds, outer_same) = when (has_layout outer) looked in
+        bound (bind (read context locals source) (as_usize context)) λ index _.
+        at_place place _ outer outer_is λ pointer.
+          at_element index next pointer outer own holds (ap element_type outer_same ∙ inner) each
+    at_place (further place source) next own is each =
+        let (outer, outer_is, rest) = found_bind (place_type place) _ is in
+        let (holds, same) = when (has_layout outer) rest in
+        bound _ λ count _. at_place place _ outer outer_is λ pointer. laid outer holds λ layout _. 
+          subst⁻¹ (λ ty. Act (next (moved_by context pointer (count *ℤ pos layout.size)) ty)) same (each _)
+    at_place (unaligned place) next own is each = at_place place next own is each
+
+    gives_calm : (mode : Mode) (value : Value) → Act (gives_in mode value)
+    gives_calm any_nan (maybe_nan _ (some _)) = tt
+    gives_calm any_nan (maybe_nan _ none) = tt
+    gives_calm any_nan _ = tt
+    gives_calm _ _ = tt
+
+    pub rvalue_acts : (it : Rvalue) → rvalue_calm it ≡ true → Act (evaluate context locals it)
+    rvalue_acts (operand source) _ = bound (read context locals source) λ _ _. tt
+    rvalue_acts (unary how ty source) _ = bound (bind (read_as context locals ty source) (unary_value how)) λ value _. gives_calm (unary_mode how) value
+    rvalue_acts (binary how ty left right) _ = bound (read_as context locals ty left) λ a _. bound (read context locals right) λ b _.
+        bound (binary_value how a b) λ value _. gives_calm (binary_mode how) value
+    rvalue_acts (mul_add mode ty left right addend) _ = bound (read_as context locals ty left) λ a _. bound (read context locals right) λ b _.
+        bound (read context locals addend) λ c _. bound (mul_add_value mode a b c) λ value _. gives_calm mode value
+    rvalue_acts (cast from to source) _ = bound (cast_by context locals cast_value from to source) λ _ _. tt
+    rvalue_acts (truncating_cast from to source) _ = bound (cast_by context locals truncated_value from to source) λ _ _. tt
+    rvalue_acts (saturating_cast from to source) _ = bound (cast_by context locals saturated_value from to source) λ _ _. tt
+    rvalue_acts (rounding_cast mode from to source) _ =
+        bound (cast_by context locals (rounded_value mode) from to source) λ value _. gives_calm mode value
+    rvalue_acts (bit_cast from to source) _ = bound (cast_by context locals reinterpreted_value from to source) λ _ _. tt
+    rvalue_acts (choose_bits format source) _ = bound (read_as context locals (M.maybe_nan format) source) λ value _. gives_calm any_nan value
+    rvalue_acts (construct ty _ sources) _ = bound (concrete context ty) λ _ _. bound (traverse (read context locals) sources) λ _ _. tt
+    rvalue_acts (extract source variant index) _ = bound (read context locals source) λ value _. by_value value
+      where
+        by_test' : (test : Bool) {then : Option Action} → Act then → Act (cond test then none)
+        by_test' true it = it
+        by_test' false _ = tt
+
+        by_value : (value : Value) → Act (elim value [
+            | aggregate _ own fields ↦ cond (eqb own variant) (bind (get_elem? (from_values fields) index) gives) none
+            | _ ↦ none
+          ])
+        by_value (aggregate _ own fields) = by_test' (eqb own variant) (bound (get_elem? (from_values fields) index) λ _ _. tt)
+        by_value _ = tt
+    rvalue_acts (variant_of source) _ = bound (read context locals source) λ value _. by_value value
+      where
+        by_value : (value : Value) → Act (elim value [ aggregate _ variant _ ↦ gives (int M.u32 (pos variant)) | _ ↦ none ])
+        by_value (aggregate _ _ _) = tt
+        by_value _ = tt
+    rvalue_acts (load_place place) holds =
+        let (own, own_is) = holds_some (place_type place) holds in
+        at_place place _ own own_is λ pointer. laid own (holds_at has_layout holds own_is) λ _ _. tt
+    rvalue_acts (address_of place) holds =
+        let (own, own_is) = is_there (place_type place) holds in at_place place _ own own_is λ _. tt
+    rvalue_acts (variant_at place) holds =
+        let (own, own_is) = holds_some (place_type place) holds in
+        at_place place _ own own_is λ pointer. laid own (holds_at has_layout holds own_is) λ _ _. bound (shape_of context.declarations own) λ _ _. tt
+    rvalue_acts (size_of ty) holds = bound (concrete context ty) λ own own_is. laid own (holds_at has_layout holds own_is) λ _ _. tt
+    rvalue_acts (align_of ty) holds = bound (concrete context ty) λ own own_is. laid own (holds_at has_layout holds own_is) λ _ _. tt
+    rvalue_acts (static_pointer _) _ = tt
+    rvalue_acts (const_value index) _ = bound (bind (lookup context.environment index) as_const) λ _ _. tt
+    rvalue_acts (M.c_function_pointer _) _ = tt
+    rvalue_acts (intrinsic (M.system_call name) sources) _ = by_have (has_intrinsic context.declarations.target (M.system_call name))
+      where
+        by_have : (test : Bool) → Act (cond test (bind (traverse (read context locals) sources) (intrinsic_action context (M.system_call name))) none)
+        by_have true = bound (traverse (read context locals) sources) λ _ _. tt
+        by_have false = tt
+    rvalue_acts (intrinsic (M.repeat ty) sources) _ = by_have (has_intrinsic context.declarations.target (M.repeat ty))
+      where
+        by_type : (value : Value) (own : Concrete) → Act (elim own [
+            | array_of element count ↦ bind (layout_of context.declarations element) λ layout.
+                bind (layout.encode 0 value) λ _. gives (aggregate (array_of element count) 0 (to_values (repeat count value)))
+            | _ ↦ none
+          ])
+        by_type value (array_of element count) = bound (layout_of context.declarations element) λ layout _. bound (layout.encode 0 value) λ _ _. tt
+        by_type _ _ = tt
+
+        by_values : (values : List Value) → Act (intrinsic_action context (M.repeat ty) values)
+        by_values [ value ] = bound (concrete context ty) λ own _. by_type value own
+        by_values _ = tt
+
+        by_have : (test : Bool) → Act (cond test (bind (traverse (read context locals) sources) (intrinsic_action context (M.repeat ty))) none)
+        by_have true = bound (traverse (read context locals) sources) λ values _. by_values values
+        by_have false = tt
+    rvalue_acts _ never = absurd (cc only never)
+
+    pub store_acts : (place : Place) (source : Operand) (nans : ℕ) → holds_of (place_type place) has_layout ≡ true
+        → Act (store_action context locals place source nans)
+    store_acts place source nans holds =
+        let (own, own_is) = holds_some (place_type place) holds in
+        at_place place _ own own_is λ pointer. laid own (holds_at has_layout holds own_is) λ layout _.
+          bound (bind (read context locals source) (layout.encode nans)) λ _ _. tt

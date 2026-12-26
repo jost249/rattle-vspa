@@ -50,6 +50,11 @@ impl Scratch {
         self.emitter.marks_names = marks;
     }
 
+    /// Whether the target's `usize` and `isize` have 32 bits. At first they have 64.
+    pub fn set_narrow_words(&mut self, are_narrow: bool) {
+        self.emitter.has_narrow_words = are_narrow;
+    }
+
     /// From now on, operations have these locations.
     pub fn set_locations(&mut self, all: Locations) {
         let mut memory = match self.memory.take() {

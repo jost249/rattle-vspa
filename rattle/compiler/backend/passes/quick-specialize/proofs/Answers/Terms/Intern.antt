@@ -13,7 +13,7 @@ use Rattle.specializer.crate.needs {𝓁} as goal
 from Rattle.specializer.crate.proofs.Borrows {𝓁} use ended_at
 from Rattle.specializer.specs.Internal.Terms.Forms use AreFirst
 from Rattle.specializer.specs.Internal.Terms.Ids use free, no_index
-from Rattle.specializer.specs.Internal.Terms.Meaning use is_value
+from Rattle.specializer.specs.Internal.Terms.Meaning use is_value, scalar_payload
 from Rattle.specializer.specs.Lemmas.Terms.Changing use only_grown, quietly
 from Rattle.specializer.specs.Lemmas.Terms.Growing use stays, still_node
 from Rattle.specializer.specs.Lemmas.Terms.Ids use
@@ -124,7 +124,8 @@ terms-intern-add-returns-clause-steps known =
                   known.keep-arguments.ensures.span (rw arguments at bare)))
           known.args.summary.is_open (rw (kind, payload) known.requires.summary)
           (rw (kind, payload, is_open) known.with_form-summary.ensures.closed)
-          (rw (kind, payload, is_open) known.with_form-summary.ensures.unbound)))
+          (rw (kind, payload, is_open) known.with_form-summary.ensures.unbound)
+          (rw kind known.requires.alone)))
 
 pub terms-intern-are_counted-returns-then-len-ne2-clause-complete :
     goal.terms-intern-are_counted-returns-then-len-ne2-clause-complete-goal
@@ -317,7 +318,9 @@ terms-intern-first_nodes-loop-index-preserved known =
                   | inl earlier ↦ each index node earlier
                   | inr (place, same) ↦ rw (← same) (record {
                     kind = kind;
-                    payload = payload ∙ sym (place ∙ long);
+                    payload =
+                        payload ∙ known.payload_of_scalar.ensures.value
+                        ∙ ap (scalar_payload known.args.word) (sym (place ∙ long));
                     arguments = (rw arguments, rw arguments);
                     is_closed = known.new_node.ensures.is_open;
                     is_new = known.new_node.ensures.is_new;
@@ -339,7 +342,7 @@ terms-intern-first_nodes-returns-clause-placed known =
     let count : length scalars ≡ 20 = grind_qf in
     let (kind, payload, arguments) = known.new_node-2.ensures.fields in
     let pushed = known.push-2.ensures.items in
-    let first : AreFirst known.borrow-push-2.new =
+    let first : AreFirst known.args.word known.borrow-push-2.new =
       (omega only (ap length pushed, count, length-append scalars [ known.new_node-2.result ]),
         λ index node there. elim (front_or_end scalars _ index (rw pushed at there)) [
           | inl earlier ↦
@@ -360,7 +363,7 @@ terms-intern-first_nodes-returns-clause-placed known =
           | inl (early, it) ↦ record {
             has_arguments = omega only it.arguments;
             has_item = λ never. absurd (false≢true (rw it.kind at never));
-            fits = omega only (it.payload, early);
+            fits = grind only (it.payload, early);
             is_shallow = λ never. absurd (cc only (it.kind, never));
           }
           | inr (_, it) ↦ record {

@@ -1,0 +1,146 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Parts are from rattle/library/std/proofs/System/Io/Filling.antt, changed.
+
+-- The two system calls on raw memory.
+mod Rules {𝓁} where
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use exists
+from RattleAssertions.Shares use whole
+from RattleDenotation.Operations use system_call
+from RattleDenotation.Platform use Event, Exchange, SystemRequest
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Options use all
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Target use signed_word
+from RattleLanguage.Value use Pointer, fits, int, ptr
+from RattleLinuxSignatures.Signatures use named
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Values use a_usize
+from RattleSep.Operations.SystemCalls {𝓁} use
+    CanCall, MayGive, Sent, Spells, answered_then, asking, by_call, called_with, nothing_sent
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use add_emp, alone, first, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each
+from RattleSpecs.SystemCalls use IsAnswer, filling, sending, with_u32
+from RattleStatements.Proofs.Sessions {𝓁} use Right, by_right
+from RattleTriples.Fold use Allows
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTriples.Rule {𝓁} use Claim, rests_in_call
+from RattleTriples.Triple {𝓁} use Triple
+from RattleTypes.Slice.Buffers {𝓁} use after_filling
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+abbrev pub received_as : (size : ℕ) (received : List (List ℕ)) (answer : ℤ) → Exchange
+received_as size received answer = record {
+  request = record { name = "vspa_receive"; arguments = [ size ]; sent = [] };
+  received = received;
+  result = answer;
+}
+
+abbrev pub answer_for : (request status result size : ℕ) (sent : List ℕ) → SystemRequest
+answer_for request status result size sent = record {
+  name = "vspa_complete";
+  arguments = [ request, status, result, size ];
+  sent = [ sent ];
+}
+
+abbrev pub answered_as :
+    (request status result size : ℕ) (sent : List ℕ) (received : List (List ℕ)) (answer : ℤ)
+    → Exchange
+answered_as request status result size sent received answer = record {
+  request = answer_for request status result size sent;
+  received = received;
+  result = answer;
+}
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub record IsReply (size : ℕ) (received : List (List ℕ)) (answer : ℤ) : Type 0 where
+    pub is_word : fits (signed_word S.declarations.target) answer ≡ true
+    pub is_short : length (get_or received 0 []) ≤ size
+    pub are_bytes : all (λ n. ltb n 256) (get_or received 0 []) ≡ true
+    pub means : IsAnswer (named "vspa_receive") (received_as size received answer) answer
+
+  pub receive_rule {ℓ} : {c : Claim} (right : Right {ℓ})
+      → CanCall "vspa_receive" (named "vspa_receive")
+      → (F : Assertion) → F ⊢ rests_in_call c
+      → (p : Pointer) (size : ℕ)
+        ⦃allowed : Allows c.fold (system_call "vspa_receive" [ ptr p, a_usize size ])⦄
+        (old : Bytes)
+      → 0 < size
+      → ((received : List (List ℕ)) (answer : ℤ)
+          → right.MayHear (received_as size received answer))
+      → Triple c
+          ((bytes_at whole p size old ∗ right.before) ∗ F)
+          (asking "vspa_receive" [ ptr p, a_usize size ])
+          λ answer.
+            (exists λ (z : (received : List (List ℕ)) × IsReply size received answer).
+              bytes_at whole p size (after_filling size old (get_or z.0 0 []))
+              ∗ right.after (received_as size z.0 answer))
+            ∗ F
+  receive_rule {c} right can F rests p size old not_empty may =
+      let it = called_with can [ filling p size ] refl (inl not_empty, tt) refl in
+      let valid : (earlier : List Event) (received : List (List ℕ)) (answer : ℤ)
+          → MayGive it nothing_sent earlier received answer
+          → IsReply size received answer =
+        λ earlier received answer h. record {
+          is_word = h.1;
+          is_short = (h.0).0;
+          are_bytes = (h.0).1;
+          means = can.answers earlier (received_as size received answer) h.2;
+        } in
+      let records =
+        by_right it nothing_sent c.thread right can.stops λ _ received answer _.
+          may received answer in
+      (answered_then (by_call it nothing_sent (λ _. old) c records none tt (can.accepts [] tt))
+          (mono (alone ⨾ add_emp) alone)
+          λ answer. for_each λ z.
+            choosing _ (z.0, valid z.1 z.0 answer z.2) (mono (second _ ⨾ first _) (first _))).beside
+        F λ _. second _ ⨾ rests
+
+  pub complete_rule {ℓ} : {c : Claim} (right : Right {ℓ})
+      → CanCall "vspa_complete" (named "vspa_complete")
+      → (F : Assertion) → F ⊢ rests_in_call c
+      → (request status result : ℕ) (p : Pointer) (size : ℕ)
+        ⦃allowed : Allows c.fold
+          (system_call "vspa_complete"
+            [ int u32 (pos request), int u32 (pos status), int u32 (pos result), ptr p, a_usize size ])⦄
+        (b : Bytes) (numbers : List ℕ)
+      → 0 < size
+      → length numbers ≡ size
+      → Spells numbers b
+      → ((received : List (List ℕ)) (answer : ℤ)
+          → right.MayHear (answered_as request status result size numbers received answer))
+      → Triple c
+          ((bytes_at whole p size b ∗ right.before) ∗ F)
+          (asking "vspa_complete"
+            [ int u32 (pos request), int u32 (pos status), int u32 (pos result), ptr p, a_usize size ])
+          λ answer.
+            (exists λ (z : (received : List (List ℕ))
+                  × (fits (signed_word S.declarations.target) answer ≡ true)).
+              bytes_at whole p size b
+              ∗ right.after (answered_as request status result size numbers z.0 answer))
+            ∗ F
+  complete_rule {c} right can F rests request status result p size b numbers not_empty long spelled may =
+      let sent : ℕ → Sent = λ _. record { share = whole; bytes = b; numbers = numbers } in
+      let it =
+        called_with can
+          [ with_u32 request, with_u32 status, with_u32 result, sending p size ] refl
+          (inl not_empty, tt) refl in
+      let records =
+        by_right it sent c.thread right can.stops λ _ received answer _. may received answer in
+      (answered_then
+          (by_call it sent (λ _. b) c records none (long, spelled, tt) (can.accepts [ numbers ] tt))
+          (mono (alone ⨾ alone) alone)
+          λ answer. for_each λ z.
+            choosing _ (z.0, (z.2).1) (mono (first _ ⨾ first _) (first _))).beside
+        F λ _. second _ ⨾ rests

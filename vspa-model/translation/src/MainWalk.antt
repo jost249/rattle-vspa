@@ -1,0 +1,713 @@
+-- What the `main` of any chip_program does that gets its message from the M4, answers it and ends, in Rattle's semantics: it is entered from the chip_program's
+-- start with storage for the message (`enters`), it receives the message (`receives`), reads a word of it (`word_loaded`), runs statements (`known_value`,
+-- `goes_to`), answers (`sends`) and ends (`rest_ends`). For a message of any size, and any types and functions beside `main`.
+-- What a particular `main` does between them is walked in its own module.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌
+from RattleDenotation.Context use Context, gives, has_type, have_types, performs, type_layout
+from RattleDenotation.Denotation use Flow, reserving, aborting, and_then, check_result, context_of, denotation, finish_with, normally, or_fault, returning, run_action, run_body, returned_value, goes_on, run_function, run_rvalue, run_statement, write
+from RattleDenotation.Expressions use Locals, begin_storage, end_storage, evaluate, update
+from RattleDenotation.Operations use Call, Invocation, Op, call, for_frame, for_tables, on_memory, system_call
+from RattleDenotation.Platform use Event, Exchange, OpenCall, SystemRequest, replied, requested
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Tables use builds_tables
+from RattleIntegers.Integer use pos, ℤ
+from RattleLanguage.Bytes use Bytes, Range, from_list, from_offset, is_inside, overlap, overwrite, range
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Layout.Scalars use is_byte
+from RattleLanguage.MemoryOp use allocate_stack, free_stack, load, store
+from RattleLanguage.Options use all, any, bind, only_if, ◌>>=◌ as ◌>>=ₒ◌
+from RattleLanguage.Proofs.Bytes use overwrite_inside
+from RattleLanguage.Syntax use Body, Function, FunctionId, Rvalue, Static, Statement, Ty, assign, i32, u8, u32, type_overflow
+use RattleLanguage.Syntax as M
+from RattleLanguage.Types use Environment, instantiate, scalar
+from RattleLanguage.Value use Byte, fits, Pointer, Value, byte, int, no_provenance, ptr, uninit, unit
+from RattleLists.Elements use at_end, at_set, is_below
+from RattleMachine.Machine use Starts, State, Steps, ending, faulted, halted, halts, returned, start, first_step, moves, no_steps, running
+from RattleMachine.Statics use Placement, add_static, add_statics, initial_memory, value_of_constant
+from RattleMachine.Thread use Computation, at_node, calls, new_thread, returns
+from RattleMachine.History use empty_history
+from RattleMachine.World use World, perform_plain, sent_numbers, start_call
+from RattleMemory.Memory use Block, Memory, holds_static, static, access, allocate, load_bytes, new_block, stack, pointer_into, store_bytes
+from RattleMemory.Result use Result, assume, done, impossible, require, required, undefined, ◌>>=◌ as ◌>>=ᵣ◌, ◌>>◌
+from RattleTrees.Node use Node, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use bind-pure, pure-bind, root-node
+from RattleTrees.Tree use Tree, node, pure, root, ◌>>=◌
+from RattleVspaHost.Messages use complete, receive
+from RattleVspaHost.Target use vspa2
+from RattleLanguage.Target use signed_word
+from VspaTranslation.Blocks use after_allocate, after_required, allocate_aligned, stored_at
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Forward use Cont, Leads, Run, leads_after, leads_first, leads_room, run_bind, run_finds, run_memory, run_platform, run_pure, run_sends, run_storage_at
+from VspaTranslation.Kept use NoOwn, kept_added, kept_allocated, kept_set
+from VspaTranslation.Reached use Safe, steps_on
+from VspaTranslation.Walk use NeverFaults, awake, turn
+from native.Bool use eqb, leb, ltb
+from native.Nat use zero-add
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, true, false, not, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+abbrev pub letter : ℕ → Byte
+letter n = byte n no_provenance
+
+abbrev pub bytes_of : List ℕ → Bytes
+bytes_of message = from_list (map letter message)
+
+abbrev pub P : (id a : ℕ) → Pointer
+P id a = pointer_into id (suc a)
+
+-- The program, on the chip.
+abbrev pub on_chip : Program → Program
+on_chip rest = record rest { declarations = record rest.declarations { target = vspa2 } }
+
+abbrev pub reply_to : SystemRequest → Exchange
+reply_to request = record { request = request; received = []; result = pos 0 }
+
+-- How the call begins, by what the load of the buffer gives (with the size as a variable, so that nothing computes on its bytes).
+abbrev one_buffer : (size : ℕ) → Result (Bytes × World) → Result (List (List ℕ) × World)
+one_buffer size found = found >>=ᵣ λ loaded. done (sent_numbers size loaded.0 (λ _. 0) ∷ [], loaded.1)
+
+abbrev begins_with : (request status size : ℕ) → World → Result (Bytes × World) → Result (OpenCall × World)
+begins_with request status size world found = one_buffer size found >>=ᵣ λ sent.
+    let it : SystemRequest = record { name = "vspa_complete"; arguments = request ∷ status ∷ 0 ∷ size ∷ []; sent = sent.0 } in
+    done (record { row = complete; request = it; filled = [] }, record sent.1 { trace = world.trace ++ [ requested 0 it ] })
+
+asks_so : (request status size : ℕ) (pointer : Pointer) (world : World)
+    → start_call vspa2 0 (some complete) "vspa_complete" (int u32 (pos request) ∷ int u32 (pos status) ∷ int u32 (pos 0) ∷ ptr pointer ∷ int u32 (pos size) ∷ []) (λ _. 0) world
+      ≡ begins_with request status size world (perform_plain vspa2 0 (load pointer size 1) tt world)
+asks_so request status size pointer world = refl
+
+mod _ (size : ℕ) where
+  -- What the platform may leave: so many bytes.
+  pub record Message (message : List ℕ) : Type 0 where
+    pub sized : length (map letter message) ≡ size
+    pub count : length message ≡ size
+    pub bytes : all is_byte (map letter message) ≡ true
+
+  -- What `main` asks first, and what the trace is once the platform has left a message.
+  abbrev pub asks : SystemRequest
+  asks = record { name = "vspa_receive"; arguments = size ∷ []; sent = [] }
+
+  abbrev pub received_log : List ℕ → List Event
+  received_log message = requested 0 asks ∷ replied 0 (record { request = asks; received = message ∷ []; result = pos size }) ∷ []
+
+  -- And what the trace gets when it answers with the numbers `request` and `status`, and with `sent`.
+  abbrev pub answers_with : (request status : ℕ) (sent : List ℕ) → SystemRequest
+  answers_with request status sent = record { name = "vspa_complete"; arguments = request ∷ status ∷ 0 ∷ size ∷ []; sent = sent ∷ [] }
+
+  abbrev pub answered : (request status : ℕ) (sent : List ℕ) → List Event
+  answered request status sent = requested 0 (answers_with request status sent) ∷ replied 0 (reply_to (answers_with request status sent)) ∷ []
+
+  mod _ (rest : Program) where
+    abbrev chip_program : Program
+    chip_program = on_chip rest
+
+    abbrev none_yet : Locals
+    none_yet _ = none
+
+    -- What `main` knows of its storage: a live block of its own, at an address that is a multiple of 4, and no block of a thread's. And the
+    -- trace is `trace`.
+    pub record Storage (id a : ℕ) (trace : List Event) (world : World) : Type 0 where
+      pub still : awake chip_program world
+      pub kept : NoOwn world.memory
+      pub block : Block
+      pub there : get_elem? world.memory id ≡ some block
+      pub placed : block.addresses ≡ range (suc a) size
+      pub live : block.live ≡ true
+      pub whole : block.holes ≡ []
+      -- It is a variable's, no static's.
+      pub on_stack : block.kind ≡ stack
+      pub traced : world.trace ≡ trace
+
+    abbrev pub Holds : (bytes : Bytes) (id a : ℕ) (trace : List Event) → World → Type 0
+    Holds bytes id a trace world = (s : Storage id a trace world) × ((i : ℕ) → i < size → s.block.contents (suc a + i) ≡ bytes i)
+
+    pub moved : (bytes : Bytes) (id a : ℕ) {trace trace' : List Event} (before later : World) → Holds bytes id a trace before → before.memory ≡ later.memory → awake chip_program later
+        → later.trace ≡ trace' → Holds bytes id a trace' later
+    moved bytes id a before later (its, holds) same still traced =
+        (record {
+          still = still; kept = subst NoOwn same its.kept; block = its.block; there = subst (λ (mm : Memory). get_elem? mm id ≡ some its.block) same its.there;
+          placed = its.placed; live = its.live; whole = its.whole; on_stack = its.on_stack; traced = traced
+        }, holds)
+
+    -- A store of the whole storage.
+    pub after_whole : (id a align : ℕ) (bytes : Bytes) {trace trace' : List Event} (before : World) (later : World) → Storage id a trace before → awake chip_program later → later.trace ≡ trace'
+        → 0 < size → store_bytes before.memory (P id a) size align bytes ≡ done later.memory → Holds bytes id a trace' later
+    after_whole id a align bytes before later its still traced some_bytes is =
+        let (_, at, old, (its_id, there), _, _, written) = stored_at before.memory (P id a) size align bytes later.memory some_bytes is in
+        let same : at ≡ id = some-injective _ _ (sym its_id) in
+        let is_it : old ≡ its.block = some-injective _ _ (sym (subst (λ i. get_elem? before.memory i ≡ some old) same there) ∙ its.there) in
+        let new : Block = record its.block { contents = overwrite (range (suc a) size) bytes its.block.contents } in
+        let made : set before.memory id new ≡ later.memory =
+          subst (λ (it : ℕ × Block). set before.memory it.0 (record it.1 { contents = overwrite (range (suc a) size) bytes it.1.contents }) ≡ later.memory)
+            (λ i. (same i, is_it i)) written in
+        (record {
+          still = still;
+          kept = subst NoOwn made (kept_set before.memory id its.block new its.there refl its.kept);
+          block = new;
+          there = subst (λ (mm : Memory). get_elem? mm id ≡ some new) made (at_set before.memory id new (is_below before.memory id its.there));
+          placed = its.placed;
+          live = its.live;
+          whole = its.whole;
+          on_stack = its.on_stack;
+          traced = traced;
+        }, λ i lt. overwrite_inside (range (suc a) size) bytes its.block.contents i lt)
+
+-- A walk: the program with its start, and the function whose statements run.
+pub record Walk : Type 0 where
+  pub size : ℕ
+  pub align : ℕ
+  pub some_bytes : 0 < size
+  pub few_bytes : size < 2147483648
+  -- A multiple of the alignment: the storage comes to lie at an address with the same rest by 4096, as the message does on the chip.
+  pub at : ℕ
+  pub even : at % align ≡ 0
+  pub rest : Program
+  pub first : State
+  pub fine : NeverFaults (on_chip rest) first
+  pub context : Context
+  pub types : List Ty
+
+mod _ (w : Walk) where
+  abbrev size : ℕ
+  size = w.size
+
+  abbrev align : ℕ
+  align = w.align
+
+  abbrev rest : Program
+  rest = w.rest
+
+  abbrev program : Program
+  program = on_chip rest
+
+  abbrev first : State
+  first = w.first
+
+  abbrev fine : NeverFaults program first
+  fine = w.fine
+
+  abbrev context : Context
+  context = w.context
+
+  abbrev types : List Ty
+  types = w.types
+
+  abbrev pub Runs : {A : Type 0} → Tree (Op ⊕ Call) A → World → (A → World → Type 0) → Type 0
+  Runs = Run program first fine
+
+  -- The flow goes on, with locals and a world of which `P` holds.
+  abbrev pub Flows : (Locals → World → Type 0) → Flow → World → Type 0
+  Flows P flow later = (locals : Locals) × (flow ≡ normally locals) × P locals later
+
+  abbrev pub Goes : Locals → World → Locals → World → Type 0
+  Goes locals world its later = (its ≡ locals) × (later ≡ world)
+
+  pub finished : (test : Bool) (locals : Locals) (flow : Flow) → bind (only_if test locals) (λ changed. some (normally changed)) ≡ some flow → flow ≡ normally locals
+  finished true locals flow is = sym (some-injective _ _ is)
+  finished false _ _ never = absurd (none-ne-some _ never)
+
+  -- A local gets a value: of its type, or it is a fault.
+  pub finishes : (target : ℕ) (ty : Ty) (value : Value) (locals : Locals) (world : World) → awake program world → get_elem? types target ≡ some ty
+      → Runs (finish_with context types locals target value) world (Flows (Goes (update locals target value) world))
+  finishes target ty value locals world still has next callers here =
+      let (flow, later, (found, same), there) = run_finds program first fine (bind (write context types locals target value) λ changed. some (normally changed)) world still next callers here in
+      (flow, later, (update locals target value,
+        finished (has_type context value ty) (update locals target value) flow
+          (sym (ap (λ (it : Option Ty). bind (bind it λ ty. only_if (has_type context value ty) (update locals target value)) λ changed. some (normally changed)) has) ∙ found),
+        (refl, same)), there)
+
+  pub a_value : (found : Option Value) (world : World) → awake program world → Runs (run_action (found >>=ₒ gives)) world (λ value later. (found ≡ some value) × (later ≡ world))
+  a_value (some value) world _ = run_pure program first fine value world {Q = λ v later. (some value ≡ some v) × (later ≡ world)} (refl, refl)
+  a_value none world still = λ next callers here.
+      let (_, _, (never, _), _) = run_finds program first fine {A = Value} none world still next callers here in absurd (none-ne-some _ never)
+
+  -- An assignment that needs no operation.
+  pub assigned : (target : ℕ) (rvalue : Rvalue) (ty : Ty) (found : Option Value) (locals : Locals) (world : World) → awake program world
+      → get_elem? types target ≡ some ty
+      → run_rvalue context.declarations.target rvalue (evaluate context locals rvalue) ≡ run_action (found >>=ₒ gives)
+      → Runs (run_statement context types (assign target rvalue) locals) world
+          (Flows λ its later. (value : Value) × (found ≡ some value) × Goes (update locals target value) world its later)
+  assigned target rvalue ty found locals world still has is =
+      subst⁻¹ (λ t. Runs (t >>= finish_with context types locals target) world After) is
+        (run_bind program first fine (run_action (found >>=ₒ gives)) (finish_with context types locals target) world
+          {P = λ value later. (found ≡ some value) × (later ≡ world)} {Q = After} (a_value found world still)
+          (λ value later (got, same) next callers here.
+            let (flow, last, (its, flow_is, (its_is, last_is)), there) = finishes target ty value locals later (ap (λ (w : World). w.sleepers) same ∙ still) has next callers here in
+            (flow, last, (its, flow_is, (value, got, (its_is, last_is ∙ same))), there)))
+    where
+      After : Flow → World → Type 0
+      After = Flows λ its later. (value : Value) × (found ≡ some value) × Goes (update locals target value) world its later
+
+  -- One statement, and the rest of the body.
+  pub one_then : (s : Statement) (rest : Body) (locals : Locals) (world : World) {P : Locals → World → Type 0} {R : Cont program first fine Flow}
+      → Runs (run_statement context types s locals) world (Flows P)
+      → ((later : Locals) (w : World) → P later w → Leads program first fine (run_body context types rest later) w R)
+      → Leads program first fine (run_statement context types s locals >>= and_then (run_body context types rest)) world R
+  one_then s rest locals world {P} {R} one more =
+      leads_after program first fine (run_statement context types s locals) (and_then (run_body context types rest)) world {P = Flows P} one
+        (λ flow w (later, is, it). subst⁻¹ (λ flow. Leads program first fine (and_then (run_body context types rest) flow) w R) is (more later w it))
+
+  abbrev pub Whole : (id a : ℕ) → World → Type 0
+  Whole id a world = (bytes : Bytes) × Holds size rest bytes id a [] world
+
+  -- The store of what the storage starts with, whatever its bytes are.
+  pub stored_whole : (id a : ℕ) (found : Option Bytes) (world : World) → Storage size rest id a [] world
+      → Runs (run_action (bind found λ bytes. performs (on_memory (store (P id a) size align bytes)) λ _. some unit)) world (λ _ later. Whole id a later)
+  stored_whole id a none world its = λ next callers here.
+      let (_, _, (never, _), _) = run_finds program first fine {A = Value} none world its.still next callers here in absurd (none-ne-some _ never)
+  stored_whole id a (some bytes) world its =
+      run_memory program first fine (store (P id a) size align bytes) (λ _. or_fault (some unit)) world tt tt its.still {Q = λ _ later. Whole id a later}
+        (λ answer later (still, traced, (_, is)).
+          let (changed, stores, same) = done_first (store_bytes world.memory (P id a) size align bytes) (λ changed. done (tt, changed)) is in
+          run_pure program first fine unit later {Q = λ _ later. Whole id a later}
+            (bytes, after_whole size rest id a align bytes world later its still (traced ∙ its.traced) w.some_bytes (stores ∙ ap (λ (it : Unit {0} × Memory). done it.1) (same_done same))))
+
+  -- The storage comes from the machine: a fresh block, at an address of its alignment.
+  pub record Room (id a : ℕ) (world : World) : Type 0 where
+    pub its : Storage size rest id a [] world
+    pub aligned : suc a % align ≡ 0
+    pub near : suc a % 4096 ≡ w.at % 4096
+    pub inside : suc a + size < 4294967296
+
+  pub has_room : (address : ℕ) → address % 4096 ≡ w.at % 4096 → (made : Pointer × Memory) (world later : World) → NoOwn world.memory → awake program later → later.trace ≡ []
+      → allocate vspa2 (new_block stack (range address size) λ _. uninit) align world.memory ≡ done made → later.memory ≡ made.1
+      → (a : ℕ) × (made.0 ≡ P (length world.memory) a) × Room (length world.memory) a later
+  has_room zero _ made world later kept still traced is same = absurd (cc only is)
+  has_room (suc a) near made world later kept still traced is same =
+      let new : Block = new_block stack (range (suc a) size) λ _. uninit in
+      let it = after_allocate vspa2 new align world.memory made is in
+      let now : world.memory ++ [ new ] ≡ later.memory = ap (λ (it : Pointer × Memory). it.1) it ∙ sym same in
+      (a, sym (ap (λ (it : Pointer × Memory). it.0) it), record {
+        its = record {
+          still = still; kept = subst NoOwn now (kept_allocated world.memory new refl kept); block = new;
+          there = subst (λ (mm : Memory). get_elem? mm (length world.memory) ≡ some new) now (at_end world.memory new);
+          placed = refl; live = refl; whole = refl; on_stack = refl; traced = traced
+        };
+        aligned = allocate_aligned vspa2 new align world.memory made is;
+        near = near;
+        inside = below_end (ltb (suc a + size) 4294967296) refl (after_test (ltb 0 (suc a) && eqb (suc a % align) 0) _ is)
+      })
+    where
+      after_test : {A : Type 0} {a : A} (test : Bool) (rest : Result A) → (assume test >> rest) ≡ done a → rest ≡ done a
+      after_test true _ is = is
+      after_test false _ never = absurd (cc only never)
+
+      below_end : (test : Bool) → ltb (suc a + size) 4294967296 ≡ test → {A : Type 0} {rest : Result A} {it : A} → (assume test >> rest) ≡ done it → suc a + size < 4294967296
+      below_end true yes' _ = grind_qf only yes'
+      below_end false _ never = absurd (cc only never)
+
+  -- ## The message
+
+  abbrev asked : World → World
+  asked world = record world { trace = world.trace ++ [ requested 0 (asks size) ] }
+
+  abbrev opened : (id a : ℕ) → OpenCall
+  opened id a = record { row = receive; request = (asks size); filled = record { start = P id a; size = size } ∷ [] }
+
+  abbrev filled_by : List ℕ → World → World → World
+  filled_by message world filled = record filled { trace = (asked world).trace ++ [ replied 0 (record { request = (asks size); received = message ∷ []; result = pos size }) ] }
+
+  regroup : {A : Type 0} (r : Result (Unit {0} × World)) (finish : World → A) → ((r >>=ᵣ λ stored. done stored.1) >>=ᵣ λ filled. done (finish filled)) ≡ (r >>=ᵣ λ stored. done (finish stored.1))
+  regroup (done _) _ = refl
+  regroup undefined _ = refl
+  regroup impossible _ = refl
+
+  -- The storage can be read as a whole.
+  pub all_read : (id a : ℕ) {trace : List Event} (world : World) → Storage size rest id a trace world → (old : Bytes) × (load_bytes world.memory (P id a) size 1 ≡ done old)
+  all_read id a world its =
+      (_, ap (λ none. require (eqb (suc a % 1) 0) >> cond none (done λ _. uninit) (access world.memory (P id a) size >>=ᵣ read)) some_there
+        ∙ ap (λ test. require test >> (access world.memory (P id a) size >>=ᵣ read)) aligned
+        ∙ ap (λ (found : Option Block). required found >>=ᵣ inner >>=ᵣ read) its.there
+        ∙ ap (λ test. require test >> (require (not (any (overlap (range (suc a) size)) its.block.holes)) >> done (id, its.block)) >>=ᵣ read) inside
+        ∙ ap (λ (holes : List Range). require (not (any (overlap (range (suc a) size)) holes)) >> done (id, its.block) >>=ᵣ read) its.whole)
+    where
+      some_there : eqb size 0 ≡ false
+      some_there = grind_qf only w.some_bytes
+
+      read : ℕ × Block → Result Bytes
+      read found = done (overwrite (range 0 size) (from_offset (suc a) found.1.contents) λ _. uninit)
+
+      inner : Block → Result (ℕ × Block)
+      inner block =
+          require (block.live && is_inside (range (suc a) size) block.addresses) >> (require (not (any (overlap (range (suc a) size)) block.holes)) >> done (id, block))
+
+      aligned : eqb (suc a % 1) 0 ≡ true
+      aligned = grind_qf
+
+      inside : (its.block.live && is_inside (range (suc a) size) its.block.addresses) ≡ true
+      inside = ap (λ live. live && is_inside (range (suc a) size) its.block.addresses) its.live ∙ ap (is_inside (range (suc a) size)) its.placed ∙ grind_qf
+
+  pub receives : rest.system_calls "vspa_receive" ≡ some receive → (id a : ℕ) (message : List ℕ) → Message size message → (world : World) → Storage size rest id a [] world
+      → Runs (node (op (inl (system_call "vspa_receive" (ptr (P id a) ∷ int u32 (pos size) ∷ []))) λ result. or_fault (some (int i32 result)))) world
+          (λ value later. (value ≡ int i32 (pos size)) × Holds size rest (bytes_of message) id a (received_log size message) later)
+  receives its_receive id a message its_message world its =
+      let its' : Storage size rest id a [ requested 0 (asks size) ] (asked world) = (moved size rest (λ i. its.block.contents (suc a + i)) id a world (asked world) (its, λ i _. refl) refl its.still (ap (λ t. t ++ [ requested 0 (asks size) ]) its.traced)).0 in
+      let (old, reads) = all_read id a (asked world) its' in
+      let bytes : Bytes = overwrite (range 0 (length new)) (from_list new) old in
+      let plain_store : Bytes → Result (Unit {0} × World) = λ old. perform_plain vspa2 0 (store (P id a) size 1 (overwrite (range 0 (length new)) (from_list new) old)) tt (asked world) in
+      let whole : Bool → Result Bytes → Bool → Result (ℤ × World) = λ fits loaded allowed.
+        (assume fits >> (loaded >>=ᵣ λ old. plain_store old >>=ᵣ λ stored. done stored.1)) >>=ᵣ λ filled.
+        (assume allowed >> done (pos size, filled_by message world filled)) in
+      run_platform program first fine "vspa_receive" (ptr (P id a) ∷ int u32 (pos size) ∷ []) (λ result. or_fault (some (int i32 result))) world its.still
+        {Q = λ value later. (value ≡ int i32 (pos size)) × Holds size rest (bytes_of message) id a (received_log size message) later}
+        (opened id a) (asked world) (ap (λ row. start_call vspa2 0 row "vspa_receive" (ptr (P id a) ∷ int u32 (pos size) ∷ []) (λ _. 0) world) its_receive) refl its.still
+        (P id a) size bytes (message ∷ []) (pos size) (filled_by message world)
+        (ap (λ test. whole test (load_bytes world.memory (P id a) size 1) (allows (length message))) fits_in
+          ∙ ap (λ loaded. whole true loaded (allows (length message))) reads
+          ∙ ap (λ n. whole true (done old) (allows n)) its_message.count
+          ∙ ap (whole true (done old)) allowed
+          ∙ regroup (plain_store old) (λ filled. (pos size, filled_by message world filled)))
+        (λ filled (still, _, (_, is)).
+          let (changed, stores, same) = done_first (store_bytes world.memory (P id a) size 1 bytes) (λ changed. done (tt, changed)) is in
+          let (after, holds) = after_whole size rest id a 1 bytes (asked world) (filled_by message world filled) its' still
+            (ap (λ t. (t ++ [ requested 0 (asks size) ]) ++ [ replied 0 (record { request = (asks size); received = message ∷ []; result = pos size }) ]) its.traced) w.some_bytes
+            (stores ∙ ap (λ (it : Unit {0} × Memory). done it.1) (same_done same)) in
+          run_pure program first fine (int i32 (pos size)) (filled_by message world filled) {Q = λ value later. (value ≡ int i32 (pos size)) × Holds size rest (bytes_of message) id a (received_log size message) later}
+            (refl, (after, λ i lt. holds i lt ∙ subst (λ j. overwrite (range 0 (length new)) (from_list new) old j ≡ from_list new i) (zero-add i) (overwrite_inside (range 0 (length new)) (from_list new) old i (subst⁻¹ (λ n. i < n) its_message.sized lt)))))
+    where
+      new : List Byte
+      new = map letter message
+
+      allows : ℕ → Bool
+      allows n = fits (signed_word vspa2) (pos size) && (eqb size size && eqb size n)
+
+      allowed : allows size ≡ true
+      allowed = grind_qf only w.few_bytes
+
+      itself : leb size size ≡ true
+      itself = grind_qf
+
+      fits_in : (leb (length new) size && all is_byte new) ≡ true
+      fits_in = ap (λ n. leb n size && all is_byte new) its_message.sized ∙ ap (λ test. test && all is_byte new) itself ∙ its_message.bytes
+
+
+  pub leads_found : {A B : Type 0} (found : Option A) (a : A) (next : A → Tree (Op ⊕ Call) B) (world : World) {R : Cont program first fine B}
+      → found ≡ some a → Leads program first fine (next a) world R → Leads program first fine (or_fault found >>= next) world R
+  leads_found found a next world {R} is =
+      subst⁻¹ (λ t. Leads program first fine t world R) (ap (λ found. or_fault found >>= next) is ∙ pure-bind a next)
+
+  -- What follows a test that would fault else.
+  pub only_so : {A B : Type 0} (test : Bool) (a : A) (next : A → Tree (Op ⊕ Call) B) (world : World) → awake program world → {R : Cont program first fine B}
+      → Leads program first fine (next a) world R → Leads program first fine (or_fault (only_if test a) >>= next) world R
+  only_so true a next world _ {R} more = leads_found (some a) a next world refl more
+  only_so false a next world still _ = λ next' callers here.
+      let (_, _, never, _) = run_bind program first fine (or_fault none) next world {P = λ _ _. ⊥} {Q = λ _ _. ⊥}
+            (λ more callers here. let (_, _, (never, _), _) = run_finds program first fine none world still more callers here in absurd (none-ne-some _ never)) (λ _ _ never. absurd never) next' callers here in
+      absurd never
+
+  -- An assignment whose value is known.
+  pub known_value : (target : ℕ) (rvalue : Rvalue) (ty : Ty) (value : Value) (locals : Locals) (world : World) → awake program world
+      → get_elem? types target ≡ some ty
+      → run_rvalue context.declarations.target rvalue (evaluate context locals rvalue) ≡ run_action (some value >>=ₒ gives)
+      → Runs (run_statement context types (assign target rvalue) locals) world (Flows (Goes (update locals target value) world))
+  known_value target rvalue ty value locals world still has is next callers here =
+      let (flow, later, (its, flow_is, (v, v_is, (its_is, same))), there) = assigned target rvalue ty (some value) locals world still has is next callers here in
+      (flow, later, (its, flow_is, (its_is ∙ ap (update locals target) (sym (some-injective _ _ v_is)), same)), there)
+
+  abbrev pub a_word : Bytes → Option Value
+  a_word = elim (layout_of program.declarations (scalar (M.int u32))) [ some layout ↦ layout.decode | none ↦ λ _. none ]
+
+  -- `value` is what the word at the address `from` reads as.
+  abbrev pub IsFirst : (id from : ℕ) → Value → World → Type 0
+  IsFirst id from value world = (bytes : Bytes) × (load_bytes world.memory (pointer_into id from) 4 4 ≡ done bytes) × (a_word bytes ≡ some value)
+
+  -- The word at the address `from`, as the program loads it.
+  pub word_loaded : (bytes : Bytes) (id a from : ℕ) (trace : List Event) (world : World) → Holds size rest bytes id a trace world
+      → Runs (node (op (inl (on_memory (load (pointer_into id from) 4 4))) λ found. or_fault (a_word found))) world
+          (λ value later. Holds size rest bytes id a trace later × IsFirst id from value later)
+  word_loaded bytes id a from trace world it =
+      run_memory program first fine (load (pointer_into id from) 4 4) (λ found. or_fault (a_word found)) world tt tt it.0.still {Q = Loaded}
+        (λ answer later (still, traced, (_, is)) next callers here.
+          let (found, loads, same) = done_first (load_bytes world.memory (pointer_into id from) 4 4) (λ found. done (found, world.memory)) is in
+          let same_memory : world.memory ≡ later.memory = ap (λ (it : Bytes × Memory). it.1) (same_done same) in
+          let same_bytes : found ≡ answer = ap (λ (it : Bytes × Memory). it.0) (same_done same) in
+          let (value, last, (decodes, last_is), there) = run_finds program first fine (a_word answer) later still next callers here in
+          (value, last, subst⁻¹ (Loaded value) last_is
+            (moved size rest bytes id a world later it same_memory still (traced ∙ it.0.traced),
+              (answer, subst (λ mm. load_bytes mm (pointer_into id from) 4 4 ≡ done answer) same_memory (loads ∙ ap done same_bytes), decodes)), there))
+    where
+      Loaded : Value → World → Type 0
+      Loaded value later = Holds size rest bytes id a trace later × IsFirst id from value later
+
+  -- A statement that leaves the world as it is, and known locals.
+  pub goes_to : (s : Statement) (after : Body) (locals later : Locals) (world : World) {R : Cont program first fine Flow}
+      → Runs (run_statement context types s locals) world (Flows (Goes later world))
+      → Leads program first fine (run_body context types after later) world R
+      → Leads program first fine (run_statement context types s locals >>= and_then (run_body context types after)) world R
+  goes_to s after locals later world {R} one more =
+      one_then s after locals world {P = Goes later world} one
+        (λ its w (its_is, w_is). subst⁻¹ (λ (it : Locals × World). Leads program first fine (run_body context types after it.0) it.1 R) (λ i. (its_is i, w_is i)) more)
+
+  -- ## The answer
+
+  -- `main` sends the bytes of its storage, with the request's number and the status.
+  abbrev pub Sent : (id a w0 status : ℕ) → World → World → Type 0
+  Sent id a w0 status world later = awake program later
+      × ((bytes : Bytes) × (load_bytes world.memory (P id a) size 1 ≡ done bytes) × (later.trace ≡ world.trace ++ answered size w0 status (sent_numbers size bytes λ _. 0)))
+
+  pub sends : rest.system_calls "vspa_complete" ≡ some complete → (id a w0 status : ℕ) (world : World) → awake program world
+      → Runs (node (op (inl (system_call "vspa_complete" (int u32 (pos w0) ∷ int u32 (pos status) ∷ int u32 (pos 0) ∷ ptr (P id a) ∷ int u32 (pos size) ∷ [])))
+          λ result. or_fault (some (int i32 result)))) world (λ value later. (value ≡ int i32 (pos 0)) × Sent id a w0 status world later)
+  sends its_complete id a w0 status world still =
+      run_sends program first fine "vspa_complete" operands (λ result. or_fault (some (int i32 result))) world still {Q = Its}
+        (P id a) size (begins_with w0 status size world) (λ bytes. record { row = complete; request = request bytes; filled = [] })
+        (λ bytes after. record after { trace = world.trace ++ [ requested 0 (request bytes) ] })
+        (λ bytes after. record after { trace = (world.trace ++ [ requested 0 (request bytes) ]) ++ [ replied 0 (reply_to (request bytes)) ] })
+        (pos 0)
+        (ap (λ row. start_call vspa2 0 row "vspa_complete" operands (λ _. 0) world) its_complete ∙ asks_so w0 status size (P id a) world) refl (λ _ _. refl) (λ _. refl) (λ _ _. refl) (λ _ _. refl)
+        (λ bytes after (still, _, (_, is)).
+          let (loaded, loads, same) = done_first (load_bytes world.memory (P id a) size 1) (λ bytes. done (bytes, world.memory)) is in
+          run_pure program first fine (int i32 (pos 0)) _ {Q = Its}
+            (refl, (still, (bytes, loads ∙ ap (λ (it : Bytes × Memory). done it.0) (same_done same), append_twice world.trace _ _))))
+    where
+      operands : List Value
+      operands = int u32 (pos w0) ∷ int u32 (pos status) ∷ int u32 (pos 0) ∷ ptr (P id a) ∷ int u32 (pos size) ∷ []
+
+      request : Bytes → SystemRequest
+      request bytes = answers_with size w0 status (sent_numbers size bytes λ _. 0)
+
+      Its : Value → World → Type 0
+      Its value later = (value ≡ int i32 (pos 0)) × Sent id a w0 status world later
+
+      append_twice : (trace : List Event) (x y : Event) → (trace ++ [ x ]) ++ [ y ] ≡ trace ++ (x ∷ (y ∷ []))
+      append_twice [] _ _ = refl
+      append_twice (e ∷ more) x y = ap (λ t. e ∷ t) (append_twice more x y)
+
+  -- ## `main`
+
+  -- It has storage of the type `ty` in its local 0, runs `its_body` with it, and returns 0.
+  mod _ (generics : M.Generics) (ty : Ty) (its_body : Body) where
+    abbrev pub main_mir : Function
+    main_mir = record {
+      generics = generics; parameters = []; result = M.int M.u8; variables = types;
+      body = M.seq (M.with_storage 0 ty its_body) (M.seq (M.return (M.constant (M.int M.u8) 0)) M.skip)
+    }
+
+    abbrev pub no_locals : Locals
+    no_locals = get_elem? []
+
+    abbrev zero_value : Value
+    zero_value = int M.u8 (pos 0)
+
+    -- What a given `main` shows by `refl`.
+    pub record IsMain (id : FunctionId) : Type 0 where
+      pub called : enter program (call (record { id = id; generic_args = [] }) [] (scalar (M.int u8))) ≡ denotation program.declarations main_mir [] [] (scalar (M.int u8))
+      pub known : context_of program.declarations main_mir [] ≡ some context
+      pub tables : builds_tables main_mir ≡ true
+      pub goes : goes_on context main_mir [] (scalar (M.int u8)) ≡ true
+      pub checks : check_result context main_mir (scalar (M.int u8)) ≡ some tt
+      pub pointer_first : (value : Value) → write context types no_locals 0 value ≡ only_if (has_type context value M.non_null) (update no_locals 0 value)
+      pub begins : run_action (begin_storage context ty) ≡ node (op (inl (on_memory (allocate_stack size align))) λ pointer. or_fault (some (ptr pointer)))
+      pub ends : (pointer : Pointer) → run_action (end_storage context ty (ptr pointer)) ≡ node (op (inl (on_memory (free_stack pointer size))) λ _. or_fault (some unit))
+      pub zero : (locals : Locals) → run_statement context types (M.return (M.constant (M.int M.u8) 0)) locals ≡ or_fault (some (returning zero_value))
+      pub fits : returned_value context (M.int M.u8) (returning zero_value) ≡ some zero_value
+
+    abbrev storage_ends : (id a : ℕ) → Flow → Tree (Op ⊕ Call) Flow
+    storage_ends id a flow = run_action (end_storage context ty (ptr (P id a))) >>= λ _. pure flow
+
+    abbrev and_returns : Flow → Tree (Op ⊕ Call) Flow
+    and_returns = and_then (run_body context types (M.seq (M.return (M.constant (M.int M.u8) 0)) M.skip))
+
+    abbrev its_value : Flow → Tree (Op ⊕ Call) Value
+    its_value flow = or_fault (returned_value context (M.int M.u8) flow)
+
+    -- What `main` does after the storage's body: it frees the storage and returns 0.
+    abbrev pub after_body : (id a : ℕ) → (Value → Computation) → Flow → Computation
+    after_body id a next flow = storage_ends id a flow >>= λ flow. and_returns flow >>= λ flow. its_value flow >>= next
+
+    -- `main` has its storage, and comes to the storage's body.
+    pub record Entered : Type 0 where
+      pub id : ℕ
+      pub a : ℕ
+      pub world : World
+      pub room : Room id a world
+      pub steps : Steps program first (running [ at_node (root (run_body context types its_body (update no_locals 0 (ptr (P id a))) >>= after_body id a pure)) (pure ∷ []) ] world)
+
+    -- `main` is entered from outside, with a memory that no thread owns a part of.
+    mod _ (main_id : FunctionId) (its : IsMain main_id) where
+      abbrev its_main : Invocation
+      its_main = call (record { id = main_id; generic_args = [] }) [] (scalar (M.int u8))
+
+      pub enters : (memory : Memory) → NoOwn memory
+          → first ≡ running [ new_thread its_main ] (record { memory = memory; history = empty_history; sleepers = []; trace = [] }) → Entered
+      enters memory kept is = made
+        where
+          world : World
+          world = record { memory = memory; history = empty_history; sleepers = []; trace = [] }
+
+          id : ℕ
+          id = length memory
+
+          At : Value → World → Type 0
+          At value later = (a : ℕ) × (value ≡ ptr (P id a)) × Room id a later
+
+          storage : Runs (run_action (begin_storage context ty)) world At
+          storage =
+              subst⁻¹ (λ t. Runs t world At) its.begins
+                (run_storage_at program first fine size align w.at w.even (λ pointer. or_fault (some (ptr pointer))) world refl {Q = At}
+                  (λ pointer later still traced address near has.
+                    let (a, is_at, room) = has_room address near (pointer, later.memory) world later kept still traced has refl in
+                    run_pure program first fine (ptr pointer) later {Q = At} (a, ap ptr is_at, room)))
+
+          stored : Tree (Op ⊕ Call) Flow
+          stored = run_statement context types (M.with_storage 0 ty its_body) no_locals
+
+          InStorage : Cont program first fine Flow
+          InStorage next callers = (a : ℕ) × (later : World) × Room id a later
+              × Steps program first (running [ at_node (root (run_body context types its_body (update no_locals 0 (ptr (P id a))) >>= λ flow. storage_ends id a flow >>= next)) callers ] later)
+
+          in_storage : Leads program first fine stored world InStorage
+          in_storage =
+              leads_after program first fine (run_action (begin_storage context ty)) _ world {P = At} {R = InStorage} storage
+                (λ value later (a, value_is, room). subst⁻¹ (λ value. Leads program first fine (in_it value) later InStorage) value_is
+                  (subst⁻¹ (λ found. Leads program first fine (or_fault found >>= then_in a) later InStorage) (its.pointer_first (ptr (P id a)))
+                   (only_so (has_type context (ptr (P id a)) M.non_null) (update no_locals 0 (ptr (P id a))) (then_in a) later room.its.still {R = InStorage}
+                    (λ next callers here.
+                      let (last, room, steps) =
+                        leads_first program first fine (run_body context types its_body (update no_locals 0 (ptr (P id a)))) (storage_ends id a) later
+                          {R = λ next callers. (last : World) × Room id a last × Steps program first (running [ at_node (root (run_body context types its_body (update no_locals 0 (ptr (P id a))) >>= next)) callers ] last)}
+                          (λ next callers here. (later, room, here)) next callers here in
+                      (a, last, room, steps)))))
+            where
+              then_in : ℕ → Locals → Tree (Op ⊕ Call) Flow
+              then_in a inner = run_body context types its_body inner >>= storage_ends id a
+
+              in_it : Value → Tree (Op ⊕ Call) Flow
+              in_it value = or_fault (write context types no_locals 0 value) >>= λ inner. run_body context types its_body inner >>= λ flow.
+                  run_action (end_storage context ty value) >>= λ _. pure flow
+
+          run_it : Context → Tree (Op ⊕ Call) Value
+          run_it context = run_function context main_mir []
+
+          enter_it : Context → Tree (Op ⊕ Call) Value
+          enter_it context = cond (goes_on context main_mir [] (scalar (M.int u8)))
+            (or_fault (check_result context main_mir (scalar (M.int u8))) >>= λ _. run_it context) (aborting type_overflow)
+
+          with_locals : Locals → Tree (Op ⊕ Call) Value
+          with_locals locals = run_body context types main_mir.body locals >>= its_value
+
+          Ended : Cont program first fine Value
+          Ended next callers = (a : ℕ) × (later : World) × Room id a later
+              × Steps program first (running [ at_node (root (run_body context types its_body (update no_locals 0 (ptr (P id a))) >>= after_body id a next)) callers ] later)
+
+          its_run : Leads program first fine (run_it context) world Ended
+          its_run = leads_found (only_if (have_types context [] []) no_locals) no_locals with_locals world refl
+            (leads_first program first fine (run_body context types main_mir.body no_locals) its_value world {R = λ next callers. InStorage (λ flow. and_returns flow >>= next) callers}
+              (leads_first program first fine stored and_returns world {R = InStorage} in_storage))
+
+          its_entry : Leads program first fine (enter_it context) world Ended
+          its_entry = subst⁻¹ (λ test. Leads program first fine (cond test (or_fault (check_result context main_mir (scalar (M.int u8))) >>= λ _. run_it context) (aborting type_overflow)) world Ended) its.goes
+            (leads_found (check_result context main_mir (scalar (M.int u8))) tt (λ _. run_it context) world its.checks its_run)
+
+          whole_main : Tree (Op ⊕ Call) Value
+          whole_main = denotation program.declarations main_mir [] [] (scalar (M.int u8))
+
+          whole : Leads program first fine whole_main world Ended
+          whole =
+              leads_room program first fine for_frame _ world refl
+                (subst⁻¹ (λ test. Leads program first fine (reserving test for_tables inside_it) world Ended) its.tables
+                  (leads_room program first fine for_tables inside_it world refl (leads_found (context_of program.declarations main_mir []) context enter_it world its.known its_entry)))
+            where
+              inside_it : Tree (Op ⊕ Call) Value
+              inside_it = or_fault (context_of program.declarations main_mir []) >>= enter_it
+
+          made : Entered
+          made =
+              let (a, later, room, steps) = whole pure (pure ∷ [])
+                    (subst⁻¹ (λ tree. Steps program first (running [ at_node (root tree) (pure ∷ []) ] world)) (bind-pure whole_main)
+                      (subst (λ tree. Steps program first (running [ at_node (root tree) (pure ∷ []) ] world)) its.called
+                        (subst (λ before. Steps program before (running [ at_node (root (enter program its_main)) (pure ∷ []) ] world)) (sym is)
+                          (first_step (turn program (new_thread its_main) world refl (moves (calls _ _ _))) (no_steps _))))) in
+              record { id = id; a = a; world = later; room = room; steps = steps }
+
+      -- From the end of the storage's body to the end of the program.
+      pub rest_ends : (id a : ℕ) (locals : Locals) (world : World) → awake program world
+          → Steps program first (running [ at_node (root (after_body id a pure (normally locals))) (pure ∷ []) ] world)
+          → Steps program first (halted (returned zero_value) world.trace)
+      rest_ends id a locals world still here =
+          let (flow1, w1, (is1, freed1), on1) =
+            run_bind program first fine (run_action (end_storage context ty (ptr (P id a)))) (λ _. pure (normally locals)) world {P = Freed} {Q = λ flow later. (flow ≡ normally locals) × Freed unit later}
+              (subst⁻¹ (λ t. Runs t world Freed) (its.ends (P id a))
+                (run_memory program first fine (free_stack (P id a) size) (λ _. or_fault (some unit)) world tt tt still {Q = Freed}
+                  (λ answer later (still, traced, _). run_pure program first fine unit later {Q = Freed} (still, traced))))
+              (λ _ later freed. run_pure program first fine (normally locals) later {Q = λ flow later. (flow ≡ normally locals) × Freed unit later} (refl, freed))
+              (λ flow. and_returns flow >>= λ flow. its_value flow >>= pure) (pure ∷ []) here in
+          let (flow2, w2, (is2, same2), on2) =
+            run_bind program first fine (run_statement context types (M.return (M.constant (M.int M.u8) 0)) locals) (and_then (run_body context types M.skip)) w1 {P = Returning w1} {Q = Returning w1}
+              (subst⁻¹ (λ t. Runs t w1 (Returning w1)) (its.zero locals) (run_pure program first fine (returning zero_value) w1 {Q = Returning w1} (refl, refl)))
+              (λ flow later (is, same). subst⁻¹ (λ flow. Runs (and_then (run_body context types M.skip) flow) later (Returning w1)) is
+                (run_pure program first fine (returning zero_value) later {Q = Returning w1} (refl, same)))
+              (λ flow. its_value flow >>= pure) (pure ∷ [])
+              (subst (λ flow. Steps program first (running [ at_node (root (and_returns flow >>= λ flow. its_value flow >>= pure)) (pure ∷ []) ] w1)) is1 on1) in
+          let (value, w3, (is3, same3), on3) =
+            run_pure program first fine zero_value w2 {Q = λ value later. (value ≡ zero_value) × (later ≡ w2)} (refl, refl) pure (pure ∷ [])
+              (subst (λ found. Steps program first (running [ at_node (root (or_fault found >>= pure)) (pure ∷ []) ] w2)) its.fits
+                (subst (λ flow. Steps program first (running [ at_node (root (its_value flow >>= pure)) (pure ∷ []) ] w2)) is2 on2)) in
+          let last_traced : w3.trace ≡ world.trace = ap (λ (w : World). w.trace) (same3 ∙ same2) ∙ freed1.1 in
+          let still3 : awake program w3 = ap (λ (w : World). w.sleepers) (same3 ∙ same2) ∙ freed1.0 in
+          subst (λ trace. Steps program first (halted (returned zero_value) trace)) last_traced
+            (steps_on on3 (subst⁻¹ (λ (it : Value × Node (Op ⊕ Call) Value Computation). Steps program (running [ at_node it.1 (pure ∷ []) ] w3) (halted (returned zero_value) w3.trace))
+              (λ i. (is3 i, (ap (λ value. root (pure value)) is3 ∙ root-node (ret zero_value)) i))
+              (first_step (turn program (at_node (ret zero_value) (pure ∷ [])) w3 still3 (moves (returns _ _ _)))
+                (first_step (turn program (at_node (root (pure zero_value)) []) w3 still3
+                    (halts _ (returned zero_value) (subst⁻¹ (λ n. ending 0 (at_node n []) ≡ some (returned zero_value)) (root-node (ret zero_value)) refl)))
+                  (no_steps _)))))
+        where
+          Freed : Value → World → Type 0
+          Freed _ later = awake program later × (later.trace ≡ world.trace)
+
+          Returning : World → Flow → World → Type 0
+          Returning before flow later = (flow ≡ returning zero_value) × (later ≡ before)
+
+-- ## The start
+
+mod _ (program : Program) where
+  -- The statics are blocks that no thread owns.
+  static_kept : (placement : Placement program.declarations.target) (contents : Static → Context → Layout → Option Bytes) (item : Static) (memory later : Memory)
+      → add_static program placement contents item memory ≡ done later → NoOwn memory → NoOwn later
+  static_kept placement contents item memory later is kept =
+      let go : Environment → Result Memory = λ environment.
+        (required (type_layout (record { declarations = program.declarations; environment = environment }) item.type) >>=ᵣ λ layout.
+         required (contents item (record { declarations = program.declarations; environment = environment }) layout) >>=ᵣ λ bytes.
+         allocate program.declarations.target
+           (record (new_block (static item.id) (range (placement.of_static item.id) layout.size)
+             (overwrite (range (placement.of_static item.id) layout.size) bytes λ _. uninit)) { writable = item.writable }) layout.align memory
+         >>=ᵣ λ made. done made.1) in
+      let (_, _, r1) = done_first (require (all (λ old. not (holds_static item.id old)) memory)) _ is in
+      let (environment, _, r2) = after_required (instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) []) go r1 in
+      let context : Context = record { declarations = program.declarations; environment = environment } in
+      let (layout, _, r3) = after_required (type_layout context item.type) _ r2 in
+      let (bytes, _, r4) = after_required (contents item context layout) _ r3 in
+      let addresses = range (placement.of_static item.id) layout.size in
+      let new : Block = record (new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit)) { writable = item.writable } in
+      let (made, makes, r5) = done_first (allocate program.declarations.target new layout.align memory) _ r4 in
+      subst NoOwn (ap (λ (it : Pointer × Memory). it.1) (after_allocate program.declarations.target new layout.align memory made makes) ∙ same_done r5)
+        (kept_added memory new tt kept)
+
+  statics_kept : (placement : Placement program.declarations.target) (contents : Static → Context → Layout → Option Bytes) (items : List Static) (memory later : Memory)
+      → add_statics program placement contents items memory ≡ done later → NoOwn memory → NoOwn later
+  statics_kept placement contents [] memory later is kept = subst NoOwn (same_done is) kept
+  statics_kept placement contents (item ∷ rest) memory later is kept =
+      let (larger, adds, more) = done_first (add_static program placement contents item memory) _ is in
+      statics_kept placement contents rest larger later more (static_kept placement contents item memory larger adds kept)
+
+  -- A program whose runs never fault starts with a memory that no thread owns a part of.
+  pub begins_so : (invocation : Invocation) (first : State) → Starts program invocation first → Safe {program = program} first
+      → (memory : Memory) × NoOwn memory × (first ≡ running [ new_thread invocation ] (record { memory = memory; history = empty_history; sleepers = []; trace = [] }))
+  begins_so invocation first (placement, is) safe = by_memory (initial_memory program placement) refl is
+    where
+      by_memory : (loaded : Result Memory) → initial_memory program placement ≡ loaded → start invocation loaded ≡ some first
+          → (memory : Memory) × NoOwn memory × (first ≡ running [ new_thread invocation ] (record { memory = memory; history = empty_history; sleepers = []; trace = [] }))
+      by_memory (done memory) loads is =
+          let (_, _, second) = done_first (add_statics program placement (λ _ _ _. some λ _. uninit) program.statics []) _ loads in
+          (memory, statics_kept placement
+            (λ item context layout. bind (value_of_constant program placement item.id context item.initial) (layout.encode (placement.of_nans item.id)))
+            program.statics [] memory second (λ _ _ never. absurd (none-ne-some _ never)), sym (some-injective _ _ is))
+      by_memory undefined _ is =
+          absurd (safe [] (subst (λ from. Steps program from (halted faulted [])) (some-injective _ _ is) (no_steps _)))
+      by_memory impossible _ never = absurd (none-ne-some _ never)

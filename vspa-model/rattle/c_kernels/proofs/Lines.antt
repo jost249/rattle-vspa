@@ -1,0 +1,459 @@
+-- The safe functions around the kernels: each opens its lines as words, calls the kernel, and closes them.
+mod Lines {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌
+use Rattle.c_kernels.contracts {𝓁} as contracts
+use Rattle.c_kernels.crate.goals {𝓁} as goals
+from Rattle.kernel_words.specs.Lemmas.Laid {𝓁} use aligned_to, one_field
+from Rattle.kernel_words.specs.Lemmas.Worded {𝓁} use Worded, a_struct, a_word, an_array, apart, collected, collected_single, lend, lock, unlock
+from Rattle.kernel_words.specs.Lemmas.Around {𝓁} use renumbered, sides, starred_rest, starred_seen, words_align
+from Rattle.c_kernels.crate.proofs.ShownWords use copied_long, reversed_long
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use U32
+use Rattle.c_kernels.crate.src
+from Rattle.c_kernels.specs use copied, reversed, sum_lo2, words_of
+use Rattle.c_kernels.types {𝓁} as types
+from Rattle.c_kernels.types use lines-Line as Line
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use and_scalar, asking_only, calls_down, naming_pointer, only_starred, plain_result, scalar_owned, the_callee
+from Rattle.core.specs.Lemmas.Steps.Entering {𝓁} use entered, passed_on
+from Rattle.core.specs.Lemmas.Steps.Invoking use invoking
+from Rattle.core.specs.Lemmas.Steps.Unlimited {𝓁} use implementing_plain
+from Rattle.core.specs.Lemmas.Unsafe.Slices {𝓁} use slices_used
+from Rattle.core.specs.Lemmas.Written use fact_among, to_clause
+from RattleAssertions.Assertion {𝓁} use Resources
+from RattleAssertions.Quantifiers use given
+from RattleContracts.Copy {𝓁} use done_reading, scalar_copies
+from RattleContracts.Proofs.Slices {𝓁} use array_copies
+from RattleContracts.Steps {𝓁, 𝓁} use leaving
+from RattleDescriptions.DataType {𝓁} use DataType, owning_fields
+from RattleDescriptions.Derived {𝓁} use arguments_of, derived_copy, field_at
+from RattleDescriptions.Linking.HostFacts {𝓁} use Supports
+from RattleDescriptions.Use {𝓁} use of_the_host
+from RattleGenerated.Logic.Types.Forms {𝓁} use no_layout
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, TypeDefinition, u32
+from RattleLanguage.Target use int_align
+from RattleLanguage.Types use array_of, no_args
+from RattleLanguage.Value use Pointer, Value, ptr
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, name_at
+from RattleOwnership.Meaning {𝓁} use own, place
+from RattleOwnership.Model use Model, left_of, nil, number, number_of, right_of, unlisted
+from RattleOwnership.Name {𝓁} use Name, concrete_of, nothing
+from RattleOwnership.Proofs.Lifetime use ⊑_static, ⊑_trans
+from RattleOwnership.References use mut_name, mut_now, scalar_model
+from RattleOwnership.Setting {𝓁} use
+    Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array, element_names
+from RattleOwnership.Stored.Setting {𝓁} use Defines
+from RattleOwnership.Tokens use halved
+from RattleOwnership.Values use
+    HasLayout, HasVariants, IsPlace, field_pointer, first_value, int_type, other_values, pointer_of, type_align, type_size
+from RattleSep.Obtaining use learn
+from RattleSep.Places.Arrays {𝓁} use element_layout
+from RattleSep.Places.Typing use declared_variants, field_has_layout, place_non_null, the_variant
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Effects {𝓁} use addressing_part
+from RattleSep.Statements.Scalars use as_raw
+from RattleSep.Statements.Steps {𝓁} use returning
+from RattleSpecs.Markers {𝓁} use CopyLaws
+from RattleSpecs.Proofs.SepAssertion {𝓁} use add_emp, along, first, itself, mono, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {𝓁} use have, update, ◌>>=◌, ◌>>◌
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleStatements.Proofs.Calls {𝓁} use known_by
+from RattleStatements.Proofs.DataType {𝓁} use owns_its_fields
+from RattleStatements.Proofs.Derived {𝓁} use derived_copy_is_sound
+from RattleStatements.Use {𝓁} use calls_function
+from RattleTriples.Memory {𝓁} use bytes_at
+from RattleTypes.Alive {𝓁} use alive_join, alive_split
+from RattleTypes.Builtin.Owned {𝓁} use scalar_out
+from RattleTypes.Builtin.Shared {𝓁} use ref_out
+from RattleTypes.Lifetime use meet_left, meet_right
+from RattleTypes.Observing use observed_both
+from RattleTypes.Slice {𝓁} use HasSlices
+from RattleTypes.Slice.Arrays {𝓁} use array_aligned
+from RattleTypes.Slice.Elements {𝓁} use places
+from RattleTyping.Givens {𝓁} use use_among
+from native.List use length, length-map
+from std.Bool use false
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+
+-- ---- What a value's words are
+
+abbrev inner_words : Model → List Model
+inner_words m = collected (λ m. [ m ]) (unlisted (left_of (right_of m)))
+
+abbrev lines_words : Model → List Model
+lines_words m = collected inner_words (unlisted m)
+
+inner_shown : (m : Model) → map number_of (inner_words m) ≡ map number_of (unlisted (left_of (right_of m)))
+inner_shown m = ap (map number_of) (collected_single (unlisted (left_of (right_of m))))
+
+lines_shown : (shown : Model → Line)
+    → ((m : Model) → (shown m).words ≡ map number_of (unlisted (left_of (right_of m))))
+    → (ms : List Model) → words_of (map shown ms) ≡ map number_of (collected inner_words ms)
+lines_shown _ _ [] = refl
+lines_shown shown is (m ∷ rest) =
+    (λ i. (is m ∙ sym (inner_shown m)) i ++ lines_shown shown is rest i)
+    ∙ sym (map-append number_of (inner_words m) (collected inner_words rest))
+
+nothing_at : (k : ℕ) → name_at nothing k ≡ nothing
+nothing_at zero = refl
+nothing_at (suc k) = nothing_at k
+
+-- ---- Two blocks
+
+abbrev line_type : DataType
+line_type = contracts.lines-Line-type no_layout
+
+abbrev page_type : DataType
+page_type = contracts.lines-Page-type no_layout
+
+record IsLine ⦃R : Resources⦄ ⦃S : Setting⦄ : Type (𝓁 + 2) where
+  worded : Worded types.lines-Line-name 32 inner_words
+  copies : CopyLaws types.lines-Line-name
+  align : HasLayout (concrete_of types.lines-Line-name) → type_align (concrete_of types.lines-Line-name) ≡ 128
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄ (L : IsLine) where
+  some_lines : (n : ℕ) → Worded (Array types.lines-Line-name n) (n * 32) lines_words
+  some_lines n = an_array L.worded n
+
+  lines_copy : (n : ℕ) → CopyLaws (Array types.lines-Line-name n)
+  lines_copy n = array_copies types.lines-Line-name n L.copies
+
+  line_aligned : {p : Pointer} → IsPlace (concrete_of types.lines-Line-name) p → p.address % 128 ≡ 0
+  line_aligned {p} is = ap (p.address %◌) (sym (L.align is.has_layout)) ∙ is.aligned
+
+  lines_aligned : {n : ℕ} {p : Pointer} → IsPlace (array_of (concrete_of types.lines-Line-name) n) p → p.address % 128 ≡ 0
+  lines_aligned {p = p} is =
+      ap (p.address %◌) (sym (L.align (element_layout is.has_layout))) ∙ array_aligned types.lines-Line-name is
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄
+    (wide : int_align S.declarations.target 4 ≡ 4) where
+  -- Each of the last two is `refl`, given a crate's facts.
+  mod _ {mir : TypeDefinition} (defines : Defines types.lines-Line-head.id (owning_fields line_type S.declarations))
+      (declared : HasVariants (concrete_of types.lines-Line-name) false [ [ array_of (int_type u32) 32 ] ])
+      (is_defined : S.declarations.types types.lines-Line-head.id ≡ some mir) (is_repr : mir.repr ≡ aligned_to 128) where
+    line_laid : HasLayout (concrete_of types.lines-Line-name)
+        → ((p : Pointer) → field_pointer (concrete_of types.lines-Line-name) 0 0 p ≡ p)
+          × (type_size (concrete_of types.lines-Line-name) ≡ 128)
+          × (type_align (concrete_of types.lines-Line-name) ≡ 128)
+    line_laid has =
+        let inside : HasLayout (array_of (int_type u32) 32) = field_has_layout has (the_variant declared 0 refl) 0 refl in
+        one_field 128 128 4 128 has declared is_defined is_repr ((an_array a_word 32).size S.valid_target inside)
+          (words_align wide inside) refl
+
+    a_line : Worded types.lines-Line-name 32 inner_words
+    unfolding element_names
+    a_line =
+        a_struct (an_array a_word 32) types.lines-Line-name
+          (owns_its_fields line_type defines (arguments_of types.lines-Line-name)) (λ _ _. tt) declared
+          λ _ has. ((line_laid has).0, (line_laid has).1)
+
+    no_field : (i : ℕ) → CopyLaws (field_at nothing i)
+    no_field zero = scalar_copies Ty.unit
+    no_field (suc _) = scalar_copies Ty.unit
+
+    line_copies : CopyLaws types.lines-Line-name
+    line_copies =
+        derived_copy_is_sound line_type defines types.lines-Line-name (record { lower = (refl, refl, declared) })
+          λ (k, i). part k i
+      where
+        part : (k i : ℕ) → CopyLaws ((derived_copy line_type S.declarations).part types.lines-Line-name (k, i))
+        part zero zero = array_copies U32 32 (scalar_copies (Ty.int u32))
+        part zero (suc _) = scalar_copies Ty.unit
+        part (suc k) i =
+            subst (λ (fields : Name). CopyLaws (field_at fields i)) (sym (nothing_at k)) (no_field i)
+
+    -- What the functions below need of a line, and of lines side by side.
+    line_facts : IsLine
+    line_facts = record { worded = a_line; copies = line_copies; align = λ has. (line_laid has).2 }
+
+  mod _ {mir : TypeDefinition} (defines : Defines types.lines-Page-head.id (owning_fields page_type S.declarations))
+      (declared : HasVariants (concrete_of types.lines-Page-name) false [ [ array_of (int_type u32) 1024 ] ])
+      (is_defined : S.declarations.types types.lines-Page-head.id ≡ some mir) (is_repr : mir.repr ≡ aligned_to 4096) where
+    page_laid : HasLayout (concrete_of types.lines-Page-name)
+        → ((p : Pointer) → field_pointer (concrete_of types.lines-Page-name) 0 0 p ≡ p)
+          × (type_size (concrete_of types.lines-Page-name) ≡ 4096)
+          × (type_align (concrete_of types.lines-Page-name) ≡ 4096)
+    page_laid has =
+        let inside : HasLayout (array_of (int_type u32) 1024) = field_has_layout has (the_variant declared 0 refl) 0 refl in
+        one_field 4096 4096 4 4096 has declared is_defined is_repr ((an_array a_word 1024).size S.valid_target inside)
+          (words_align wide inside) refl
+
+    a_page : Worded types.lines-Page-name 1024 inner_words
+    unfolding element_names
+    a_page =
+        a_struct (an_array a_word 1024) types.lines-Page-name
+          (owns_its_fields page_type defines (arguments_of types.lines-Page-name)) (λ _ _. tt) declared
+          λ _ has. ((page_laid has).0, (page_laid has).1)
+
+    page_aligned : {p : Pointer} → IsPlace (concrete_of types.lines-Page-name) p → p.address % 4096 ≡ 0
+    page_aligned {p} is = ap (p.address %◌) (sym (page_laid is.has_layout).2) ∙ is.aligned
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub lines-copy-by_hand : goals.lines-copy
+  lines-copy-by_hand G B x uses met _ =
+      let used = goals.lines-copy-uses in
+      let K = known_by G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let instance slices = slices_used G B.callees used uses refl in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact_among G B.callees used uses (of_the_host 0 Supports) refl).aligns_atomics in
+      let defined = has contracts.lines-Line-ownership refl in
+      let declared = declared_variants (K.has_types types.lines-Line-head.id _ refl) no_args refl in
+      let is_defined = K.has_types types.lines-Line-head.id _ refl in
+      let L = line_facts wide defined declared is_defined refl in
+      implementing_plain src.lines-copy [] contracts.lines-copy-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let κ = a.ghost.0 0
+          let ι = a.ghost.0 1
+          let my = left_of a.models
+          let mx = left_of (right_of a.models)
+          let vy = first_value a.values
+          let vx = first_value (other_values a.values)
+          let y = pointer_of vy
+          let x = pointer_of vx
+          let ρ = halved (halved τ)
+          have [ "pre" ] [ "y", "xs" ] (first _)
+          have [ "xs" ] [ "x" ] (first _ ⨾ ref_out _ _ mx vx)
+          have [ "alive" ] [ "alive", "own" ] (alive_split τ)
+          have [ "own" ] [ "own", "token" ] (alive_split (halved τ))
+          update [ "y", "own" ] [ "unlocked" ]
+              (unlock (some_lines L 32) ρ my vy (⊑_trans lasts (meet_left κ _)))
+          is_y ← obtain "unlocked" itself
+          have [ "unlocked" ] [ "opened", "place" ] itself
+          update [ "x", "token" ] [ "lent" ]
+              (lend (some_lines L 37) (lines_copy L 37) ι ρ mx x (⊑_trans lasts (⊑_trans (meet_right κ _) (meet_left ι _))))
+          z ← obtain "lent" itself
+          have [ "lent" ] [ "bytes", "away" ] itself
+          are_apart ← learn [ "place", "bytes" ] (apart (some_lines L 32) (mut_now my) y z.0 x _ z.1)
+          have [ "place" ] [ "into", "back" ] ((some_lines L 32).swaps (mut_now my) y)
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null is_y.2)
+          past_copies refl
+          naming_pointer 1 refl as_raw
+          addressing_part refl refl (place_non_null z.3)
+          past_copies refl
+          let kernel = contracts.copy_kernel-contract
+          let into = map number_of (lines_words (mut_now my))
+          let from_x = map number_of (lines_words mx)
+          let long_into : length into ≡ 1024 = length-map (lines_words (mut_now my)) number_of ∙ is_y.0
+          let long_from : length from_x ≡ 1184 = length-map (lines_words mx) number_of ∙ z.2.2
+          let count = Value.int u32 (pos 32)
+          w ←
+              invoking (halved τ) t
+                (the_callee G B kernel (record { }) (has (calls_function kernel) refl) (tt, tt))
+                (record {
+                  ghost = (λ _. [], record { lower = record { into = into; share = z.0; held = z.1; from = from_x } });
+                  models = RattleOwnership.Model.listed [ scalar_model (ptr y), scalar_model (ptr x), scalar_model count ];
+                  values = RattleLanguage.Value.to_values [ ptr y, ptr x, count ];
+                }, tt)
+                [ "into", "bytes" ] "done" refl ⊑_static (passed_on B t _ suits) (calls_down B 1)
+                (mono (along (places U32 y) (sym is_y.1)) (along (λ n. bytes_at z.0 x (4 * n) z.1) (sym long_from) ⨾ give z.2.0 ⨾ give z.2.1)
+                  ⨾ only_starred (and_scalar G _ (ptr y) (and_scalar G _ (ptr x) (and_scalar G _ count itself))) λ _. asking_only B.wanted (record {
+                      lower = record {
+                        unnamed-1 = record {
+                          pos = omega;
+                          bound = omega;
+                          x_line = lines_aligned L z.3;
+                          y_line = lines_aligned L is_y.2;
+                          apart = elim (sides y.address 4096 x.address 4736 omega omega are_apart) [
+                            | inl below ↦ inr below
+                            | inr above ↦ inl above
+                          ];
+                        };
+                        unnamed-2 = long_into;
+                        unnamed-3 = long_from;
+                      };
+                    }))
+          have [ "done" ] [ "into", "from" ] (starred_rest w _ _ _)
+          have [ "from" ] [ "bytes" ] (
+              for_each λ _. for_each λ _. along (λ n. bytes_at z.0 x (4 * n) z.1) long_from)
+          update [ "away", "bytes" ] [ "token" ] (done_reading _ ρ)
+          update [ "into", "back", "opened" ] [ "closed" ]
+              (lock (some_lines L 32) ρ (mut_name my) vy (map number (copied 32 from_x))
+                (length-map (copied 32 from_x) number ∙ copied_long 32 from_x long_from))
+          new ← obtain "closed" itself
+          have [ "closed" ] [ "ends", "own" ] itself
+          have [ "own", "token" ] [ "own" ] (alive_join (halved τ))
+          have [ "alive", "own" ] [ "alive" ] (alive_join τ)
+          past_copies refl
+          returning refl
+          leaving [ "ends" ] refl (
+              add_emp
+              ⨾ choosing _ nil
+                  (mono (scalar_owned G _ Value.unit) (to_clause λ π ends.
+                    lines_shown _ (λ _. refl) (unlisted (π (mut_name my)))
+                    ∙ ap (λ m. map number_of (lines_words m)) ends
+                    ∙ ap (map number_of) new.1
+                    ∙ renumbered (copied 32 from_x)
+                    ∙ ap (copied 32) (sym (lines_shown _ (λ _. refl) (unlisted mx))))))
+
+  pub lines-bitrev-by_hand : goals.lines-bitrev
+  lines-bitrev-by_hand G B x uses met _ =
+      let used = goals.lines-bitrev-uses in
+      let K = known_by G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let instance slices = slices_used G B.callees used uses refl in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact_among G B.callees used uses (of_the_host 0 Supports) refl).aligns_atomics in
+      let defined = has contracts.lines-Line-ownership refl in
+      let declared = declared_variants (K.has_types types.lines-Line-head.id _ refl) no_args refl in
+      let is_defined = K.has_types types.lines-Line-head.id _ refl in
+      let L = line_facts wide defined declared is_defined refl in
+      let page_owned = has contracts.lines-Page-ownership refl in
+      let page_known = K.has_types types.lines-Page-head.id _ refl in
+      let page_declared = declared_variants page_known no_args refl in
+      let P = a_page wide page_owned page_declared page_known refl in
+      implementing_plain src.lines-bitrev [] contracts.lines-bitrev-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let κ = a.ghost.0 0
+          let ι = a.ghost.0 1
+          let my = left_of a.models
+          let mx = left_of (right_of a.models)
+          let vy = first_value a.values
+          let vx = first_value (other_values a.values)
+          let y = pointer_of vy
+          let x = pointer_of vx
+          let ρ = halved (halved τ)
+          have [ "pre" ] [ "y", "xs" ] (first _)
+          have [ "xs" ] [ "x" ] (first _ ⨾ ref_out _ _ mx vx)
+          have [ "alive" ] [ "alive", "own" ] (alive_split τ)
+          have [ "own" ] [ "own", "token" ] (alive_split (halved τ))
+          update [ "y", "own" ] [ "unlocked" ]
+              (unlock P ρ my vy (⊑_trans lasts (meet_left κ _)))
+          is_y ← obtain "unlocked" itself
+          have [ "unlocked" ] [ "opened", "place" ] itself
+          update [ "x", "token" ] [ "lent" ]
+              (lend (some_lines L 32) (lines_copy L 32) ι ρ mx x (⊑_trans lasts (⊑_trans (meet_right κ _) (meet_left ι _))))
+          z ← obtain "lent" itself
+          have [ "lent" ] [ "bytes", "away" ] itself
+          are_apart ← learn [ "place", "bytes" ] (apart P (mut_now my) y z.0 x _ z.1)
+          have [ "place" ] [ "into", "back" ] (P.swaps (mut_now my) y)
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null is_y.2)
+          past_copies refl
+          naming_pointer 1 refl as_raw
+          addressing_part refl refl (place_non_null z.3)
+          past_copies refl
+          let kernel = contracts.bitrev_kernel-contract
+          let into = map number_of (inner_words (mut_now my))
+          let from_x = map number_of (lines_words mx)
+          let long_into : length into ≡ 1024 = length-map (inner_words (mut_now my)) number_of ∙ is_y.0
+          let long_from : length from_x ≡ 1024 = length-map (lines_words mx) number_of ∙ z.2.2
+          w ←
+              invoking (halved τ) t
+                (the_callee G B kernel (record { }) (has (calls_function kernel) refl) (tt, tt))
+                (record {
+                  ghost = (λ _. [], record { lower = record { into = into; share = z.0; held = z.1; from = from_x } });
+                  models = RattleOwnership.Model.listed [ scalar_model (ptr y), scalar_model (ptr x) ];
+                  values = RattleLanguage.Value.to_values [ ptr y, ptr x ];
+                }, tt)
+                [ "into", "bytes" ] "done" refl ⊑_static (passed_on B t _ suits) (calls_down B 1)
+                (mono (along (places U32 y) (sym is_y.1)) (along (λ n. bytes_at z.0 x (4 * n) z.1) (sym long_from) ⨾ give z.2.0 ⨾ give z.2.1)
+                  ⨾ only_starred (and_scalar G _ (ptr y) (and_scalar G _ (ptr x) itself)) λ _. asking_only B.wanted (record {
+                      lower = record {
+                        unnamed-1 = record {
+                          dst_block = page_aligned wide page_owned page_declared page_known refl is_y.2;
+                          src_line = lines_aligned L z.3;
+                          apart = elim (sides y.address 4096 x.address 4096 omega omega are_apart) [
+                            | inl below ↦ inr below
+                            | inr above ↦ inl above
+                          ];
+                        };
+                        unnamed-2 = long_into;
+                        unnamed-3 = long_from;
+                      };
+                    }))
+          have [ "done" ] [ "into", "from" ] (starred_rest w _ _ _)
+          have [ "from" ] [ "bytes" ] (
+              for_each λ _. for_each λ _. along (λ n. bytes_at z.0 x (4 * n) z.1) long_from)
+          update [ "away", "bytes" ] [ "token" ] (done_reading _ ρ)
+          update [ "into", "back", "opened" ] [ "closed" ]
+              (lock P ρ (mut_name my) vy (map number (reversed from_x))
+                (length-map (reversed from_x) number ∙ reversed_long from_x))
+          new ← obtain "closed" itself
+          have [ "closed" ] [ "ends", "own" ] itself
+          have [ "own", "token" ] [ "own" ] (alive_join (halved τ))
+          have [ "alive", "own" ] [ "alive" ] (alive_join τ)
+          past_copies refl
+          returning refl
+          leaving [ "ends" ] refl (
+              add_emp
+              ⨾ choosing _ nil
+                  (mono (scalar_owned G _ Value.unit) (to_clause λ π ends.
+                    sym (inner_shown (π (mut_name my)))
+                    ∙ ap (λ m. map number_of (inner_words m)) ends
+                    ∙ ap (map number_of) new.1
+                    ∙ renumbered (reversed from_x)
+                    ∙ ap reversed (sym (lines_shown _ (λ _. refl) (unlisted mx))))))
+
+  pub lines-sum_lo2-by_hand : goals.lines-sum_lo2
+  lines-sum_lo2-by_hand G B x uses met _ =
+      let used = goals.lines-sum_lo2-uses in
+      let K = known_by G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let instance slices = slices_used G B.callees used uses refl in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact_among G B.callees used uses (of_the_host 0 Supports) refl).aligns_atomics in
+      let defined = has contracts.lines-Line-ownership refl in
+      let declared = declared_variants (K.has_types types.lines-Line-head.id _ refl) no_args refl in
+      let is_defined = K.has_types types.lines-Line-head.id _ refl in
+      let L = line_facts wide defined declared is_defined refl in
+      implementing_plain src.lines-sum_lo2 [] contracts.lines-sum_lo2-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let κ = a.ghost.0 0
+          let m = left_of a.models
+          let v = first_value a.values
+          let p = pointer_of v
+          have [ "pre" ] [ "line" ] (first _ ⨾ first _ ⨾ ref_out _ _ m v)
+          have [ "alive" ] [ "alive", "token" ] (alive_split τ)
+          update [ "line", "token" ] [ "lent" ]
+              (lend L.worded L.copies κ (halved τ) m p
+                (⊑_trans lasts (meet_left κ _)))
+          z ← obtain "lent" itself
+          have [ "lent" ] [ "bytes", "away" ] itself
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null z.3)
+          past_copies refl
+          let kernel = contracts.sum_lo2_kernel-contract
+          let words = map number_of (inner_words m)
+          let long : length words ≡ 32 = length-map (inner_words m) number_of ∙ z.2.2
+          w ←
+              invoking (halved τ) t
+                (the_callee G B kernel (record { }) (has (calls_function kernel) refl) (tt, tt))
+                (record {
+                  ghost = (λ _. [], record { lower = record { share = z.0; held = z.1; words = words } });
+                  models = RattleOwnership.Model.listed [ scalar_model (ptr p) ];
+                  values = RattleLanguage.Value.to_values [ ptr p ];
+                }, tt)
+                [ "bytes" ] "sum" refl ⊑_static (passed_on B t _ suits) (calls_down B 1)
+                (along (λ n. bytes_at z.0 p (4 * n) z.1) (sym long) ⨾ give z.2.0 ⨾ give z.2.1
+                  ⨾ only_starred (and_scalar G _ (ptr p) itself) λ _. asking_only B.wanted (record {
+                      lower = record {
+                        unnamed-1 = record { aligned = omega only (line_aligned L z.3) };
+                        unnamed-2 = long;
+                      };
+                    }))
+          is_sum ← learn [ "sum" ] (starred_seen G (Ty.int u32) w _ _)
+          have [ "sum" ] [ "bytes" ] (
+              starred_rest w _ _ _ ⨾ for_each λ _. for_each λ _. along (λ n. bytes_at z.0 p (4 * n) z.1) long)
+          update [ "away", "bytes" ] [ "token" ] (done_reading _ (halved τ))
+          have [ "alive", "token" ] [ "alive" ] (alive_join τ)
+          past_copies refl
+          returning refl
+          leaving [] refl (plain_result G (Ty.int u32) _ w λ _.
+              record { lower = is_sum.1.lower ∙ ap (λ words. sum_lo2 words) (inner_shown m) })

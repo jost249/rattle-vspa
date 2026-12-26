@@ -1,0 +1,266 @@
+-- `Room::lines`: the words of a message seen as lines, and what is in the room when the lines are given back.
+mod Rooms {𝓁} ⦃this_target : RattleGenerated.Prelude.ThisTarget⦄ where
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌
+use Rattle.core.contracts {𝓁} as core
+from Rattle.core.specs.Lemmas.Steps.ByHand {𝓁} use naming_pointer
+from Rattle.core.specs.Lemmas.Steps.Entering {𝓁} use entered
+from Rattle.core.specs.Lemmas.Steps.Unlimited {𝓁} use implementing_plain
+from Rattle.core.specs.Lemmas.Unsafe.Memory.Rooms {𝓁} use IsLaid, filled_in, filled_out, room_id
+from Rattle.core.specs.Lemmas.Unsafe.Memory.SlotLayout {𝓁} use is_slot_for
+from Rattle.core.specs.Lemmas.Unsafe.Slices {𝓁} use slices_used
+from Rattle.core.specs.Lemmas.Written use asked_possible, fact_among, to_clause
+from Rattle.core.specs.Unsafe.Slot.Owning use decode
+use Rattle.core.types {𝓁} as core_types
+from Rattle.kernel_words.specs.Lemmas.Made {𝓁} use made_all
+from Rattle.kernel_words.specs.Lemmas.Words {𝓁} use U32, word_wide
+use Rattle.line_kernels.contracts {𝓁} as contracts
+use Rattle.line_kernels.crate.goals {𝓁} as goals
+from Rattle.line_kernels.crate.proofs.Lines {𝓁} use IsLine, line_facts, line_of, lines_shown, lines_words, made_lines, some_lines
+use Rattle.line_kernels.crate.src
+use Rattle.line_kernels.types {𝓁} as types
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, emp, ◌∗◌, ◌⊢◌
+from RattleAssertions.Quantifiers use given
+from RattleAssertions.Shares use whole
+from RattleContracts.Steps {𝓁, 𝓁} use leaving
+from RattleDescriptions.DataType {𝓁} use owning_fields
+from RattleDescriptions.Derived {𝓁} use arguments_of
+from RattleDescriptions.Linking.HostFacts {𝓁} use Supports
+from RattleDescriptions.Use {𝓁} use of_the_host
+from RattleGenerated.Logic.Types.Forms {𝓁} use no_layout
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Syntax use u32
+from RattleLanguage.Target use int_align
+from RattleLanguage.Types use Concrete, a_const, array_of, maybe_uninit_of, no_args, to_args
+from RattleLanguage.Value use Pointer
+from RattleOwnership.Builtin {𝓁} use HasBuiltins, Mut, name_at, trimmed
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Meaning {𝓁} use own, place
+from RattleOwnership.Model use Model, left_of, listed, nil, number, number_of, pair, right_of, unlisted
+from RattleOwnership.Name {𝓁} use Name, args, concrete_of, nothing
+from RattleOwnership.Place {𝓁} use remainder
+from RattleOwnership.Proofs.Lifetime use ⊑_trans
+from RattleOwnership.References use decode_list, mut, mut_name, mut_now, variant_number
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleOwnership.Slice {𝓁} use Array
+from RattleOwnership.Stored.Setting {𝓁} use Defines
+from RattleOwnership.Values use HasLayout, HasVariants, IsPlace, field_pointer, first_value, int_type, pointer_of, type_align, type_size
+from RattleSep.Obtaining use learn
+from RattleSep.Places.Arrays {𝓁} use array_size, element_layout, other_layout
+from RattleSep.Places.Laws {𝓁} use points_place
+from RattleSep.Places.Offsets {𝓁} use first_field
+from RattleSep.Places.Typing use declared_variants, field_fits, field_found, field_has_layout, layout_is, place_non_null, the_variant
+from RattleSep.Quantifiers use learned
+from RattleSep.Statements.Copies {𝓁} use past_copies
+from RattleSep.Statements.Effects {𝓁} use addressing_part
+from RattleSep.Statements.Scalars use as_raw
+from RattleSep.Statements.Steps {𝓁} use returning
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.ObservedAtLevels use observed_always
+from RattleSpecs.Proofs.SepAssertion {𝓁} use alone, along, first, itself, mono, second, ◌⨾◌
+from RattleSpecs.Proofs.SepObtaining use obtain
+from RattleSpecs.Proofs.SepQuantifiers use choosing, for_each, give
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, have, update, ◌>>=◌, ◌>>◌
+from RattleStatements.Proofs.Calls {𝓁} use known_by
+from RattleStatements.Proofs.DataType {𝓁} use owns_its_fields
+from RattleTypes.Builtin.Mutable {𝓁} use mut_open, mut_shape
+from RattleTypes.Builtin.Owned {𝓁} use data_facts, field_places, fields_place_of, place_fields
+from RattleTypes.Lifetime use meet_left
+from RattleTypes.Slice {𝓁} use HasSlices
+from RattleTypes.Slice.Arrays {𝓁} use IsArrayAt, array_facts, array_fits, array_places, places_array
+from RattleTypes.Slice.Elements {𝓁} use unlisted_listed
+from RattleTypes.Slice.References {𝓁} use mut_onto
+from RattleTyping.Givens {𝓁} use use_among
+from native.Bool use ltb
+from native.List use length
+from std.Bool use false, true
+from std.List use [], map, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Words : ℕ → Name
+Words N = core_types.mem-maybe_uninit-MaybeUninit-name (Array U32 N)
+
+abbrev None : Name
+None = Array types.Line-name 0
+
+abbrev room_fields : ℕ → Name
+room_fields N = args (args (Words N) (args None nothing)) nothing
+
+-- The room m with other words.
+abbrev pub refilled : (m words : Model) → Model
+refilled m words = pair (number 0) (pair words (pair (left_of (right_of (right_of m))) nil))
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ ⦃A : HasSlices⦄ (N : ℕ)
+    (defines : Defines types.Room-head.id (owning_fields (contracts.Room-type no_layout) S.declarations))
+    (declared : HasVariants (concrete_of (types.Room-name N)) false
+      [ [ concrete_of (Words N), array_of (concrete_of types.Line-name) 0 ] ])
+    (first_at : HasLayout (concrete_of (types.Room-name N)) → (p : Pointer) → field_pointer (concrete_of (types.Room-name N)) 0 0 p ≡ p) where
+  abbrev c : Concrete
+  c = concrete_of (types.Room-name N)
+
+  -- The other field and the padding.
+  abbrev pub Rest : Model → Pointer → Assertion
+  Rest m p = place None (left_of (right_of (right_of m))) (field_pointer c 0 1 p) ∗ remainder c whole p 0
+
+  pub room_opens : (m : Model) (p : Pointer)
+      → place (types.Room-name N) m p
+        ⊢ given ((refilled m (left_of (right_of m)) ≡ m) × IsPlace c p) (place (Words N) (left_of (right_of m)) p ∗ Rest m p)
+  room_opens m p = for_each λ v. (by do
+      from [ "points", "own" ]
+      is ← learn [ "points" ] (points_place _ _ p v)
+      have [ "own" ] [ "own" ] ((owns_its_fields (contracts.Room-type no_layout) defines (arguments_of (types.Room-name N))).opens m v ⨾ first _)
+      h ← learn [ "own" ] (data_facts c (room_fields N) m v)
+      let only : variant_number m ≡ 0 = let in_range : ltb (variant_number m) 1 ≡ true = h.in_range in grind only in_range
+      exact [ "points", "own" ] (
+          choosing _ v itself
+          ⨾ place_fields (room_fields N) m p declared
+          ⨾ along (λ i. field_places (name_at (room_fields N) i) (right_of m) (λ j. field_pointer c i j p) (remainder c whole p i)) only
+          ⨾ mono (along (place (Words N) (left_of (right_of m))) (first_at is.has_layout p)) itself
+          ⨾ give ((λ i. pair (number (sym only i)) (trimmed (name_at (room_fields N) (sym only i)) (right_of m))) ∙ ap (pair (number (variant_number m))) h.is_trimmed ∙ h.model_is, is)))
+
+  pub room_closes : (m words : Model) (p : Pointer)
+      → IsPlace c p
+      → place (Words N) words p ∗ Rest m p ⊢ place (types.Room-name N) (refilled m words) p
+  room_closes m words p is =
+      mono (along (place (Words N) words) (sym (first_at is.has_layout p))) itself
+      ⨾ fields_place_of (room_fields N) declared 0 refl (right_of (refilled m words)) refl p
+      ⨾ for_each λ v.
+        choosing _ v (mono itself (alone ⨾ mono itself (observed_always λ _. tt) ⨾ (owns_its_fields (contracts.Room-type no_layout) defines (arguments_of (types.Room-name N))).closes _ v))
+
+  mod _ (L : IsLine) where
+    -- The field without elements is where a line could lie, and a multiple of a line's alignment further on.
+    pub lines_lie : (p : Pointer) → IsPlace c p
+        → HasLayout (concrete_of types.Line-name) × (p.address % type_align (concrete_of types.Line-name) ≡ 0)
+    lines_lie p is =
+        let T = array_of (concrete_of types.Line-name) 0 in
+        let variant = the_variant declared 0 refl in
+        let (field, is_field, laid_out, _) = field_found is.has_layout variant 1 T refl in
+        let own = field_has_layout is.has_layout variant {T = T} 1 refl in
+        let line = element_layout own in
+        let fits = (field_fits is.has_layout variant 1 field is_field).1 is.valid_target in
+        let aligned : field.layout.align ≡ 128 =
+          sym (ap (λ (l : Layout). l.align) (layout_is T field.layout laid_out)) ∙ (array_size is.valid_target own).1 ∙ L.align line in
+        let there : (p.address + field.offset) % 128 ≡ 0 = ap ((p.address + field.offset) %◌) (sym aligned) ∙ fits p.address is.aligned in
+        let apart : (0 + field.offset) % 128 ≡ 0 = ap ((0 + field.offset) %◌) (sym aligned) ∙ fits 0 (native.Nat.zero-mod _) in
+        (line, ap (p.address %◌) (L.align line) ∙ (let e : p.address % 128 ≡ 0 = omega only (there, apart) in e))
+
+    pub lines_at : (n : ℕ) (p : Pointer) → IsPlace c p → IsArrayAt U32 N p → N ≡ 32 * n
+        → IsPlace (array_of (concrete_of types.Line-name) n) p
+    lines_at n p is words e =
+        let (line, aligned) = lines_lie p is in
+        let own = field_has_layout is.has_layout (the_variant declared 0 refl) {T = array_of (concrete_of types.Line-name) 0} 1 refl in
+        let wide = L.worded.size is.valid_target line in
+        let sum : n * type_size (concrete_of types.Line-name) ≡ N * type_size (int_type u32) =
+          ap (n *◌) wide ∙ (let s : n * (4 * 32) ≡ N * 4 = omega only e in s) ∙ sym (ap (N *◌) word_wide) in
+        let laid = other_layout is.valid_target own n (omega only (sum, array_fits U32 words)) in
+        let size = array_size is.valid_target laid in
+        record {
+          has_layout = laid;
+          valid_target = is.valid_target;
+          aligned = ap (p.address %◌) size.1 ∙ aligned;
+          not_null = is.not_null;
+          in_space = omega only (size.0, sum, (array_size words.valid_target words.has_layout).0, words.in_space);
+        }
+
+full_room : {A : Type 0} (f : Ends → Model → A) (π : Ends) (m : Model) (value : A)
+    → decode f π m ≡ some value → pair (left_of m) (right_of m) ≡ m
+full_room f π (pair _ _) _ _ = refl
+full_room f π (number _) _ e = absurd (cc only e)
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ where
+  pub impl-Room-N-lines-by_hand : goals.impl-Room-N-lines
+  impl-Room-N-lines-by_hand G B x uses _ _ =
+      let used = goals.impl-Room-N-lines-uses in
+      let K = known_by G B.callees used uses in
+      let has = use_among G B.callees used uses in
+      let instance builtins = G.runtime.builtins in
+      let instance slices = slices_used G B.callees used uses refl in
+      let wide : int_align S.declarations.target 4 ≡ 4 =
+        omega only (fact_among G B.callees used uses (of_the_host 0 Supports) refl).aligns_atomics in
+      let is_defined = K.has_types types.Line-head.id _ refl in
+      let owns = has contracts.Line-ownership refl in
+      let shape = declared_variants is_defined no_args refl in
+      let L = line_facts wide owns shape is_defined refl in
+      let M = made_lines wide owns shape is_defined refl x.L in
+      let N = x.N in
+      let Words' = Words N in
+      let room_defines = has contracts.Room-ownership refl in
+      let room_is = K.has_types types.Room-head.id _ refl in
+      let declared = declared_variants room_is (to_args [ a_const N ]) refl in
+      let first_at = λ (h : HasLayout (concrete_of (types.Room-name N))). first_field h declared room_is refl in
+      let defined = has core.mem-maybe_uninit-MaybeUninit-ownership refl in
+      let slot_is = K.has_types room_id _ refl in
+      implementing_plain src.impl-Room-N-lines [ a_const x.N, a_const x.L ] contracts.impl-Room-N-lines-contract none B x K refl refl
+        λ no_limit (a, _) τ t lasts suits. do
+          let instance unlimited = no_limit
+          let instance calm = entered B t suits
+          let κ = a.ghost.0 0
+          let self = left_of a.models
+          let v = first_value a.values
+          let p = pointer_of v
+          let now = mut_now self
+          let w = left_of (right_of now)
+          let ms = left_of w
+          let T = types.Room-name N
+          let Lines = Array types.Line-name x.L
+          z ← learn [ "pre" ] (second _ ⨾ asked_possible _)
+          let asked = z.1.0
+          have [ "pre" ] [ "arguments", "_" ] itself
+          have [ "arguments" ] [ "self" ] (first _)
+          is_mut ← learn [ "self" ] (mut_shape κ T self v)
+          have [ "self" ] [ "self" ] (along (λ y. own (Mut κ T) y v) is_mut)
+          update [ "self", "alive" ] [ "opened", "place" ]
+              (mut_open emp τ T (mut_name self) now v (⊑_trans lasts (meet_left κ B.witnesses.during)))
+          have [ "place" ] [ "place" ] (room_opens N room_defines declared first_at now p)
+          is ← obtain "place" itself
+          have [ "place" ] [ "words", "rest" ] itself
+          let inner : HasLayout (concrete_of Words') = field_has_layout is.1.has_layout (the_variant declared 0 refl) {T = concrete_of Words'} 0 refl
+          let laid : IsLaid (arguments_of Words') =
+            is_slot_for S.valid_target
+              (declared_variants {variants = [ [ maybe_uninit_of (array_of (int_type u32) N) ] ]} slot_is (to_args [ array_of (int_type u32) N ]) refl)
+              slot_is refl inner
+          have [ "words" ] [ "array" ] (
+              along (λ m. place Words' m p) (sym (full_room (decode_list λ _. number_of) z.0 w _ asked.unnamed-2.1))
+              ⨾ filled_out defined (arguments_of Words') laid ms (right_of w) p)
+          facts ← learn [ "array" ] (array_facts U32 N ms p)
+          let count : length (unlisted ms) ≡ x.L * 32 = omega only (facts.0.1, asked.unnamed-1)
+          let at_lines = lines_at N room_defines declared first_at L x.L p is.1 facts.1 asked.unnamed-1
+          let made = listed (made_all 32 line_of x.L (unlisted ms))
+          have [ "array" ] [ "lines" ] (array_places U32 N ms p ⨾ M.makes p (unlisted ms) at_lines count)
+          let after = λ (l : Model). refilled now (pair (listed (lines_words l)) nil)
+          let back : (l : Model) → place Lines l p ∗ Rest N room_defines declared first_at now p ⊢ place T (after l) p = λ l.
+            mono (
+                learned _ ((some_lines L x.L).long l p)
+                ⨾ for_each λ long.
+                  (some_lines L x.L).swaps l p ⨾ first _
+                  ⨾ places_array U32 (lines_words l) facts.1 (omega only (long.0, asked.unnamed-1))
+                  ⨾ filled_in defined (arguments_of Words') laid (listed (lines_words l)) nil p)
+              itself
+            ⨾ room_closes N room_defines declared first_at now (pair (listed (lines_words l)) nil) p is.1
+          update [ "opened", "lines", "rest" ] [ "all" ]
+              (mut_onto emp (Rest N room_defines declared first_at now p) κ τ T (mut_name self) v Lines made p after back)
+          ε ← obtain "all" itself
+          have [ "all" ] [ "result", "ends", "alive" ] itself
+          naming_pointer 0 refl as_raw
+          addressing_part refl refl (place_non_null is.1)
+          past_copies refl
+          addressing_part refl refl (place_non_null at_lines)
+          past_copies refl
+          returning refl
+          leaving [ "result", "ends" ] refl (
+              choosing _ (mut ε made) (
+                mono itself (
+                  to_clause λ π e.
+                    let shown = contracts.Line-read S.declarations π in
+                    record {
+                      value =
+                          ap (decode (decode_list λ _. number_of) π) (sym (full_room (decode_list λ _. number_of) z.0 w _ asked.unnamed-2.1))
+                          ∙ ap some (
+                            ap (map number_of) (sym (M.shows (unlisted ms) count))
+                            ∙ sym (lines_shown shown (λ _. refl) (unlisted made)));
+                      writes_back =
+                          ap (λ m. decode (decode_list λ _. number_of) π (left_of (right_of m))) e
+                          ∙ ap some (
+                            ap (map number_of) (unlisted_listed (lines_words (π ε)))
+                            ∙ sym (lines_shown shown (λ _. refl) (unlisted (π ε))));
+                    })))

@@ -1,0 +1,522 @@
+-- Programs that never abort for want of a layout, and whose stack allocations always find a place: a check that is computed on the
+-- program (`calm_program`), and what it proves of Rattle's machine (`never_faults`).
+--
+-- The check goes through each function that the program calls: every type that the function needs the layout of has one on the
+-- program's target, and its stack storage, with that of the functions it calls, stays within the room that a table gives for it. So a
+-- program that recurses with storage in hand has no such table. It refuses what it does not know (generic calls, methods, tables, vectors,
+-- bulk operations, all intrinsics but system calls and `[a; n]`). The code of a function without MIR is no term to look at: `kernels` lists
+-- those that the program calls, and that each is `Quiet` is a premise (`KernelRoom.antt` proves it of the four C kernels).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Action, Context, as_bits, as_bool, as_pointer, concrete, have_types, performs, type_layout
+from RattleDenotation.Denotation use
+    aborting, after_block, after_iteration, and_then, can_start, check_result, choose_nans, context_of, denotation, exiting, finish_with, goes_on,
+    normally, or_fault, reserving, returned_value, returning, run_action, run_arms, run_body, run_function, run_rvalue, run_statement, write
+from RattleDenotation.Expressions use Locals, begin_storage, end_storage, evaluate, holds_of, read
+from RattleDenotation.Operations use Room, abort, for_frame, for_tables, on_memory, on_world, plain, reserve, system_call
+from RattleDenotation.Operations use call as invoke
+from RattleDenotation.Program use Program, enter, tree_for
+from RattleDenotation.Platform use Event
+from RattleMachine.Machine use Outcome, State, Steps, aborted, faulted, halted, returned, running, stopped
+from RattleMachine.Thread use new_thread
+from RattleMachine.World use World
+from VspaTranslation.Room use cost, taken, taken_append
+from RattleLanguage.Bytes use Bytes, overwrite, range
+from RattleLanguage.Types use Environment, instantiate
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use Starts, no_steps, start
+from RattleDenotation.Operations use Invocation
+from RattleMachine.Statics use Placement, add_static, add_statics, initial_memory, value_of_constant
+from RattleMemory.Memory use Block, Memory, allocate, holds_static, new_block, static
+from RattleMemory.Result use Result, done, impossible, require, required, undefined, ◌>>=◌ as ◌>>=ᵣ◌
+from VspaTranslation.Blocks use after_allocate, after_required
+from VspaTranslation.Ending use done_first, same_done
+from VspaTranslation.Walk use Fine, NeverFaults
+from RattleDenotation.Tables use builds_tables, late_method
+from RattleLanguage.Layout use Layout
+from RattleLanguage.MemoryOp use allocate_stack, find_static, free_stack, load, store
+from RattleLanguage.Options use all, bind, find, is_some, only_if, traverse
+from RattleLanguage.Syntax use
+    AbortKind, Arms, Body, Function, FunctionId, Rvalue, Statement, Static, arm, assign, block, function, intrinsic, label, local_types, loop,
+    otherwise, skip, switch, type_overflow, with_storage, ◌⨾◌
+use RattleLanguage.Syntax as M
+from RattleLanguage.Target use Target, address_space
+from RattleLanguage.Types use Concrete
+from RattleLanguage.Value use Value, Pointer, has_nan, ptr, uninit, unit
+from RattleLists.Cases use by_test, same_some
+from RattleTrees.Node use choose, fault, map_children, op, ret, ω
+from RattleTrees.Proofs.Tree use fault-bind, pure-bind
+from RattleTrees.Tree use node, pure, root, trigger, ◌>>=◌
+from VspaTranslation.Bounded use
+    Back, Fits, Good, GoodState, Run, Tame, Then, always_place, at_node_of, first_then, less, loops, never_overflows, weaker
+from VspaTranslation.Layouts use Act, found_bind, has_layout, holds_at, holds_some, place_type, rvalue_acts, rvalue_calm, store_acts
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The check
+
+-- The room that each function needs, for itself and all that it calls.
+abbrev pub Rooms : Type 0
+Rooms = List (FunctionId × ℕ)
+
+abbrev pub room_of : Rooms → FunctionId → Option ℕ
+room_of [] _ = none
+room_of ((own, room) ∷ rest) id = cond (eqb own id) (some room) (room_of rest id)
+
+abbrev pub is_tame : AbortKind → Bool
+is_tame type_overflow = false
+is_tame _ = true
+
+abbrev pub is_kernel : List FunctionId → FunctionId → Bool
+is_kernel [] _ = false
+is_kernel (own ∷ rest) id = cond (eqb own id) true (is_kernel rest id)
+
+mod _ (rooms : Rooms) (slack : ℕ) (context : Context) where
+  abbrev mutual
+    pub calm : Statement → (room : ℕ) → Bool
+    calm (assign _ rvalue) _ = rvalue_calm context rvalue
+    calm (M.store place _) _ = holds_of (place_type context place) (has_layout context)
+    calm (M.call _ (function id []) _) room = holds_of (room_of rooms id) λ needed. leb needed room
+    calm (with_storage _ ty body) room = holds_of (type_layout context ty) λ layout.
+        ltb 0 layout.align && eqb (4096 % layout.align) 0 && leb (layout.size + 4096) slack && leb (layout.size + slack) room
+        && calm_body body (room - (layout.size + slack))
+    calm (M.cond _ on_true on_false) room = calm_body on_true room && calm_body on_false room
+    calm (switch _ arms) room = calm_arms arms room
+    calm (block body) room = calm_body body room
+    calm (loop body) room = calm_body body room
+    calm (M.exit _) _ = true
+    calm (M.return _) _ = true
+    calm (label _) _ = true
+    calm (M.abort kind) _ = is_tame kind
+    calm M.unreachable _ = true
+    calm _ _ = false
+
+    pub calm_body : Body → (room : ℕ) → Bool
+    calm_body skip _ = true
+    calm_body (first ⨾ rest) room = calm first room && calm_body rest room
+
+    pub calm_arms : Arms → (room : ℕ) → Bool
+    calm_arms (arm _ body rest) room = calm_body body room && calm_arms rest room
+    calm_arms (otherwise body) room = calm_body body room
+
+mod _ (program : Program) (slack : ℕ) (rooms : Rooms) (kernels : List FunctionId) where
+  -- A function that is not generic, within its room.
+  abbrev pub calm_function : Function → (room : ℕ) → Bool
+  calm_function f room = holds_of (context_of program.declarations f []) λ context.
+      can_start context f && calm_body rooms slack context f.body room
+
+  abbrev pub calm_program : Bool
+  calm_program = all (λ (it : FunctionId × ℕ). cond (is_kernel kernels it.0) true (holds_of (program.functions it.0) λ f. calm_function f it.1)) rooms
+
+  -- What the statics take.
+  abbrev pub static_layout : Static → Option Layout
+  static_layout item =
+      bind (instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) []) λ environment.
+        type_layout (record { declarations = program.declarations; environment = environment }) item.type
+
+  abbrev pub statics_room : List Static → ℕ
+  statics_room [] = 0
+  statics_room (item ∷ rest) = elim (static_layout item) [ some layout ↦ layout.size + slack | none ↦ 0 ] + statics_room rest
+
+  static_costs : (item : Static) (environment : Environment) (layout : Layout)
+      → instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) [] ≡ some environment
+      → type_layout (record { declarations = program.declarations; environment = environment }) item.type ≡ some layout
+      → statics_room (item ∷ []) ≡ layout.size + slack + 0
+  static_costs item environment layout env_is layout_is =
+      let its : static_layout item ≡ some layout =
+        ap (λ (found : Option Environment). bind found λ environment.
+          type_layout (record { declarations = program.declarations; environment = environment }) item.type) env_is ∙ layout_is in
+      ap (λ (found : Option Layout). elim found [ some layout ↦ layout.size + slack | none ↦ 0 ] + 0) its
+
+  mod _ (placement : Placement program.declarations.target) (contents : Static → Context → Layout → Option Bytes) where
+    static_loaded : (item : Static) (memory later : Memory) → add_static program placement contents item memory ≡ done later
+        → taken slack later ≡ taken slack memory + statics_room (item ∷ [])
+    static_loaded item memory later is =
+        let go : Environment → Result Memory = λ environment.
+          (required (type_layout (record { declarations = program.declarations; environment = environment }) item.type) >>=ᵣ λ layout.
+           required (contents item (record { declarations = program.declarations; environment = environment }) layout) >>=ᵣ λ bytes.
+           allocate program.declarations.target
+             (record (new_block (static item.id) (range (placement.of_static item.id) layout.size)
+               (overwrite (range (placement.of_static item.id) layout.size) bytes λ _. uninit)) { writable = item.writable }) layout.align memory
+           >>=ᵣ λ made. done made.1) in
+        let (_, _, r1) = done_first (require (all (λ old. not (holds_static item.id old)) memory)) _ is in
+        let (environment, env_is, r2) = after_required (instantiate program.declarations (record { parameter_count = 0; terms = item.terms }) []) go r1 in
+        let context : Context = record { declarations = program.declarations; environment = environment } in
+        let (layout, layout_is, r3) = after_required (type_layout context item.type) _ r2 in
+        let (bytes, _, r4) = after_required (contents item context layout) _ r3 in
+        let addresses = range (placement.of_static item.id) layout.size in
+        let block = new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit) in
+        let new : Block = record block { writable = item.writable } in
+        let (made, makes, r5) = done_first (allocate program.declarations.target new layout.align memory) _ r4 in
+        let same : memory ++ [ new ] ≡ later =
+          ap (λ (it : Pointer × Memory). it.1) (after_allocate program.declarations.target new layout.align memory made makes) ∙ same_done r5 in
+        let own : cost slack new ≡ layout.size + slack = refl in
+        let its : statics_room (item ∷ []) ≡ layout.size + slack + 0 = static_costs item environment layout env_is layout_is in
+        ap (taken slack) (sym same) ∙ omega (taken_append slack memory [ new ], own, its)
+
+    loaded_room : (items : List Static) (memory later : Memory) → add_statics program placement contents items memory ≡ done later
+        → taken slack later ≡ taken slack memory + statics_room items
+    loaded_room [] memory later is = ap (taken slack) (sym (same_done is)) ∙ omega
+    loaded_room (item ∷ rest) memory later is =
+        let (larger, adds, more) = done_first (add_static program placement contents item memory) _ is in
+        omega (static_loaded item memory larger adds, loaded_room rest larger later more)
+
+  -- ## What it proves
+
+  abbrev G : ℕ → {A : Type 0} → Then A → Run A → ℕ → Type 0
+  G n Post t room = Good program slack n Post (root t) room
+
+  -- What leaves the room as it was.
+  abbrev Same : {A : Type 0} → ℕ → Then A
+  Same room _ later = later ≡ room
+
+  faulty : (n : ℕ) {A : Type 0} {Q : Then A} (room : ℕ) → G n Q (node fault) room
+  faulty zero _ = tt
+  faulty (suc n) room = at_node_of program slack (suc n) fault room tt
+
+  gives_back : (n : ℕ) {A : Type 0} (a : A) (room : ℕ) → G n (Same room) (pure a) room
+  gives_back zero _ _ = tt
+  gives_back (suc n) a room = at_node_of program slack (suc n) (ret a) room refl
+
+  then_so : (n : ℕ) {A B : Type 0} {Q : Then B} (t : Run A) (next : A → Run B) (room : ℕ)
+      → G n (Same room) t room → ((a : A) → G n Q (next a) room) → G n Q (t >>= next) room
+  then_so n {Q} t next room it each = first_then program slack next n t room
+      (weaker program slack n n omega (λ a later same. subst⁻¹ (λ r. G n Q (next a) r) same (each a)) (root t) room it)
+
+  when_found : (n : ℕ) {A B : Type 0} {Q : Then B} (found : Option A) (next : A → Run B) (room : ℕ)
+      → ((a : A) → found ≡ some a → G n Q (next a) room) → G n Q (or_fault found >>= next) room
+  when_found n {Q} (some a) next room each = subst⁻¹ (λ t. G n Q t room) (pure-bind a next) (each a refl)
+  when_found n {Q} none next room _ = subst⁻¹ (λ t. G n Q t room) (fault-bind next) (faulty n room)
+
+  or_faulty : (n : ℕ) {A : Type 0} (found : Option A) (room : ℕ) → G n (Same room) (or_fault found) room
+  or_faulty n (some a) room = gives_back n a room
+  or_faulty n none room = faulty n room
+
+  reserved : (n : ℕ) {A : Type 0} {Q : Then A} (needed : Bool) (kind : Room) (t : Run A) (room : ℕ)
+      → G n Q t room → G n Q (reserving needed kind t) room
+  reserved n false kind t room it = it
+  reserved zero true kind t room it = tt
+  reserved (suc n) true kind t room it = at_node_of program slack (suc n) (op (inl (reserve kind)) λ _. t) room (less program slack n (root t) room it)
+
+  acts : (n : ℕ) (action : Option Action) (room : ℕ) → Act action → G n (Same room) (run_action action) room
+  acts n none room _ = faulty n room
+  acts zero (some _) room _ = tt
+  acts (suc n) (some action) room it = at_node_of program slack (suc n) (map_children or_fault action) room (by_node action it)
+    where
+      by_node : (action : Action) → Act (some action) → Good program slack (suc n) (Same room) (map_children or_fault action) room
+      by_node (ret _) _ = refl
+      by_node fault _ = tt
+      by_node (choose _ next) _ = λ choice. or_faulty n (next choice) room
+      by_node (op (inl (abort _)) _) it = it
+      by_node (op (inl (system_call _ _)) next) _ = λ answer. or_faulty n (next answer) room
+      by_node (op (inl (on_world (plain (load _ _ _)))) next) _ = λ answer. or_faulty n (next answer) room
+      by_node (op (inl (on_world (plain (store _ _ _ _)))) next) _ = λ answer. or_faulty n (next answer) room
+      by_node (op (inl (on_world (plain (find_static _)))) next) _ = λ answer. or_faulty n (next answer) room
+      by_node _ never = absurd never
+
+  run_is : (target : Target) (it : Rvalue) (context : Context) (action : Option Action) → rvalue_calm context it ≡ true
+      → run_rvalue target it action ≡ run_action action
+  run_is target (intrinsic (M.system_call _) _) context action _ = refl
+  run_is target (intrinsic (M.repeat _) _) context action _ = refl
+  run_is target (intrinsic (M.fetch _ _ _) _) context action never = absurd (cc only never)
+  run_is target _ context action _ = refl
+
+  both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+  both true b is = (refl, is)
+  both false _ never = absurd (cc only never)
+
+  nans_chosen : (n : ℕ) (value : Option Value) (room : ℕ) → G n (Same room) (choose_nans value) room
+  nans_chosen n value room = by_need n (holds_of value has_nan)
+    where
+      by_need : (n : ℕ) (needs : Bool) → G n (Same room) (cond needs (node (choose ω pure)) (pure 0)) room
+      by_need n false = gives_back n 0 room
+      by_need zero true = tt
+      by_need (suc n) true = at_node_of program slack (suc n) (choose ω pure) room λ choice. gives_back n choice room
+
+  either : (n : ℕ) {A : Type 0} {Q : Then A} (test : Bool) {a b : Run A} (room : ℕ) → G n Q a room → G n Q b room → G n Q (cond test a b) room
+  either n true room yes' _ = yes'
+  either n false room _ no' = no'
+
+  aborts : (n : ℕ) {A : Type 0} {Q : Then A} (kind : AbortKind) (room : ℕ) → is_tame kind ≡ true → G n Q (aborting kind) room
+  aborts zero kind room _ = tt
+  aborts (suc n) kind room ok = at_node_of program slack (suc n) (op (inl (abort kind)) absurd) room (tamed kind ok)
+    where
+      tamed : (kind : AbortKind) → is_tame kind ≡ true → Tame kind
+      tamed type_overflow never = absurd (cc only never)
+      tamed M.user_abort _ = tt
+      tamed M.stack_overflow _ = tt
+      tamed M.heap_overflow _ = tt
+      tamed M.table_overflow _ = tt
+
+  -- The functions, up to a number of steps.
+  abbrev Callees : ℕ → Type 0
+  Callees n = (id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete) (room : ℕ)
+      → room + needed + slack < address_space program.declarations.target
+      → G n (Same room) (enter program (invoke (record { id = id; generic_args = [] }) values result)) room
+
+  last_of : (a b c d e : Bool) → (a && b && c && d && e) ≡ true → ((a && b && c && d) ≡ true) × (e ≡ true)
+  last_of true true true true e is = (refl, is)
+  last_of false _ _ _ _ never = absurd (cc only never)
+  last_of true false _ _ _ never = absurd (cc only never)
+  last_of true true false _ _ never = absurd (cc only never)
+  last_of true true true false _ never = absurd (cc only never)
+
+  -- Storage is allocated and freed.
+  begins : (context : Context) (n : ℕ) (ty : M.Ty) (layout : Layout) → type_layout context ty ≡ some layout → (room : ℕ)
+      → Fits program slack layout.size layout.align room
+      → G n (λ _ later. later ≡ room + (layout.size + slack)) (run_action (begin_storage context ty)) room
+  begins context zero ty layout is room fits = tt
+  begins context (suc n) ty layout is room fits =
+      let (own, own_is, layout_is) = found_bind (concrete context ty) _ is in
+      let same : begin_storage context ty ≡ performs (on_memory (allocate_stack layout.size layout.align)) (λ pointer. some (ptr pointer)) =
+        rw (own_is, layout_is) refl in
+      subst⁻¹ (λ action. G (suc n) (λ _ later. later ≡ room + (layout.size + slack)) (run_action action) room) same
+        (at_node_of program slack (suc n) (op (inl (on_memory (allocate_stack layout.size layout.align))) λ pointer. pure (ptr pointer)) room
+          (fits, λ pointer. gives_back n (ptr pointer) (room + (layout.size + slack))))
+
+  ends : (context : Context) (n : ℕ) (ty : M.Ty) (layout : Layout) → type_layout context ty ≡ some layout → (value : Value) (room : ℕ)
+      → G n (λ _ later. later ≡ room) (run_action (end_storage context ty value)) (room + (layout.size + slack))
+  ends context n ty layout is value room = by_pointer n (as_pointer value) refl
+    where
+      frees : Option Pointer → Option Action
+      frees found = bind found λ pointer. performs (on_memory (free_stack pointer layout.size)) λ _. some unit
+
+      by_pointer : (n : ℕ) (found : Option Pointer) → as_pointer value ≡ found
+          → G n (λ _ later. later ≡ room) (run_action (end_storage context ty value)) (room + (layout.size + slack))
+      by_pointer zero _ _ = tt
+      by_pointer (suc n) none there =
+          let same : end_storage context ty value ≡ none = rw (is, there) refl in
+          subst⁻¹ (λ action. G (suc n) (λ _ later. later ≡ room) (run_action action) (room + (layout.size + slack))) same (faulty (suc n) _)
+      by_pointer (suc n) (some pointer) there =
+          let same : end_storage context ty value ≡ frees (some pointer) = rw (is, there) refl in
+          subst⁻¹ (λ action. G (suc n) (λ _ later. later ≡ room) (run_action action) (room + (layout.size + slack))) same
+            (at_node_of program slack (suc n) (op (inl (on_memory (free_stack pointer layout.size))) λ _. pure unit) (room + (layout.size + slack))
+              λ _. let back : room + (layout.size + slack) - (layout.size + slack) ≡ room = omega in
+                subst⁻¹ (λ r. G n (Same room) (pure unit) r) back (gives_back n unit room))
+
+  mod _ (context : Context) (types : List M.Ty) (steps : ℕ) (callees : (n : ℕ) → n ≤ steps → Callees n) where
+    finishing : (n : ℕ) (locals : Locals) (target : M.Local) (value : Value) (room : ℕ)
+        → G n (Same room) (finish_with context types locals target value) room
+    finishing n locals target value room = or_faulty n _ room
+
+    calls : (n : ℕ) → n ≤ suc steps → (id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete) (room : ℕ)
+        → room + needed + slack < address_space program.declarations.target
+        → G n (Same room) (trigger (inr (invoke (record { id = id; generic_args = [] }) values result))) room
+    calls zero _ _ _ _ _ _ _ _ = tt
+    calls (suc n) within id needed has values result room fits =
+        at_node_of program slack (suc n) (op (inr (invoke (record { id = id; generic_args = [] }) values result)) pure) room
+          (weaker program slack n n omega (λ value later same. subst⁻¹ (λ r. G n (Same room) (pure value) r) same (gives_back n value room))
+            (root (enter program (invoke (record { id = id; generic_args = [] }) values result))) room (callees n omega id needed has values result room fits))
+
+    mutual
+      statement : (it : Statement) (n : ℕ) → n ≤ suc steps → (allowed : ℕ) → calm rooms slack context it allowed ≡ true → (locals : Locals) (room : ℕ)
+          → room + allowed + slack < address_space program.declarations.target
+          → G n (Same room) (run_statement context types it locals) room
+      statement (assign target rvalue) n within allowed ok locals room fits =
+          then_so n _ (finish_with context types locals target) room
+            (subst⁻¹ (λ t. G n (Same room) t room) (run_is context.declarations.target rvalue context (evaluate context locals rvalue) ok)
+              (acts n (evaluate context locals rvalue) room (rvalue_acts context locals rvalue ok)))
+            λ value. finishing n locals target value room
+      statement (M.store place source) n within allowed ok locals room fits =
+          then_so n _ _ room (nans_chosen n (read context locals source) room) λ nans.
+          then_so n _ _ room (acts n _ room (store_acts context locals place source nans ok)) λ _. gives_back n (normally locals) room
+      statement (M.call target (function id []) arguments) n within allowed ok locals room fits =
+          let (needed, has) = holds_some (room_of rooms id) ok in
+          let enough = holds_at (λ needed. leb needed allowed) ok has in
+          when_found n (some (record { id = id; generic_args = [] })) _ room λ callee callee_is.
+          when_found n (traverse (read context locals) arguments) _ room λ values _.
+          when_found n (bind (get_elem? types target) (concrete context)) _ room λ result _.
+          then_so n _ (finish_with context types locals target) room
+            (subst (λ callee. G n (Same room) (trigger (inr (invoke callee values result))) room) (same_some callee_is)
+              (calls n within id needed has values result room (grind only (enough, fits))))
+            λ value. finishing n locals target value room
+      statement (with_storage target ty body) n within allowed ok locals room fits =
+          let (layout, layout_is) = holds_some (type_layout context ty) ok in
+          let holds = holds_at (λ (layout : Layout). ltb 0 layout.align && eqb (4096 % layout.align) 0 && leb (layout.size + 4096) slack && leb (layout.size + slack) allowed
+            && calm_body rooms slack context body (allowed - (layout.size + slack))) ok layout_is in
+          let (sizes, body_ok) = last_of (ltb 0 layout.align) (eqb (4096 % layout.align) 0) (leb (layout.size + 4096) slack) (leb (layout.size + slack) allowed)
+            (calm_body rooms slack context body (allowed - (layout.size + slack))) holds in
+          let some_align : 0 < layout.align = grind_qf only sizes in
+          let in_slack : layout.size + 4096 ≤ slack = grind_qf only sizes in
+          let divides : 4096 % layout.align ≡ 0 = grind_qf only sizes in
+          let in_room : layout.size + slack ≤ allowed = grind_qf only sizes in
+          let taken_now = room + (layout.size + slack) in
+          first_then program slack _ n (run_action (begin_storage context ty)) room
+            (weaker program slack n n omega
+              (λ pointer later same. subst⁻¹ (λ r. G n (Same room) _ r) same
+                (when_found n (write context types locals target pointer) _ taken_now λ inner _.
+                 first_then program slack _ n (run_body context types body inner) taken_now
+                   (weaker program slack n n omega
+                     (λ flow later same. subst⁻¹ (λ r. G n (Same room) _ r) same
+                       (first_then program slack _ n (run_action (end_storage context ty pointer)) taken_now
+                         (weaker program slack n n omega
+                           (λ _ later same. subst⁻¹ (λ r. G n (Same room) (pure flow) r) same (gives_back n flow room))
+                           _ taken_now (ends context n ty layout layout_is pointer room))))
+                     _ taken_now (body_calm body n within (allowed - (layout.size + slack)) body_ok inner taken_now omega))))
+              _ room (begins context n ty layout layout_is room (some_align, divides, in_slack, omega)))
+      statement (M.cond condition on_true on_false) n within allowed ok locals room fits =
+          let (yes_ok, no_ok) = both _ _ ok in
+          when_found n (bind (read context locals condition) as_bool) _ room λ holds _.
+          either n holds room (body_calm on_true n within allowed yes_ok locals room fits) (body_calm on_false n within allowed no_ok locals room fits)
+      statement (switch source arms) n within allowed ok locals room fits =
+          when_found n (bind (read context locals source) as_bits) _ room λ bits _. arms_calm arms n within allowed ok bits locals room fits
+      statement (block body) n within allowed ok locals room fits =
+          then_so n _ _ room (body_calm body n within allowed ok locals room fits) λ flow. gives_back n (after_block flow) room
+      statement (loop body) n within allowed ok locals room fits =
+          loops program slack _ (Same room) (suc steps)
+            (λ n within current later same. subst⁻¹ (λ r. G n (λ it later. elim it [ inl a' ↦ Same room a' later | inr b ↦ Same room b later ]) _ r) same
+              (weaker program slack n n omega (elim [ inl _ ↦ λ _ it. it | inr _ ↦ λ _ it. it ]) _ room
+                (then_so n _ (λ flow. pure (after_iteration flow)) room (body_calm body n within allowed ok current room fits)
+                  λ flow. gives_back n (after_iteration flow) room)))
+            n within locals room refl
+      statement (M.exit depth) n within allowed ok locals room fits = gives_back n (exiting depth locals) room
+      statement (M.return source) n within allowed ok locals room fits = or_faulty n _ room
+      statement (label _) n within allowed ok locals room fits = gives_back n (normally locals) room
+      statement (M.abort kind) n within allowed ok locals room fits = aborts n kind room ok
+      statement M.unreachable n within allowed ok locals room fits = faulty n room
+      statement _ n within allowed never locals room fits = absurd (cc only never)
+
+      arms_calm : (it : Arms) (n : ℕ) → n ≤ suc steps → (allowed : ℕ) → calm_arms rooms slack context it allowed ≡ true → (bits : ℕ) (locals : Locals)
+          (room : ℕ) → room + allowed + slack < address_space program.declarations.target
+          → G n (Same room) (run_arms context types it bits locals) room
+      arms_calm (arm keys body rest) n within allowed ok bits locals room fits =
+          let (one, others) = both _ _ ok in
+          either n (is_some (find (eqb bits) keys)) room (body_calm body n within allowed one locals room fits)
+            (arms_calm rest n within allowed others bits locals room fits)
+      arms_calm (otherwise body) n within allowed ok bits locals room fits = body_calm body n within allowed ok locals room fits
+
+      body_calm : (it : Body) (n : ℕ) → n ≤ suc steps → (allowed : ℕ) → calm_body rooms slack context it allowed ≡ true → (locals : Locals) (room : ℕ)
+          → room + allowed + slack < address_space program.declarations.target
+          → G n (Same room) (run_body context types it locals) room
+      body_calm skip n within allowed ok locals room fits = gives_back n (normally locals) room
+      body_calm (first ⨾ rest) n within allowed ok locals room fits =
+          let (one, others) = both _ _ ok in
+          then_so n _ (and_then (run_body context types rest)) room
+            (reserved n (is_some (late_method first)) for_tables _ room (statement first n within allowed one locals room fits))
+            (elim [
+              | normally after ↦ body_calm rest n within allowed others after room fits
+              | exiting depth after ↦ gives_back n (exiting depth after) room
+              | returning value ↦ gives_back n (returning value) room
+            ])
+
+  -- A function that the check accepts, if those that it calls are fine for as many steps.
+  function_good : (steps : ℕ) → ((n : ℕ) → n ≤ steps → Callees n) → (n : ℕ) → n ≤ suc steps → (f : Function) (needed : ℕ) → calm_function f needed ≡ true
+      → (values : List Value) (result : Concrete) (room : ℕ) → room + needed + slack < address_space program.declarations.target
+      → G n (Same room) (denotation program.declarations f [] values result) room
+  function_good steps callees n within f needed ok values result room fits =
+      reserved n true for_frame _ room (reserved n (builds_tables f) for_tables _ room
+        (when_found n (context_of program.declarations f []) _ room λ context context_is.
+          let (starts, body_ok) = both (can_start context f) (calm_body rooms slack context f.body needed)
+            (holds_at (λ context. can_start context f && calm_body rooms slack context f.body needed) ok context_is) in
+          let goes : goes_on context f values result ≡ true = rw starts refl in
+          subst⁻¹ (λ test. G n (Same room) (cond test (or_fault (check_result context f result) >>= λ _. run_function context f values) (aborting type_overflow)) room) goes
+            (when_found n (check_result context f result) _ room λ _ _.
+             when_found n (only_if (have_types context values f.parameters) (get_elem? values)) _ room λ locals _.
+             then_so n (run_body context (local_types f) f.body locals) _ room
+               (body_calm context (local_types f) steps callees f.body n within needed body_ok locals room fits)
+               λ flow. or_faulty n (returned_value context f.result flow) room)))
+
+  listed : (table : Rooms) (test : FunctionId × ℕ → Bool) (id needed : ℕ) → all test table ≡ true → room_of table id ≡ some needed → test (id, needed) ≡ true
+  listed [] test id needed _ never = absurd (cc only never)
+  listed ((own, room) ∷ rest) test id needed ok is =
+      let (first, others) = both (test (own, room)) (all test rest) ok in
+      by_test (eqb own id)
+        (λ yes.
+          let same_id : own ≡ id = grind_qf only yes in
+          let same_room : room ≡ needed = same_some (rw yes at is) in
+          subst (λ r. test (id, r) ≡ true) same_room (subst (λ i. test (i, room) ≡ true) same_id first))
+        (λ no. listed rest test id needed others (rw no at is))
+
+  -- A function without MIR whose code asks for no `type_overflow` and leaves the stack storage as it was, whatever memory and the
+  -- functions that it calls answer.
+  abbrev pub Quiet : FunctionId → Type 0
+  Quiet id = (program.functions id ≡ none)
+      × ((n : ℕ) (values : List Value) (result : Concrete) (room : ℕ) → G n (Same room) (program.foreign id values result) room)
+
+  mod _ (ok : calm_program ≡ true) (quiet : (id : FunctionId) → is_kernel kernels id ≡ true → Quiet id) where
+    functions_good : (steps n : ℕ) → n ≤ steps → Callees n
+    functions_good _ zero _ = λ _ _ _ _ _ _ _. tt
+    functions_good zero (suc n) never = absurd omega
+    functions_good (suc steps) (suc n) within = λ id needed has values result room fits.
+        let listed_holds = listed rooms (λ (it : FunctionId × ℕ).
+          cond (is_kernel kernels it.0) true (holds_of (program.functions it.0) λ f. calm_function f it.1)) id needed ok has in
+        by_test (is_kernel kernels id) (λ yes.
+          let (no_mir, code) = quiet id yes in
+          subst⁻¹ (λ found. G (suc n) (Same room) (tree_for program found (invoke (record { id = id; generic_args = [] }) values result)) room) no_mir
+            (reserved (suc n) true for_frame _ room (code (suc n) values result room))) λ mir.
+        let holds : holds_of (program.functions id) (λ f. calm_function f needed) ≡ true = rw mir at listed_holds in
+        let (f, there) = holds_some (program.functions id) holds in
+        subst⁻¹ (λ found. G (suc n) (Same room) (tree_for program found (invoke (record { id = id; generic_args = [] }) values result)) room) there
+          (function_good steps (functions_good steps) (suc n) omega f needed (holds_at (λ f. calm_function f needed) holds there) values result room fits)
+
+    -- A call of a function in the table, wherever it is made: good for any number of steps, and the room is as it was afterwards.
+    pub call_good : (n id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete) (room : ℕ)
+        → room + needed + slack < address_space program.declarations.target
+        → Good program slack n (λ _ later. later ≡ room) (root (enter program (invoke (record { id = id; generic_args = [] }) values result))) room
+    call_good n = functions_good n n omega
+
+    -- The program's one thread, about to make its first call.
+    pub first_call_good : (id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete) (world : World)
+        → taken slack world.memory + needed + slack < address_space program.declarations.target
+        → (n : ℕ) → GoodState program slack n (running [ new_thread (invoke (record { id = id; generic_args = [] }) values result) ] world)
+    first_call_good id needed has values result world fits zero = (taken slack world.memory, omega, tt)
+    first_call_good id needed has values result world fits (suc n) = (taken slack world.memory, omega,
+        weaker program slack n n omega (λ value later _. returns n value later)
+          (root (enter program (invoke (record { id = id; generic_args = [] }) values result))) (taken slack world.memory)
+          (call_good n id needed has values result (taken slack world.memory) fits))
+      where
+        returns : (n : ℕ) (value : Value) (later : ℕ) → G n (Back program slack (suc n) []) (pure value) later
+        returns zero _ _ = tt
+        returns (suc n) value later = at_node_of program slack (suc n) (ret value) later tt
+
+    -- Where no run faults (the verdict's part), `NeverFaults` holds of the program's start.
+    pub never_faults : (id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete) (world : World)
+        → taken slack world.memory + needed + slack < address_space program.declarations.target
+        → let from = running [ new_thread (invoke (record { id = id; generic_args = [] }) values result) ] world in
+          ((trace : List Event) → Steps program from (halted faulted trace) → ⊥) → NeverFaults program from
+    never_faults id needed has values result world fits no_fault =
+        let good = first_call_good id needed has values result world fits in
+        (λ outcome trace steps. fine outcome trace steps good, λ later steps. always_place program slack good later steps)
+      where
+        from : State
+        from = running [ new_thread (invoke (record { id = id; generic_args = [] }) values result) ] world
+
+        fine : (outcome : Outcome) (trace : List Event) → Steps program from (halted outcome trace) → ((n : ℕ) → GoodState program slack n from) → Fine outcome
+        fine faulted trace steps _ = no_fault trace steps
+        fine (aborted type_overflow) trace steps good = never_overflows program slack good trace steps
+        fine (aborted M.user_abort) _ _ _ = tt
+        fine (aborted M.stack_overflow) _ _ _ = tt
+        fine (aborted M.heap_overflow) _ _ _ = tt
+        fine (aborted M.table_overflow) _ _ _ = tt
+        fine (returned _) _ _ _ = tt
+        fine stopped _ _ _ = tt
+
+    -- And of the state that a program with its statics in memory starts in.
+    pub start_never_faults : (id needed : ℕ) → room_of rooms id ≡ some needed → (values : List Value) (result : Concrete)
+        → statics_room program.statics + needed + slack < address_space program.declarations.target
+        → (from : State) → Starts program (invoke (record { id = id; generic_args = [] }) values result) from
+        → ((trace : List Event) → Steps program from (halted faulted trace) → ⊥) → NeverFaults program from
+    start_never_faults id needed has values result fits from (placement, is) no_fault = by_memory (initial_memory program placement) refl is
+      where
+        invocation : Invocation
+        invocation = invoke (record { id = id; generic_args = [] }) values result
+
+        by_memory : (loaded : Result Memory) → initial_memory program placement ≡ loaded → start invocation loaded ≡ some from → NeverFaults program from
+        by_memory (done memory) loads is =
+            let world : World = record { memory = memory; history = empty_history; sleepers = []; trace = [] } in
+            let there : running [ new_thread invocation ] world ≡ from = same_some is in
+            let (_, _, second) = done_first (add_statics program placement (λ _ _ _. some λ _. uninit) program.statics []) _ loads in
+            let size = loaded_room placement
+              (λ item context layout. bind (value_of_constant program placement item.id context item.initial) (layout.encode (placement.of_nans item.id)))
+              program.statics [] memory second in
+            subst (λ from. NeverFaults program from) there
+              (never_faults id needed has values result world (omega (size, fits))
+                (subst⁻¹ (λ from. (trace : List Event) → Steps program from (halted faulted trace) → ⊥) there no_fault))
+        by_memory undefined _ is =
+            absurd (no_fault [] (subst (λ from. Steps program from (halted faulted [])) (same_some is) (no_steps _)))
+        by_memory impossible _ never = absurd (cc only never)

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "dump",
+    cc_deps = [],
+    proved = False,
+    tags = ["manual"],
+    deps = [
+        "//compiler/antt",
+        "//compiler/backend/abi/ffi/foreign",
+        "//compiler/backend/abi/layout",
+        "//compiler/backend/bodies:mir_library",
+        "//compiler/backend/build/specializing",
+        "//compiler/backend/codegen",
+        "//compiler/backend/passes/quick-specialize:specializer",
+        "//compiler/backend/object",
+        "//compiler/base",
+        "//compiler/cli",
+        "//compiler/cli/dump/forwarding",
+        "//compiler/driver",
+        "//compiler/driver/files",
+        "//compiler/engine",
+        "//compiler/limits",
+        "//compiler/mir",
+        "//compiler/pool",
+        "//compiler/proving/quote",
+        "//compiler/resolve",
+        "//compiler/types",
+        "//library/std",
+    ],
+)

@@ -1,0 +1,358 @@
+-- What else the proof asks of a kernel, once for all kernels over lines: it writes only its output (`line_fits`), reads no more than its table says
+-- (`line_sem`), and gives words (`line_words`). And the kernels that the repository has: `own_cmul_conj`, `own_fir16`,
+-- `own_dot_conj`, `own_corr32`, `own_cmul_conj_sf` and, with one more number, `own_fir_any`. Those of the Fourier transforms
+-- are in FftKernels.antt.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleLists.Cases use both_true, by_test
+from VspaCode.Kernels use LineKernel, LineKernelWith, inputs_ask, number_asks, with_number
+from VspaTranslation.Footprint use WritesFit
+from VspaTranslation.HuntU use Agree, SemReads
+from VspaTranslation.KernelCode use Small
+from VspaTranslation.KernelEnds use halves_over
+from VspaTranslation.KernelReads use Known, agree_split, known_of, word_same
+from VspaTranslation.KernelTable use halves, line_reads, reads_after, with_lines, with_reads
+from VspaTranslation.KernelWrites use map_upto_ext, run_other
+from VspaTranslation.KernelWords use map_long
+from VspaTranslation.Kernels use after_first, arg, blocks, line_at_number, line_count, line_k, line_made, line_number, with_k
+from VspaTranslation.LineKernelRuns use AllSmall, Proper, Shaped, first_input, line_facts
+from VspaTranslation.Settles use GivesWords
+use VspaTranslation.Mir as V
+from native.Bool use eqb
+from native.List use drop, get_or, length
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, ◌≡◌
+from vspa.Vspa.Kernels use cmad_lane, cmul_conj, cmul_word, copies, dot_conj, dot_conj_long, dot_total, fir16, fir16_from, fir16_word, half, hfx, unh, upto, zipped
+use vspa.Vspa.Formula as F
+from vspa.Vspa.Bounds use sadd_lt
+from vspa.Vspa.F32 use F32, f32_neg
+from vspa.Vspa.Ops use fneg, smad, st_hfx_bits
+from vspa.Vspa.Theorems use st_hfx_mag_lt
+
+mod _ (sym : String) (kernel : LineKernel) where
+  pub line_fits : (args : List ℕ) (m : V.Mem) → (line_k sym kernel).pre args ≡ true
+      → WritesFit args ((0, 128 * kernel.lines (line_count kernel args)) ∷ []) m ((line_k sym kernel).sem args m).1
+  line_fits args m pre =
+      let (_, _, line, _, _) = line_facts kernel (arg args 0) (after_first args) (line_count kernel args) pre in
+      ((omega line, omega refl, tt), λ h (apart, _).
+        run_other (arg args 0 / 2) (omega line) (λ g. get_or (line_made kernel m args) g 0) (32 * kernel.lines (line_count kernel args)) 0 m h
+          (elim apart [
+            | inl lo ↦ inl (omega (lo, line))
+            | inr hi ↦ inr (omega (hi, line))
+          ]))
+
+  blocks_same : (p m : V.Mem) (y out n : ℕ) (fs : List (ℕ → ℕ)) (xs : List ℕ) → inputs_ask y out n fs xs ≡ true → Agree p m (reads_after n fs xs)
+      → blocks p n fs xs ≡ blocks m n fs xs
+  blocks_same p m y out n [] _ _ _ = refl
+  blocks_same p m y out n (f ∷ fs) (x ∷ xs) asks agree =
+      let (line, _, _, more) = first_input y out n f fs x xs asks in
+      let (here, there) = agree_split p m (halves (x / 2) (64 * f n)) (reads_after n fs xs) agree in
+      rw (map_upto_ext (λ g. V.read_word p (x / 2 + 2 * g)) (λ g. V.read_word m (x / 2 + 2 * g)) 0 (32 * f n) λ g _ lt.
+            word_same p m (x / 2) (64 * f n) (x / 2 + 2 * g) (omega line) here (omega refl) (omega lt) (omega line),
+          blocks_same p m y out n fs xs more there) refl
+  blocks_same p m y out n (_ ∷ _) [] never _ = absurd (cc only never)
+
+  pub line_sem : SemReads (line_k sym kernel) (line_reads kernel)
+  line_sem args p m pre agree =
+      let n : ℕ = line_count kernel args in
+      let (_, _, _, _, inputs) = line_facts kernel (arg args 0) (after_first args) n pre in
+      rw (blocks_same p m (arg args 0) (kernel.lines n) n kernel.inputs (after_first args) inputs agree) refl
+
+  pub line_words : GivesWords (line_k sym kernel)
+  line_words _ _ = (omega, halves_over _ _ _)
+
+-- The same for a kernel with one more number: with the number of the call it is a kernel without.
+mod _ (sym : String) (kernel : LineKernelWith) where
+  its_pre : (args : List ℕ) → (with_k sym kernel).pre args ≡ true → (line_k sym (line_at_number kernel args)).pre args ≡ true
+  its_pre args pre = (both_true (number_asks kernel (line_number kernel args)) _ pre).1
+
+  pub with_fits : (args : List ℕ) (m : V.Mem) → (with_k sym kernel).pre args ≡ true
+      → WritesFit args ((0, 128 * kernel.lines (line_count (line_at_number kernel args) args)) ∷ []) m ((with_k sym kernel).sem args m).1
+  with_fits args m pre = line_fits sym (line_at_number kernel args) args m (its_pre args pre)
+
+  pub with_sem : SemReads (with_k sym kernel) (with_reads kernel)
+  with_sem args p m pre agree = line_sem sym (line_at_number kernel args) args p m (its_pre args pre) agree
+
+  pub with_words : GivesWords (with_k sym kernel)
+  with_words args = line_words sym (line_at_number kernel args) args
+
+-- ## `own_cmul_conj(y, a, b, n)` (kernels/cmul_conj/CmulConj.lean)
+
+abbrev products : (n : ℕ) → List (List ℕ) → List ℕ
+products n (a ∷ b ∷ []) = cmul_conj n a b
+products _ _ = []
+
+-- `conj(a) * b` for `n` lines. It loads four lines of each input past those that it uses.
+abbrev pub own_cmul_conj : LineKernel
+own_cmul_conj = record {
+  lines = λ n. n;
+  inputs = (λ n. n + 4) ∷ (λ n. n + 4) ∷ [];
+  made = λ n from. products n from;
+}
+
+zipped_long : (f : ℕ → ℕ → ℕ) (count : ℕ) (xs ys : List ℕ) → count ≤ length xs → count ≤ length ys → length (zipped f count xs ys) ≡ count
+zipped_long _ zero _ _ _ _ = refl
+zipped_long _ (suc _) [] _ h _ = absurd (omega h)
+zipped_long _ (suc _) (_ ∷ _) [] _ h = absurd (omega h)
+zipped_long f (suc count) (x ∷ xs) (y ∷ ys) h k = ap (λ n. suc n) (zipped_long f count xs ys (omega h) (omega k))
+
+zipped_small : (f : ℕ → ℕ → ℕ) → ((x y : ℕ) → f x y < 4294967296) → (count : ℕ) (xs ys : List ℕ) → Small (zipped f count xs ys)
+zipped_small f each zero _ _ _ = omega
+zipped_small f each (suc _) [] _ _ = omega
+zipped_small f each (suc _) (_ ∷ _) [] _ = omega
+zipped_small f each (suc count) (x ∷ xs) (y ∷ ys) zero = each x y
+zipped_small f each (suc count) (x ∷ xs) (y ∷ ys) (suc i) = zipped_small f each count xs ys i
+
+half_small : (x : ℕ) → hfx x < 65536
+unfolding hfx st_hfx_bits
+half_small x = by_test (f32_neg x)
+    (λ yes. rw yes (omega (st_hfx_mag_lt x)))
+    (λ no'. rw no' (omega (st_hfx_mag_lt x)))
+
+cmul_small : (a b : ℕ) → cmul_word a b < 4294967296
+unfolding cmul_word
+cmul_small a b = omega (half_small _, half_small _)
+
+pub cmul_conj_proper : Proper own_cmul_conj
+cmul_conj_proper = record { long = long; words = words }
+  where
+    long : (n : ℕ) (from : List (List ℕ)) → Shaped n own_cmul_conj.inputs from → length (own_cmul_conj.made n from) ≡ 32 * own_cmul_conj.lines n
+    long n (a ∷ b ∷ []) (la, (lb, _)) = zipped_long cmul_word (32 * n) a b (omega la) (omega lb)
+    long n [] never = absurd never
+    long n (_ ∷ []) (_, never) = absurd never
+    long n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) = absurd never
+
+    words : (n : ℕ) (from : List (List ℕ)) → Shaped n own_cmul_conj.inputs from → AllSmall from → Small (own_cmul_conj.made n from)
+    words n (a ∷ b ∷ []) (_, (_, _)) _ = zipped_small cmul_word cmul_small (32 * n) a b
+    words n [] never _ = absurd never
+    words n (_ ∷ []) (_, never) _ = absurd never
+    words n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) _ = absurd never
+
+abbrev pub cmul_conj_k : V.Foreign
+cmul_conj_k = line_k "own_cmul_conj" own_cmul_conj
+
+-- ## `own_fir16(y, x, h, n)` (kernels/fir16/Fir16.lean)
+
+abbrev filtered : (n : ℕ) → List (List ℕ) → List ℕ
+filtered n (x ∷ h ∷ []) = fir16 n x h
+filtered _ _ = []
+
+-- 16 taps over `n` lines of samples. The window reaches into the line after them, and one more is loaded; the taps are one line for any `n`.
+abbrev pub own_fir16 : LineKernel
+own_fir16 = record {
+  lines = λ n. n;
+  inputs = (λ n. n + 2) ∷ (λ _. 1) ∷ [];
+  made = λ n from. filtered n from;
+}
+
+fir_long : (count : ℕ) (x h : List ℕ) → length (fir16_from count x h) ≡ count
+fir_long zero _ _ = refl
+fir_long (suc count) x h = ap (λ n. suc n) (fir_long count (drop 1 x) h)
+
+fir_small : (count : ℕ) (x h : List ℕ) → Small (fir16_from count x h)
+unfolding fir16_word
+fir_small zero _ _ _ = omega
+fir_small (suc count) x h zero = omega (half_small _, half_small _)
+fir_small (suc count) x h (suc i) = fir_small count (drop 1 x) h i
+
+pub fir16_proper : Proper own_fir16
+fir16_proper = record { long = long; words = words }
+  where
+    long : (n : ℕ) (from : List (List ℕ)) → Shaped n own_fir16.inputs from → length (own_fir16.made n from) ≡ 32 * own_fir16.lines n
+    long n (x ∷ h ∷ []) _ = fir_long (32 * n) x h
+    long n [] never = absurd never
+    long n (_ ∷ []) (_, never) = absurd never
+    long n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) = absurd never
+
+    words : (n : ℕ) (from : List (List ℕ)) → Shaped n own_fir16.inputs from → AllSmall from → Small (own_fir16.made n from)
+    words n (x ∷ h ∷ []) _ _ = fir_small (32 * n) x h
+    words n [] never _ = absurd never
+    words n (_ ∷ []) (_, never) _ = absurd never
+    words n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) _ = absurd never
+
+abbrev pub fir16_k : V.Foreign
+fir16_k = line_k "own_fir16" own_fir16
+
+-- ## `own_dot_conj(sum, a, b, n)` (kernels/dot_conj/DotConj.lean)
+
+abbrev summed : (n : ℕ) → List (List ℕ) → List ℕ
+summed n (a ∷ b ∷ []) = dot_conj n a b
+summed _ _ = []
+
+-- The sum of `conj(a) * b` over `2 n` lines, as one line. It loads four lines of `a` and three of `b` past those that it uses.
+abbrev pub own_dot_conj : LineKernel
+own_dot_conj = record {
+  lines = λ _. 1;
+  inputs = (λ n. 2 * n + 4) ∷ (λ n. 2 * n + 3) ∷ [];
+  made = λ n from. summed n from;
+}
+
+lane_small : (a b c d e : F32) → cmad_lane a b c d e < 4294967296
+unfolding cmad_lane
+lane_small a b c d e = sadd_lt _ _
+
+total_small : (p : ℕ) (a b : List ℕ) (lines count : ℕ) → dot_total p a b lines count < 4294967296
+unfolding dot_total
+total_small p a b lines zero = omega
+total_small p a b lines (suc k) = by_test (eqb p 0)
+    (λ yes. rw yes (lane_small _ _ _ _ _))
+    (λ no'. rw no' (lane_small _ _ _ _ _))
+
+copies_small : (count re im : ℕ) → re < 4294967296 → im < 4294967296 → Small (copies count re im)
+unfolding copies
+copies_small zero _ _ _ _ _ = omega
+copies_small (suc _) re im r _ zero = r
+copies_small (suc _) re im _ i (suc zero) = i
+copies_small (suc count) re im r i (suc (suc k)) = copies_small count re im r i k
+
+dot_small : (n : ℕ) (a b : List ℕ) → Small (dot_conj n a b)
+unfolding dot_conj
+dot_small n a b = copies_small 16 _ _ (total_small 0 a b (2 * n) 16) (total_small 1 a b (2 * n) 16)
+
+pub dot_conj_proper : Proper own_dot_conj
+dot_conj_proper = record { long = long; words = words }
+  where
+    long : (n : ℕ) (from : List (List ℕ)) → Shaped n own_dot_conj.inputs from → length (own_dot_conj.made n from) ≡ 32 * own_dot_conj.lines n
+    long n (a ∷ b ∷ []) _ = dot_conj_long n a b
+    long n [] never = absurd never
+    long n (_ ∷ []) (_, never) = absurd never
+    long n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) = absurd never
+
+    words : (n : ℕ) (from : List (List ℕ)) → Shaped n own_dot_conj.inputs from → AllSmall from → Small (own_dot_conj.made n from)
+    words n (a ∷ b ∷ []) _ _ = dot_small n a b
+    words n [] never _ = absurd never
+    words n (_ ∷ []) (_, never) _ = absurd never
+    words n (_ ∷ _ ∷ _ ∷ _) (_, (_, never)) _ = absurd never
+
+abbrev pub dot_conj_k : V.Foreign
+dot_conj_k = line_k "own_dot_conj" own_dot_conj
+
+-- ## Their tables
+
+-- The table of a program that calls one kernel over lines, and the four.
+abbrev pub cmul_conj_table : V.Kernels
+cmul_conj_table = with_lines (("own_cmul_conj", own_cmul_conj) ∷ [])
+
+pub cmul_conj_known : Known cmul_conj_table cmul_conj_k
+cmul_conj_known = known_of cmul_conj_table cmul_conj_k (line_reads own_cmul_conj) refl (line_sem "own_cmul_conj" own_cmul_conj)
+
+abbrev pub fir16_table : V.Kernels
+fir16_table = with_lines (("own_fir16", own_fir16) ∷ [])
+
+pub fir16_known : Known fir16_table fir16_k
+fir16_known = known_of fir16_table fir16_k (line_reads own_fir16) refl (line_sem "own_fir16" own_fir16)
+
+abbrev pub dot_conj_table : V.Kernels
+dot_conj_table = with_lines (("own_dot_conj", own_dot_conj) ∷ [])
+
+pub dot_conj_known : Known dot_conj_table dot_conj_k
+dot_conj_known = known_of dot_conj_table dot_conj_k (line_reads own_dot_conj) refl (line_sem "own_dot_conj" own_dot_conj)
+
+-- ## A kernel that is given by a formula for one word
+
+-- As Lean's `LineKernel.el` gives it: word `g` of the output from the count and the inputs. Nothing is left to show but that it is a word. So a filter
+-- with a line of taps, or a sum that comes as one line, need no proof of their own.
+abbrev pub by_word : (lines : ℕ → ℕ) → List (ℕ → ℕ) → (ℕ → List (List ℕ) → ℕ → ℕ) → LineKernel
+by_word lines inputs word = record { lines = lines; inputs = inputs; made = λ n from. map (word n from) (upto 0 (32 * lines n)) }
+
+all_small : (f : ℕ → ℕ) → ((g : ℕ) → f g < 4294967296) → (count from : ℕ) → Small (map f (upto from count))
+unfolding upto
+all_small f each zero from i = omega
+all_small f each (suc count) from zero = each from
+all_small f each (suc count) from (suc i) = all_small f each count (suc from) i
+
+pub by_word_proper : (lines : ℕ → ℕ) (inputs : List (ℕ → ℕ)) (word : ℕ → List (List ℕ) → ℕ → ℕ) → ((n : ℕ) (from : List (List ℕ)) (g : ℕ) → word n from g < 4294967296)
+    → Proper (by_word lines inputs word)
+by_word_proper lines inputs word each = record {
+  long = λ n from _. map_long (word n from) 0 (32 * lines n);
+  words = λ n from _ _. all_small (word n from) (each n from) (32 * lines n) 0;
+}
+
+-- ## `own_corr32(y, a, b, n)` (kernels/corr32/Corr32.lean)
+
+-- The word of `specs/Formula.antt` in the kernel's crate.
+unfoldable pub corr32_word : (n : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+corr32_word n a b g =
+    hfx (F.folded 0 (λ k k_sum. cmad_lane (unh (half b (2 * k))) (unh (half a (2 * (g + k)))) (unh (half b (2 * k + 1))) (unh (half a (2 * (g + k) + 1))) k_sum) 32)
+    + hfx (F.folded 0 (λ k k_sum. cmad_lane (fneg (unh (half b (2 * k + 1)))) (unh (half a (2 * (g + k)))) (unh (half b (2 * k))) (unh (half a (2 * (g + k) + 1))) k_sum) 32) * 2 ^ 16
+
+abbrev corr32_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+corr32_at n (a ∷ b ∷ []) = corr32_word n a b
+corr32_at _ [] = λ _. 0
+corr32_at _ (_ ∷ []) = λ _. 0
+corr32_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+-- How well a line of 32 complex values fits at each place. It loads two lines of samples after the `n` that have an output.
+abbrev pub own_corr32 : LineKernel
+own_corr32 = by_word (λ n. n) ((λ n. n + 2) ∷ (λ _. 1) ∷ []) corr32_at
+
+pub corr32_proper : Proper own_corr32
+unfolding corr32_word
+corr32_proper = by_word_proper _ _ corr32_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → corr32_at n from g < 4294967296
+    small n (a ∷ b ∷ []) g = omega (half_small _, half_small _)
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_fir_any(y, x, h, n, t)` (kernels/fir_any/FirAny.lean)
+
+unfoldable pub fir_any_word : (n t : ℕ) (a b : List ℕ) (g : ℕ) → ℕ
+fir_any_word n t a b g =
+    hfx (F.folded 0 (λ k k_sum. smad (unh (half b k)) (unh (half a (2 * (g + k) + 0))) k_sum) t)
+    + hfx (F.folded 0 (λ k k_sum. smad (unh (half b k)) (unh (half a (2 * (g + k) + 1))) k_sum) t) * 2 ^ 16
+
+abbrev fir_any_at : (t n : ℕ) → List (List ℕ) → ℕ → ℕ
+fir_any_at t n (a ∷ b ∷ []) = fir_any_word n t a b
+fir_any_at _ _ [] = λ _. 0
+fir_any_at _ _ (_ ∷ []) = λ _. 0
+fir_any_at _ _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+-- `t` real taps, from 13 to 33, over `2 n` lines of samples.
+abbrev pub own_fir_any : LineKernelWith
+own_fir_any = record {
+  lines = λ n. 2 * n;
+  inputs = (λ n. 2 * n + 3) ∷ (λ _. 1) ∷ [];
+  least = 13; most = 33;
+  made = λ n t from. map (fir_any_at t n from) (upto 0 (32 * (2 * n)));
+}
+
+pub fir_any_proper : (t : ℕ) → Proper (with_number own_fir_any t)
+unfolding fir_any_word
+fir_any_proper t = by_word_proper _ _ (fir_any_at t) small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → fir_any_at t n from g < 4294967296
+    small n (a ∷ b ∷ []) g = omega (half_small _, half_small _)
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega
+
+-- ## `own_cmul_conj_sf(y, h, f, n)` (kernels/cmul_conj_sf/CmulConjSf.lean)
+
+unfoldable pub cmul_conj_sf_word : (n : ℕ) (h f : List ℕ) (g : ℕ) → ℕ
+cmul_conj_sf_word n h f g =
+    hfx (cmad_lane (get_or h (2 * g) 0) (get_or f (2 * g) 0) (get_or h (2 * g + 1) 0) (get_or f (2 * g + 1) 0) 0)
+    + hfx (cmad_lane (fneg (get_or h (2 * g + 1) 0)) (get_or f (2 * g) 0) (get_or h (2 * g) 0) (get_or f (2 * g + 1) 0) 0) * 2 ^ 16
+
+abbrev cmul_conj_sf_at : (n : ℕ) → List (List ℕ) → ℕ → ℕ
+cmul_conj_sf_at n (h ∷ f ∷ []) = cmul_conj_sf_word n h f
+cmul_conj_sf_at _ [] = λ _. 0
+cmul_conj_sf_at _ (_ ∷ []) = λ _. 0
+cmul_conj_sf_at _ (_ ∷ _ ∷ _ ∷ _) = λ _. 0
+
+-- `conj(h) * f` for inputs in single precision, 16 numbers in a line, so two lines of each make one. It loads four lines of both past those that it uses.
+abbrev pub own_cmul_conj_sf : LineKernel
+own_cmul_conj_sf = by_word (λ n. n) ((λ n. 2 * n + 4) ∷ (λ n. 2 * n + 4) ∷ []) cmul_conj_sf_at
+
+pub cmul_conj_sf_proper : Proper own_cmul_conj_sf
+unfolding cmul_conj_sf_word
+cmul_conj_sf_proper = by_word_proper _ _ cmul_conj_sf_at small
+  where
+    small : (n : ℕ) (from : List (List ℕ)) (g : ℕ) → cmul_conj_sf_at n from g < 4294967296
+    small n (h ∷ f ∷ []) g = omega (half_small _, half_small _)
+    small n [] g = omega
+    small n (_ ∷ []) g = omega
+    small n (_ ∷ _ ∷ _ ∷ _) g = omega

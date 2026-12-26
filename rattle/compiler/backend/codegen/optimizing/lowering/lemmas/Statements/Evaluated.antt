@@ -283,9 +283,7 @@ mod _ {pass : Lowering} {it : Run} {graph : Graph} (fits : Fits it graph pass) w
       let (own, is_scalar, is_type) =
         by_kind _ (fits.is_sound.kind shape found describes) is_kind in
       (own,
-        ap (λ target. concrete_type target it.context.environment (ty_of ty)) (is_for_x86 it)
-          ∙ is_concrete
-          ∙ ap some is_scalar,
+        is_concrete ∙ ap some is_scalar,
         is_type)
 
   pub has_kind : (ty : Ty) (kind : Scalar) (value : Value)
@@ -659,10 +657,7 @@ mod _ (old middle new : Lowering) (local : ℕ) (ty : Ty) (size align : ℕ)
                   fits.is_sound.layout shape concrete_ty describes in
                 let number =
                   is_it _ (has_size, has_align) ∙ ap of_extent (sym extent) ∙ agrees layout in
-                let on_x86 =
-                  ap (λ target. concrete_type target it.context.environment (ty_of ty))
-                    (is_for_x86 it)
-                  ∙ is_concrete in
+                let on_x86 = is_concrete in
                 rw (is_measure it known, on_x86, has_layout, ← number, is_for_x86 it) (n,
                     sym (small_bits n is_small),
                     record { is_plain = refl; each = λ _ _. (refl, refl) })

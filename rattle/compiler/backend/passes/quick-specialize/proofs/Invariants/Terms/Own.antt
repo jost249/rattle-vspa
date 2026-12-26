@@ -9,11 +9,13 @@ from Rattle.mir.specs.Types.TyTerm use Term
 from Rattle.mir.types use rvalue-GenericArg as GenericArg
 from Rattle.specializer.contracts {𝓁} use terms-Terms-invariant-as-written as IsTerms
 use Rattle.specializer.crate.given {𝓁} as goal
+from Rattle.specializer.specs.Internal.Terms.Narrow use all_fit_words
 from Rattle.specializer.specs.Internal.Terms.Reading use Picks, PicksKnown
 from Rattle.specializer.specs.Internal.Terms.Table use graph_of
 from Rattle.specializer.specs.Lemmas.Terms.Reading use HasParameters, HasTerms, Reading
 from Rattle.specializer.specs.Lemmas.Terms.Recipes use Closing
 from Rattle.specializer.specs.Valid.Terms use IsValidTerms
+from std.Bool use true
 from std.List use List, ◌++◌
 from std.Path use ◌≡◌
 
@@ -50,11 +52,20 @@ terms-own-read = record {
         λ parameters-at.
           IsValidTerms now.terms.old
           × Reading now.args.terms.old now.terms.old
-              (HasParameters (graph_of now.terms.old) now.terms.old.own parameters-at);
+              (HasParameters (graph_of now.terms.old) now.terms.old.own parameters-at)
+          × (now.terms.old.noted ≡ now.args.terms.old.noted);
   terms = λ now.
       (done : List Term) × (now.args.generics.now.terms ≡ done ++ now.terms-iterator)
       × Reading now.args.terms.old now.terms.old (
           HasTerms (graph_of now.terms.old) now.terms.old.own now.args.generics.now.parameter_count
             done)
-      × IsValidTerms now.terms.old;
+      × IsValidTerms now.terms.old
+      × (now.terms.old.noted ≡ now.args.terms.old.noted);
+}
+
+abbrev pub terms-own-lengths_fit : goal.terms-own-lengths_fit-given {0}
+terms-own-lengths_fit = record {
+  loop-length = λ now.
+      (done : List Term) × (now.args.generics.now.terms ≡ done ++ now.length-iterator)
+      × (all_fit_words now.word done ≡ true);
 }

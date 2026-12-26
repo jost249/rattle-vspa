@@ -1,0 +1,350 @@
+-- Entering a function that T1 translates: its arguments and the twin's entry locals are related,
+-- and nothing of its memory is a slot yet.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from RattleDenotation.Context use Context, has_type, have_types
+from RattleDenotation.Expressions use Locals
+from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use FunctionId, Local, Ty
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, ptr
+from RattleLists.Cases use both_true, by_test, none_or_some
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from RattleLists.Elements use at_front, is_below
+from RattleMemory.Memory use Memory
+from VspaTranslation.Alloc use alloc_grows, among_words, fn_block_free, fn_block_run, fn_blocks_apart, fn_top_grows, fn_words_free, wide_at, wide_no_block, wide_run, wide_two, words_distinct
+from VspaTranslation.Frames use Clear, clear_within
+from VspaTranslation.Held use Held
+from VspaTranslation.Relation use InSlot, base_of, plain_frame, Among, Distinct, Good, below_of_kind, FieldIs, Holds, WideIs, Map, Rel, kind_not_wide, kind_typed, retype, word_ty_found
+from VspaTranslation.Params use ArgWords, ParamIs, ParamsKnown, filled, params_hold
+from VspaTranslation.EnumLayout use EnumsOK
+from VspaTranslation.StructLayout use StructsOK
+from VspaTranslation.Relation use Rows
+from VspaTranslation.Translate use Tree, blanks, deep_tree, only_tags, u32w, widest, enum_trees, enum_words, fn_trees, fn_variants, struct_words, words_in
+from VspaTranslation.Translate use Res, Slotted, Decls, Word, body_storage, field_words, fn_arity, fn_cx, fn_in_frame, fn_params, named_def, named_words, numbered, Made, only_variant, params_ok, struct_words, fn_hidden, fn_size, fn_top, fn_wide, fn_words, more_words, words_at, fn_start, next_from, kind_of, temps, word_ty
+from RattleLanguage.Target use bits32, little_endian
+use VspaTranslation.Mir as V
+from native.List use get_elem?, length, length-append
+from std.Bool use cond, Bool, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub have_types_nth : (context : Context) (values : List Value) (types : List Ty) (l : ℕ) (x : Value)
+    → have_types context values types ≡ true → get_elem? values l ≡ some x
+    → (ty : Ty) × (get_elem? types l ≡ some ty) × (has_type context x ty ≡ true)
+have_types_nth context [] _ l x _ never = absurd (none-ne-some x never)
+have_types_nth context (value ∷ values) [] l x never _ = absurd (cc only never)
+have_types_nth context (value ∷ values) (ty ∷ types) zero x typed at =
+    let (first, _) = both_true _ _ typed in
+    (ty, refl, subst (λ y. has_type context y ty ≡ true) (some-injective _ _ at) first)
+have_types_nth context (value ∷ values) (ty ∷ types) (suc l) x typed at =
+    let (_, rest) = both_true _ _ typed in
+    have_types_nth context values types l x rest at
+
+-- The blocks' first local lies after the struct locals' words.
+pub start_from : (types : Decls) (out : Option Res) (f : R.Function) → fn_top types f ≤ fn_start types out f
+start_from types none f = omega refl
+start_from types (some _) f = omega refl
+
+pub start_after : (types : Decls) (out : Option Res) (f : R.Function) → length f.parameters + length f.variables ≤ fn_start types out f
+start_after types out f = omega (fn_top_grows types f, start_from types out f)
+
+-- The variants of an enum local with structs in them have the words of their trees; a struct has one tree.
+fn_trees_rows : (types : Decls) (f : R.Function) (l : Local) (ts : List Tree) → fn_trees types f l ≡ some ts → Rows (fn_variants types f l) ts
+fn_trees_rows types f l ts at = by_test (ltb l (length f.parameters))
+    (λ yes. absurd (none-ne-some _ (rw yes at at)))
+    (λ no.
+      let (ty, ty_is, r) = bind_found (get_elem? (f.parameters ++ f.variables) l) _ (rw no at at) in
+      rw ty_is (rows (struct_words types.defs f.generics.terms ty) (enum_words types.defs f.generics.terms ty) (enum_trees types.defs f.generics.terms ty)
+        (deep_tree types.defs f.generics.terms ty) r))
+  where
+    rows : (sw : Option (List Word)) (ew : Option (List (List Word))) (et : Option (List Tree)) (dt : Option Tree)
+        → cond (is_some sw || is_some ew) none (elim et [ | some us ↦ some us | none ↦ bind dt λ t. some (t ∷ []) ]) ≡ some ts
+        → Rows (elim sw [ | some _ ↦ none | none ↦ elim ew [ | some vs ↦ some vs | none ↦ bind et λ us. some (map words_in us) ] ]) ts
+    rows none none (some us) _ is = ap (map words_in) (some-injective _ _ is)
+    rows none none none (some t) is = (t, sym (some-injective _ _ is))
+    rows none none none none never = absurd (none-ne-some _ never)
+    rows (some _) _ _ _ never = absurd (none-ne-some _ never)
+    rows none (some _) _ _ never = absurd (none-ne-some _ never)
+
+pub entry_good : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String) (out : Option Res)
+    (f : R.Function) → Good (fn_cx types foreigns names out f) (next_from types (fn_start types out f) f)
+entry_good types foreigns names out f = record {
+  locals_below = rw (length-append f.parameters f.variables)
+    (omega (alloc_grows (fn_size types f) f.variables (length f.parameters) (fn_start types out f), start_after types out f));
+  slot_between = λ _ _ never. absurd (none-ne-some _ never);
+  slot_no_word = λ _ _ never. absurd (none-ne-some _ never);
+  slots_apart = λ _ _ _ _ _ never. absurd (none-ne-some _ never);
+  pinned_kind = λ l pl. by_found l (bind (get_elem? (f.parameters ++ f.variables) l) word_ty) refl pl;
+  block_kind = λ l bw at.
+    let (other, fu) = fn_block_free types (fn_start types out f) f l bw (start_after types out f) at in
+    by_test (fn_hidden f l)
+      (λ yes. absurd (grind_qf only (rw yes at other)))
+      (λ no. (rw no (is_none _ (rw no at other)), rw no refl, fu));
+  block_below = λ l b w at.
+    let (_, lo, hi) = fn_block_run types (fn_start types out f) f l b w (start_after types out f) at in (hi, omega lo);
+  block_apart = λ l l' b w b' w'. fn_blocks_apart types (fn_start types out f) f l l' b w b' w' (start_after types out f);
+  wide_kind = λ l ws at.
+    let (_, ty, ks, _, _, has, _, _, _) = run l ws at in
+    let (other, fu, _) = fn_words_free types f l ty ks has in
+    by_test (fn_hidden f l)
+      (λ yes. absurd (grind_qf only (rw yes at other)))
+      (λ no. (rw no (is_none _ (rw no at other)), refl, rw no refl, fu,
+        wide_no_block types f (fn_start types out f) l ws at));
+  wide_word = λ l ws at i it.
+    let (s, ty, ks, lo, hi, has, ws_is, le, top) = run l ws at in
+    let (other, _, _) = fn_words_free types f l ty ks has in
+    let from : s + more_words (some ks) ≤ fn_start types out f = omega (start_from types out f, top) in
+    let grow = alloc_grows (fn_size types f) f.variables (length f.parameters) (fn_start types out f) in
+    elim (among_words i l s ks (subst (Among i) ws_is it)) [
+      | inl same ↦
+          (omega (same, hi, le, top, from, grow),
+           subst⁻¹ (λ j. kind_of (fn_cx types foreigns names out f) j ≡ none) same
+             (by_test (fn_hidden f l) (λ yes. absurd (grind_qf only (rw yes at other))) (λ no. rw no (is_none _ (rw no at other)))),
+           λ _ _ never. absurd (none-ne-some _ never))
+      | inr (first, last) ↦
+          (omega (last, top, from, grow),
+           elim (none_or_some (kind_of (fn_cx types foreigns names out f) i)) [
+             | inl free ↦ free
+             | inr (k, kind) ↦
+                 absurd (omega (below_of_kind (fn_cx types foreigns names out f) i k kind, length-append f.parameters f.variables, first, le))
+           ],
+           λ _ _ never. absurd (none-ne-some _ never))
+    ];
+  wide_apart = λ l l' ws ws' at at' differ. wide_two (fn_words types f) (f.parameters ++ f.variables) 0
+    (length (f.parameters ++ f.variables)) l l' ws ws' omega at at' differ;
+  wide_distinct = λ l ws at.
+    let (s, _, ks, _, hi, _, ws_is, le, _) = run l ws at in
+    subst⁻¹ Distinct ws_is (words_distinct l s ks (omega (hi, le)));
+  trees_rows = fn_trees_rows types f;
+  out_below = out_at out;
+  out_alone = out_only out;
+}
+  where
+    run : (l : ℕ) (ws : List (ℕ × Word)) → fn_wide types f l ≡ some ws
+        → (s : ℕ) × (ty : Ty) × (ks : List Word) × (0 ≤ l) × (l < length f.parameters + length f.variables)
+          × (fn_words types f l ty ≡ some ks) × (ws ≡ words_at l s ks) × (length f.parameters + length f.variables ≤ s)
+          × (s + more_words (some ks) ≤ fn_top types f)
+    run l ws at =
+        let (s, ty, ks, lo, hi, has, ws_is, le, top) =
+          wide_run (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables)) l ws at in
+        let len = length-append f.parameters f.variables in
+        (s, ty, ks, lo, omega (hi, len), has, ws_is, omega (le, len), omega top)
+    out_at : (out : Option Res) (ow : ℕ × ℕ × Made) → (fn_cx types foreigns names out f).out ≡ some ow
+        → ow.0 < next_from types (fn_start types out f) f
+    out_at none ow never = absurd (none-ne-some _ never)
+    out_at (some res) ow is =
+        let at : fn_top types f ≡ ow.0 = ap (λ (p : ℕ × ℕ × Made). p.0) (some-injective _ _ is) in
+        omega (at, alloc_grows (fn_size types f) f.variables (length f.parameters) (suc (fn_top types f)))
+    out_only : (out : Option Res) (ow : ℕ × ℕ × Made) → (fn_cx types foreigns names out f).out ≡ some ow
+        → (length (f.parameters ++ f.variables) ≤ ow.0)
+          × ((p : Local) (s : ℕ × Slotted) → (fn_cx types foreigns names out f).storage p ≡ some s → InSlot ow.0 s → ⊥)
+          × ((l : Local) (ws : List (ℕ × Word)) → fn_wide types f l ≡ some ws → Among ow.0 ws → ⊥)
+    out_only none ow never = absurd (none-ne-some _ never)
+    out_only (some res) ow is =
+        let at : fn_top types f ≡ ow.0 = ap (λ (p : ℕ × ℕ × Made). p.0) (some-injective _ _ is) in
+        let grow = fn_top_grows types f in
+        let len = length-append f.parameters f.variables in
+        (omega (at, grow, len), (λ _ _ never. absurd (none-ne-some _ never)), λ l ws at_l it.
+          let (s, ty, ks, lo, hi, has, ws_is, le, top) = run l ws at_l in
+          elim (among_words ow.0 l s ks (subst (Among ow.0) ws_is it)) [
+            | inl same ↦ omega (same, hi, at, grow)
+            | inr (first, last) ↦ omega (last, top, at)
+          ])
+    is_none : (o : Option Word) → is_some o ≡ false → o ≡ none
+    is_none none _ = refl
+    is_none (some _) never = absurd (cc only never)
+    by_found : (l : Local) (o : Option Word) → bind (get_elem? (f.parameters ++ f.variables) l) word_ty ≡ o
+        → (fn_cx types foreigns names out f).pinned l ≡ true → (k : Word) × (kind_of (fn_cx types foreigns names out f) l ≡ some k)
+    by_found l none is pl = absurd (grind_qf only (rw is at pl))
+    by_found l (some k) is pl = by_test (fn_hidden f l && not (fn_in_frame types f l))
+      (λ yes. absurd (grind_qf only (rw yes at pl)))
+      (λ no. (k, rw (no, is) refl))
+
+-- What is known of the parameter `l` of type `ty` (one case of `ParamsKnown`).
+abbrev Known : Decls → R.Function → ℕ → Ty → Type 0
+Known types f l ty = ((j : ℕ × Word) × (ws : List (ℕ × Word)) × (fn_wide types f l ≡ some (j ∷ ws))
+        × (struct_words types.defs f.generics.terms ty ≡ some (map (λ (it : ℕ × Word). it.1) (j ∷ ws))) × (fn_variants types f l ≡ none))
+      ⊎ ((fn_wide types f l ≡ none) × (k : Word) × (word_ty ty ≡ some k))
+      ⊎ ((vs : List (List Word)) × (fn_wide types f l ≡ some [ (l, u32w) ]) × (fn_variants types f l ≡ some vs)
+          × (enum_words types.defs f.generics.terms ty ≡ some vs) × (widest vs ≡ 0))
+
+-- Every parameter is a word, a struct whose words `fn_wide` places, or an enum without fields.
+pub params_known : (types : Decls) (f : R.Function) → params_ok types f 0 f.parameters ≡ true
+    → ParamsKnown types.defs f.generics.terms (fn_wide types f) (fn_variants types f) 0 f.parameters
+params_known types f ok = from 0 f.parameters (λ j ty at. ap (get_elem? f.parameters) (omega refl) ∙ at) ok
+  where
+    words_of_struct : (types : Decls) (f : R.Function) (l : ℕ) (ty : Ty) (ks : List Word) → fn_words types f l ty ≡ some ks
+        → is_some (struct_words types.defs f.generics.terms ty) ≡ true → struct_words types.defs f.generics.terms ty ≡ some ks
+    words_of_struct types f l ty ks has struct =
+        let (ks', is, r) = bind_found (named_words types.defs f.generics.terms ty) _ has in
+        elim (none_or_some (struct_words types.defs f.generics.terms ty)) [
+          | inl not_one ↦ absurd (cc only (rw not_one at struct))
+          | inr (ks2, one) ↦ one ∙ sym (rw one refl) ∙ is ∙ ap some (only_if_found _ _ r).1
+        ]
+    -- A parameter with the words of a struct or enum is a struct, or an enum without fields.
+    is_struct : (l : ℕ) (ty : Ty) (ks : List Word) → get_elem? f.parameters l ≡ some ty → fn_words types f l ty ≡ some ks
+        → (is_some (word_ty ty) || ((is_some (struct_words types.defs f.generics.terms ty) || only_tags (enum_words types.defs f.generics.terms ty)) && is_some (fn_words types f l ty))) ≡ true
+        → (is_some (struct_words types.defs f.generics.terms ty) || only_tags (enum_words types.defs f.generics.terms ty)) ≡ true
+    is_struct l ty ks at has here = elim (none_or_some (word_ty ty)) [
+      | inl not_word ↦ grind_qf only (rw not_word at here)
+      | inr (k, word) ↦
+          let typed : bind (get_elem? (f.parameters ++ f.variables) l) word_ty ≡ some k =
+            rw (at_front f.parameters f.variables l (is_below f.parameters l at) ∙ at) word in
+          absurd (grind_qf only (rw typed at (fn_words_free types f l ty ks has).0))
+    ]
+    words_back : (l s : ℕ) (k : Word) (ks : List Word) → map (λ (it : ℕ × Word). it.1) (words_at l s (k ∷ ks)) ≡ k ∷ ks
+    words_back l s k ks = ap (λ xs. k ∷ xs) (rest s ks)
+      where
+        rest : (s : ℕ) (ks : List Word) → map (λ (it : ℕ × Word). it.1) (numbered s ks) ≡ ks
+        rest s [] = refl
+        rest s (k ∷ ks) = ap (λ xs. k ∷ xs) (rest (suc s) ks)
+    from : (l : ℕ) (tys : List Ty) → ((j : ℕ) (ty : Ty) → get_elem? tys j ≡ some ty → get_elem? f.parameters (l + j) ≡ some ty)
+        → params_ok types f l tys ≡ true → ParamsKnown types.defs f.generics.terms (fn_wide types f) (fn_variants types f) l tys
+    from l [] _ _ = tt
+    from l (ty ∷ tys) at ok =
+        let (here, more) = both_true _ _ ok in
+        let at_l : get_elem? f.parameters l ≡ some ty = ap (get_elem? f.parameters) (omega refl) ∙ at 0 ty refl in
+        let (s, wide_at_l) = wide_at (fn_words types f) (f.parameters ++ f.variables) 0 (length (f.parameters ++ f.variables)) l ty
+          (at_front f.parameters f.variables l (is_below f.parameters l at_l) ∙ at_l) in
+        let wide_is : fn_wide types f l ≡ bind (fn_words types f l ty) (λ ks. some (words_at l s ks)) =
+          subst (λ i. fn_wide types f i ≡ bind (fn_words types f i ty) (λ ks. some (words_at i s ks))) (omega refl) wide_at_l in
+        (elim (none_or_some (fn_words types f l ty)) [
+          | inl no_struct ↦
+              let (k, k_is) = is_there (word_ty ty) (grind_qf only (rw no_struct at here)) in
+              inr (inl (wide_is ∙ rw no_struct refl, k, k_is))
+          | inr (ks, has) ↦
+              let ty_at : get_elem? (f.parameters ++ f.variables) l ≡ some ty = at_front f.parameters f.variables l (is_below f.parameters l at_l) ∙ at_l in
+              elim (none_or_some (struct_words types.defs f.generics.terms ty)) [
+                | inl none_is ↦ of_tag l ty s ks ty_at has none_is (grind_qf only (rw none_is at (is_struct l ty ks at_l has here))) (wide_is ∙ rw has refl)
+                | inr (ks', struct) ↦ of_struct l ty s ks has (rw struct refl) (wide_is ∙ rw has refl) (rw (ty_at, struct) refl)
+              ]
+        ], from (suc l) tys (λ j ty' is. ap (get_elem? f.parameters) (omega refl) ∙ at (suc j) ty' is) more)
+      where
+        is_there : {A : Type 0} (x : Option A) → is_some x ≡ true → (a : A) × (x ≡ some a)
+        is_there none never = absurd (cc only never)
+        is_there (some a) _ = (a, refl)
+        of_tag : (l : ℕ) (ty : Ty) (s : ℕ) (ks : List Word) → get_elem? (f.parameters ++ f.variables) l ≡ some ty → fn_words types f l ty ≡ some ks
+            → struct_words types.defs f.generics.terms ty ≡ none → only_tags (enum_words types.defs f.generics.terms ty) ≡ true
+            → fn_wide types f l ≡ some (words_at l s ks) → Known types f l ty
+        of_tag l ty s ks ty_at has none_is tags at = elim (none_or_some (enum_words types.defs f.generics.terms ty)) [
+          | inl missing ↦ absurd (cc only (rw missing at tags))
+          | inr (vs, vs_is) ↦
+              let bare : widest vs ≡ 0 = (eqb-eq-true_iff (widest vs) 0).0 (rw vs_is at tags) in
+              let (ks', named, r) = bind_found (named_words types.defs f.generics.terms ty) _ has in
+              let ks_is : ks ≡ [ u32w ] = sym (only_if_found _ _ r).1 ∙ some-injective _ _ (sym named ∙ rw (none_is, vs_is) refl) ∙ ap (λ (n : ℕ). u32w ∷ blanks n) bare in
+              inr (inr (vs, subst (λ (l' : List Word). fn_wide types f l ≡ some (words_at l s l')) ks_is at, rw (ty_at, none_is, vs_is) refl, vs_is, bare))
+        ]
+        of_struct : (l : ℕ) (ty : Ty) (s : ℕ) (ks : List Word) → fn_words types f l ty ≡ some ks → is_some (struct_words types.defs f.generics.terms ty) ≡ true
+            → fn_wide types f l ≡ some (words_at l s ks) → fn_variants types f l ≡ none → Known types f l ty
+        of_struct l ty s [] has one at _ = absurd (never_empty ty (words_of_struct types f l ty [] has one))
+          where
+            never_empty : (ty : Ty) → struct_words types.defs f.generics.terms ty ≡ some [] → ⊥
+            never_empty ty is =
+                let (da, _, r1) = bind_found (named_def types.defs f.generics.terms ty) _ is in
+                by_test (eqb da.0.generics.parameter_count (length da.1))
+                  (λ yes.
+                    let (fields, _, r2) = bind_found (only_variant da.0.variants) _ (rw yes at r1) in
+                    let (ks, _, r3) = bind_found (field_words f.generics.terms da.1 fields) _ r2 in
+                    let (some_there, same) = only_if_found _ _ r3 in
+                    absurd (cc only (sym some_there ∙ ap (λ (ks : List Word). ltb 0 (length ks)) same)))
+                  (λ no. absurd (none-ne-some _ (rw no at r1)))
+        of_struct l ty s (k ∷ ks) has one at plain =
+            inl ((l, k), numbered s ks, at, words_of_struct types f l ty (k ∷ ks) has one ∙ ap some (sym (words_back l s k ks)), plain)
+
+-- What the parameters' locals hold after the entry code, and that the operands are as many as they.
+abbrev pub ParamsHold : Decls → R.Function → Map → Memory → V.Locals → List Value → Type 0
+ParamsHold types f bm memory ent values =
+    (l : ℕ) (x : Value) → get_elem? values l ≡ some x → ParamIs bm memory ent (fn_variants types f l) (fn_wide types f l) l x
+
+pub entry_params : (types : Decls) (f : R.Function) (context : Context) (bm : Map) (values : List Value) (e ent : V.Locals)
+    (xs : List V.Operand) (memory : Memory) → StructsOK context (struct_words types.defs f.generics.terms)
+    → EnumsOK context (enum_words types.defs f.generics.terms) → params_ok types f 0 f.parameters ≡ true
+    → context.declarations.target.pointer_size ≡ bits32
+    → ArgWords bm memory e values xs → have_types context values f.parameters ≡ true
+    → (length xs ≡ fn_arity types f)
+      × (((j d : ℕ) → get_elem? (fn_params types f) j ≡ some d → ent d ≡ V.entry_locals e xs j) → ParamsHold types f bm memory ent values)
+entry_params types f context bm values e ent xs memory structs enums ok narrow (flat, is_flat, args) typed =
+    let (count, holds) = params_hold context types.defs f.generics.terms structs enums narrow (fn_wide types f) (fn_variants types f) bm memory e ent f.parameters 0 values flat xs
+      (params_known types f ok) typed is_flat args in
+    (count, λ same l x at. subst (λ i. ParamIs bm memory ent (fn_variants types f i) (fn_wide types f i) i x) (omega refl) (holds (filled ent e (fn_params types f) xs same) l x at))
+
+-- `ent`: the twin's locals at the body's start, which hold the arguments' words.
+pub entry_rel : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String) (out : Option Res)
+    (f : R.Function) (context : Context)
+    (bm : Map) (values : List Value) (memory : Memory) (ent : V.Locals)
+    → ParamsHold types f bm memory ent values
+    → context.declarations.target.pointer_size ≡ bits32
+    → context.declarations.target.endianness ≡ little_endian
+    → 4 ≤ min context.declarations.target.int_max_align context.declarations.target.pointer_align
+    → have_types context values f.parameters ≡ true
+    → (a : ℕ) → ((ow : ℕ × ℕ × Made) → (fn_cx types foreigns names out f).out ≡ some ow → ent ow.0 ≡ a)
+    → Rel context bm (base_of (plain_frame memory a)) (fn_cx types foreigns names out f) (get_elem? values) memory ent
+entry_rel types foreigns names out f context bm values memory ent holds narrow little aligned typed a at_out = record {
+  words = λ l k kind. by_value l k (get_elem? values l) refl kind;
+  reach = λ l k kind x at. (word_param l k kind x at).1.2;
+  slots = λ _ _ never. absurd (none-ne-some _ never);
+  blocks_apart = λ _ _ _ _ never. absurd (none-ne-some _ never);
+  above = λ _ _ never. absurd (none-ne-some _ never);
+  unmapped = λ _ _ never. absurd (none-ne-some _ never);
+  wides = λ l ws at. struct_param l ws at (get_elem? values l) refl;
+  pins = λ p _ pp _ a _ at_p _ _ _ _. absurd (no_param p pp (ptr a) at_p);
+  base_in = omega;
+  narrow = narrow;
+  little = little;
+  aligned = aligned;
+  out_same = at_out;
+}
+  where
+    word_param : (l : Local) (k : Word) → kind_of (fn_cx types foreigns names out f) l ≡ some k → (x : Value) → get_elem? values l ≡ some x
+        → (k : Word) × FieldIs bm memory k x (ent l)
+    word_param l k kind x at =
+        let good = entry_good types foreigns names out f in
+        let free : fn_wide types f l ≡ none = kind_not_wide good l kind in
+        subst (λ w. ParamIs bm memory ent (fn_variants types f l) w l x) free (holds l x at)
+    struct_param : (l : Local) (ws : List (ℕ × Word)) → fn_wide types f l ≡ some ws → (found : Option Value) → get_elem? values l ≡ found
+        → WideIs bm memory ent ((fn_cx types foreigns names out f).variants l) ws (VspaTranslation.Relation.unpacked (fn_trees types f l) found)
+    struct_param l ws at none _ = tt
+    struct_param l ws at (some x) has =
+        let (ty, has_ty, _) = have_types_nth context values f.parameters l x typed has in
+        let param : ltb l (length f.parameters) ≡ true = (ltb-eq-true_iff l (length f.parameters)).1 (is_below f.parameters l has_ty) in
+        rw param (subst (λ w. ParamIs bm memory ent (fn_variants types f l) w l x) at (holds l x has))
+    no_param : (p : Local) → (fn_cx types foreigns names out f).pinned p ≡ true → (x : Value) → get_elem? values p ≡ some x → ⊥
+    no_param p pp x at =
+        let (ty, has_ty, _) = have_types_nth context values f.parameters p x typed at in
+        let below : p < length f.parameters = is_below f.parameters p has_ty in
+        by_test (ltb p (length f.parameters))
+          (λ yes. absurd (cc only (rw yes at pp)))
+          (λ no. absurd (grind_qf only (no, below)))
+    by_value : (l : Local) (k : Word) (found : Option Value) → get_elem? values l ≡ found
+        → kind_of (fn_cx types foreigns names out f) l ≡ some k
+        → Holds bm k found (ent l)
+    by_value _ _ none _ _ = tt
+    by_value l k (some x) at kind =
+        let (kx, (is, low, _)) = word_param l k kind x at in
+        let (ty, has_ty, has) = have_types_nth context values f.parameters l x typed at in
+        let front : get_elem? (f.parameters ++ f.variables) l ≡ some ty =
+          at_front f.parameters f.variables l (is_below f.parameters l has_ty) ∙ has_ty in
+        let (j, found_j, kind_j) = RattleLanguage.Proofs.Options.bind_found _ word_ty (kind_typed (fn_cx types foreigns names out f) l k kind).1 in
+        let same_ty : ty ≡ j = some-injective _ _ (sym front ∙ found_j) in
+        (retype context narrow kx k x _ is
+          (subst (λ t. has_type context x t ≡ true) (same_ty ∙ word_ty_found j k kind_j) has), low)
+
+-- `Held` at entry: the blocks are frame words of the function's (a run of locals below `next_from`), in
+-- `[lo, hi)`, which no kept block meets, and Rattle's variables hold nothing yet.
+pub entry_held : (types : Decls) (foreigns : FunctionId → Option V.Foreign) (names : FunctionId → Option String) (out : Option Res)
+    (f : R.Function) (bm : Map) (values : List Value) (m : V.Mem) (T lo hi : ℕ)
+    → length values ≡ length f.parameters → T % 4 ≡ 0 → T ≤ 4294967296 → Clear bm lo hi
+    → lo + 4 * (next_from types (fn_start types out f) f + 1) ≤ T → T ≤ hi
+    → Held (fn_cx types foreigns names out f) T bm (get_elem? values) m
+entry_held types foreigns names out f bm values m T lo hi count even small clear fits below l b w at =
+    let (le, run_lo, run_hi) = fn_block_run types (fn_start types out f) f l b w (start_after types out f) at in
+    let addr : V.frame_addr T b ≡ (T - 4 * (b + 2)) % 4294967296 = refl in
+    let is : V.frame_addr T b ≡ T - 4 * (b + 2) = omega (addr, run_hi, fits, small) in
+    (omega (is, even, run_hi, fits),
+     clear_within (omega (is, run_hi, fits)) (omega (is, run_lo, run_hi, fits, below)) clear,
+     λ x has. absurd (omega (is_below values l has, count, le)))

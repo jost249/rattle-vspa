@@ -29,6 +29,7 @@ from RattleInstances.Program use Instances, IsAmong
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Syntax use FunctionId
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Callee
 from RattleLemmas.Options use IfSome
 from RattlePruning.Names use in_function, in_impl, in_static, in_thread_local, in_type_definition
@@ -122,7 +123,7 @@ mod _ (limits : CompilationConfig) (crates : List Crate) (main : FunctionId)
       (callee : Callee) (id : FunctionId) → IsAmong id (declared callee) → IsDeclarable callee id
 
   pub record FitsShare (it : Share) : Type 0 where
-    pub suits : Suits it.limits it.sources it.declarations source
+    pub suits : Suits x86_64 it.limits it.sources it.declarations source
     pub called : Every IsOwned it.called
 
   pub record FitsOrigin (it : Origin) : Type 0 where

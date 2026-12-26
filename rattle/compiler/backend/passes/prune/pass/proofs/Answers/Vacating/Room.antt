@@ -17,7 +17,8 @@ from native.List use take_of_length-le
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
-from std.Path use refl, sym, ◌∙◌, ◌≡◌
+from Rattle.layout.specs.Word use target_of
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub vacating-room-items_of-loop-unit-preserved :
     goal.vacating-room-items_of-loop-unit-preserved-goal
@@ -53,7 +54,7 @@ vacating-room-add_items-loop-named-preserved known =
 
 pub vacating-room-add_item-returns : goal.vacating-room-add_item-returns-goal
 vacating-room-add_item-returns known = elim known.if-not-matches.branch [
-  | inl way ↦ λ program declared has. (has.0 ∙ sym way.insert.ensures.limits,
+  | inl way ↦ λ program declared has. (has.0 ∙ sym (ap (λ it. it.0) way.insert.ensures.limits),
       way.insert.ensures.items program
         (rw (way.id.ensures.value, known.get-declaration.ensures.value, known.item.ensures.value)
           (declared.each _ (inl refl)))
@@ -117,7 +118,13 @@ vacating-room-room_of-returns known = if_found known.checked_add.result λ room 
         let loaded : known.new.result ≡ Ok known.in_ok-layouts.field-0 = grind_qf in
         let cloned : known.clone.result ≡ known.args.item.now.terms = grind usual in
         rw (loaded, cloned) at
-          (known.new.ensures.sound program target (rw (← known.new.ensures.precedes) includes)))
+          (known.new.ensures.sound program target
+            (rw (← known.new.ensures.precedes)
+              (includes,
+                target
+                ∙ ap target_of
+                    (sym (known.is.ensures.value (grind_qf only known.if-not-is.is))
+                      ∙ known.word.ensures.value)))))
       (sym known.terms_have_values.ensures.value ∙ known.if-not-terms_have_values.is) refl
       (sym known.shape.ensures.value ∙ known.in_ok-shape.is)
       (rw (← known.layout-layout.ensures.value, ← known.align.ensures.value) known.if-align-eq0.is)

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# A program with no IO and no `std`. At x86_64 it is proved and runs; with `--//bazel:target=vspa2` its
+# verdict is about the bare machine, and writes the proved MIR.
+
+load("//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "bare",
+    tags = ["manual"],
+)

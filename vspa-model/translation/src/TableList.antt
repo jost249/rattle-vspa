@@ -1,0 +1,87 @@
+-- The constant tables that a program reads, with the byte addresses that the image gives them.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌
+from RattleLanguage.Syntax use Static, StaticId
+from VspaTranslation.Tables use table_of, table_size
+from VspaTranslation.Translate use TypeDefs
+from RattleLists.Cases use by_test
+from native.Bool use eqb, eqb-eq-true_iff, leb
+from native.List use get_elem?
+from Prim.Native.Nat use ◌%◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌≡◌
+
+pub record Table : Type 0 where
+  -- The static, and where it stands among the program's.
+  pub item : Static
+  pub index : ℕ
+  -- The table's byte address in the image, its half words and how many bytes they are.
+  pub at : ℕ
+  pub words : List ℕ
+  pub size : ℕ
+
+-- Where its half words end.
+abbrev pub table_end : Table → ℕ
+table_end t = t.at + 2 * ((t.size + 1) / 2)
+
+-- What `translate` is told: the address of each static that is a table.
+abbrev pub tables_in : List Table → StaticId → Option ℕ
+tables_in [] _ = none
+tables_in (t ∷ ts) id = cond (eqb t.item.id id) (some t.at) (tables_in ts id)
+
+-- Two tables are two statics, and lie apart.
+abbrev pub apart_from : Table → List Table → Bool
+apart_from t [] = true
+apart_from t (u ∷ us) = not (eqb t.item.id u.item.id) && ((leb (table_end t) u.at || leb (table_end u) t.at) && apart_from t us)
+
+abbrev pub all_apart : List Table → Bool
+all_apart [] = true
+all_apart (t ∷ ts) = apart_from t ts && all_apart ts
+
+-- What a given program shows by `refl`: the tables have these words, and can't be written.
+abbrev pub AreTables : TypeDefs → List Table → Type 0
+AreTables types [] = Unit
+AreTables types (t ∷ ts) = ((table_of types t.item ≡ some t.words) × (table_size types t.item ≡ t.size) × (t.item.writable ≡ false)) × AreTables types ts
+
+-- They are among a program's statics.
+abbrev pub Among : List Static → List Table → Type 0
+Among statics [] = Unit
+Among statics (t ∷ ts) = (get_elem? statics t.index ≡ some t.item) × Among statics ts
+
+-- A run of Rattle's has the tables where the image has them, up to a multiple of 4096. (The proof is about such a run, since a program can ask for the remainder of an address.)
+abbrev pub PlacedAs : (StaticId → ℕ) → List Table → Type 0
+PlacedAs address [] = Unit
+PlacedAs address (t ∷ ts) = (t.at % 4096 ≡ address t.item.id % 4096) × PlacedAs address ts
+
+-- The addresses of `ts` are those that `tables_in all` finds.
+abbrev pub AllAt : (all ts : List Table) → Type 0
+AllAt all [] = Unit
+AllAt all (t ∷ ts) = (tables_in all t.item.id ≡ some t.at) × AllAt all ts
+
+pub all_at : (ts : List Table) → all_apart ts ≡ true → AllAt ts ts
+all_at ts apart = go ts ts (λ _ _ at. at) apart
+  where
+    go : (all ts : List Table) → ((id w : ℕ) → tables_in ts id ≡ some w → tables_in all id ≡ some w) → all_apart ts ≡ true → AllAt all ts
+    go all [] _ _ = tt
+    go all (t ∷ ts) within apart =
+        let (first, rest) = both (apart_from t ts) (all_apart ts) apart in
+        (within t.item.id t.at (rw (same t.item.id) refl),
+         go all ts (λ id w at. within id w (by_test (eqb t.item.id id)
+           (λ yes. absurd (cc only (not_in t ts first, subst (λ i. tables_in ts i ≡ some w) (sym ((eqb-eq-true_iff t.item.id id).0 yes)) at)))
+           (λ no. rw no at))) rest)
+      where
+        same : (n : ℕ) → eqb n n ≡ true
+        same n = (eqb-eq-true_iff n n).1 refl
+
+        both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+        both true _ is = (refl, is)
+        both false _ never = absurd (cc only never)
+
+        not_in : (t : Table) (us : List Table) → apart_from t us ≡ true → tables_in us t.item.id ≡ none
+        not_in t [] _ = refl
+        not_in t (u ∷ us) apart =
+            let (differ, more) = both (not (eqb t.item.id u.item.id)) ((leb (table_end t) u.at || leb (table_end u) t.at) && apart_from t us) apart in
+            let other : eqb u.item.id t.item.id ≡ false = grind_qf only differ in
+            rw other (not_in t us (both (leb (table_end t) u.at || leb (table_end u) t.at) (apart_from t us) more).1)

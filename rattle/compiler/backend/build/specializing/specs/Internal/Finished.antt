@@ -3,6 +3,7 @@
 
 -- What the threads hand over.
 
+from Rattle.layout.specs.Word use target_of
 from Rattle.specializer.specs.Library use IsLibrary
 from Rattle.specializer.types use library-Library as Library
 from Rattle.specializing.specs.Internal.Working use AreWorkedOut
@@ -10,4 +11,7 @@ from Rattle.specializing.types use threads-Work as Work
 
 pub record IsWorkedOut (library : Library) (it : Work) : Type 1 where
   pub if_library :
-      IsLibrary library → AreWorkedOut library.limits it.sources it.declarations it.made it.called
+      IsLibrary library
+      → AreWorkedOut
+          (target_of library.word)
+          library.limits it.sources it.declarations it.made it.called

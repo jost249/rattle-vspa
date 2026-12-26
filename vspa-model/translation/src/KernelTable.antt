@@ -1,0 +1,53 @@
+-- What each kernel reads, and the tables of kernels that a hunt knows: the three of the milestone, and with kernels over lines beside them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌/◌
+from Prim.Native.String use String
+from VspaCode.Kernels use LineKernel, LineKernelWith, with_number
+from VspaTranslation.Kernels use after_first, arg, line_count
+from VspaTranslation.Mir use Foreign, Kernels, same_name
+from std.Bool use cond as pick
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ## What the kernels read
+
+-- `count` half words from `h` on.
+abbrev pub halves : (h count : ℕ) → List ℕ
+halves _ zero = []
+halves h (suc count) = h ∷ halves (suc h) count
+
+-- Lean's `copyReads`, `bitrevReads` and `sumLo2Reads` (`Mir.Foreign.reads`), as lists.
+abbrev pub copy_reads : List ℕ → List ℕ
+copy_reads args = halves (arg args 1 / 2) (64 * arg args 2)
+
+abbrev pub bitrev_reads : List ℕ → List ℕ
+bitrev_reads args = halves (arg args 1 / 2) 2048
+
+abbrev pub sum_lo2_reads : List ℕ → List ℕ
+sum_lo2_reads args = halves (arg args 0 / 2) 64
+
+-- The table of the three kernels, by their symbols.
+abbrev pub vspa_kernels : Kernels
+vspa_kernels g =
+    pick (same_name g.sym "pf_copy_sx") (some copy_reads)
+      (pick (same_name g.sym "pf_bitrev_sx") (some bitrev_reads)
+        (pick (same_name g.sym "pf_sum_lo2_sx") (some sum_lo2_reads) none))
+
+-- The lines of each input, those that are read ahead too (Lean's `LineKernel.g`, `reads`).
+abbrev pub reads_after : (n : ℕ) → List (ℕ → ℕ) → List ℕ → List ℕ
+reads_after n (f ∷ fs) (x ∷ xs) = halves (x / 2) (64 * f n) ++ reads_after n fs xs
+reads_after _ _ _ = []
+
+abbrev pub line_reads : LineKernel → List ℕ → List ℕ
+line_reads kernel args = reads_after (line_count kernel args) kernel.inputs (after_first args)
+
+-- One more number doesn't change what is read.
+abbrev pub with_reads : LineKernelWith → List ℕ → List ℕ
+with_reads kernel = line_reads (with_number kernel 0)
+
+abbrev among : List (String × LineKernel) → Kernels
+among [] _ = none
+among ((sym, kernel) ∷ rest) g = pick (same_name g.sym sym) (some (line_reads kernel)) (among rest g)
+
+-- The three, and a program's kernels over lines.
+abbrev pub with_lines : List (String × LineKernel) → Kernels
+with_lines lines g = elim (vspa_kernels g) [ | some reads ↦ some reads | none ↦ among lines g ]

@@ -1,0 +1,106 @@
+-- `detect_message` as a `LineProgram` (LinesProgram.antt), with all that the theorems ask of it. Made by tests/lines/instance.py from the program's MIR, not by hand;
+-- tests/lines/run.sh says whether it still is that of the folder.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Body, FunctionId, TypeId
+use RattleLanguage.Syntax as M
+from RattleMachine.Machine use State
+from VspaTranslation.LineKernels use fir16_proper, own_fir16, corr32_proper, own_corr32
+from VspaTranslation.KernelList use AllWork
+from VspaTranslation.LineRoutines use Routine, Works, line_routine, line_works
+use VspaTranslation.LinesCallee as C
+use VspaTranslation.LinesProgram as L
+use VspaTranslation.LinesReturn as N
+use VspaTranslation.LinesRuns as R
+use VspaTranslation.LinesTwin as T
+from VspaTranslation.LinesProgram use LineProgram
+from VspaTranslation.MainWalk use on_chip
+from VspaTranslation.MessageIds use pair_id, slice_id
+use VspaTranslation.Mir as V
+from VspaTranslation.Settles use trusts_from
+from VspaTranslation.Walk use NeverFaults
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The ids that the compiler gives `detect_message::main`, `detect_message::detect`, the kernels, `Room` and `Line`: hashes of their paths.
+abbrev pub main_id : FunctionId
+main_id = 0x98353c213d8a158f
+
+abbrev pub callee_id : FunctionId
+callee_id = 0xe31695c579335df9
+
+abbrev pub fir16_id : FunctionId
+fir16_id = 0x3b0ed5d0828582c9
+
+abbrev pub corr32_id : FunctionId
+corr32_id = 0x9dde78d692608749
+
+abbrev pub room_id : TypeId
+room_id = 0x292f05c09b866315
+
+abbrev pub line_id : TypeId
+line_id = 0x4798b64920677db6
+
+abbrev fir16_routine : Routine
+fir16_routine = line_routine "own_fir16" own_fir16
+
+abbrev pub fir16_twin : V.Foreign
+fir16_twin = fir16_routine.twin
+
+pub fir16_works : Works fir16_routine
+fir16_works = line_works "own_fir16" own_fir16 fir16_proper
+
+abbrev corr32_routine : Routine
+corr32_routine = line_routine "own_corr32" own_corr32
+
+abbrev pub corr32_twin : V.Foreign
+corr32_twin = corr32_routine.twin
+
+pub corr32_works : Works corr32_routine
+corr32_works = line_works "own_corr32" own_corr32 corr32_proper
+
+abbrev its_generics : M.Generics
+its_generics = record {parameter_count = 0; terms = M.named_term line_id [] ∷ M.named_term slice_id (0 ∷ []) ∷ M.named_term pair_id (1 ∷ 1 ∷ []) ∷ []}
+
+abbrev its_variables : List M.Ty
+its_variables = M.raw_pointer ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.non_null ∷ M.raw_pointer ∷ M.unit ∷ M.unit ∷ []
+
+abbrev its_body : Body
+its_body = M.seq (M.assign 1 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 22)))) (M.seq (M.assign 2 (M.address_of (M.further (M.deref (M.copy 1) (M.generic 0)) (M.constant M.usize 18)))) (M.seq (M.with_storage 3 (M.generic 2) (M.seq (M.assign 4 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 1)))) M.skip)) (M.seq (M.with_storage 5 (M.generic 2) (M.seq (M.assign 6 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 20)))) M.skip)) (M.seq (M.with_storage 7 (M.generic 2) (M.seq (M.assign 8 (M.address_of (M.further (M.deref (M.copy 0) (M.generic 0)) (M.constant M.usize 21)))) M.skip)) (M.seq (M.call 9 (M.function fir16_id []) (M.copy 1 ∷ M.copy 4 ∷ M.copy 6 ∷ M.constant (M.int M.u32) 17 ∷ [])) (M.seq (M.call 10 (M.function corr32_id []) (M.copy 2 ∷ M.copy 1 ∷ M.copy 8 ∷ M.constant (M.int M.u32) 16 ∷ [])) (M.seq (M.return (M.constant M.unit 0)) M.skip)))))))
+
+abbrev its_code : V.Stmts
+its_code = (V.scons (V.assign 11 (V.binary V.multiply (V.const 22) (V.const 128))) (V.scons (V.assign 11 (V.binary V.add (V.loc 0) (V.loc 11))) (V.scons (V.assign 1 (V.copy (V.loc 11))) (V.scons (V.assign 12 (V.binary V.multiply (V.const 18) (V.const 128))) (V.scons (V.assign 12 (V.binary V.add (V.loc 1) (V.loc 12))) (V.scons (V.assign 2 (V.copy (V.loc 12))) (V.scons (V.assign 17 (V.binary V.multiply (V.const 1) (V.const 128))) (V.scons (V.assign 17 (V.binary V.add (V.loc 0) (V.loc 17))) (V.scons (V.assign 4 (V.copy (V.loc 17))) (V.scons (V.assign 22 (V.binary V.multiply (V.const 20) (V.const 128))) (V.scons (V.assign 22 (V.binary V.add (V.loc 0) (V.loc 22))) (V.scons (V.assign 6 (V.copy (V.loc 22))) (V.scons (V.assign 27 (V.binary V.multiply (V.const 21) (V.const 128))) (V.scons (V.assign 27 (V.binary V.add (V.loc 0) (V.loc 27))) (V.scons (V.assign 8 (V.copy (V.loc 27))) (V.scons (V.call 9 (V.foreign fir16_twin) ((V.loc 1) ∷ (V.loc 4) ∷ (V.loc 6) ∷ (V.const 17) ∷ [])) (V.scons (V.call 10 (V.foreign corr32_twin) ((V.loc 2) ∷ (V.loc 1) ∷ (V.loc 8) ∷ (V.const 16) ∷ [])) (V.scons (V.ret (V.const 0)) V.snil))))))))))))))))))
+
+abbrev pub detect : LineProgram
+detect = record {
+  count = 3584; words = 1792; lines = 56;
+  main_id = main_id; callee_id = callee_id; room_id = room_id; line_id = line_id;
+  kernels = (fir16_id, fir16_routine) ∷ (corr32_id, corr32_routine) ∷ []; tables = []; callee = "detect";
+  callee_generics = its_generics; callee_variables = its_variables; callee_body = its_body; callee_locals = 28; callee_stmts = its_code
+}
+
+pub works : AllWork detect.kernels
+works = (fir16_works, (corr32_works, tt))
+
+pub translated : C.Translated detect
+translated = record { translates = refl; words = ((refl, trusts_from its_code (fir16_works.words, (corr32_works.words, tt))), tt); clean = refl; found = refl; enough = refl; inks = refl; ending = refl; no_array = refl; tables = tt; apart = refl }
+
+pub sizes : T.Sizes detect
+sizes = record { bytes = record { some_bytes = omega; few_bytes = omega }; same = refl; two_halves = omega; stays = refl; returns = refl; other = refl }
+
+pub fitting : T.Fitting detect
+fitting = record { room = omega; frame = omega; names = (refl, (refl, tt)); reply_word = refl; reply_fits = λ _ _ _. refl; tables_fit = refl; apart = refl }
+
+pub checks : (rest : Program) → L.Checks detect rest
+checks _ = record { calm = refl; there = ((refl, refl), ((refl, refl), tt)); callee = refl; enters = λ _. refl; room = refl }
+
+pub shows : (rest : Program) (first : State) (fine : NeverFaults (on_chip (L.line_program detect rest)) first) (at : ℕ) (even : at % 128 ≡ 0)
+    → R.Facts detect sizes.bytes.some_bytes sizes.bytes.few_bytes (L.line_program detect rest) first fine at even
+shows _ _ _ _ _ = record {
+  main = record {
+    called = refl; known = refl; tables = refl; goes = refl; checks = refl; pointer_first = λ _. refl; begins = refl; ends = λ _. refl; zero = λ _. refl; fits = refl
+  };
+  made = _; makes = λ _ _ _ _ _. refl; encoded = _; stores = λ _ _ _ _ _ _ _. refl; address_before = λ _ _ _ _ _ _. refl; receive_is = λ _ _ _ _ _ _. refl;
+  whole = λ _ _ _ _ _ _. refl; load_is = λ _ _ _ _ _ _. refl; address_after = λ _ _ _ _ _ _ _ _. refl; complete_is = λ _ _ _ _ _ _ _ _. refl
+}

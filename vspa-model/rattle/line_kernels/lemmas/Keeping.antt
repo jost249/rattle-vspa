@@ -1,0 +1,216 @@
+-- The code of a line kernel with two inputs, and below with one and with three (`VspaCode.Kernels.line_code`), as a rule of the logic: from the blocks of the clause to the words that
+-- it makes. With this the code keeps the contract that a crate declares for its kernel, and a verdict's hypothesis isn't empty.
+mod Keeping {𝓁} where
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌≤◌
+from Rattle.kernel_words.specs.Lemmas.Blocks {𝓁} use Small, lent, lent_rule, storing_rule, words
+from Rattle.line_kernels.specs use Bytes, LinesReq, LinesReq1, LinesReq3, Share
+from VspaCode.Kernels use Code as Tree_of, LineKernel, line_asks, line_run, loading, loading_all, storing, when_met
+from RattleAssertions.Assertion {𝓁} use Assertion, Resources, ◌∗◌
+from RattleLanguage.Target use little_endian
+from RattleLanguage.Value use Pointer, Value, unit
+from RattleOwnership.Builtin {𝓁} use HasBuiltins
+from RattleOwnership.Setting {𝓁} use Setting, the_base, the_declarations, the_lifetimes, the_machine, the_notes
+from RattleSpecs.Contract {𝓁} use the_logic
+from RattleSpecs.Proofs.SepAssertion {𝓁} use itself
+from RattleSpecs.Proofs.SepScript {𝓁} use by, exact, from, ◌>>=◌, ◌>>◌
+from RattleSpecs.Proofs.SepTriple {𝓁} use strengthen
+from RattleTrees.Tree use pure
+from RattleTriples.Rule {𝓁} use Claim
+from RattleTriples.Triple {𝓁} use Triple
+from native.Bool use eqb, eqb-eq-true_iff, leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.List use length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The numbers of lines, for one count.
+pub record HasTwo (kernel : LineKernel) (n lines first second : ℕ) (made : List ℕ → List ℕ → List ℕ) : Type 0 where
+  pub f : ℕ → ℕ
+  pub g : ℕ → ℕ
+  pub inputs : kernel.inputs ≡ [ f, g ]
+  pub writes : kernel.lines n ≡ lines
+  pub reads_a : f n ≡ first
+  pub reads_b : g n ≡ second
+  pub makes : (a b : List ℕ) → kernel.made n [ a, b ] ≡ made a b
+  -- The clause doesn't say that a word of an input is below 2 ^ 32, but the code only finds such words.
+  pub long : (a b : List ℕ) → length a ≡ 32 * first → length b ≡ 32 * second → length (made a b) ≡ 32 * lines
+  pub words : (a b : List ℕ) → length a ≡ 32 * first → length b ≡ 32 * second → Small a → Small b → Small (made a b)
+
+is_zero : {n : ℕ} → n ≡ 0 → eqb n 0 ≡ true
+is_zero {n} = (eqb-eq-true_iff n 0).1
+
+is_some : {n : ℕ} → 0 < n → ltb 0 n ≡ true
+is_some {n} = (ltb-eq-true_iff 0 n).1
+
+one_of : {a b c d : ℕ} → (a ≤ b) ⊎ (c ≤ d) → (leb a b || leb c d) ≡ true
+one_of {a} {b} {c} {d} (inl le) = rw ((leb-eq-true_iff a b).1 le) refl
+one_of {a} {b} {c} {d} (inr le) = or_so (leb a b) ((leb-eq-true_iff c d).1 le)
+  where
+    or_so : (p : Bool) {q : Bool} → q ≡ true → (p || q) ≡ true
+    or_so true _ = refl
+    or_so false is = is
+
+-- The premises of the clause pass the code's test.
+pub two_met : {kernel : LineKernel} {n lines first second : ℕ} {made : List ℕ → List ℕ → List ℕ} (K : HasTwo kernel n lines first second made)
+    (y a b : ℕ) → LinesReq y a b n lines first second → 0 < lines → 0 < first → 0 < second → line_asks kernel y [ a, b ] n ≡ true
+two_met K y a b req some_lines some_a some_b =
+    rw (K.inputs, K.writes, K.reads_a, K.reads_b, is_some req.pos, (leb-eq-true_iff _ _).1 req.bound, is_zero req.y_line, is_some some_lines,
+        is_zero req.a_line, is_some some_a, one_of req.a_apart, is_zero req.b_line, is_some some_b, one_of req.b_apart)
+      refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ (little : S.declarations.target.endianness ≡ little_endian) where
+  pub two_rule : (c : Claim) {kernel : LineKernel} {n lines first second : ℕ} {made : List ℕ → List ℕ → List ℕ}
+        (K : HasTwo kernel n lines first second made) (y a b : Pointer) (qa qb : Share) (ha hb : Bytes) (into from_a from_b : List ℕ)
+        {F : Assertion} {Q : Value → Assertion}
+      → line_asks kernel y.address [ a.address, b.address ] n ≡ true
+      → length into ≡ 32 * lines → length from_a ≡ 32 * first → length from_b ≡ 32 * second
+      → Triple c (words little y (made from_a from_b) ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ F) (pure unit) Q
+      → Triple c (words little y into ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ F) (line_run kernel (some (y, [ a, b ], n))) Q
+  unfolding loading_all
+  two_rule c {kernel} {n} {lines} {first} {second} {made} K y a b qa qb ha hb into from_a from_b {F} {Q} met l la lb goes =
+      let ends = λ (m : List ℕ). storing y.provenance y.address m (pure unit) in
+      let code : Tree_of =
+        loading a.provenance a.address (32 * first) λ xs. loading b.provenance b.address (32 * second) λ ys. ends (made xs ys) in
+      let same : code ≡ line_run kernel (some (y, [ a, b ], n)) =
+        (λ i. loading a.provenance a.address (32 * sym K.reads_a i) λ xs.
+          loading b.provenance b.address (32 * sym K.reads_b i) λ ys. ends (sym (K.makes xs ys) i))
+        ∙ opened K.f K.g
+        ∙ (λ i. loading_all n (sym K.inputs i) [ a, b ] λ from. ends (kernel.made n from))
+        ∙ when_met _ met in
+      subst (λ t. Triple c (words little y into ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ F) t Q) same (
+        strengthen (by do
+            from [ "y", "a", "b", "f" ]
+            exact [ "a", "y", "b", "f" ] itself)
+          (lent_rule little c qa a (32 * first) ha from_a _ la λ sa.
+            strengthen (by do
+                from [ "a", "y", "b", "f" ]
+                exact [ "b", "y", "a", "f" ] itself)
+              (lent_rule little c qb b (32 * second) hb from_b _ lb λ sb.
+                strengthen (by do
+                    from [ "b", "y", "a", "f" ]
+                    exact [ "y", "a", "b", "f" ] itself)
+                  (storing_rule little c y into (made from_a from_b) (pure unit) (l ∙ sym (K.long from_a from_b la lb))
+                    (K.words from_a from_b la lb sa sb) goes))))
+    where
+      opened : (f g : ℕ → ℕ)
+          → (loading a.provenance a.address (32 * f n) λ xs. loading b.provenance b.address (32 * g n) λ ys.
+              storing y.provenance y.address (kernel.made n [ xs, ys ]) (pure unit))
+            ≡ loading_all n [ f, g ] [ a, b ] λ from. storing y.provenance y.address (kernel.made n from) (pure unit)
+      opened _ _ = refl
+
+-- ## One input
+pub record HasOne (kernel : LineKernel) (n lines first : ℕ) (made : List ℕ → List ℕ) : Type 0 where
+  pub f : ℕ → ℕ
+  pub inputs : kernel.inputs ≡ [ f ]
+  pub writes : kernel.lines n ≡ lines
+  pub reads_a : f n ≡ first
+  pub makes : (a : List ℕ) → kernel.made n [ a ] ≡ made a
+  pub long : (a : List ℕ) → length a ≡ 32 * first → length (made a) ≡ 32 * lines
+  pub words : (a : List ℕ) → length a ≡ 32 * first → Small a → Small (made a)
+
+pub one_met : {kernel : LineKernel} {n lines first : ℕ} {made : List ℕ → List ℕ} (K : HasOne kernel n lines first made)
+    (y a : ℕ) → LinesReq1 y a n lines first → 0 < lines → 0 < first → line_asks kernel y [ a ] n ≡ true
+one_met K y a req some_lines some_a =
+    rw (K.inputs, K.writes, K.reads_a, is_some req.pos, (leb-eq-true_iff _ _).1 req.bound, is_zero req.y_line, is_some some_lines,
+        is_zero req.a_line, is_some some_a, one_of req.a_apart)
+      refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ (little : S.declarations.target.endianness ≡ little_endian) where
+  pub one_rule : (c : Claim) {kernel : LineKernel} {n lines first : ℕ} {made : List ℕ → List ℕ}
+        (K : HasOne kernel n lines first made) (y a : Pointer) (qa : Share) (ha : Bytes) (into from_a : List ℕ)
+        {F : Assertion} {Q : Value → Assertion}
+      → line_asks kernel y.address [ a.address ] n ≡ true
+      → length into ≡ 32 * lines → length from_a ≡ 32 * first
+      → Triple c (words little y (made from_a) ∗ lent little a qa from_a ha ∗ F) (pure unit) Q
+      → Triple c (words little y into ∗ lent little a qa from_a ha ∗ F) (line_run kernel (some (y, [ a ], n))) Q
+  unfolding loading_all
+  one_rule c {kernel} {n} {lines} {first} {made} K y a qa ha into from_a {F} {Q} met l la goes =
+      let ends = λ (m : List ℕ). storing y.provenance y.address m (pure unit) in
+      let code : Tree_of = loading a.provenance a.address (32 * first) λ xs. ends (made xs) in
+      let same : code ≡ line_run kernel (some (y, [ a ], n)) =
+        (λ i. loading a.provenance a.address (32 * sym K.reads_a i) λ xs. ends (sym (K.makes xs) i))
+        ∙ opened K.f
+        ∙ (λ i. loading_all n (sym K.inputs i) [ a ] λ from. ends (kernel.made n from))
+        ∙ when_met _ met in
+      subst (λ t. Triple c (words little y into ∗ lent little a qa from_a ha ∗ F) t Q) same (
+        strengthen (by do
+            from [ "y", "a", "f" ]
+            exact [ "a", "y", "f" ] itself)
+          (lent_rule little c qa a (32 * first) ha from_a _ la λ sa.
+            strengthen (by do
+                from [ "a", "y", "f" ]
+                exact [ "y", "a", "f" ] itself)
+              (storing_rule little c y into (made from_a) (pure unit) (l ∙ sym (K.long from_a la)) (K.words from_a la sa) goes)))
+    where
+      opened : (f : ℕ → ℕ)
+          → (loading a.provenance a.address (32 * f n) λ xs. storing y.provenance y.address (kernel.made n [ xs ]) (pure unit))
+            ≡ loading_all n [ f ] [ a ] λ from. storing y.provenance y.address (kernel.made n from) (pure unit)
+      opened _ = refl
+
+-- ## Three inputs
+pub record HasThree (kernel : LineKernel) (n lines first second third : ℕ) (made : List ℕ → List ℕ → List ℕ → List ℕ) : Type 0 where
+  pub f : ℕ → ℕ
+  pub g : ℕ → ℕ
+  pub h : ℕ → ℕ
+  pub inputs : kernel.inputs ≡ [ f, g, h ]
+  pub writes : kernel.lines n ≡ lines
+  pub reads_a : f n ≡ first
+  pub reads_b : g n ≡ second
+  pub reads_c : h n ≡ third
+  pub makes : (a b c : List ℕ) → kernel.made n [ a, b, c ] ≡ made a b c
+  pub long : (a b c : List ℕ) → length a ≡ 32 * first → length b ≡ 32 * second → length c ≡ 32 * third → length (made a b c) ≡ 32 * lines
+  pub words : (a b c : List ℕ) → length a ≡ 32 * first → length b ≡ 32 * second → length c ≡ 32 * third → Small a → Small b → Small c → Small (made a b c)
+
+pub three_met : {kernel : LineKernel} {n lines first second third : ℕ} {made : List ℕ → List ℕ → List ℕ → List ℕ} (K : HasThree kernel n lines first second third made)
+    (y a b c : ℕ) → LinesReq3 y a b c n lines first second third → 0 < lines → 0 < first → 0 < second → 0 < third → line_asks kernel y [ a, b, c ] n ≡ true
+three_met K y a b c req some_lines some_a some_b some_c =
+    rw (K.inputs, K.writes, K.reads_a, K.reads_b, K.reads_c, is_some req.pos, (leb-eq-true_iff _ _).1 req.bound, is_zero req.y_line, is_some some_lines,
+        is_zero req.a_line, is_some some_a, one_of req.a_apart, is_zero req.b_line, is_some some_b, one_of req.b_apart, is_zero req.c_line, is_some some_c, one_of req.c_apart)
+      refl
+
+mod _ ⦃R : Resources⦄ ⦃S : Setting⦄ ⦃B : HasBuiltins⦄ (little : S.declarations.target.endianness ≡ little_endian) where
+  pub three_rule : (k : Claim) {kernel : LineKernel} {n lines first second third : ℕ} {made : List ℕ → List ℕ → List ℕ → List ℕ}
+        (K : HasThree kernel n lines first second third made) (y a b c : Pointer) (qa qb qc : Share) (ha hb hc : Bytes) (into from_a from_b from_c : List ℕ)
+        {F : Assertion} {Q : Value → Assertion}
+      → line_asks kernel y.address [ a.address, b.address, c.address ] n ≡ true
+      → length into ≡ 32 * lines → length from_a ≡ 32 * first → length from_b ≡ 32 * second → length from_c ≡ 32 * third
+      → Triple k (words little y (made from_a from_b from_c) ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ lent little c qc from_c hc ∗ F) (pure unit) Q
+      → Triple k (words little y into ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ lent little c qc from_c hc ∗ F) (line_run kernel (some (y, [ a, b, c ], n))) Q
+  unfolding loading_all
+  three_rule k {kernel} {n} {lines} {first} {second} {third} {made} K y a b c qa qb qc ha hb hc into from_a from_b from_c {F} {Q} met l la lb lc goes =
+      let ends = λ (m : List ℕ). storing y.provenance y.address m (pure unit) in
+      let code : Tree_of =
+        loading a.provenance a.address (32 * first) λ xs. loading b.provenance b.address (32 * second) λ ys. loading c.provenance c.address (32 * third) λ zs. ends (made xs ys zs) in
+      let same : code ≡ line_run kernel (some (y, [ a, b, c ], n)) =
+        (λ i. loading a.provenance a.address (32 * sym K.reads_a i) λ xs.
+          loading b.provenance b.address (32 * sym K.reads_b i) λ ys.
+          loading c.provenance c.address (32 * sym K.reads_c i) λ zs. ends (sym (K.makes xs ys zs) i))
+        ∙ opened K.f K.g K.h
+        ∙ (λ i. loading_all n (sym K.inputs i) [ a, b, c ] λ from. ends (kernel.made n from))
+        ∙ when_met _ met in
+      subst (λ t. Triple k (words little y into ∗ lent little a qa from_a ha ∗ lent little b qb from_b hb ∗ lent little c qc from_c hc ∗ F) t Q) same (
+        strengthen (by do
+            from [ "y", "a", "b", "c", "f" ]
+            exact [ "a", "y", "b", "c", "f" ] itself)
+          (lent_rule little k qa a (32 * first) ha from_a _ la λ sa.
+            strengthen (by do
+                from [ "a", "y", "b", "c", "f" ]
+                exact [ "b", "y", "a", "c", "f" ] itself)
+              (lent_rule little k qb b (32 * second) hb from_b _ lb λ sb.
+                strengthen (by do
+                    from [ "b", "y", "a", "c", "f" ]
+                    exact [ "c", "y", "a", "b", "f" ] itself)
+                  (lent_rule little k qc c (32 * third) hc from_c _ lc λ sc.
+                    strengthen (by do
+                        from [ "c", "y", "a", "b", "f" ]
+                        exact [ "y", "a", "b", "c", "f" ] itself)
+                      (storing_rule little k y into (made from_a from_b from_c) (pure unit) (l ∙ sym (K.long from_a from_b from_c la lb lc))
+                        (K.words from_a from_b from_c la lb lc sa sb sc) goes)))))
+    where
+      opened : (f g h : ℕ → ℕ)
+          → (loading a.provenance a.address (32 * f n) λ xs. loading b.provenance b.address (32 * g n) λ ys. loading c.provenance c.address (32 * h n) λ zs.
+              storing y.provenance y.address (kernel.made n [ xs, ys, zs ]) (pure unit))
+            ≡ loading_all n [ f, g, h ] [ a, b, c ] λ from. storing y.provenance y.address (kernel.made n from) (pure unit)
+      opened _ _ _ = refl

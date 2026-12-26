@@ -11,6 +11,7 @@ from RattleReference.Names.Items use since
 from RattleReference.Prelude use String, Text, [], accepted, refused, text, try_flat_map, ◌>>=◌, ◌∷◌
 from RattleReference.Prelude.Failures use Failure
 from RattleReference.Program.Definitions use define
+from RattleReference.Program.Targets use x86_64
 from RattleStage0 use items_of
 
 abbrev verdict : (source : Text) → String
@@ -21,7 +22,7 @@ verdict source =
       dependencies = [ text "std", text "declared" ];
       files = [ ([], source) ];
     } in
-    elim ((add_crate library crate >>= λ items. try_flat_map (since library.count items) (define items)) tt) [
+    elim ((add_crate library crate >>= λ items. try_flat_map (since library.count items) (define x86_64 items)) tt) [
       | accepted _ ↦ "valid"
       | refused (Failure.invalid reason) ↦ "invalid: " ++ reason
       | refused (Failure.undecided reason) ↦ "undecided: " ++ reason

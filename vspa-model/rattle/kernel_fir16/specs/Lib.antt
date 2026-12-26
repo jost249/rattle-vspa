@@ -1,0 +1,47 @@
+pub mod Formula
+pub from Rattle.line_kernels.specs use Bytes, LinesReq, Share, lent_at, words_at
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌^◌, ◌<◌
+from native.List use drop, drop-drop, length, take
+from std.List use List, map, ◌∷◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+use vspa.Vspa.Formula as F
+use vspa.Vspa.Kernels as K
+use vspa.Vspa.Ops as O
+use Rattle.kernel_fir16.specs.Formula as Printed
+pub from vspa.Vspa.Kernels use fir16, fir16_from
+
+pub fir16_long : (count : ℕ) (a b : List ℕ) → length (fir16_from count a b) ≡ count
+fir16_long zero _ _ = refl
+fir16_long (suc count) a b = ap (λ n. suc n) (fir16_long count (drop 1 a) b)
+
+-- The function that is printed from the kernel's formula in Lean is this one.
+pub fir_sum_same : (p s : ℕ) (a b : List ℕ) (k : ℕ)
+    → K.fir_sum p (drop s a) b k ≡ F.folded 0 (λ k k_sum. O.smad (K.unh (K.half b k)) (K.unh (K.half a (2 * (s + k) + p))) k_sum) k
+unfolding K.fir_sum
+fir_sum_same _ _ _ _ zero = refl
+fir_sum_same p s a b (suc k) = ap₂ (λ h z. O.smad (K.unh (K.half b k)) (K.unh h) z) (F.half_drop a s k p) (fir_sum_same p s a b k)
+
+pub fir_from_same : (n count s : ℕ) (a b : List ℕ) → fir16_from count (drop s a) b ≡ map (Printed.fir16_word n a b) (K.upto s count)
+unfolding K.upto K.fir16_word Printed.fir16_word
+fir_from_same _ zero _ _ _ = refl
+fir_from_same n (suc count) s a b =
+    ap₂ ◌∷◌ (ap₂ (λ re im. K.hfx re + K.hfx im * 2 ^ 16) (fir_sum_same 0 s a b 16) (fir_sum_same 1 s a b 16))
+      (ap (λ x. fir16_from count x b) (drop-drop 1 s a ∙ ap (λ i. drop i a) {y = suc s} omega) ∙ fir_from_same n count (suc s) a b)
+
+pub fir16_is : (n : ℕ) (a b : List ℕ) → length a ≡ 32 * (n + 2) → length b ≡ 32 * 1 → fir16 n a b ≡ Printed.fir16 n a b
+fir16_is n a b _ _ = fir_from_same n (32 * n) 0 a b
+
+-- `n` lines need `n + 1` lines of the samples and one with the taps. The kernel loads one line more, but it makes no difference.
+pub fir16_first : (n : ℕ) (a b : List ℕ) → fir16 n a b ≡ fir16 n (take (32 * (n + 1)) a) (take 32 b)
+unfolding Printed.fir16_word
+fir16_first n a b =
+    let some_a = take (32 * (n + 1)) a in
+    let some_b = take 32 b in
+    let sums : (p g : ℕ) → p < 2 → g < 32 * n → F.folded 0 (λ k k_sum. O.smad (K.unh (K.half b k)) (K.unh (K.half a (2 * (g + k) + p))) k_sum) 16
+        ≡ F.folded 0 (λ k k_sum. O.smad (K.unh (K.half some_b k)) (K.unh (K.half some_a (2 * (g + k) + p))) k_sum) 16 = λ p g low below.
+      F.folded_same 0 _ _ 16 (λ k sum less.
+        ap₂ (λ h x. O.smad (K.unh h) (K.unh x) sum) (F.half_take 32 b k (omega only less)) (F.half_take (32 * (n + 1)) a (2 * (g + k) + p) (omega only (low, below, less)))) in
+    fir_from_same n (32 * n) 0 a b
+    ∙ F.words_same (Printed.fir16_word n a b) (Printed.fir16_word n some_a some_b) (32 * n)
+        (λ g below. ap₂ (λ re im. K.hfx re + K.hfx im * 2 ^ 16) (sums 0 g omega below) (sums 1 g omega below))
+    ∙ sym (fir_from_same n (32 * n) 0 some_a some_b)

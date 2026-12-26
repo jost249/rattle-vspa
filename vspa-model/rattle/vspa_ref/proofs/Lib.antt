@@ -1,0 +1,625 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+-- Answers to every goal of vspa_ref that the default tactic leaves. Each one bridges the bit
+-- operations a body uses (as a clause sees them) to the AnTT mirror of the Lean model, library
+-- `vspa`: vspa.Vspa.Impl for the field and bit identities, vspa.Vspa.Bounds for the branches of
+-- round_enc, vspa.Vspa.Sticky for the branches of sadd.
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.vspa_ref.crate.needs use
+    cmad-returns-clause-unnamed-2-goal, cmad-returns-goal, decode-returns-clause-range-goal,
+    decode-returns-clause-unnamed-2-goal, decode-returns-clause-unnamed-3-goal, decode-returns-goal,
+    f32_mk-returns-goal, fneg-returns-goal, ld_hfx-overflow_add-result-goal, ld_hfx-overflow_sub-result-goal,
+    ld_hfx-returns-goal, ld_hfx-returns-in-None-goal, round_enc-cast-result-goal,
+    round_enc-f32_mk-2-requires-goal, round_enc-overflow_add-be-goal, round_enc-overflow_shr-sig-goal,
+    round_enc-overflow_sub-result-2-goal, round_enc-returns-goal, round_enc-returns-in-None-goal,
+    round_enc-returns-then-be-goal, round_enc-returns-then-be-lt1024-goal, sadd-returns-goal,
+    sadd-returns-then-mx-eq0-goal, sadd-returns-then-my-eq0-2-goal, sadd-returns-then-my-eq0-goal,
+    sadd-signed_sum-requires-goal, sadd_au-returns-goal, signed_sum-returns-goal, smad-returns-goal,
+    smul-returns-goal, st_hfx-cast-result-goal, st_hfx-returns-goal
+from Rattle.vspa_ref.specs use exact
+from Rattle.core.specs.Numbers.Unsigned use IsLog
+from Prim.Native.Nat use log2, suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌
+from native.Bits use bit_and-two-pow-sub-one, mul-two-pow-lt-two-pow, two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-one, mod-eq_of_lt, mod-lt, pow-suc
+from std.Bool use beq, xor
+from vspa.Vspa.F32 use Exact, bias, f32_mk, F32, round_enc, scale_trunc, decode, exp_field, f32_neg, frac_field
+from vspa.Vspa.Ops use add_exact, add_aligned, sum_or_zero, cmad, mul_exact, sadd, sadd_au, smad, smul
+from vspa.Vspa.Impl use
+    exp_field-impl, f32_mk-impl, f32_neg-impl, fneg-impl, highest_one-log2, ld_hfx-impl, ld_hfx_body, sig-impl,
+    sign_or, st_hfx_mag-impl, st_hfx_mag_body
+from vspa.Vspa.Ops use ld_hfx_bits, st_hfx_bits, st_hfx_mag
+from vspa.Vspa.Theorems use st_hfx_mag_lt
+from vspa.Vspa.Bounds use round_enc_ftz, round_enc_normal, round_enc_ovf, round_enc_zero, scale_trunc_norm
+from vspa.Vspa.Sticky use
+    add_exact_far, add_exact_near, add_exact_zero_left, add_exact_zero_right, add_exact_zero_zero, decode_mag,
+    scale_trunc_ge
+from vspa.Vspa.Theorems use add_exact_comm
+
+pub ruleset default_tactic = (auto)
+
+pub f32_mk-returns {𝓁} : f32_mk-returns-goal {𝓁}
+f32_mk-returns known =
+    let s : known.if-neg.s ≡ cond known.args.neg (2 ^ 31) 0 = elim known.if-neg.branch [
+      | inl way ↦ grind (way.s-is, way.s.is, way.if-neg.is)
+      | inr way ↦ grind (way.s-is, way.if-neg.is)
+    ] in
+    rw s (f32_mk-impl known.args.neg known.args.e known.args.f known.requires.unnamed-1 known.requires.unnamed-2)
+
+pub fneg-returns {𝓁} : fneg-returns-goal {𝓁}
+fneg-returns known = fneg-impl known.args.x known.ranges.x
+
+-- ## decode: the three fields are exp_field, f32_neg and the significand (Impl bridges)
+
+frac_lt : (x : F32) → frac_field x < 2 ^ 23
+unfolding frac_field
+frac_lt x = mod-lt x (two-pow-pos 23)
+
+exp_lt : (x : F32) → exp_field x < 256
+unfolding exp_field
+exp_lt x = mod-lt (x / 2 ^ 23) (two-pow-pos 8)
+
+pub decode-returns {𝓁} : decode-returns-goal {𝓁}
+unfolding decode
+decode-returns known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    let nn : known.neg.result ≡ f32_neg known.args.x =
+      known.neg.is ∙ f32_neg-impl known.args.x known.ranges.x in
+    elim known.if-e-eq0.branch [
+      | inl way ↦ grind (way.value-is, way.if-e-eq0.is, ee, nn)
+      | inr way ↦ grind (way.value-is, way.if-e-eq0.is, ee, nn)
+    ]
+
+pub decode-returns-clause-unnamed-2 {𝓁} : decode-returns-clause-unnamed-2-goal {𝓁}
+unfolding decode
+decode-returns-clause-unnamed-2 known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    elim known.if-e-eq0.branch [
+      | inl way ↦ grind (way.value-is, way.if-e-eq0.is, ee)
+      | inr way ↦ grind (way.value-is, way.if-e-eq0.is, ee, sig-impl known.args.x)
+    ]
+
+pub decode-returns-clause-unnamed-3 {𝓁} : decode-returns-clause-unnamed-3-goal {𝓁}
+unfolding decode
+decode-returns-clause-unnamed-3 known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    elim known.if-e-eq0.branch [
+      | inl way ↦ grind (way.value-is, way.if-e-eq0.is, ee)
+      | inr way ↦ grind (way.value-is, way.if-e-eq0.is, ee)
+    ]
+
+pub decode-returns-clause-range {𝓁} : decode-returns-clause-range-goal {𝓁}
+decode-returns-clause-range known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    let el : exp_field known.args.x < 256 = exp_lt known.args.x in
+    elim known.if-e-eq0.branch [
+      | inl way ↦ grind (way.value-is)
+      | inr way ↦ grind (way.value-is, way.if-e-eq0.is, ee, el, sig-impl known.args.x, frac_lt known.args.x)
+    ]
+
+-- ## The lane operations: composition of the callees' ensures
+
+-- `sa != sb` in a clause is `not (beq sa sb)`; the model writes `xor`.
+ne_xor : (p q : Bool) → not (beq p q) ≡ xor p q
+unfolding xor
+ne_xor true true = grind_qf
+ne_xor true false = grind_qf
+ne_xor false true = grind_qf
+ne_xor false false = grind_qf
+
+pub smul-returns {𝓁} : smul-returns-goal {𝓁}
+unfolding smul mul_exact
+smul-returns known =
+    rw (known.round_enc.ensures.value, known.decode-sa.ensures.value, known.decode-sa.ensures.unnamed-2,
+        known.decode-sa.ensures.unnamed-3, known.decode-sb.ensures.value, known.decode-sb.ensures.unnamed-2,
+        known.decode-sb.ensures.unnamed-3, ne_xor (decode known.args.a).neg (decode known.args.b).neg)
+      refl
+
+pub smad-returns {𝓁} : smad-returns-goal {𝓁}
+unfolding smad
+smad-returns known = rw (known.sadd.ensures.value, known.smul.ensures.value) refl
+
+pub sadd_au-returns {𝓁} : sadd_au-returns-goal {𝓁}
+unfolding sadd_au
+sadd_au-returns known = known.smad.ensures.value
+
+pub cmad-returns {𝓁} : cmad-returns-goal {𝓁}
+unfolding cmad
+cmad-returns known =
+    rw (known.sadd-2.ensures.value, known.sadd.ensures.value, known.smul.ensures.value,
+        known.smul-2.ensures.value, known.fneg.ensures.value)
+      refl
+
+pub cmad-returns-clause-unnamed-2 {𝓁} : cmad-returns-clause-unnamed-2-goal {𝓁}
+unfolding cmad
+cmad-returns-clause-unnamed-2 known =
+    rw (known.sadd-4.ensures.value, known.sadd-3.ensures.value, known.smul-3.ensures.value,
+        known.smul-4.ensures.value)
+      refl
+
+-- ## highest_one: its `IsLog` contract, by case
+
+log_some : (r : Option ℕ) (x p : ℕ) → IsLog r (0 < x) 2 x → r ≡ Some p → (2 ^ p ≤ x) × (x < 2 ^ p * 2)
+log_some r x p h e =
+    let k : IsLog (Some p) (0 < x) 2 x = subst (λ q. IsLog q (0 < x) 2 x) e h in (k.1, k.2)
+
+log_none : (r : Option ℕ) (x : ℕ) → IsLog r (0 < x) 2 x → r ≡ None → x ≡ 0
+log_none r x h e =
+    let k : ¬ (0 < x) = subst (λ q. IsLog q (0 < x) 2 x) e h in
+    let c : (x ≡ 0) ⊎ (0 < x) = omega in
+    elim c [ inl z ↦ z | inr q ↦ absurd (k q) ]
+
+-- The leading one of a value below 2^w sits below w.
+log_below : (x p w : ℕ) → x < 2 ^ w → 2 ^ p ≤ x → p < w
+log_below x p w hx hp =
+    let c : (p < w) ⊎ (w ≤ p) = omega in
+    elim c [ inl l ↦ l | inr g ↦ absurd (omega (two-pow-le-two-pow w p g)) ]
+
+-- ## half_fixed store
+
+st_sign : (x : F32) (sign : ℕ) → x < 2 ^ 32
+    → ((x / 2 ^ 31 ≡ 1) × (sign ≡ 32768)) ⊎ (¬ (x / 2 ^ 31 ≡ 1) × (sign ≡ 0))
+    → sign ≡ cond (f32_neg x) 0x8000 0
+st_sign x sign r c =
+    let n : eqb (x / 2 ^ 31) 1 ≡ f32_neg x = f32_neg-impl x r in
+    elim c [ inl w ↦ grind (w.0, w.1, n) | inr w ↦ grind (w.0, w.1, n) ]
+
+pub st_hfx-cast-result {𝓁} : st_hfx-cast-result-goal {𝓁}
+unfolding st_hfx_mag_body
+st_hfx-cast-result known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    let sg : bit_or (bit_and known.args.x 8388607) 8388608 ≡ frac_field known.args.x + 2 ^ 23 =
+      sig-impl known.args.x in
+    let mb : known.if-e-gt126.mag ≡ st_hfx_mag_body known.args.x = elim known.if-e-gt126.branch [
+      | inl w ↦ grind (w.mag-is, w.if-e-gt126.is, ee)
+      | inr w ↦ elim w.if-e-eq0.branch [
+          | inl v ↦ grind (w.mag-is, v.mag-is, w.if-e-gt126.is, v.if-e-eq0.is, ee)
+          | inr v ↦ elim v.if-e-lt112.branch [
+              | inl u ↦ grind (w.mag-is, v.mag-is, u.mag-is, w.if-e-gt126.is, v.if-e-eq0.is, u.if-e-lt112.is, ee)
+              | inr u ↦
+                  grind (w.mag-is, v.mag-is, u.mag-is, u.mag.is, w.if-e-gt126.is, v.if-e-eq0.is,
+                    u.if-e-lt112.is, ee, sg)
+            ]
+        ]
+    ] in
+    let mm : known.if-e-gt126.mag ≡ st_hfx_mag known.args.x = mb ∙ st_hfx_mag-impl known.args.x in
+    omega (mm, st_hfx_mag_lt known.args.x)
+
+pub st_hfx-returns {𝓁} : st_hfx-returns-goal {𝓁}
+unfolding st_hfx_mag_body st_hfx_bits
+st_hfx-returns known =
+    let ee : known.e.result ≡ exp_field known.args.x = known.e.is ∙ exp_field-impl known.args.x in
+    let sg : bit_or (bit_and known.args.x 8388607) 8388608 ≡ frac_field known.args.x + 2 ^ 23 =
+      sig-impl known.args.x in
+    let mb : known.if-e-gt126.mag ≡ st_hfx_mag_body known.args.x = elim known.if-e-gt126.branch [
+      | inl w ↦ grind (w.mag-is, w.if-e-gt126.is, ee)
+      | inr w ↦ elim w.if-e-eq0.branch [
+          | inl v ↦ grind (w.mag-is, v.mag-is, w.if-e-gt126.is, v.if-e-eq0.is, ee)
+          | inr v ↦ elim v.if-e-lt112.branch [
+              | inl u ↦ grind (w.mag-is, v.mag-is, u.mag-is, w.if-e-gt126.is, v.if-e-eq0.is, u.if-e-lt112.is, ee)
+              | inr u ↦
+                  grind (w.mag-is, v.mag-is, u.mag-is, u.mag.is, w.if-e-gt126.is, v.if-e-eq0.is,
+                    u.if-e-lt112.is, ee, sg)
+            ]
+        ]
+    ] in
+    let mm : known.if-e-gt126.mag ≡ st_hfx_mag known.args.x = mb ∙ st_hfx_mag-impl known.args.x in
+    let ss : known.if-x-eq1.sign ≡ cond (f32_neg known.args.x) 0x8000 0 =
+      st_sign known.args.x known.if-x-eq1.sign known.ranges.x (elim known.if-x-eq1.branch [
+        | inl w ↦ inl (w.if-x-eq1.is, w.sign-is)
+        | inr w ↦ inr (w.if-x-eq1.is, w.sign-is)
+      ]) in
+    rw (ss, mm) (sign_or (f32_neg known.args.x) (st_hfx_mag known.args.x) (st_hfx_mag_lt known.args.x))
+
+-- ## half_fixed load
+
+pub ld_hfx-returns-in-None {𝓁} : ld_hfx-returns-in-None-goal {𝓁}
+unfolding ld_hfx_body
+ld_hfx-returns-in-None known =
+    let z : known.m.result ≡ 0 =
+      log_none known.highest_one.result known.m.result known.highest_one.ensures.value known.in-None.is in
+    grind (known.s.is, known.m.is, z, ld_hfx-impl known.args.h known.ranges.h)
+
+m_lt : (h m : ℕ) → m ≡ bit_and h 32767 → m < 2 ^ 15
+m_lt h m e = omega (e, bit_and-two-pow-sub-one 15 h, mod-lt h (two-pow-pos 15))
+
+pub ld_hfx-overflow_add-result {𝓁} : ld_hfx-overflow_add-result-goal {𝓁}
+ld_hfx-overflow_add-result known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.m.result) × (known.m.result < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.m.result known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    omega (log_below known.m.result known.in-Some.field-0 15 (m_lt known.args.h known.m.result known.m.is) b.0)
+
+pub ld_hfx-overflow_sub-result {𝓁} : ld_hfx-overflow_sub-result-goal {𝓁}
+ld_hfx-overflow_sub-result known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.m.result) × (known.m.result < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.m.result known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    omega (log_below known.m.result known.in-Some.field-0 15 (m_lt known.args.h known.m.result known.m.is) b.0)
+
+pub ld_hfx-returns {𝓁} : ld_hfx-returns-goal {𝓁}
+unfolding ld_hfx_body
+ld_hfx-returns known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.m.result) × (known.m.result < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.m.result known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.m.result = highest_one-log2 known.m.result known.in-Some.field-0 b.0 b.1 in
+    let nz : ¬ (known.m.result ≡ 0) = λ z. absurd (omega (b.0, z, two-pow-pos known.in-Some.field-0)) in
+    rw (known.s.is, pl, known.m.is) (grind (nz, known.m.is, ld_hfx-impl known.args.h known.ranges.h))
+
+-- ## round_enc
+
+-- The significand as the body shifts it is `scale_trunc` (a u64 left shift of a value below 2^24 does
+-- not wrap).
+sig_eq : (m l sig : ℕ) → 2 ^ l ≤ m → m < 2 ^ l * 2
+    → ((l ≤ 23) × (sig ≡ m * 2 ^ (23 - l) % 2 ^ 64)) ⊎ ((23 < l) × (sig ≡ m / 2 ^ (l - 23)))
+    → sig ≡ scale_trunc m 23 l
+unfolding scale_trunc
+sig_eq m l sig h1 h2 c = elim c [
+  | inl w ↦
+      let lt : m * 2 ^ (23 - l) < 2 ^ 64 =
+        mul-two-pow-lt-two-pow (suc l) (23 - l) 64 m (omega (h2, pow-suc 2 l)) omega in
+      let z : l - 23 ≡ 0 = omega in
+      let target : scale_trunc m 23 l ≡ m * 2 ^ (23 - l) / 2 ^ (l - 23) = refl in
+      w.1 ∙ mod-eq_of_lt lt ∙ sym (div-one (m * 2 ^ (23 - l)))
+        ∙ ap (λ k. m * 2 ^ (23 - l) / 2 ^ k) (sym z) ∙ sym target
+  | inr w ↦ w.1 ∙ sym (scale_trunc_ge m l omega)
+]
+
+pub round_enc-returns-in-None {𝓁} : round_enc-returns-in-None-goal {𝓁}
+round_enc-returns-in-None known =
+    let z : known.args.mag ≡ 0 =
+      log_none known.highest_one.result known.args.mag known.highest_one.ensures.value known.in-None.is in
+    known.f32_mk.ensures.value ∙ sym (round_enc_zero (exact known.args.neg known.args.mag known.args.eb) z)
+
+pub round_enc-overflow_add-be {𝓁} : round_enc-overflow_add-be-goal {𝓁}
+round_enc-overflow_add-be known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    omega (known.requires, l64)
+
+pub round_enc-returns-then-be {𝓁} : round_enc-returns-then-be-goal {𝓁}
+round_enc-returns-then-be known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let h : 1024 + 127 < known.args.eb + log2 known.args.mag = omega (known.if-be.is, known.be.is, pl) in
+    known.f32_mk-then-be.ensures.value
+      ∙ sym (round_enc_ovf (exact known.args.neg known.args.mag known.args.eb) pos h)
+
+pub round_enc-returns-then-be-lt1024 {𝓁} : round_enc-returns-then-be-lt1024-goal {𝓁}
+round_enc-returns-then-be-lt1024 known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let h : known.args.eb + log2 known.args.mag + 126 < 1024 =
+      omega (known.if-be-lt1024.is, known.be.is, pl) in
+    known.f32_mk-then-be-lt1024.ensures.value
+      ∙ sym (round_enc_ftz (exact known.args.neg known.args.mag known.args.eb) pos h)
+
+pub round_enc-overflow_shr-sig {𝓁} : round_enc-overflow_shr-sig-goal {𝓁}
+round_enc-overflow_shr-sig known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    omega l64
+
+pub round_enc-overflow_sub-result-2 {𝓁} : round_enc-overflow_sub-result-2-goal {𝓁}
+round_enc-overflow_sub-result-2 known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let sg : known.if-l-le23.sig ≡ scale_trunc known.args.mag 23 (log2 known.args.mag) =
+      sig_eq known.args.mag known.in-Some.field-0 known.if-l-le23.sig b.0 b.1 (elim known.if-l-le23.branch [
+        | inl w ↦ inl (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+        | inr w ↦ inr (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+      ]) ∙ ap (scale_trunc known.args.mag 23) pl in
+    let nb : (2 ^ 23 ≤ scale_trunc known.args.mag 23 (log2 known.args.mag))
+        × (scale_trunc known.args.mag 23 (log2 known.args.mag) < 2 ^ 24) =
+      scale_trunc_norm known.args.mag pos in
+    omega (sg, nb.0)
+
+pub round_enc-cast-result {𝓁} : round_enc-cast-result-goal {𝓁}
+round_enc-cast-result known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let sg : known.if-l-le23.sig ≡ scale_trunc known.args.mag 23 (log2 known.args.mag) =
+      sig_eq known.args.mag known.in-Some.field-0 known.if-l-le23.sig b.0 b.1 (elim known.if-l-le23.branch [
+        | inl w ↦ inl (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+        | inr w ↦ inr (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+      ]) ∙ ap (scale_trunc known.args.mag 23) pl in
+    let nb : (2 ^ 23 ≤ scale_trunc known.args.mag 23 (log2 known.args.mag))
+        × (scale_trunc known.args.mag 23 (log2 known.args.mag) < 2 ^ 24) =
+      scale_trunc_norm known.args.mag pos in
+    omega (sg, nb.1)
+
+pub round_enc-f32_mk-2-requires {𝓁} : round_enc-f32_mk-2-requires-goal {𝓁}
+round_enc-f32_mk-2-requires known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let sg : known.if-l-le23.sig ≡ scale_trunc known.args.mag 23 (log2 known.args.mag) =
+      sig_eq known.args.mag known.in-Some.field-0 known.if-l-le23.sig b.0 b.1 (elim known.if-l-le23.branch [
+        | inl w ↦ inl (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+        | inr w ↦ inr (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+      ]) ∙ ap (scale_trunc known.args.mag 23) pl in
+    let nb : (2 ^ 23 ≤ scale_trunc known.args.mag 23 (log2 known.args.mag))
+        × (scale_trunc known.args.mag 23 (log2 known.args.mag) < 2 ^ 24) =
+      scale_trunc_norm known.args.mag pos in
+    record { unnamed-1 = omega (known.if-be.is); unnamed-2 = omega (sg, nb.0, nb.1) }
+
+pub round_enc-returns {𝓁} : round_enc-returns-goal {𝓁}
+round_enc-returns known =
+    let b : (2 ^ known.in-Some.field-0 ≤ known.args.mag) × (known.args.mag < 2 ^ known.in-Some.field-0 * 2) =
+      log_some known.highest_one.result known.args.mag known.in-Some.field-0 known.highest_one.ensures.value
+        known.in-Some.is in
+    let pl : known.in-Some.field-0 ≡ log2 known.args.mag =
+      highest_one-log2 known.args.mag known.in-Some.field-0 b.0 b.1 in
+    let l64 : known.in-Some.field-0 < 64 = log_below known.args.mag known.in-Some.field-0 64 known.ranges.mag b.0 in
+    let pos : 0 < known.args.mag = omega (b.0, two-pow-pos known.in-Some.field-0) in
+    let sg : known.if-l-le23.sig ≡ scale_trunc known.args.mag 23 (log2 known.args.mag) =
+      sig_eq known.args.mag known.in-Some.field-0 known.if-l-le23.sig b.0 b.1 (elim known.if-l-le23.branch [
+        | inl w ↦ inl (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+        | inr w ↦ inr (w.if-l-le23.is, w.sig-is ∙ w.sig.is)
+      ]) ∙ ap (scale_trunc known.args.mag 23) pl in
+    let nb : (2 ^ 23 ≤ scale_trunc known.args.mag 23 (log2 known.args.mag))
+        × (scale_trunc known.args.mag 23 (log2 known.args.mag) < 2 ^ 24) =
+      scale_trunc_norm known.args.mag pos in
+    let h2 : known.args.eb + log2 known.args.mag ≤ 1024 + 127 = omega (known.if-be.is, known.be.is, pl) in
+    let h3 : 1024 ≤ known.args.eb + log2 known.args.mag + 126 = omega (known.if-be-lt1024.is, known.be.is, pl) in
+    rw (known.f32_mk-2.ensures.value, known.be.is, pl, sg)
+      (sym (round_enc_normal (exact known.args.neg known.args.mag known.args.eb) pos h2 h3))
+
+-- ## signed_sum: the three branches of the body are those of `add_aligned`
+
+aligned_cases : (sx sy : Bool) (a b e m : ℕ) (s : Bool)
+    → ((beq sx sy ≡ true) × (m ≡ a + b) × (s ≡ sx))
+      ⊎ (((beq sx sy ≡ false) × (b < a) × (m ≡ a - b) × (s ≡ sx))
+        ⊎ ((beq sx sy ≡ false) × (a ≤ b) × (m ≡ b - a) × (s ≡ sy)))
+    → add_aligned sx sy a b e ≡ sum_or_zero sx sy m s e
+unfolding add_aligned
+aligned_cases sx sy a b e m s c = elim c [
+  | inl w ↦ grind (w.0, w.1, w.2)
+  | inr r ↦ elim r [
+      | inl w ↦ grind (w.0, w.1, w.2, w.3)
+      | inr w ↦ grind (w.0, w.1, w.2, w.3)
+    ]
+]
+
+sum_zero : (sx sy s : Bool) (m e : ℕ) → m ≡ 0 → round_enc (sum_or_zero sx sy m s e) ≡ f32_mk (sx && sy) 0 0
+unfolding sum_or_zero
+sum_zero sx sy s m e h =
+    rw h (round_enc_zero (record { neg = sx && sy; mag = 0; eb = bias }) refl)
+
+sum_nz : (sx sy s : Bool) (m e : ℕ) → ¬ (m ≡ 0) → sum_or_zero sx sy m s e ≡ exact s m e
+unfolding sum_or_zero
+sum_nz sx sy s m e h = grind
+
+pub signed_sum-returns {𝓁} : signed_sum-returns-goal {𝓁}
+signed_sum-returns known =
+    let ms : add_aligned known.args.sx known.args.sy known.args.a known.args.b known.args.e
+        ≡ sum_or_zero known.args.sx known.args.sy known.if-sx-sy.value-field-0 known.if-sx-sy.value-field-1
+          known.args.e =
+      aligned_cases known.args.sx known.args.sy known.args.a known.args.b known.args.e
+        known.if-sx-sy.value-field-0 known.if-sx-sy.value-field-1 (elim known.if-sx-sy.branch [
+          | inl w ↦ inl (w.if-sx-sy.is, w.value-field-0-is, w.value-field-1-is)
+          | inr w ↦ inr (elim w.if-b-a.branch [
+              | inl v ↦ inl (w.if-sx-sy.is, v.if-b-a.is, w.value-field-0-is ∙ v.value-field-0-is,
+                  w.value-field-1-is ∙ v.value-field-1-is)
+              | inr v ↦ inr (w.if-sx-sy.is, v.if-b-a.is, w.value-field-0-is ∙ v.value-field-0-is,
+                  w.value-field-1-is ∙ v.value-field-1-is)
+            ])
+        ]) in
+    elim known.if-m-eq0.branch [
+      | inl w ↦
+          let both : w.after-if-sx.value ≡ (known.args.sx && known.args.sy) = elim w.after-if-sx.branch [
+            | inl v ↦ grind (v.if-sx.is, v.if-sy.is, v.value-is)
+            | inr v ↦ elim v.not-then-sx.branch [
+                | inl u ↦ grind (u.if-sx.is, v.value-is)
+                | inr u ↦ grind (u.if-sx.is, u.if-sy.is, v.value-is)
+              ]
+          ] in
+          w.value-is ∙ w.f32_mk.ensures.value ∙ ap (λ n. f32_mk n 0 0) both
+            ∙ sym (sum_zero known.args.sx known.args.sy known.if-sx-sy.value-field-1 known.if-sx-sy.value-field-0
+                known.args.e w.if-m-eq0.is)
+            ∙ ap round_enc (sym ms)
+      | inr w ↦
+          w.value-is ∙ w.round_enc.ensures.value
+            ∙ ap round_enc (sym (sum_nz known.args.sx known.args.sy known.if-sx-sy.value-field-1
+                known.if-sx-sy.value-field-0 known.args.e w.if-m-eq0.is))
+            ∙ ap round_enc (sym ms)
+    ]
+
+-- ## sadd
+
+nz_mag : (a : F32) → ¬ ((decode a).mag ≡ 0) → (2 ^ 23 ≤ (decode a).mag) × ((decode a).mag < 2 ^ 24)
+nz_mag a h = elim (decode_mag a) [ inl z ↦ absurd (h z) | inr b ↦ b ]
+
+-- The body swaps the operands so that the larger exponent comes first; `add_exact` is commutative.
+ordered : (X Y : Exact) (sx : Bool) (mx ex : ℕ) (sy : Bool) (my ey : ℕ)
+    → 2 ^ 23 ≤ X.mag → X.mag < 2 ^ 24 → X.eb ≤ 1129
+    → 2 ^ 23 ≤ Y.mag → Y.mag < 2 ^ 24 → Y.eb ≤ 1129
+    → ((X.eb < Y.eb) × (sx ≡ Y.neg) × (mx ≡ Y.mag) × (ex ≡ Y.eb) × (sy ≡ X.neg) × (my ≡ X.mag) × (ey ≡ X.eb))
+      ⊎ ((Y.eb ≤ X.eb) × (sx ≡ X.neg) × (mx ≡ X.mag) × (ex ≡ X.eb) × (sy ≡ Y.neg) × (my ≡ Y.mag) × (ey ≡ Y.eb))
+    → (round_enc (add_exact X Y) ≡ round_enc (add_exact (exact sx mx ex) (exact sy my ey)))
+      × (ey ≤ ex) × (2 ^ 23 ≤ mx) × (mx < 2 ^ 24) × (2 ^ 23 ≤ my) × (my < 2 ^ 24) × (ey ≤ 1129)
+ordered X Y sx mx ex sy my ey a1 a2 a3 b1 b2 b3 c = elim c [
+  | inl w ↦
+      (rw (w.1, w.2, w.3, w.4, w.5, w.6) (ap round_enc (add_exact_comm X Y)), omega (w.0, w.3, w.6),
+        omega w.2, omega w.2, omega w.5, omega w.5, omega w.6)
+  | inr w ↦
+      (rw (w.1, w.2, w.3, w.4, w.5, w.6) refl, omega (w.0, w.3, w.6), omega w.2, omega w.2, omega w.5,
+        omega w.5, omega w.6)
+]
+
+pub sadd-returns-then-my-eq0 {𝓁} : sadd-returns-then-my-eq0-goal {𝓁}
+unfolding sadd
+sadd-returns-then-my-eq0 known =
+    let xa : known.decode-sx.result.0 ≡ (decode known.args.a).neg = known.decode-sx.ensures.value in
+    let xm : known.decode-sx.result.1 ≡ (decode known.args.a).mag = known.decode-sx.ensures.unnamed-2 in
+    let xe : known.decode-sx.result.2 ≡ (decode known.args.a).eb = known.decode-sx.ensures.unnamed-3 in
+    let ya : known.decode-sy.result.0 ≡ (decode known.args.b).neg = known.decode-sy.ensures.value in
+    let ym : known.decode-sy.result.1 ≡ (decode known.args.b).mag = known.decode-sy.ensures.unnamed-2 in
+    let ye : known.decode-sy.result.2 ≡ (decode known.args.b).eb = known.decode-sy.ensures.unnamed-3 in
+    let both : known.after-if-sx.value ≡ ((decode known.args.a).neg && (decode known.args.b).neg) = elim known.after-if-sx.branch [
+      | inl v ↦ grind (v.if-sx.is, v.if-sy.is, v.value-is, xa, ya)
+      | inr v ↦ elim v.not-then-sx.branch [
+          | inl u ↦ grind (u.if-sx.is, v.value-is, xa, ya)
+          | inr u ↦ grind (u.if-sx.is, u.if-sy.is, v.value-is, xa, ya)
+        ]
+    ] in
+    known.f32_mk.ensures.value ∙ ap (λ n. f32_mk n 0 0) both
+      ∙ sym (add_exact_zero_zero (decode known.args.a) (decode known.args.b) (sym xm ∙ known.if-mx-eq0.is) (sym ym ∙ known.if-my-eq0.is))
+
+pub sadd-returns-then-mx-eq0 {𝓁} : sadd-returns-then-mx-eq0-goal {𝓁}
+unfolding sadd
+sadd-returns-then-mx-eq0 known =
+    let xa : known.decode-sx.result.0 ≡ (decode known.args.a).neg = known.decode-sx.ensures.value in
+    let xm : known.decode-sx.result.1 ≡ (decode known.args.a).mag = known.decode-sx.ensures.unnamed-2 in
+    let xe : known.decode-sx.result.2 ≡ (decode known.args.a).eb = known.decode-sx.ensures.unnamed-3 in
+    let ya : known.decode-sy.result.0 ≡ (decode known.args.b).neg = known.decode-sy.ensures.value in
+    let ym : known.decode-sy.result.1 ≡ (decode known.args.b).mag = known.decode-sy.ensures.unnamed-2 in
+    let ye : known.decode-sy.result.2 ≡ (decode known.args.b).eb = known.decode-sy.ensures.unnamed-3 in
+    let nzy : ¬ (known.decode-sy.result.1 ≡ 0) = elim known.not-then-mx-eq0.branch [
+      | inl u ↦ absurd (u.if-mx-eq0.is known.if-mx-eq0-2.is)
+      | inr u ↦ u.if-my-eq0.is
+    ] in
+    let hy : 0 < (decode known.args.b).mag = omega (ym, nzy) in
+    rw (known.round_enc.ensures.value, ya, ym, ye)
+      (sym (add_exact_zero_left (decode known.args.a) (decode known.args.b) (sym xm ∙ known.if-mx-eq0-2.is) hy))
+
+pub sadd-returns-then-my-eq0-2 {𝓁} : sadd-returns-then-my-eq0-2-goal {𝓁}
+unfolding sadd
+sadd-returns-then-my-eq0-2 known =
+    let xa : known.decode-sx.result.0 ≡ (decode known.args.a).neg = known.decode-sx.ensures.value in
+    let xm : known.decode-sx.result.1 ≡ (decode known.args.a).mag = known.decode-sx.ensures.unnamed-2 in
+    let xe : known.decode-sx.result.2 ≡ (decode known.args.a).eb = known.decode-sx.ensures.unnamed-3 in
+    let ya : known.decode-sy.result.0 ≡ (decode known.args.b).neg = known.decode-sy.ensures.value in
+    let ym : known.decode-sy.result.1 ≡ (decode known.args.b).mag = known.decode-sy.ensures.unnamed-2 in
+    let ye : known.decode-sy.result.2 ≡ (decode known.args.b).eb = known.decode-sy.ensures.unnamed-3 in
+    let hx : 0 < (decode known.args.a).mag = omega (xm, known.if-mx-eq0-2.is) in
+    rw (known.round_enc-then-my-eq0.ensures.value, xa, xm, xe)
+      (sym (add_exact_zero_right (decode known.args.a) (decode known.args.b) hx (sym ym ∙ known.if-my-eq0-2.is)))
+
+pub sadd-signed_sum-requires {𝓁} : sadd-signed_sum-requires-goal {𝓁}
+sadd-signed_sum-requires known =
+    let xa : known.decode-sx.result.0 ≡ (decode known.args.a).neg = known.decode-sx.ensures.value in
+    let xm : known.decode-sx.result.1 ≡ (decode known.args.a).mag = known.decode-sx.ensures.unnamed-2 in
+    let xe : known.decode-sx.result.2 ≡ (decode known.args.a).eb = known.decode-sx.ensures.unnamed-3 in
+    let ya : known.decode-sy.result.0 ≡ (decode known.args.b).neg = known.decode-sy.ensures.value in
+    let ym : known.decode-sy.result.1 ≡ (decode known.args.b).mag = known.decode-sy.ensures.unnamed-2 in
+    let ye : known.decode-sy.result.2 ≡ (decode known.args.b).eb = known.decode-sy.ensures.unnamed-3 in
+    let bx : (2 ^ 23 ≤ (decode known.args.a).mag) × ((decode known.args.a).mag < 2 ^ 24) =
+      nz_mag known.args.a (λ h. known.if-mx-eq0-2.is (xm ∙ h)) in
+    let by : (2 ^ 23 ≤ (decode known.args.b).mag) × ((decode known.args.b).mag < 2 ^ 24) =
+      nz_mag known.args.b (λ h. known.if-my-eq0-2.is (ym ∙ h)) in
+    let ex : (decode known.args.a).eb ≤ 1129 = omega (xe, known.decode-sx.ensures.range.2) in
+    let ey : (decode known.args.b).eb ≤ 1129 = omega (ye, known.decode-sy.ensures.range.2) in
+    let o : (round_enc (add_exact (decode known.args.a) (decode known.args.b))
+          ≡ round_enc (add_exact (exact known.if-ex-ey.sx known.if-ex-ey.mx known.if-ex-ey.ex)
+            (exact known.if-ex-ey.sy known.if-ex-ey.my known.if-ex-ey.ey)))
+        × (known.if-ex-ey.ey ≤ known.if-ex-ey.ex) × (2 ^ 23 ≤ known.if-ex-ey.mx) × (known.if-ex-ey.mx < 2 ^ 24)
+        × (2 ^ 23 ≤ known.if-ex-ey.my) × (known.if-ex-ey.my < 2 ^ 24) × (known.if-ex-ey.ey ≤ 1129) =
+      ordered (decode known.args.a) (decode known.args.b) known.if-ex-ey.sx known.if-ex-ey.mx known.if-ex-ey.ex known.if-ex-ey.sy
+        known.if-ex-ey.my known.if-ex-ey.ey bx.0 bx.1 ex by.0 by.1 ey (elim known.if-ex-ey.branch [
+          | inl w ↦ inl (omega (w.if-ex-ey.is, xe, ye), w.sx-is ∙ ya, w.mx-is ∙ ym, w.ex-is ∙ ye, w.sy-is ∙ xa,
+              w.my-is ∙ xm, w.ey-is ∙ xe)
+          | inr w ↦ inr (omega (w.if-ex-ey.is, xe, ye), w.sx-is ∙ xa, w.mx-is ∙ xm, w.ex-is ∙ xe, w.sy-is ∙ ya,
+              w.my-is ∙ ym, w.ey-is ∙ ye)
+        ]) in
+    let h63 : known.if-ex-ey.mx * 2 ^ known.d.result < 2 ^ 63 =
+      mul-two-pow-lt-two-pow 24 known.d.result 63 known.if-ex-ey.mx o.3 (omega known.if-d-le39.is) in
+    let h64 : known.if-ex-ey.mx * 2 ^ known.d.result < 2 ^ 64 = omega h63 in
+    record {
+      unnamed-1 = omega (mod-eq_of_lt h64, h63);
+      unnamed-2 = omega o.5;
+      unnamed-3 = omega o.6;
+    }
+
+pub sadd-returns {𝓁} : sadd-returns-goal {𝓁}
+unfolding sadd
+sadd-returns known =
+    let xa : known.decode-sx.result.0 ≡ (decode known.args.a).neg = known.decode-sx.ensures.value in
+    let xm : known.decode-sx.result.1 ≡ (decode known.args.a).mag = known.decode-sx.ensures.unnamed-2 in
+    let xe : known.decode-sx.result.2 ≡ (decode known.args.a).eb = known.decode-sx.ensures.unnamed-3 in
+    let ya : known.decode-sy.result.0 ≡ (decode known.args.b).neg = known.decode-sy.ensures.value in
+    let ym : known.decode-sy.result.1 ≡ (decode known.args.b).mag = known.decode-sy.ensures.unnamed-2 in
+    let ye : known.decode-sy.result.2 ≡ (decode known.args.b).eb = known.decode-sy.ensures.unnamed-3 in
+    let bx : (2 ^ 23 ≤ (decode known.args.a).mag) × ((decode known.args.a).mag < 2 ^ 24) =
+      nz_mag known.args.a (λ h. known.if-mx-eq0-2.is (xm ∙ h)) in
+    let by : (2 ^ 23 ≤ (decode known.args.b).mag) × ((decode known.args.b).mag < 2 ^ 24) =
+      nz_mag known.args.b (λ h. known.if-my-eq0-2.is (ym ∙ h)) in
+    let ex : (decode known.args.a).eb ≤ 1129 = omega (xe, known.decode-sx.ensures.range.2) in
+    let ey : (decode known.args.b).eb ≤ 1129 = omega (ye, known.decode-sy.ensures.range.2) in
+    let o : (round_enc (add_exact (decode known.args.a) (decode known.args.b))
+          ≡ round_enc (add_exact (exact known.if-ex-ey.sx known.if-ex-ey.mx known.if-ex-ey.ex)
+            (exact known.if-ex-ey.sy known.if-ex-ey.my known.if-ex-ey.ey)))
+        × (known.if-ex-ey.ey ≤ known.if-ex-ey.ex) × (2 ^ 23 ≤ known.if-ex-ey.mx) × (known.if-ex-ey.mx < 2 ^ 24)
+        × (2 ^ 23 ≤ known.if-ex-ey.my) × (known.if-ex-ey.my < 2 ^ 24) × (known.if-ex-ey.ey ≤ 1129) =
+      ordered (decode known.args.a) (decode known.args.b) known.if-ex-ey.sx known.if-ex-ey.mx known.if-ex-ey.ex known.if-ex-ey.sy
+        known.if-ex-ey.my known.if-ex-ey.ey bx.0 bx.1 ex by.0 by.1 ey (elim known.if-ex-ey.branch [
+          | inl w ↦ inl (omega (w.if-ex-ey.is, xe, ye), w.sx-is ∙ ya, w.mx-is ∙ ym, w.ex-is ∙ ye, w.sy-is ∙ xa,
+              w.my-is ∙ xm, w.ey-is ∙ xe)
+          | inr w ↦ inr (omega (w.if-ex-ey.is, xe, ye), w.sx-is ∙ xa, w.mx-is ∙ xm, w.ex-is ∙ xe, w.sy-is ∙ ya,
+              w.my-is ∙ ym, w.ey-is ∙ ye)
+        ]) in
+    let sx : Bool = known.if-ex-ey.sx in
+    let sy : Bool = known.if-ex-ey.sy in
+    let mx : ℕ = known.if-ex-ey.mx in
+    let my : ℕ = known.if-ex-ey.my in
+    let P : Exact = exact known.if-ex-ey.sx known.if-ex-ey.mx known.if-ex-ey.ex in
+    let Q : Exact = exact known.if-ex-ey.sy known.if-ex-ey.my known.if-ex-ey.ey in
+    elim known.if-d-le39.branch [
+      | inl w ↦
+          let h64 : known.if-ex-ey.mx * 2 ^ known.d.result < 2 ^ 64 =
+            mul-two-pow-lt-two-pow 24 known.d.result 64 known.if-ex-ey.mx o.3 (omega w.if-d-le39.is) in
+          w.value-is ∙ w.signed_sum.ensures.value
+            ∙ ap (λ t. round_enc (add_aligned known.if-ex-ey.sx known.if-ex-ey.sy t known.if-ex-ey.my known.if-ex-ey.ey))
+                (mod-eq_of_lt h64 ∙ ap (λ k. known.if-ex-ey.mx * 2 ^ k) known.d.is)
+            ∙ sym (ap round_enc (add_exact_near P Q o.1))
+            ∙ sym o.0
+      | inr w ↦
+          let h64 : known.if-ex-ey.mx * 2 ^ 39 < 2 ^ 64 =
+            mul-two-pow-lt-two-pow 24 39 64 known.if-ex-ey.mx o.3 omega in
+          w.value-is ∙ w.signed_sum-else-d-le39.ensures.value
+            ∙ ap (λ t. round_enc (add_aligned known.if-ex-ey.sx known.if-ex-ey.sy t 1 (known.if-ex-ey.ex - 39)))
+                (mod-eq_of_lt h64)
+            ∙ sym (add_exact_far P Q o.2 o.3 (omega o.4) o.5 (omega (w.if-d-le39.is, known.d.is, o.1)))
+            ∙ sym o.0
+    ]

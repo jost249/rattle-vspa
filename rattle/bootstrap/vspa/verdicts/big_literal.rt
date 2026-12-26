@@ -1,0 +1,8 @@
+// A `usize` literal that needs 33 bits is refused on the 32-bit target, already by the checks
+// that only refuse (`check_constant`), and not first by the translation.
+//= x86_64: valid
+//= x86_64 checks: valid
+//= vspa2: invalid: a literal doesn't fit
+//= vspa2 checks: invalid: a literal doesn't fit
+
+pub const BIG: usize = 0x1_0000_0000;

@@ -16,7 +16,8 @@ use RattleDenotation.Constants as Meant
 from RattleDenotation.Constants use by_static, by_table, constant_of
 from RattleLanguage.Options use bind, is_some
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Types use Declarations, Environment, concrete_type
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use Declarations, Environment, concrete_type, fits_usize
 from RattleLanguage.Value use Callee
 from RattleMirOptimizer.Proofs.Locals.Framing use Grows
 from native.List use get_elem?
@@ -32,6 +33,11 @@ held_of (Held.Number n) = by_table n
 abbrev pub IsWord : Held → Type 0
 IsWord (Held.Static _) = Unit
 IsWord (Held.Number n) = n < 2 ^ 64
+
+-- A word of the target holds the number.
+abbrev pub FitsWord : Target → Held → Type 0
+FitsWord _ (Held.Static _) = Unit
+FitsWord target (Held.Number n) = fits_usize target n ≡ true
 
 abbrev pub IsBelow : (limit : ℕ) → Place → Type 0
 IsBelow _ (Place.Here _) = Unit
@@ -57,6 +63,10 @@ mod _ (terms : Terms) where
         → HasValue wanted
         → found_for declarations wanted ≡ some (held_of it)
     pub is_word : IsWord it
+    pub fits : (declarations : Declarations)
+        → IsTable declarations terms
+        → HasValue wanted
+        → FitsWord declarations.target it
 
   pub record IsForwarded (wanted next : Wanted) : Type 0 where
     pub within : (declarations : Declarations)

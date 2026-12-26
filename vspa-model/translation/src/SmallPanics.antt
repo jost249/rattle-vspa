@@ -1,0 +1,555 @@
+-- **An operator of a narrow integer that is checked panics where Rattle's has no value** (`small_panics`, `range_panics`, `small_neg_panics`): what
+-- `OverflowPanics.antt` says of the integers of 32 bits.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleLanguage.Operators use binary_value, cast_value, unary_value
+from RattleLanguage.Syntax use IntTy, i32, strict, u32
+use RattleLanguage.Syntax as R
+from RattleLanguage.Value use Value, fits, from_bits, int, to_bits
+from RattleLists.Cases use by_test
+from VspaTranslation.Casts use in_range
+use VspaTranslation.Mir as V
+from VspaTranslation.Mir use ◌⸴◌
+from VspaTranslation.OverflowPanics use Number, PanicsIn, bit_not_zero, first_if, first_unless, is_i32, is_u32, is_usize, row_unless, there_is
+from VspaTranslation.Overflows use bit_false
+from VspaTranslation.Rows use Arg, Below, Holds, Row, left, num, right, slot, temp
+from VspaTranslation.SignedOps use magnitude_high, magnitude_low
+from VspaTranslation.SmallOps use difference_32, in_type, product_32, sum_32
+from VspaTranslation.Translate use Range, Small, Word, around, binary_code, boolw, cast_range, cast_same, i16s, i8s, i32w, narrow_code, panic_unless, small_int, small_width, smallw, u16s, u8s, u32w, unary_code, under, usizew
+from VspaTranslation.Values use InRange, IsWord, small_number
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond as pick, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The range
+
+-- The number is one whose 32 bits tell it.
+abbrev pub Near : Small → ℤ → Type 0
+Near u16s n = (fits i32 n ≡ true) ⊎ (fits u32 n ≡ true)
+Near i16s n = fits i32 n ≡ true
+Near u8s n = (fits i32 n ≡ true) ⊎ (fits u32 n ≡ true)
+Near i8s n = fits i32 n ≡ true
+
+bit_true : (t : Bool) → (V.bit t ≡ 0 → ⊥) → t ≡ true
+bit_true true _ = refl
+bit_true false never = absurd (never refl)
+
+-- The check of the range passes only a number of the type.
+in_range_so : (s : Small) (n : ℤ) → Near s n → (in_type s (to_bits i32 n) ≡ 0 → ⊥) → fits (small_int s) n ≡ true
+in_range_so u16s n (inl near) passes = let low = bit_true _ passes in grind only (near, low)
+in_range_so u8s n (inl near) passes = let low = bit_true _ passes in grind only (near, low)
+in_range_so u16s n (inr near) passes = let low = bit_true _ passes in grind only (near, low)
+in_range_so u8s n (inr near) passes = let low = bit_true _ passes in grind only (near, low)
+in_range_so i16s n near passes = let low = bit_true _ passes in grind only (near, low)
+in_range_so i8s n near passes = let low = bit_true _ passes in grind only (near, low)
+
+low_product : (a b : ℕ) (x y : ℕ) → a ≤ x → b ≤ y → a * b ≤ x * y
+low_product a b x y la lb = native.Nat.mul-le-mul la lb
+
+mod _ (a b : ℕ) where
+  sum_near : (s : Small) → InRange s a → InRange s b → Near s (small_number s a +ℤ small_number s b)
+  sum_near u16s ha hb = let fa = ha.fit in let fb = hb.fit in inl (grind only (fa, fb))
+  sum_near u8s ha hb = let fa = ha.fit in let fb = hb.fit in inl (grind only (fa, fb))
+  sum_near i16s ha hb = let fa = ha.fit in let fb = hb.fit in grind only (fa, fb)
+  sum_near i8s ha hb = let fa = ha.fit in let fb = hb.fit in grind only (fa, fb)
+
+  difference_near : (s : Small) → InRange s a → InRange s b → Near s (small_number s a -ℤ small_number s b)
+  difference_near u16s ha hb = let fa = ha.fit in let fb = hb.fit in inl (grind only (fa, fb))
+  difference_near u8s ha hb = let fa = ha.fit in let fb = hb.fit in inl (grind only (fa, fb))
+  difference_near i16s ha hb = let fa = ha.fit in let fb = hb.fit in grind only (fa, fb)
+  difference_near i8s ha hb = let fa = ha.fit in let fb = hb.fit in grind only (fa, fb)
+
+  -- The magnitude of an `i16`, and the sign.
+  size_of : (a : ℕ) → InRange i16s a → ((from_bits i32 a ≡ pos a) × (a ≤ 32768)) ⊎ ((from_bits i32 a ≡ negsuc (4294967295 - a)) × (4294967296 - a ≤ 32768) × (a < 4294967296))
+  size_of a held =
+      let fit = held.fit in
+      let below = held.below in
+      by_test (ltb a 2147483648)
+        (λ is.
+          let low = (ltb-eq-true_iff _ _).0 is in
+          let its = (magnitude_low a low).2 in
+          inl (its, (let f : fits R.i16 (pos a) ≡ true = rw its at fit in grind only f)))
+        (λ is.
+          let high : 2147483648 ≤ a = omega ((ltb-eq-false_iff _ _).0 is) in
+          let its = (magnitude_high a high below).2 in
+          inr (its, (let f : fits R.i16 (negsuc (4294967295 - a)) ≡ true = rw its at fit in grind only (f, below)), below))
+
+  -- The magnitude of an `i8`, and the sign.
+  size_of_8 : (a : ℕ) → InRange i8s a → ((from_bits i32 a ≡ pos a) × (a ≤ 128)) ⊎ ((from_bits i32 a ≡ negsuc (4294967295 - a)) × (4294967296 - a ≤ 128) × (a < 4294967296))
+  size_of_8 a held =
+      let fit = held.fit in
+      let below = held.below in
+      by_test (ltb a 2147483648)
+        (λ is.
+          let low = (ltb-eq-true_iff _ _).0 is in
+          let its = (magnitude_low a low).2 in
+          inl (its, (let f : fits R.i8 (pos a) ≡ true = rw its at fit in grind only f)))
+        (λ is.
+          let high : 2147483648 ≤ a = omega ((ltb-eq-false_iff _ _).0 is) in
+          let its = (magnitude_high a high below).2 in
+          inr (its, (let f : fits R.i8 (negsuc (4294967295 - a)) ≡ true = rw its at fit in grind only (f, below)), below))
+
+  low_high : (a b : ℕ) → b < 4294967296 → a * (4294967296 - b) ≤ 1073741824 → fits i32 (pos a *ℤ negsuc (4294967295 - b)) ≡ true
+  low_high a b lb le = grind
+  high_low : (a b : ℕ) → a < 4294967296 → (4294967296 - a) * b ≤ 1073741824 → fits i32 (negsuc (4294967295 - a) *ℤ pos b) ≡ true
+  high_low a b la le = grind
+  both_high : (a b : ℕ) → a < 4294967296 → b < 4294967296 → (4294967296 - a) * (4294967296 - b) ≤ 1073741824
+      → fits i32 (negsuc (4294967295 - a) *ℤ negsuc (4294967295 - b)) ≡ true
+  both_high a b la lb le = grind
+
+  product_near : (s : Small) → InRange s a → InRange s b → Near s (small_number s a *ℤ small_number s b)
+  product_near u16s ha hb =
+      let fa = ha.fit in let fb = hb.fit in
+      let la : a ≤ 65535 = grind only fa in
+      let lb : b ≤ 65535 = grind only fb in
+      let le : a * b ≤ 4294836225 = low_product a b 65535 65535 la lb in
+      inr (grind only le)
+  product_near u8s ha hb =
+      let fa = ha.fit in let fb = hb.fit in
+      let la : a ≤ 255 = grind only fa in
+      let lb : b ≤ 255 = grind only fb in
+      let le : a * b ≤ 65025 = low_product a b 255 255 la lb in
+      inr (grind only le)
+  product_near i16s ha hb = elim (size_of a ha) [
+    | inl (fa, la) ↦ elim (size_of b hb) [
+      | inl (fb, lb) ↦ let le : a * b ≤ 1073741824 = low_product a b 32768 32768 la lb in rw (fa, fb) (grind only le)
+      | inr (fb, lb, kb) ↦ let le : a * (4294967296 - b) ≤ 1073741824 = low_product a (4294967296 - b) 32768 32768 la lb in rw (fa, fb) (low_high a b kb le)
+    ]
+    | inr (fa, la, ka) ↦ elim (size_of b hb) [
+      | inl (fb, lb) ↦ let le : (4294967296 - a) * b ≤ 1073741824 = low_product (4294967296 - a) b 32768 32768 la lb in rw (fa, fb) (high_low a b ka le)
+      | inr (fb, lb, kb) ↦
+          let le : (4294967296 - a) * (4294967296 - b) ≤ 1073741824 = low_product (4294967296 - a) (4294967296 - b) 32768 32768 la lb in
+          rw (fa, fb) (both_high a b ka kb le)
+    ]
+  ]
+  product_near i8s ha hb = elim (size_of_8 a ha) [
+    | inl (fa, la) ↦ elim (size_of_8 b hb) [
+      | inl (fb, lb) ↦ let le : a * b ≤ 1073741824 = omega (low_product a b 128 128 la lb) in rw (fa, fb) (grind only le)
+      | inr (fb, lb, kb) ↦ let le : a * (4294967296 - b) ≤ 1073741824 = omega (low_product a (4294967296 - b) 128 128 la lb) in rw (fa, fb) (low_high a b kb le)
+    ]
+    | inr (fa, la, ka) ↦ elim (size_of_8 b hb) [
+      | inl (fb, lb) ↦ let le : (4294967296 - a) * b ≤ 1073741824 = omega (low_product (4294967296 - a) b 128 128 la lb) in rw (fa, fb) (high_low a b ka le)
+      | inr (fb, lb, kb) ↦
+          let le : (4294967296 - a) * (4294967296 - b) ≤ 1073741824 = omega (low_product (4294967296 - a) (4294967296 - b) 128 128 la lb) in
+          rw (fa, fb) (both_high a b ka kb le)
+    ]
+  ]
+
+-- ## The operators
+
+-- An amount of a shift: any integer.
+pub data Amount : Word → Type 0 where
+  whole : {k : Word} → Number k → Amount k
+  small : (s : Small) → Amount (smallw s)
+
+-- An operator whose code has a check. (`/` and `%` are refused, and so are the shifts that wrap.)
+pub data SmallChecked : R.BinaryOp → Small → Word → Type 0 where
+  small_adds : {s : Small} → SmallChecked (R.add strict) s (smallw s)
+  small_subtracts : {s : Small} → SmallChecked (R.sub strict) s (smallw s)
+  small_multiplies : {s : Small} → SmallChecked (R.mul strict) s (smallw s)
+  small_shifts_left : {s : Small} {ky : Word} → Amount ky → SmallChecked (R.shl strict) s ky
+  small_shifts_right : {s : Small} {ky : Word} → Amount ky → SmallChecked (R.shr strict) s ky
+
+low_amount : (s : Small) (b : ℕ) → ltb b (small_width s) ≡ true → from_bits i32 b ≡ pos b
+low_amount u16s b near = (magnitude_low b (let lt : b < 16 = (ltb-eq-true_iff b 16).0 near in omega lt)).2
+low_amount i16s b near = (magnitude_low b (let lt : b < 16 = (ltb-eq-true_iff b 16).0 near in omega lt)).2
+low_amount u8s b near = (magnitude_low b (let lt : b < 8 = (ltb-eq-true_iff b 8).0 near in omega lt)).2
+low_amount i8s b near = (magnitude_low b (let lt : b < 8 = (ltb-eq-true_iff b 8).0 near in omega lt)).2
+
+-- An operator's check is of the number it computes: out of the range, it finds 0.
+out_of_range : (s : Small) (n : ℤ) (r : ℕ) → to_bits i32 n ≡ r → Near s n → pick (fits (small_int s) n) (some (int (small_int s) n)) none ≡ none → in_type s r ≡ 0
+out_of_range s n r r_is near never = by_test (eqb (in_type s r) 0)
+    (λ zero_t. (eqb-eq-true_iff (in_type s r) 0).0 zero_t)
+    (λ other. absurd (there_is (in_range_so s n near (subst⁻¹ (λ r. in_type s r ≡ 0 → ⊥) r_is ((eqb-eq-false_iff (in_type s r) 0).0 other))) never))
+
+-- **Where Rattle's operator has no value, the code of the check ends in a panic.**
+pub small_panics : (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (op : R.BinaryOp) (s : Small) (ky : Word) (x y : V.Operand) (code : V.Stmts)
+    → SmallChecked op s ky → Below next x → Below next y → binary_code d next op (smallw s) x y ≡ some (code, next')
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (left_value right_value : Value) → IsWord (smallw s) left_value (V.val e x) → IsWord ky right_value (V.val e y)
+    → binary_value op left_value right_value ≡ none
+    → V.exec_with chk prog n top code e m ≡ some o → PanicsIn chk o
+small_panics chk prog n top d next next' op s ky x y code checked x_low y_low made e m o vx vy x_is y_is none_is run =
+    by_op checked made x_is y_is none_is
+  where
+    a : ℕ
+    a = V.val e x
+
+    b : ℕ
+    b = V.val e y
+
+    f : ℕ → ℕ
+    f i = e (slot chk prog top next x y x_low y_low a b m i)
+
+    start : Holds chk prog top next x y x_low y_low a b m e f
+    start = record { x_is = refl; y_is = refl; temps = λ _. refl }
+
+    runs : {c : V.Stmts} {n' : ℕ} → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (c, n')) (some (code, next')) → V.exec_with chk prog n top c e m ≡ some o
+    runs is = subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (sym (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ is))) run
+
+    -- The range of what the operator `op'` gives.
+    ranged : (s : Small) (op' : V.Binary) → VspaTranslation.Translate.small_arith d next strict op' s x y ≡ some (code, next')
+        → in_type s (V.apply op' a b) ≡ 0 → PanicsIn chk o
+    ranged u16s op' made zero_t =
+        row_unless chk prog top next x y x_low y_low a b m ((0, op', left, right) ∷ (1, V.is_below, temp 0, num 65536) ∷ []) _ n e f o start zero_t (runs made)
+    ranged u8s op' made zero_t =
+        row_unless chk prog top next x y x_low y_low a b m ((0, op', left, right) ∷ (1, V.is_below, temp 0, num 256) ∷ []) _ n e f o start zero_t (runs made)
+    ranged i16s op' made zero_t =
+        row_unless chk prog top next x y x_low y_low a b m ((0, op', left, right) ∷ (1, V.add, temp 0, num 32768) ∷ (1, V.is_below, temp 1, num 65536) ∷ []) _ n e f o start zero_t (runs made)
+    ranged i8s op' made zero_t =
+        row_unless chk prog top next x y x_low y_low a b m ((0, op', left, right) ∷ (1, V.add, temp 0, num 128) ∷ (1, V.is_below, temp 1, num 256) ∷ []) _ n e f o start zero_t (runs made)
+
+    far : (s : Small) (rest : V.Stmts) → VspaTranslation.Translate.small_shift d next strict s y rest ≡ some (code, next')
+        → (ltb b (small_width s) ≡ true → ⊥) → PanicsIn chk o
+    far u16s rest made large = row_unless chk prog top next x y x_low y_low a b m [ (1, V.is_below, right, num 16) ] _ n e f o start (bit_not_zero (ltb b 16) large) (runs made)
+    far u8s rest made large = row_unless chk prog top next x y x_low y_low a b m [ (1, V.is_below, right, num 8) ] _ n e f o start (bit_not_zero (ltb b 8) large) (runs made)
+    far i16s rest made large = row_unless chk prog top next x y x_low y_low a b m [ (1, V.is_below, right, num 16) ] _ n e f o start (bit_not_zero (ltb b 16) large) (runs made)
+    far i8s rest made large = row_unless chk prog top next x y x_low y_low a b m [ (1, V.is_below, right, num 8) ] _ n e f o start (bit_not_zero (ltb b 8) large) (runs made)
+
+    by_op : {op : R.BinaryOp} {s : Small} {ky : Word} → SmallChecked op s ky → binary_code d next op (smallw s) x y ≡ some (code, next') → IsWord (smallw s) vx a → IsWord ky vy b
+        → binary_value op vx vy ≡ none → PanicsIn chk o
+    by_op (small_adds {s = u16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u16s V.add made (out_of_range u16s (small_number u16s a +ℤ small_number u16s b) _ (sum_32 a b u16s ha.below hb.below) (sum_near a b u16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_adds {s = u8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u8s V.add made (out_of_range u8s (small_number u8s a +ℤ small_number u8s b) _ (sum_32 a b u8s ha.below hb.below) (sum_near a b u8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_adds {s = i16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i16s V.add made (out_of_range i16s (small_number i16s a +ℤ small_number i16s b) _ (sum_32 a b i16s ha.below hb.below) (sum_near a b i16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_adds {s = i8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i8s V.add made (out_of_range i8s (small_number i8s a +ℤ small_number i8s b) _ (sum_32 a b i8s ha.below hb.below) (sum_near a b i8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_subtracts {s = u16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u16s V.subtract made (out_of_range u16s (small_number u16s a -ℤ small_number u16s b) _ (difference_32 a b u16s ha.below hb.below) (difference_near a b u16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_subtracts {s = u8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u8s V.subtract made (out_of_range u8s (small_number u8s a -ℤ small_number u8s b) _ (difference_32 a b u8s ha.below hb.below) (difference_near a b u8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_subtracts {s = i16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i16s V.subtract made (out_of_range i16s (small_number i16s a -ℤ small_number i16s b) _ (difference_32 a b i16s ha.below hb.below) (difference_near a b i16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_subtracts {s = i8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i8s V.subtract made (out_of_range i8s (small_number i8s a -ℤ small_number i8s b) _ (difference_32 a b i8s ha.below hb.below) (difference_near a b i8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_multiplies {s = u16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u16s V.multiply made (out_of_range u16s (small_number u16s a *ℤ small_number u16s b) _ (product_32 a b u16s ha.below hb.below) (product_near a b u16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_multiplies {s = u8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged u8s V.multiply made (out_of_range u8s (small_number u8s a *ℤ small_number u8s b) _ (product_32 a b u8s ha.below hb.below) (product_near a b u8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_multiplies {s = i16s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i16s V.multiply made (out_of_range i16s (small_number i16s a *ℤ small_number i16s b) _ (product_32 a b i16s ha.below hb.below) (product_near a b i16s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_multiplies {s = i8s}) made (vx_is, ha) (vy_is, hb) never =
+        ranged i8s V.multiply made (out_of_range i8s (small_number i8s a *ℤ small_number i8s b) _ (product_32 a b i8s ha.below hb.below) (product_near a b i8s ha hb) (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u16s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u8s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u16s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u8s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u16s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_left {s = u8s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_left {s = u16s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u8s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u16s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u8s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = u16s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_left {s = u16s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_left {s = u8s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_left {s = u8s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_left {s = i16s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i8s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i16s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i8s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i16s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_left {s = i8s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+    by_op (small_shifts_left {s = i16s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i16s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i8s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i8s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_left {s = i16s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_left {s = i8s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+    by_op (small_shifts_left {s = i16s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_left {s = i8s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+    by_op (small_shifts_right {s = u16s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u8s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u16s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u8s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u16s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_right {s = u8s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_right {s = u16s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u8s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u16s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u8s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = u16s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_right {s = u16s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u16s b near) at never))
+    by_op (small_shifts_right {s = u8s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_right {s = u8s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far u8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount u8s b near) at never))
+    by_op (small_shifts_right {s = i16s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i8s} (whole is_u32)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i16s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i8s} (whole is_usize)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i16s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_right {s = i8s} (whole is_i32)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+    by_op (small_shifts_right {s = i16s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i16s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i8s} (small u16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i8s} (small u8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is) at never))
+    by_op (small_shifts_right {s = i16s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_right {s = i8s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+    by_op (small_shifts_right {s = i16s} (small i8s)) made (vx_is, ha) (vy_is, hb) never =
+        far i16s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i16s b near) at never))
+    by_op (small_shifts_right {s = i8s} (small i16s)) made (vx_is, ha) (vy_is, hb) never =
+        far i8s _ made (λ near. there_is near (rw (vx_is, vy_is, low_amount i8s b near) at never))
+
+-- A cast to a narrow integer that does not have the number.
+pub range_panics : (chk : V.Mode) (prog : V.Program) (n top d next : ℕ) (k : Word) (s : Small) (range : Range) (x : V.Operand) → cast_range k (smallw s) ≡ some range → Below next x
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (value : Value) → IsWord k value (V.val e x) → cast_value (R.int (small_int s)) value ≡ none
+    → V.exec_with chk prog n top (narrow_code d next x range) e m ≡ some o → PanicsIn chk o
+range_panics chk prog n top d next k s range x range_is x_low e m o value x_is none_is run = by_range range run (outside k s x_is none_is range_is)
+  where
+    w : ℕ
+    w = V.val e x
+
+    start : Holds chk prog top next x (V.const 0) x_low tt w 0 m e (λ i. e (slot chk prog top next x (V.const 0) x_low tt w 0 m i))
+    start = record { x_is = refl; y_is = refl; temps = λ _. refl }
+
+    by_range : (range : Range) → V.exec_with chk prog n top (narrow_code d next x range) e m ≡ some o → in_range range w ≡ 0 → PanicsIn chk o
+    by_range (under limit) run zero_t = row_unless chk prog top next x (V.const 0) x_low tt w 0 m [ (1, V.is_below, left, num limit) ] _ n e _ o start zero_t run
+    by_range (around up limit) run zero_t =
+        row_unless chk prog top next x (V.const 0) x_low tt w 0 m ((1, V.add, left, num up) ∷ (1, V.is_below, temp 1, num limit) ∷ []) _ n e _ o start zero_t run
+
+    -- Where the check passes, the number is one of the type.
+    fails : (range : Range) {fit : Bool} {v : Value} → ((in_range range w ≡ 0 → ⊥) → fit ≡ true) → pick fit (some v) none ≡ none → in_range range w ≡ 0
+    fails range fits_so never = by_test (eqb (in_range range w) 0)
+        (λ zero_t. (eqb-eq-true_iff (in_range range w) 0).0 zero_t)
+        (λ other. absurd (there_is (fits_so ((eqb-eq-false_iff (in_range range w) 0).0 other)) never))
+
+    outside : (k : Word) (s : Small) → IsWord k value w → cast_value (R.int (small_int s)) value ≡ none → cast_range k (smallw s) ≡ some range → in_range range w ≡ 0
+    outside u32w u16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside usizew u16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside i32w u16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw i16s) u16s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw i8s) u16s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside u32w i16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 32768) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside usizew i16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 32768) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside i32w i16s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (around 32768 65536) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw u16s) i16s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 32768) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside u32w u8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside usizew u8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside i32w u8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw u16s) u8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw i16s) u8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw i8s) u8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside u32w i8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 128) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside usizew i8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 128) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside i32w i8s (is, held) never range_is =
+        let lt = held in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (around 128 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw u16s) i8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 128) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw i16s) i8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (around 128 256) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside (smallw u8s) i8s (is, held) never range_is =
+        let lt = held.below in
+        subst (λ r. in_range r w ≡ 0) (some-injective _ _ range_is)
+          (fails (under 128) (λ passes. let low = bit_true _ passes in grind only (lt, low)) (rw is at never))
+    outside _ _ _ _ never = absurd (none-ne-some _ never)
+
+-- And a cast that `translate` takes for a copy, without a check, always has a value: `cast_same` misses none that may fail.
+abbrev pub number_of : Word → Option IntTy
+number_of u32w = some u32
+number_of usizew = some u32
+number_of i32w = some i32
+number_of (smallw s) = some (small_int s)
+number_of _ = none
+
+abbrev NoCast : Value → Option IntTy → Type 0
+NoCast value (some ty) = cast_value (R.int ty) value ≡ none
+NoCast _ none = ⊥
+
+pub copies_have_values : (kf kt : Word) (ty : IntTy) (value : Value) (w : ℕ) → cast_same kf kt ≡ true → number_of kt ≡ some ty
+    → IsWord kf value w → cast_value (R.int ty) value ≡ none → ⊥
+copies_have_values kf kt ty value w same number x_is none_is = by_kinds kf kt same x_is (subst⁻¹ (NoCast value) number none_is)
+  where
+    by_kinds : (kf kt : Word) → cast_same kf kt ≡ true → IsWord kf value w → NoCast value (number_of kt) → ⊥
+    by_kinds u32w u32w _ (is, held) never =  there_is (grind only (held)) (rw is at never)
+    by_kinds u32w usizew _ (is, held) never =  there_is (grind only (held)) (rw is at never)
+    by_kinds usizew u32w _ (is, held) never =  there_is (grind only (held)) (rw is at never)
+    by_kinds usizew usizew _ (is, held) never =  there_is (grind only (held)) (rw is at never)
+    by_kinds i32w i32w _ (is, held) never =  there_is (grind only (held)) (rw is at never)
+    by_kinds boolw u32w _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw u32w _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw usizew _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw usizew _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw i32w _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw i32w _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw u16s) _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw u16s) _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw i16s) _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw i16s) _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw u8s) _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw u8s) _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw i8s) _ (true, is, _) never = absurd (cc only (rw is at never))
+    by_kinds boolw (smallw i8s) _ (false, is, _) never = absurd (cc only (rw is at never))
+    by_kinds (smallw u16s) (smallw u16s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u16s) u32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u16s) usizew _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u16s) i32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw i16s) (smallw i16s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw i16s) i32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) (smallw u16s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) (smallw i16s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) (smallw u8s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) u32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) usizew _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw u8s) i32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw i8s) (smallw i16s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw i8s) (smallw i8s) _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds (smallw i8s) i32w _ (is, held) never = let lt = held.below in let fit = held.fit in there_is (grind only (lt, fit)) (rw is at never)
+    by_kinds _ _ never _ _ = absurd (cc only never)
+
+-- `-` of a `u16` that is not 0, and of the least `i16`.
+pub small_neg_panics : (chk : V.Mode) (prog : V.Program) (n top d next next' : ℕ) (s : Small) (x : V.Operand) (code : V.Stmts) → Below next x
+    → unary_code d next R.neg (smallw s) x ≡ some (code, next')
+    → (e : V.Locals) (m : V.Mem) (o : V.Out) (value : Value) → IsWord (smallw s) value (V.val e x) → unary_value R.neg value ≡ none
+    → V.exec_with chk prog n top code e m ≡ some o → PanicsIn chk o
+small_neg_panics chk prog n top d next next' s x code x_low made e m o value x_is none_is run = by_type s made x_is
+  where
+    runs : {c : V.Stmts} {n' : ℕ} → ◌≡◌ {A = Option (V.Stmts × ℕ)} (some (c, n')) (some (code, next')) → V.exec_with chk prog n top c e m ≡ some o
+    runs is = subst (λ (c : V.Stmts). V.exec_with chk prog n top c e m ≡ some o) (sym (ap (λ (it : V.Stmts × ℕ). it.0) (some-injective _ _ is))) run
+
+    start : Holds chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m e (λ i. e (slot chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m i))
+    start = record { x_is = refl; y_is = refl; temps = λ _. refl }
+
+    by_type : (s : Small) → unary_code d next R.neg (smallw s) x ≡ some (code, next') → IsWord (smallw s) value (V.val e x) → PanicsIn chk o
+    by_type u16s made (is, held) =
+        first_unless chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 0) _ n e _ o start
+          (bit_not_zero (eqb (V.val e x) 0) (λ zero_x.
+            let its : V.val e x ≡ 0 = (eqb-eq-true_iff (V.val e x) 0).0 zero_x in
+            absurd (cc only (rw (is, its) at none_is)))) (runs made)
+    by_type u8s made (is, held) =
+        first_unless chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 0) _ n e _ o start
+          (bit_not_zero (eqb (V.val e x) 0) (λ zero_x.
+            let its : V.val e x ≡ 0 = (eqb-eq-true_iff (V.val e x) 0).0 zero_x in
+            absurd (cc only (rw (is, its) at none_is)))) (runs made)
+    by_type i16s made (is, held) =
+        first_if chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 4294934528) _ n e _ o start
+          (λ passes. there_is (neg_fits _ held ((eqb-eq-false_iff (V.val e x) 4294934528).0 (bit_false _ passes))) (rw is at none_is)) (runs made)
+      where
+        neg_fits : (a : ℕ) → InRange i16s a → (a ≡ 4294934528 → ⊥) → fits R.i16 (neg_ℤ (from_bits i32 a)) ≡ true
+        neg_fits a held other = elim (size_of 0 0 a held) [
+          | inl (its, le) ↦ rw its (let fit : fits R.i16 (pos a) ≡ true = rw its at held.fit in grind only fit)
+          | inr (its, le, below) ↦ rw its (grind only (le, below, other))
+        ]
+    by_type i8s made (is, held) =
+        first_if chk prog top next x (V.const 0) x_low tt (V.val e x) 0 m V.is_equal left (num 4294967168) _ n e _ o start
+          (λ passes. there_is (neg_fits _ held ((eqb-eq-false_iff (V.val e x) 4294967168).0 (bit_false _ passes))) (rw is at none_is)) (runs made)
+      where
+        neg_fits : (a : ℕ) → InRange i8s a → (a ≡ 4294967168 → ⊥) → fits R.i8 (neg_ℤ (from_bits i32 a)) ≡ true
+        neg_fits a held other = elim (size_of_8 0 0 a held) [
+          | inl (its, le) ↦ rw its (let fit : fits R.i8 (pos a) ≡ true = rw its at held.fit in grind only fit)
+          | inr (its, le, below) ↦ rw its (grind only (le, below, other))
+        ]

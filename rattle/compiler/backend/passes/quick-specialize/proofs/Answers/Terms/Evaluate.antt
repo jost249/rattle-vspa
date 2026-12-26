@@ -40,7 +40,8 @@ from Rattle.specializer.specs.Lemmas.Terms.Outcomes use
     counts_step, fails_begun, fails_looking, fails_worked_out, finds_nothing, passes_by,
     passes_itself, passes_quietly, passes_settled, settles_still
 from Rattle.specializer.specs.Lemmas.Terms.Stages use
-    begins, can_reduce, got_entry, is_built, is_called, is_noted, is_part, looks_deep, still_deep
+    begins, built_alone, can_reduce, got_entry, is_built, is_called, is_noted, is_part, looks_deep,
+    still_deep
 from Rattle.specializer.specs.Valid.Terms use IsValidTerms
 from Rattle.specializer.types use terms-effort-Meter as Meter
 from RattleLanguage.Options use all
@@ -172,6 +173,10 @@ terms-evaluate-build-intern-built-requires-clause-head known =
         λ names.
           omega only ((ready.deep.table.are_placed _ (in_at old.nodes _ there)).has_item names,
             it.pushed.more))
+
+pub terms-evaluate-build-intern-built-requires-clause-alone :
+    goal.terms-evaluate-build-intern-built-requires-clause-alone-goal
+terms-evaluate-build-intern-built-requires-clause-alone known = built_alone known.requires.1
 
 pub terms-evaluate-build-reduce_once-requires : goal.terms-evaluate-build-reduce_once-requires-goal
 terms-evaluate-build-reduce_once-requires known =

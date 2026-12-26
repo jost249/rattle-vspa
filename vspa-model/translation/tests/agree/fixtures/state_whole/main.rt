@@ -1,0 +1,74 @@
+// The crate of this fixture: structs of words, small integers and enums loaded and stored whole behind references.
+#![targets("x86_64-linux", "vspa2")]
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Idle,
+    Run,
+    Stop,
+}
+
+#[derive(Clone, Copy)]
+pub struct Machine {
+    ticks: u32,
+    on: bool,
+    mode: Mode,
+}
+
+/// Rattle orders these fields itself: signed ones are extended when they are loaded.
+#[derive(Clone, Copy)]
+pub struct Gauge {
+    mode: Mode,
+    level: i16,
+    total: u32,
+    trim: i8,
+}
+
+#[inline(never)]
+pub fn look(p: &Machine, x: u32) -> u32 {
+    let m = *p;
+    let r = if m.on { m.ticks } else { x };
+    match m.mode {
+        Mode::Idle => r,
+        Mode::Run => r ^ 1,
+        Mode::Stop => 0,
+    }
+}
+
+#[inline(never)]
+pub fn copy_over(p: &mut Machine, q: &Machine) {
+    *p = *q;
+}
+
+#[inline(never)]
+pub fn swap_machines(p: &mut Machine, q: &mut Machine) {
+    let m = *p;
+    *p = *q;
+    *q = m;
+}
+
+#[inline(never)]
+pub fn read_gauge(p: &Gauge) -> i32 {
+    let g = *p;
+    let s = (g.level as i32) ^ (g.trim as i32);
+    match g.mode {
+        Mode::Idle => s,
+        Mode::Run => s ^ (g.total as i32),
+        Mode::Stop => 0,
+    }
+}
+
+#[inline(never)]
+pub fn set_gauge(p: &mut Gauge, level: i16, x: u32) {
+    *p = Gauge { mode: Mode::Run, level: level, total: x, trim: -3 };
+}
+
+fn main() -> u8 {
+    let mut a = Machine { ticks: 3, on: true, mode: Mode::Run };
+    let mut b = Machine { ticks: 5, on: false, mode: Mode::Stop };
+    let mut g = Gauge { mode: Mode::Idle, level: -7, total: 1, trim: 4 };
+    swap_machines(&mut a, &mut b);
+    copy_over(&mut b, &a);
+    set_gauge(&mut g, 9, look(&a, 2));
+    (read_gauge(&g) as u32 & 0xff) as u8
+}

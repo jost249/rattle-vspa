@@ -220,6 +220,9 @@ pub fn build_error(error: &BuildError, main: &str) -> String {
         BuildError::OtherLimits => String::from(
             "an input was built with another `--max-type-depth` than this step was given",
         ),
+        BuildError::OtherTarget => String::from(
+            "compiler bug: the x86-64 backend was given a library for another target; please report it",
+        ),
         BuildError::OtherReserve => String::from(
             "compiler bug: the runtime's sizes don't match the stack room that its routines need; please report it",
         ),

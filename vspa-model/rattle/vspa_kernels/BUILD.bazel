@@ -1,0 +1,23 @@
+# VSPA kernels written in Rattle, each with the contract of its proved Lean `KernelSpec`
+# (VspaModel/Proofs/Kernel.lean), stated in the AnTT mirror (//antt:vspa, module Vspa.Kernels).
+load("@rattle//bazel:proofs.bzl", "rattle_logic")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_logic(
+    name = "logic",
+    visibility = ["//visibility:public"],
+    libraries = {"//antt:vspa": "vspa"},
+)
+
+rattle_library(
+    name = "vspa_kernels",
+    logic = ":logic",
+)
+
+# x86 checks on fixed inputs (src/tests.rt), the same lines as rattle/milestone_kernels.
+rattle_test(
+    name = "vspa_kernels_test",
+    size = "small",
+    crate = ":vspa_kernels",
+    logic = ":logic",
+)

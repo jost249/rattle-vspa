@@ -65,6 +65,15 @@ pub graph-exploring-read_template-returns-then-not-is_written-clause-lends :
 graph-exploring-read_template-returns-then-not-is_written-clause-lends known =
     rw (ended_at known.args.lender known.end-lender) assumption
 
+pub graph-exploring-read_template-returns-then-not-lengths_fit-clause-goes :
+    goal.graph-exploring-read_template-returns-then-not-lengths_fit-clause-goes-goal
+graph-exploring-read_template-returns-then-not-lengths_fit-clause-goes known =
+    rw (ended_at known.args.lender known.end-lender, ended_at known.args.s known.end-s)
+      (record {
+        at = λ _ held ((is_open, _), _).
+            (held, follows_itself _, (is_open, (adds_nothing _, λ _ none_yet. none_yet)));
+      })
+
 pub graph-exploring-read_template-decode-code-requires :
     goal.graph-exploring-read_template-decode-code-requires-goal
 graph-exploring-read_template-decode-code-requires known =

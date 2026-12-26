@@ -31,11 +31,12 @@ from RattleLanguage.Proofs.Usable.Fields use placed_end_shifted, slot_ends
 from RattleLanguage.Proofs.Usable.Lists use
     each_map, in_map, largest_is_least, smallest_at, split_bool, split_option
 from RattleLanguage.Proofs.Usable.Numbers use
-    int_size_is_power, power-max, power_divides, power_is_positive, round_up_is_least,
+    int_align_is_power, int_size_is_power, power-max, power_divides, power_is_positive, round_up_is_least,
     round_up_is_multiple, small_power, tag_size_is_power, tag_size_is_small
 from RattleLanguage.Proofs.Usable.TagInNiche use tag_in_niche_works
 from RattleLanguage.Syntax use IntTy, Repr
-from RattleLanguage.Target use max_align, max_type_size, x86_64
+from Rattle.layout.specs.Lemmas.Words use max_align_at_most, max_align_is_positive
+from RattleLanguage.Target use Target, int_align, max_align, max_type_size, x86_64
 from RattleLanguage.Value use width
 from RattleLemmas.Options use IfSome
 from RattleUsable.Conditions use
@@ -43,7 +44,7 @@ from RattleUsable.Conditions use
 from native.Bool use eqb, leb
 from native.Decide use dec_le, ℕ_discrete
 from native.List use get_elem?, length, length-map
-from native.Nat use dvd-mul_left_of_dvd, dvd_of_mod-eq-zero, le_of_dvd, mod-lt, pow-le-pow_right
+from native.Nat use dvd-mul_left_of_dvd, dvd_of_mod-eq-zero, le_of_dvd, le_trans, mod-lt, pow-le-pow_right
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr
@@ -69,15 +70,18 @@ pub array_extent_is_aligned :
 array_extent_is_aligned _ zero aligned = aligned
 array_extent_is_aligned _ (suc _) aligned = aligned
 
-pub least_is_aligned : (repr : Repr) → is_supported_repr repr ≡ true → repr.align ≤ max_align x86_64
-least_is_aligned repr supported =
-    let divides : max_align x86_64 % repr.align ≡ 0 = grind_qf only supported in
-    le_of_dvd omega (dvd_of_mod-eq-zero repr.align divides)
+pub least_is_aligned : (target : Target) (repr : Repr)
+    → is_supported_repr target repr ≡ true → repr.align ≤ max_align x86_64
+least_is_aligned target repr supported =
+    let divides : max_align target % repr.align ≡ 0 = grind_qf only supported in
+    le_trans (le_of_dvd (max_align_is_positive target) (dvd_of_mod-eq-zero repr.align divides))
+      (max_align_at_most target)
 
 abbrev better : maybe.Option Rules.Plan → Rules.Plan → (Rules.Plan → Bool) → Rules.Plan
 better found plain P = elim found [ some other ↦ cond (P other) other plain | none ↦ plain ]
 
-mod _ (repr : Repr) (extents : List (List Extent)) (least : repr.align ≤ max_align x86_64)
+mod _ (target : Target) (narrow : target.int_max_align ≤ 16) (repr : Repr)
+    (extents : List (List Extent)) (least : repr.align ≤ max_align x86_64)
     (aligned : Each (Each IsAligned) extents) where
   abbrev all_cases : List Case
   all_cases = cases_from repr 0 extents
@@ -109,24 +113,25 @@ mod _ (repr : Repr) (extents : List (List Extent)) (least : repr.align ≤ max_a
         ]
       ]
 
-  by_tag : (tag : maybe.Option IntTy) → (plan_by_tag all_cases tag).align ≤ max_align x86_64
-  by_tag (some _) = omega only all_are_aligned
+  by_tag : (tag : maybe.Option IntTy) → (plan_by_tag target all_cases tag).align ≤ max_align x86_64
+  by_tag (some _) = omega only (narrow, all_are_aligned)
   by_tag none =
-      let plain = with_tag_in_front x86_64 all_cases (tag_size x86_64 all_cases) in
+      let plain = with_tag_in_front target all_cases (tag_size target all_cases) in
       let wins = λ (other : Rules.Plan). beats other plain in
       let best = better (with_tag_in_niche x86_64 all_cases) plain wins in
       elim (leb (length (present all_cases)) 1)
         as (λ it. (cond it (with_no_tag x86_64 all_cases) best).align ≤ max_align x86_64) [
           | true ↦ all_are_aligned
-          | false ↦ in_niche_is_aligned _ plain wins refl (omega only all_are_aligned)
+          | false ↦ in_niche_is_aligned _ plain wins refl (omega only (narrow, all_are_aligned))
         ]
 
-pub plan_is_aligned : (repr : Repr) (extents : List (List Extent))
-    → is_supported_repr repr ≡ true
+pub plan_is_aligned : (target : Target) (repr : Repr) (extents : List (List Extent))
+    → target.int_max_align ≤ 16
+    → is_supported_repr target repr ≡ true
     → Each (Each IsAligned) extents
-    → (plan_by_tag (cases_from repr 0 extents) repr.tag).align ≤ max_align x86_64
-plan_is_aligned repr extents supported aligned =
-    by_tag repr extents (least_is_aligned repr supported) aligned repr.tag
+    → (plan_by_tag target (cases_from repr 0 extents) repr.tag).align ≤ max_align x86_64
+plan_is_aligned target repr extents narrow supported aligned =
+    by_tag target narrow repr extents (least_is_aligned target repr supported) aligned repr.tag
 
 -- More than any variant needs with a tag in front, and a multiple of each alignment.
 abbrev most : ℕ
@@ -266,7 +271,7 @@ mod _ (variants : List Variant) (prepared : Each IsPrepared variants)
         λ it member. (prepared it member).small
 
   aligns : Each (λ (case : Case). case.align ≤ max_align x86_64) cases
-  aligns = rw fields.is (cases_are_aligned fields.repr fields.extents fields.least fields.aligned)
+  aligns = rw fields.is (cases_are_aligned x86_64 omega fields.repr fields.extents fields.least fields.aligned)
 
   align_is_small : cases_align x86_64 cases ≤ max_align x86_64
   align_is_small =
@@ -335,14 +340,17 @@ mod _ (variants : List Variant) (prepared : Each IsPrepared variants)
       pub ends_in_word : Each (λ it. end_of_variant it < 2 ^ 64) new
       ends_in_word it member = omega only (moved_ends it member)
 
-      pub in_front_pads :
-          round_up (max size (largest end_of_variant new)) (max size (cases_align x86_64 cases))
-          < 2 ^ 64
-      in_front_pads =
+      pub in_front_pads : (target : Target)
+          → round_up (max size (largest end_of_variant new))
+              (max (int_align target size) (cases_align target cases))
+            < 2 ^ 64
+      in_front_pads target =
           let narrow = tag_size_is_small size valid in
+          let below : int_align target size ≤ size = omega in
           rounds_to_word (max size (largest end_of_variant new))
-            (max size (cases_align x86_64 cases))
-            (power-max size (cases_align x86_64 cases) (tag_size_is_power size valid)
-              (cases_align_is_power x86_64 cases from_fields))
-            (omega only (narrow, align_is_small))
+            (max (int_align target size) (cases_align target cases))
+            (power-max (int_align target size) (cases_align target cases)
+              (int_align_is_power target size (tag_size_is_power size valid))
+              (cases_align_is_power target cases from_fields))
+            (omega only (narrow, below, align_is_small))
             (omega only (narrow, largest_is_least end_of_variant most new moved_ends))

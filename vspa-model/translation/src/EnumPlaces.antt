@@ -1,0 +1,276 @@
+-- Where an enum's tag and fields lie in memory. `Translate.enum_arranged` runs Rattle's own rule, `arrangement_of`, for a target of
+-- its own (`flat_target`). The rule asks a target only for the alignment of integers, so with fields and a tag of at most four bytes
+-- it gives the same for the program's target (`arranged_same`), and Rattle's shape of the enum is the one that it gives (`enum_shape`).
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌/◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Bytes use Bytes, read_number
+from RattleLanguage.Layout use arrange, extent_of, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use
+    Arrangement, Case, Extent, Plan, Slot, arrangement_of, best_plan, cases_from, has_no_values, place_in_order, present, tag_size, with_no_tag,
+    with_tag_in_front, with_tag_in_niche
+from RattleLanguage.Layout.Scalars use Layout
+from RattleLanguage.Layout.Shapes use Field, Shape, index_of_tag, read_variant, variant_of_tag
+from RattleLanguage.Options use all, bind, only_if, pair_up, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function, Repr, Term, Ty, TypeDefinition
+from RattleLanguage.Target use Target, bits32, int_align
+from RattleLanguage.Types use Concrete, Declarations, concrete_type, instance_of, instantiate, variants_of
+from RattleLists.Cases use by_test
+from VspaTranslation.EnumLayout use Kinds, enum_declared
+from VspaTranslation.Offsets use Placed, PlacesOK, env, instance_found, layouts, layouts_found, pair_places, placed, placed_in, second_ones, untagged_found
+from VspaTranslation.Places use four_aligned, one_aligned, two_aligned
+from VspaTranslation.StructLayout use TypesOK, at_depth, made_field, nth_map, word_concrete
+from VspaTranslation.Translate use
+    TypeDefs, Word, all_plain, boolw, enum_arranged, enum_places, enum_tagged, enum_words, flat_target, full_extent, full_extents, i32w, is_none, is_pointer,
+    named_def, nnw, no_pointers, number_tags, raww, small_tag, struct_places, tag_room, type_places, u32w, unitw, usizew
+from VspaTranslation.Words use word_layout
+from native.Bool use eqb, eqb-eq-true_iff, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b never = absurd (cc only never)
+
+-- ## The rule and the target
+
+mod _ (target : Target) (aligned : 4 ≤ min target.int_max_align target.pointer_align) where
+  small_same : (n : ℕ) → n ≤ 4 → int_align target n ≡ int_align flat_target n
+  small_same n le = omega (le, aligned)
+
+  room_same : (n : ℕ) → leb n 4 || ltb 16 n ≡ true → leb n 16 && eqb (int_align target n) n ≡ leb n 16 && eqb (int_align flat_target n) n
+  room_same n is = by_test (leb n 4)
+    (λ small. ap (λ a. leb n 16 && eqb a n) (small_same n (grind_qf only small)))
+    (λ large.
+      let over : ltb 16 n ≡ true = rw large at is in
+      let no : leb n 16 ≡ false = grind_qf only over in
+      rw no refl)
+
+  size_same : (cs : List Case) → leb (tag_room cs) 4 || ltb 16 (tag_room cs) ≡ true → tag_size target cs ≡ tag_size flat_target cs
+  size_same cs is =
+      let narrowest : ℕ = RattleLanguage.Layout.Rules.smallest (λ size. size) 8
+        (RattleLanguage.Options.without (λ size. std.Bool.not (RattleLanguage.Layout.Rules.fits_in size (RattleLanguage.Layout.Rules.discriminants flat_target cs))) [ 1, 2, 4 ]) in
+      ap (λ b. cond b (Prim.Native.Nat.max narrowest (min (tag_room cs) 8)) narrowest) (room_same (tag_room cs) is)
+
+  front_same : (cs : List Case) (n : ℕ) → n ≤ 4 → with_tag_in_front target cs n ≡ with_tag_in_front flat_target cs n
+  front_same cs n le =
+      let t : min n target.int_max_align ≡ n = omega (le, aligned) in
+      let f : min n 4 ≡ n = omega le in
+      rw (t, f) refl
+
+  best_same : (cs : List Case) → small_tag cs ≡ true → best_plan target cs ≡ best_plan flat_target cs
+  best_same cs small =
+      let (room, fits) = both _ _ small in
+      let plain : with_tag_in_front target cs (tag_size target cs) ≡ with_tag_in_front flat_target cs (tag_size flat_target cs) =
+        ap (with_tag_in_front target cs) (size_same cs room) ∙ front_same cs (tag_size flat_target cs) (grind_qf only fits) in
+      ap (λ (plain : Plan). cond (leb (length (present cs)) 1) (with_no_tag flat_target cs)
+        (elim (with_tag_in_niche flat_target cs) [
+          | some other ↦ cond (ltb other.size plain.size || eqb other.size plain.size && ltb plain.niche.numbers.size other.niche.numbers.size) other plain
+          | none ↦ plain ])) plain
+
+  abbrev arranged_by : List Case → Plan → Arrangement
+  arranged_by cases plan = record {
+    extent = record { size = plan.size; align = plan.align; inhabited = std.Bool.not (all has_no_values cases); niche = plan.niche };
+    offsets = map (λ (case : Case). map (λ (field : Slot). field.offset) (place_in_order case.order (plan.start case) case.extents)) cases;
+    tag = plan.tag;
+    tags = map plan.tag_of cases;
+    untagged = plan.untagged;
+  }
+
+  pub arranged_same : (repr : Repr) (es : List (List Extent)) → repr.tag ≡ none → small_tag (cases_from repr 0 es) ≡ true
+      → arrangement_of target repr es ≡ arrangement_of flat_target repr es
+  arranged_same repr es untagged small =
+      let cs = cases_from repr 0 es in
+      let t : arrangement_of target repr es ≡ arranged_by cs (best_plan target cs) = ap (by_tag target) untagged in
+      let f : arrangement_of flat_target repr es ≡ arranged_by cs (best_plan flat_target cs) = ap (by_tag flat_target) untagged in
+      t ∙ ap (arranged_by cs) (best_same cs small) ∙ sym f
+    where
+      by_tag : Target → Option RattleLanguage.Syntax.IntTy → Arrangement
+      by_tag target tag = arranged_by (cases_from repr 0 es) (elim tag [
+        | some ty ↦ with_tag_in_front target (cases_from repr 0 es) (RattleLanguage.Value.width ty / 8)
+        | none ↦ best_plan target (cases_from repr 0 es)
+      ])
+
+  -- ## The words' extents
+  mod _ (narrow : target.pointer_size ≡ bits32) where
+    full_same : (k : Word) → is_pointer k ≡ false → extent_of (word_layout target k) ≡ full_extent k
+    full_same u32w _ = rw (four_aligned target aligned) refl
+    full_same i32w _ = rw (four_aligned target aligned) refl
+    full_same usizew _ = rw narrow (rw (four_aligned target aligned) refl)
+    full_same boolw _ = refl
+    full_same unitw _ = refl
+    full_same nnw never = absurd (cc only never)
+    full_same raww never = absurd (cc only never)
+    full_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) _ = rw (two_aligned target aligned) refl
+    full_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) _ = rw (one_aligned target aligned) refl
+    full_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) _ = rw (two_aligned target aligned) refl
+    full_same (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) _ = rw (one_aligned target aligned) refl
+
+    row_same : (ks : List Word) → no_pointers ks ≡ true → map extent_of (map (word_layout target) ks) ≡ map full_extent ks
+    row_same [] _ = refl
+    row_same (k ∷ ks) plain = by_test (is_pointer k)
+      (λ yes. absurd (cc only (rw yes at plain)))
+      (λ no. ap₂ (λ a b. a ∷ b) (full_same k no) (row_same ks (rw no at plain)))
+
+    pub rows_same : (vs : List (List Word)) → all_plain vs ≡ true → map (map extent_of) (map (map (word_layout target)) vs) ≡ full_extents vs
+    rows_same [] _ = refl
+    rows_same (ks ∷ vs) plain = let (one, rest) = both _ _ plain in ap₂ (λ a b. a ∷ b) (row_same ks one) (rows_same vs rest)
+
+-- ## The tag
+
+pub tag_is : (n i : ℕ) (tags : List (Option ℕ)) (v : ℕ) → number_tags i tags ≡ true → index_of_tag n i tags none ≡ some v → n ≡ v
+tag_is n i [] v _ never = absurd (none-ne-some _ never)
+tag_is n i (none ∷ _) v never _ = absurd (cc only never)
+tag_is n i (some t ∷ rest) v numbered is =
+    let (one, later) = both _ _ numbered in
+    by_test (eqb t n)
+      (λ yes. sym ((eqb-eq-true_iff t n).0 yes) ∙ (eqb-eq-true_iff t i).0 one ∙ some-injective _ _ (rw yes at is))
+      (λ no. tag_is n (i + 1) rest v later (rw no at is))
+
+-- What a body's context knows of such enums.
+abbrev pub TagsOK : Context → (ℕ → Ty → Bool) → Type 0
+TagsOK context tagged =
+    (size : ℕ) (ty : Ty) (own : Concrete) (S : Shape) → tagged size ty ≡ true → concrete context ty ≡ some own → shape_of context.declarations own ≡ some S
+    → (S.tag.start ≡ 0) × (S.tag.size ≡ size)
+      × ((b : Bytes) (v : ℕ) → read_variant S context.declarations.target b ≡ some v → read_number context.declarations.target.endianness size b ≡ some v)
+
+nth_pairs : {A B C : Type 0} (f : A → B → C) (xs : List A) (ys : List B) (i : ℕ) (x : A) (y : B) → get_elem? xs i ≡ some x → get_elem? ys i ≡ some y
+    → get_elem? (pair_up f xs ys) i ≡ some (f x y)
+nth_pairs f (a ∷ xs) (b ∷ ys) zero x y at_x at_y = ap₂ (λ a b. some (f a b)) (some-injective _ _ at_x) (some-injective _ _ at_y)
+nth_pairs f (_ ∷ xs) (_ ∷ ys) (suc i) x y at_x at_y = nth_pairs f xs ys i x y at_x at_y
+nth_pairs f [] _ _ _ _ never _ = absurd (none-ne-some _ never)
+nth_pairs f (_ ∷ _) [] _ _ _ _ never = absurd (none-ne-some _ never)
+
+mod _ (declarations : Declarations) (terms : List Term) (narrow : declarations.target.pointer_size ≡ bits32)
+    (aligned : 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align) where
+  abbrev target : Target
+  target = declarations.target
+
+  abbrev own_env : RattleLanguage.Types.Environment
+  own_env = env declarations terms narrow aligned
+
+  all_layouts : (vs : List (List Word)) (Ls : List (List Layout))
+      → traverse (traverse (at_depth declarations declarations.limits.max_type_depth)) (Kinds target vs) ≡ some Ls → map (map (word_layout target)) vs ≡ Ls
+  all_layouts [] Ls is = some-injective _ _ is
+  all_layouts (ks ∷ vs) Ls is =
+      let (l, l_is, r) = bind_found (traverse (at_depth declarations declarations.limits.max_type_depth) (map (word_concrete target) ks)) _ is in
+      let (rest, rest_is, made) = bind_found (traverse (traverse (at_depth declarations declarations.limits.max_type_depth)) (Kinds target vs)) _ r in
+      ap₂ (λ a b. a ∷ b) (layouts_found declarations terms narrow aligned ks l l_is) (all_layouts vs rest rest_is) ∙ some-injective _ _ made
+
+  pub enum_shape : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (a : List (List Word) × Arrangement) (own : Concrete) (S : Shape)
+      → enum_arranged types terms ty ≡ some a → concrete_type target own_env ty ≡ some own → shape_of declarations own ≡ some S
+      → (shape_from a.1 (map (map (word_layout target)) a.0) ≡ S)
+        × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs → Vs ≡ Kinds target a.0)
+  enum_shape types ok ty a own S is found shaped =
+      let depth : ℕ = declarations.limits.max_type_depth in
+      let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+      let (vs, words, r2) = bind_found (enum_words types terms ty) _ r1 in
+      let (test, a_is) = only_if_found _ _ r2 in
+      let (no_tag, t1) = both _ _ test in
+      let (plain, small) = both _ _ t1 in
+      let untagged = untagged_found declarations terms narrow aligned da.0.repr.tag no_tag in
+      let (_, _, _, _, typed) = enum_declared declarations terms types ok ty vs own words found in
+      let (id, args, own_is, defined) = instance_found declarations terms narrow aligned types ok ty da own named found in
+      let shaped' : shape_by declarations (at_depth declarations depth) (instance_of id args) ≡ some S =
+        subst (λ o. shape_of declarations o ≡ some S) own_is shaped in
+      let typed' = subst (λ o. (Vs : List (List Concrete)) → variants_of declarations o ≡ some Vs → Vs ≡ Kinds target vs) own_is typed in
+      let (d, d_is, s1) = bind_found (declarations.types id) _ shaped' in
+      let d_same : da.0 ≡ d = some-injective _ _ (sym defined ∙ d_is) in
+      let (Vs, Vs_is, s2) = bind_found (variants_of declarations (instance_of id args)) _ s1 in
+      let (Ls, Ls_is, s3) = bind_found (traverse (traverse (at_depth declarations depth)) Vs) _ s2 in
+      let (_, S_is) = only_if_found _ _ s3 in
+      let Ls_same : map (map (word_layout target)) vs ≡ Ls =
+        all_layouts vs Ls (subst (λ v. traverse (traverse (at_depth declarations depth)) v ≡ some Ls) (typed' Vs Vs_is) Ls_is) in
+      let at_vs : shape_from (arrangement_of flat_target da.0.repr (full_extents vs)) (map (map (word_layout target)) vs) ≡ S =
+        ap (λ x. shape_from x (map (map (word_layout target)) vs))
+            (sym (arranged_same target aligned da.0.repr (full_extents vs) untagged small)
+              ∙ ap (arrangement_of target da.0.repr) (sym (rows_same target aligned narrow vs plain)))
+          ∙ ap₂ (λ (e : TypeDefinition) x. shape_from (arrangement_of target e.repr (map (map extent_of) x)) x) d_same Ls_same ∙ S_is in
+      (subst (λ (a : List (List Word) × Arrangement). shape_from a.1 (map (map (word_layout target)) a.0) ≡ S) a_is at_vs,
+       subst (λ (a : List (List Word) × Arrangement). (Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs → Vs ≡ Kinds target a.0) a_is typed)
+
+  enum_placed : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (v : ℕ) (ps : List (ℕ × Word)) (own : Concrete) (S : Shape)
+      → enum_places types terms ty v ≡ some ps → concrete_type target own_env ty ≡ some own → shape_of declarations own ≡ some S
+      → (fs : List Field) × (get_elem? S.variants v ≡ some fs) × Placed target fs ps
+        × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs
+            → get_elem? Vs v ≡ some (map (word_concrete target) (map (λ (p : ℕ × Word). p.1) ps)))
+  enum_placed types ok ty v ps own S is found shaped =
+      let (a, a_is, r1) = bind_found (enum_arranged types terms ty) _ is in
+      let (ks, ks_is, r2) = bind_found (get_elem? a.0 v) _ r1 in
+      let (os, os_is, r3) = bind_found (get_elem? a.1.offsets v) _ r2 in
+      let (len0, ps_is) = only_if_found _ _ r3 in
+      let len : length os ≡ length ks = (eqb-eq-true_iff _ _).0 len0 in
+      let (S_is, typed) = enum_shape types ok ty a own S a_is found shaped in
+      let at_v : get_elem? S.variants v ≡ some (pair_up made_field os (map (word_layout target) ks)) =
+        subst (λ (S : Shape). get_elem? S.variants v ≡ some (pair_up made_field os (map (word_layout target) ks))) S_is
+          (nth_pairs (pair_up made_field) a.1.offsets (map (map (word_layout target)) a.0) v os (map (word_layout target) ks) os_is
+            (nth_map (map (word_layout target)) a.0 v ks ks_is)) in
+      (pair_up made_field os (map (word_layout target) ks), at_v,
+       subst (Placed target (pair_up made_field os (map (word_layout target) ks))) ps_is (placed declarations terms narrow aligned os ks len),
+       λ Vs Vs_is.
+         subst⁻¹ (λ Vs. get_elem? Vs v ≡ some (map (word_concrete target) (map (λ (p : ℕ × Word). p.1) ps))) (typed Vs Vs_is)
+           (nth_map (map (word_concrete target)) a.0 v ks ks_is
+             ∙ ap (λ l. some (map (word_concrete target) l)) (sym (second_ones os ks len) ∙ ap (map (λ (p : ℕ × Word). p.1)) ps_is)))
+
+  type_placed : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (v : ℕ) (ps : List (ℕ × Word)) (own : Concrete) (S : Shape)
+      → type_places types terms ty v ≡ some ps → concrete_type target own_env ty ≡ some own → shape_of declarations own ≡ some S
+      → (fs : List Field) × (get_elem? S.variants v ≡ some fs) × Placed target fs ps
+        × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs
+            → get_elem? Vs v ≡ some (map (word_concrete target) (map (λ (p : ℕ × Word). p.1) ps)))
+  type_placed types ok ty v ps own S is found shaped = by_struct (struct_places types terms ty) refl
+    where
+      by_struct : (it : Option (List (ℕ × Word))) → struct_places types terms ty ≡ it
+          → (fs : List Field) × (get_elem? S.variants v ≡ some fs) × Placed target fs ps
+            × ((Vs : List (List Concrete)) → variants_of declarations own ≡ some Vs
+                → get_elem? Vs v ≡ some (map (word_concrete target) (map (λ (p : ℕ × Word). p.1) ps)))
+      by_struct none at = enum_placed types ok ty v ps own S (rw at at is) found shaped
+      by_struct (some ps') at =
+          let (zero_is, same) = only_if_found _ _ (rw at at is) in
+          let v_is : v ≡ 0 = (eqb-eq-true_iff v 0).0 zero_is in
+          let (fs, variants_is, put, typed) = placed_in declarations terms narrow aligned types ok ty ps own S (at ∙ ap some same) found shaped in
+          (fs, ap₂ (λ (l : List (List Field)) i. get_elem? l i) variants_is v_is, put,
+           λ Vs Vs_is. ap₂ (λ (l : List (List Concrete)) i. get_elem? l i) (typed Vs Vs_is) v_is)
+
+  pub tag_word : (types : TypeDefs) → TypesOK types declarations → (size : ℕ) (ty : Ty) (own : Concrete) (S : Shape)
+      → enum_tagged types terms size ty ≡ true → concrete_type target own_env ty ≡ some own → shape_of declarations own ≡ some S
+      → (S.tag.start ≡ 0) × (S.tag.size ≡ size)
+        × ((b : Bytes) (v : ℕ) → read_variant S target b ≡ some v → read_number target.endianness size b ≡ some v)
+  tag_word types ok size ty own S is found shaped = by_enum (enum_arranged types terms ty) refl
+    where
+      no_other : (u : Option ℕ) → is_none u ≡ true → u ≡ none
+      no_other none _ = refl
+      no_other (some _) never = absurd (cc only never)
+      by_enum : (it : Option (List (List Word) × Arrangement)) → enum_arranged types terms ty ≡ it
+          → (S.tag.start ≡ 0) × (S.tag.size ≡ size)
+            × ((b : Bytes) (v : ℕ) → read_variant S target b ≡ some v → read_number target.endianness size b ≡ some v)
+      by_enum none at = absurd (cc only (rw at at is))
+      by_enum (some a) at =
+          let (where_is, rest) = both _ _ (rw at at is) in
+          let (start0, size0) = both _ _ where_is in
+          let (none_is, numbered) = both _ _ rest in
+          let its_size : a.1.tag.size ≡ size = (eqb-eq-true_iff _ _).0 size0 in
+          let (S_is, _) = enum_shape types ok ty a own S at found shaped in
+          subst (λ (S : Shape). (S.tag.start ≡ 0) × (S.tag.size ≡ size)
+              × ((b : Bytes) (v : ℕ) → read_variant S target b ≡ some v → read_number target.endianness size b ≡ some v)) S_is
+            ((eqb-eq-true_iff _ _).0 start0, its_size, λ b v reads.
+              let (n, n_is, tagged) = bind_found (read_number target.endianness a.1.tag.size b) _ reads in
+              let n_v : n ≡ v = tag_is n 0 a.1.tags v numbered (subst (λ u. index_of_tag n 0 a.1.tags u ≡ some v) (no_other a.1.untagged none_is) tagged) in
+              subst (λ s. read_number target.endianness s b ≡ some v) its_size (n_is ∙ ap some n_v))
+
+pub context_places : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx
+    → PlacesOK ctx (type_places types fd.generics.terms) × TagsOK ctx (enum_tagged types fd.generics.terms)
+context_places declarations types fd ctx ok narrow aligned found =
+    let (en, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = en }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). PlacesOK it (type_places types fd.generics.terms) × TagsOK it (enum_tagged types fd.generics.terms)) same
+      (subst (λ e. PlacesOK (record { declarations = declarations; environment = e }) (type_places types fd.generics.terms)
+          × TagsOK (record { declarations = declarations; environment = e }) (enum_tagged types fd.generics.terms)) env_is
+        (type_placed declarations fd.generics.terms narrow aligned types ok, tag_word declarations fd.generics.terms narrow aligned types ok))

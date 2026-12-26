@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where words have 32 bits, a constant is one number below 2^32, so an item whose array is longer
+-- isn't read.
+
+from Prim.Native.Nat use ◌^◌
+from Rattle.layout.types use word-Word as Word
+from Rattle.mir.specs.Types.TyTerm use Term
+from Rattle.mir.types use ty-Term as Term-variants
+from native.Bool use ltb
+from std.Bool use Bool, true
+from RattleLanguage.Options use all
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub is_narrow : Term → Bool
+is_narrow (Term-variants.FixedArray _ length) = ltb length (2 ^ 32)
+is_narrow _ = true
+
+abbrev pub fits_words : Word → Term → Bool
+fits_words Word.Bits32 term = is_narrow term
+fits_words Word.Bits64 _ = true
+
+abbrev pub all_fit_words : Word → List Term → Bool
+all_fit_words word terms = all (fits_words word) terms
+
+-- One term of a list that fits throughout fits.
+pub fits_of_all : (word : Word) (done rest : List Term) (term : Term)
+    → all_fit_words word ((done ++ [ term ]) ++ rest) ≡ true
+    → fits_words word term ≡ true
+fits_of_all word [] rest term holds = grind_qf only holds
+fits_of_all word (first ∷ others) rest term holds =
+    fits_of_all word others rest term (grind_qf only holds)
+
+-- A list that fits, with one more term that fits.
+pub all_fit_more : (word : Word) (done : List Term) (term : Term)
+    → all_fit_words word done ≡ true
+    → fits_words word term ≡ true
+    → all_fit_words word (done ++ [ term ]) ≡ true
+all_fit_more word [] term _ fits = grind_qf only fits
+all_fit_more word (first ∷ others) term holds fits =
+    grind_qf only (holds, all_fit_more word others term (grind_qf only holds) fits)

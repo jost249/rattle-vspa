@@ -1,0 +1,53 @@
+// Rule tests for T17-vptr-twice, T17-vincr-twice, T17-clr-incr, T17-mv-add, T17-ld-write, T17-late-tie, T17-conj-group and T17-smode-order (docs/RULES.md): two set.VRAptr of one port in a bundle trap
+// (🧪 ISS 2026-12-22, tests/machine/vspa/ptr2.sx).
+// vspa-check-args: -v
+    .section .text
+    .global _t
+_t:
+    clr.VRA;
+    set.VRAptr rV, 64; set.VRAptr rV, 128;      // expect T17-vptr-twice
+    setA.VRAptr rS0, 64; setB.VRAptr rS0, 64;   // expect T17-vptr-twice
+    set.VRAptr rV, 64; set.VRAptr rS0, 128;
+    set.VRAincr rV, 64; set.VRAincr rV, 128;    // expect T17-vincr-twice:warning
+    set.VRAincr rV, 64; set.VRAincr rV, 64;
+    set.VRAincr rV, 64; set.VRAincr rS0, 128;
+    set.VRAptr rV, 64; set.VRAincr rV, 128;
+    mv.VRAptr rV, g1; set.VRAptr rV, 64;
+    set.VRAptr rV, 64;
+    set.VRAptr rV, 128;
+    clr.VRA; set.VRAincr rV, 64;                // expect T17-clr-incr:error
+    clr.VRA; set.VRAptr rV, 64;
+    clr.VRA; set.VRAincr rV, 0;
+    mv a4, g2; add a4, a5, a6;                  // expect T17-mv-add:warning
+    add a4, a4, a6; mv a4, g2;                  // expect T17-mv-add:warning
+    mv a5, g2; add a4, a4, a6;
+    clr.VRA;
+    set.VRAptr rV, 64; set.VRAincr rV, 64;
+    ld.laddr [a1]+0;
+    nop;
+    nop;
+    ld.normal R1; mv.w [rV], g1;                // expect T17-ld-write:warning
+    ld.normal R1; mv.w [rV], g1;
+    ld.normal R3; fill.w [rV], g1;              // expect T17-ld-write:warning
+    ld g5, [a1+0];
+    nop;
+    nop;
+    mvip g5, 2;                                 // expect T17-late-tie:info
+    ld g5, [a1+0];
+    nop;
+    nop;
+    nop;
+    mvip g5, 2;
+    set.Smode S0conj, S0group2nc, S1straight;   // expect T17-conj-group
+    set.Smode S0conj, S0word, S1straight;
+    set.Smode S0chs, S0abs;
+    set.Smode S0conj, S0chs, S0abs, S1real1, S2straight;
+    set.Smode S0abs, S0chs;                     // expect T17-smode-order
+    set.Smode S0chs, S0conj, S0abs;             // expect T17-smode-order
+    set.Smode S1real1, S0straight;              // expect T17-smode-order
+    set.Smode S2straight, S1real1;              // expect T17-smode-order
+    set.Smode S0straight, S0straight;           // expect T17-smode-order
+    set.Smode S0chs, S1real1;                   // expect T17-smode-order
+    rts;
+    nop;
+    nop;

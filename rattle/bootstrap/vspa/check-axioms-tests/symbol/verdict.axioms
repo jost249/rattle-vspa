@@ -1,0 +1,55 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom c_kernels::copy_kernel, of the symbol `pf_copy_sx`
+    // Its type is `fn(*mut u32, *const u32, u32) -> ()`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "pf_copy_sx"]
+    pub fn copy_kernel(y: *mut u32, x: *const u32, n: u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.CopyReq y.address x.address n }
+        requires { length into ≡ 32 * n }
+        requires { length from ≡ 32 * (n + 5) }
+        requires* { specs.words_at y into }
+        requires* { specs.lent_at x share from held }
+        ensures* { specs.words_at y (specs.copied n from) }
+        ensures* { specs.lent_at x share from held };
+
+axiom c_kernels::bitrev_kernel, of the symbol `pf_bitrev2_sx`
+    // Its type is `fn(*mut u32, *const u32) -> ()`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "pf_bitrev_sx"]
+    pub fn bitrev_kernel(dst: *mut u32, src: *const u32)
+        ghost into: { List ℕ }
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost from: { List ℕ }
+        requires { specs.BitrevReq dst.address src.address }
+        requires { length into ≡ 1024 }
+        requires { length from ≡ 1024 }
+        requires* { specs.words_at dst into }
+        requires* { specs.lent_at src share from held }
+        ensures* { specs.words_at dst (specs.reversed from) }
+        ensures* { specs.lent_at src share from held };
+
+axiom c_kernels::sum_lo2_kernel, of the symbol `pf_sum_lo2_sx`
+    // Its type is `fn(*const u32) -> u32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "pf_sum_lo2_sx"]
+    pub fn sum_lo2_kernel(line: *const u32) -> u32
+        ghost share: { specs.Share }
+        ghost held: { specs.Bytes }
+        ghost words: { List ℕ }
+        requires { specs.SumLo2Req line.address }
+        requires { length words ≡ 32 }
+        requires* { specs.lent_at line share words held }
+        ensures { result ≡ specs.sum_lo2 words }
+        ensures* { specs.lent_at line share words held };
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers what a backend makes of the MIR, or that the foreign code keeps these contracts.

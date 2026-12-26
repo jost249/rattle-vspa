@@ -31,8 +31,8 @@ pub supplied :
     → Lack m it expected values
     → Gives value (value_of m) expected
     → LeadTo m (record it { environment = it.environment ++ [ value ] }) values
-supplied _ _ value expected _ (done, agrees, rest) gives =
-    (done ++ [ expected ], Agrees-push agrees value expected gives, rest)
+supplied _ _ value expected _ (on, done, agrees, rest) gives =
+    (on, done ++ [ expected ], Agrees-push agrees value expected gives, rest)
 
 mod _ {S : Type 0} {source : Source S} {old : Seen S} {wanted : Wanted} where
   pub goes : {new : Seen S} (step : Step Wanted Open (Result Concrete Error))

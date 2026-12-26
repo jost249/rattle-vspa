@@ -1,0 +1,290 @@
+-- Which struct types the twin can keep as words when structs lie in structs: `deep_tree` finds the tree of a type (`Deep.antt`). It goes through a definition's
+-- terms as Rattle's `add_terms` does, with a kind for each: a word, a struct of a tree, or nothing it knows. `context_trees`: the tree is that of the type
+-- Rattle gives, so `deep_layout` holds of it.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌<◌, ◌≤◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Layout use Layout, layout_of
+from RattleLanguage.Options use bind, only_if, traverse
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use Function, Repr, Term, Ty, TypeDefinition, named_term, type_term
+from RattleLanguage.Target use bits32
+from RattleLanguage.Types use no_args, Concrete, Declarations, Environment, GenericArgs, add_terms, concrete_term, concrete_type, from_args, instance_of, instantiate, lookup, part_of, to_args, variants_of
+from VspaTranslation.Choices use ChoiceType, choice_in
+from VspaTranslation.Deep use DeepLayout, LaidTop, Tight, TreeTypes, deep_layout
+from VspaTranslation.Offsets use Placed
+from VspaTranslation.TreeLaid use TreeLaid
+from VspaTranslation.StructLayout use TypesOK, args_back, concrete_word, word_concrete
+from VspaTranslation.Translate use
+    a_choice, enum_kind, enum_words, named_kind, all_numbers, if_tight, tight_repr, whole_tree, Kind, Kinds, Tree, TypeDefs, Word, a_struct, a_word, add_kinds, before, deep_of, deep_tree, fields_tree, inner, kind_at, leaf, only_variant, struct_tree, term_kind, type_kind, word, word_ty, words_in
+from VspaTranslation.Wholes use run_of
+from VspaTranslation.Words use word_ty_found
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+two_true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+two_true true b h = (refl, h)
+two_true false b never = absurd (cc only never)
+
+-- `Translate.deep_tree` and `whole_tree`, before the latter asks for numbers.
+abbrev pub tree_from : (on : Bool) → TypeDefs → List Term → Ty → Option Tree
+tree_from on types terms (Ty.generic j) = deep_of (kind_at (add_kinds (named_kind types (struct_tree on types 4)) terms []) j)
+tree_from _ _ _ _ = none
+
+-- What `Translate.enum_kind` finds is an enum of one byte (`Choices.choice_in`).
+abbrev pub ChoicesOK : Declarations → TypeDefs → Type 0
+ChoicesOK declarations types = (id : ℕ) (vs : List (List Word)) → enum_kind types id [] ≡ some (a_choice vs) → ChoiceType declarations vs (instance_of id no_args)
+
+mod _ (declarations : Declarations) (tight : Bool) where
+  abbrev target : RattleLanguage.Target.Target
+  target = declarations.target
+
+  abbrev part : Concrete → ℕ → Option Concrete
+  part = part_of declarations declarations.limits.max_type_depth
+
+  -- A type that is a struct of this tree.
+  abbrev pub IsTree : Tree → Concrete → Type 0
+  IsTree tree own =
+      (id : ℕ) × (args : GenericArgs) × (own ≡ instance_of id args) × (tight ≡ true → Tight declarations id tree)
+        × ((vs : List (List Concrete)) → variants_of declarations own ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes tight declarations tree Cs)
+
+  abbrev IsKind : Option Kind → Option Concrete → Type 0
+  IsKind (some (a_word k)) (some C) = C ≡ word_concrete target k
+  IsKind (some (a_struct t)) (some C) = IsTree t C
+  IsKind (some (a_choice vs)) (some C) = ChoiceType declarations vs C
+  IsKind _ _ = Unit
+
+  abbrev AreKinds : Kinds → Environment → Type 0
+  AreKinds [] [] = Unit
+  AreKinds (k ∷ ks) (C ∷ Cs) = IsKind k C × AreKinds ks Cs
+  AreKinds _ _ = ⊥
+
+  one_more : (kinds : Kinds) (env : Environment) (k : Option Kind) (C : Option Concrete) → AreKinds kinds env → IsKind k C → AreKinds (kinds ++ [ k ]) (env ++ [ C ])
+  one_more [] [] k C _ is = (is, tt)
+  one_more (_ ∷ ks) (_ ∷ Cs) k C (first, rest) is = (first, one_more ks Cs k C rest is)
+  one_more [] (_ ∷ _) _ _ never _ = absurd never
+  one_more (_ ∷ _) [] _ _ never _ = absurd never
+
+  at_index : (kinds : Kinds) (env : Environment) (i : ℕ) → AreKinds kinds env → IsKind (kind_at kinds i) (lookup env i)
+  at_index [] [] i _ = tt
+  at_index (k ∷ _) (C ∷ _) zero (first, _) = first
+  at_index (_ ∷ ks) (_ ∷ Cs) (suc i) (_, rest) = at_index ks Cs i rest
+  at_index [] (_ ∷ _) _ never = absurd never
+  at_index (_ ∷ _) [] _ never = absurd never
+
+  type_is : (kinds : Kinds) (env : Environment) (ty : Ty) → AreKinds kinds env → IsKind (type_kind kinds ty) (concrete_type target env ty)
+  type_is kinds env (Ty.generic i) all = at_index kinds env i all
+  type_is kinds env ty _ = by_word (word_ty ty) refl
+    where
+      by_word : (w : Option Word) → word_ty ty ≡ w → IsKind (bind w λ k. some (a_word k)) (concrete_type target env ty)
+      by_word none _ = tt
+      by_word (some k) is =
+          subst⁻¹ (λ (C : Option Concrete). IsKind (some (a_word k)) C) (ap (concrete_type target env) (word_ty_found ty k is) ∙ concrete_word target env k) refl
+
+  fields_are : (kinds : Kinds) (env : Environment) → AreKinds kinds env → (tys : List Ty) (tree : Tree) (Cs : List Concrete) → fields_tree kinds tys ≡ some tree
+      → traverse (concrete_type target env) tys ≡ some Cs → TreeTypes tight declarations tree Cs
+  fields_are kinds env all [] tree Cs is found =
+      subst (λ t. TreeTypes tight declarations t Cs) (some-injective _ _ is) (subst (TreeTypes tight declarations leaf) (some-injective _ _ found) tt)
+  fields_are kinds env all (ty ∷ tys) tree Cs is found =
+      let (k, k_is, r) = bind_found (type_kind kinds ty) _ is in
+      let (rest, rest_is, made) = bind_found (fields_tree kinds tys) _ r in
+      let (C, C_is, s) = bind_found (concrete_type target env ty) _ found in
+      let (Ds, Ds_is, made') = bind_found (traverse (concrete_type target env) tys) _ s in
+      let here : IsKind (some k) (some C) = subst (λ x. IsKind x (some C)) k_is (subst (IsKind (type_kind kinds ty)) C_is (type_is kinds env ty all)) in
+      subst (λ t. TreeTypes tight declarations t Cs) (some-injective _ _ made)
+        (subst (TreeTypes tight declarations (before k rest)) (some-injective _ _ made') (by_kind k C here rest Ds (fields_are kinds env all tys rest Ds rest_is Ds_is)))
+    where
+      by_kind : (k : Kind) (C : Concrete) → IsKind (some k) (some C) → (rest : Tree) (Ds : List Concrete) → TreeTypes tight declarations rest Ds → TreeTypes tight declarations (before k rest) (C ∷ Ds)
+      by_kind (a_word k) C is rest Ds more = (is, more)
+      by_kind (a_struct t) C is rest Ds more = (is, more)
+      by_kind (a_choice vs) C is rest Ds more = (is, more)
+
+  args_are : (kinds : Kinds) (env : Environment) → AreKinds kinds env → (idx : List ℕ) (Cs : List Concrete) → traverse (lookup env) idx ≡ some Cs
+      → AreKinds (map (kind_at kinds) idx) (map some Cs)
+  args_are kinds env all [] Cs is = subst (λ l. AreKinds [] (map some l)) (some-injective _ _ is) tt
+  args_are kinds env all (i ∷ idx) Cs is =
+      let (C, C_is, r) = bind_found (lookup env i) _ is in
+      let (rest, rest_is, made) = bind_found (traverse (lookup env) idx) _ r in
+      subst (λ l. AreKinds (map (kind_at kinds) (i ∷ idx)) (map some l)) (some-injective _ _ made)
+        (subst (IsKind (kind_at kinds i)) C_is (at_index kinds env i all), args_are kinds env all idx rest rest_is)
+
+  -- What is known of the structs of a depth.
+  abbrev StructsAre : (ℕ → Kinds → Option Tree) → Type 0
+  StructsAre struct = (id : ℕ) (args : Kinds) (Cs : List Concrete) (tree : Tree) → struct id args ≡ some tree → AreKinds args (map some Cs)
+      → IsTree tree (instance_of id (to_args Cs))
+
+  abbrev NamedAre : (ℕ → Kinds → Option Kind) → Type 0
+  NamedAre named = (id : ℕ) (args : Kinds) (Cs : List Concrete) (k : Kind) → named id args ≡ some k → AreKinds args (map some Cs)
+      → IsKind (some k) (some (instance_of id (to_args Cs)))
+
+  named_are : (types : TypeDefs) → ChoicesOK declarations types → (struct : ℕ → Kinds → Option Tree) → StructsAre struct → NamedAre (named_kind types struct)
+  named_are types choices struct below id args Cs k is all = by_tree (struct id args) refl is
+    where
+      by_enum : (args : Kinds) (Cs : List Concrete) → AreKinds args (map some Cs) → (k : Kind) → enum_kind types id args ≡ some k
+          → IsKind (some k) (some (instance_of id (to_args Cs)))
+      by_enum [] [] _ k is =
+          let (vs, _, r) = bind_found (enum_words types [ named_term id [] ] (Ty.generic 0)) _ is in
+          let made : a_choice vs ≡ k = (only_if_found _ _ r).1 in
+          subst (λ k. IsKind (some k) (some (instance_of id no_args))) made (choices id vs (is ∙ ap some (sym made)))
+      by_enum [] (_ ∷ _) never _ _ = absurd never
+      by_enum (_ ∷ _) _ _ _ never = absurd (none-ne-some _ never)
+      by_tree : (t : Option Tree) → struct id args ≡ t → elim t [ | some t ↦ some (a_struct t) | none ↦ enum_kind types id args ] ≡ some k
+          → IsKind (some k) (some (instance_of id (to_args Cs)))
+      by_tree (some t) t_is made = subst (λ k. IsKind (some k) (some (instance_of id (to_args Cs)))) (some-injective _ _ made) (below id args Cs t t_is all)
+      by_tree none _ is = by_enum args Cs all k is
+
+  term_is : (named : ℕ → Kinds → Option Kind) → NamedAre named → (kinds : Kinds) (env : Environment) → AreKinds kinds env → (t : Term)
+      → IsKind (term_kind named kinds t) (concrete_term target part env t)
+  term_is named below kinds env all (type_term ty) = type_is kinds env ty all
+  term_is named below kinds env all (named_term id idx) =
+      by_kind (named id (map (kind_at kinds) idx)) refl (traverse (lookup env) idx) refl
+    where
+      by_kind : (k : Option Kind) → named id (map (kind_at kinds) idx) ≡ k → (Cs : Option (List Concrete)) → traverse (lookup env) idx ≡ Cs
+          → IsKind k (bind Cs λ arguments. some (instance_of id (to_args arguments)))
+      by_kind none _ _ _ = tt
+      by_kind (some (a_word _)) _ none _ = tt
+      by_kind (some (a_struct _)) _ none _ = tt
+      by_kind (some (a_choice _)) _ none _ = tt
+      by_kind (some k) k_is (some Cs) Cs_is = below id (map (kind_at kinds) idx) Cs k k_is (args_are kinds env all idx Cs Cs_is)
+  term_is _ _ _ _ _ _ = tt
+
+  terms_are : (named : ℕ → Kinds → Option Kind) → NamedAre named → (terms : List Term) (kinds : Kinds) (env : Environment) → AreKinds kinds env
+      → AreKinds (add_kinds named terms kinds) (add_terms target part terms env)
+  terms_are named below [] kinds env all = all
+  terms_are named below (t ∷ ts) kinds env all =
+      terms_are named below ts _ _ (one_more kinds env _ _ all (term_is named below kinds env all t))
+
+  one_variant : (variants : List (List Ty)) (tys : List Ty) → only_variant variants ≡ some tys → variants ≡ [ tys ]
+  one_variant [] _ never = absurd (none-ne-some _ never)
+  one_variant (fields ∷ []) _ is = ap (λ it. it ∷ []) (some-injective _ _ is)
+  one_variant (_ ∷ (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+
+  guard : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+  guard true x is = (refl, is)
+  guard false x never = absurd (none-ne-some _ never)
+
+  kept_found : (on : Bool) (repr : Repr) (t t' : Tree) → if_tight on repr t ≡ some t' → (t ≡ t') × (on ≡ true → (tight_repr repr ≡ true) × (0 < length (words_in t')))
+  kept_found false repr t t' is = (some-injective _ _ is, λ never. absurd (cc only never))
+  kept_found true repr t t' is =
+      let (both, same) = only_if_found _ _ is in
+      let (plain, some_word) = two_true _ _ both in
+      (same, λ _. (plain, subst (λ x. 0 < length (words_in x)) same (grind_qf only some_word)))
+
+  structs_are : (types : TypeDefs) → TypesOK types declarations → ChoicesOK declarations types → (depth : ℕ) → StructsAre (struct_tree tight types depth)
+  structs_are types ok choices zero id args Cs tree never _ = absurd (none-ne-some _ never)
+  structs_are types ok choices (suc depth) id args Cs tree is all =
+      let (d, defined, r1) = bind_found (types id) _ is in
+      let (_, r2) = guard _ _ r1 in
+      let (tree', r2', kept) = bind_found (bind (only_variant d.variants) (fields_tree (add_kinds (named_kind types (struct_tree tight types depth)) d.generics.terms args))) _ r2 in
+      let (tree_is, when_tight) = kept_found tight d.repr tree' tree kept in
+      let (tys, one, r3') = bind_found (only_variant d.variants) _ r2' in
+      let r3 : fields_tree (add_kinds (named_kind types (struct_tree tight types depth)) d.generics.terms args) tys ≡ some tree = r3' ∙ ap some tree_is in
+      (id, to_args Cs, refl,
+       λ on. ((λ d' d_is. subst (λ (x : TypeDefinition). tight_repr x.repr ≡ true) (some-injective _ _ (sym (ok id d defined) ∙ d_is)) (when_tight on).0), (when_tight on).1),
+       λ vs vs_is.
+        let (d', d_is, s1) = bind_found (declarations.types id) _ vs_is in
+        let d_same : d' ≡ d = some-injective _ _ (sym d_is ∙ ok id d defined) in
+        let (env, inst, s2) = bind_found (instantiate declarations d'.generics (from_args (to_args Cs))) _ s1 in
+        let env_is : add_terms target part d.generics.terms (map some Cs) ≡ env =
+          ap (λ (d : TypeDefinition). add_terms target part d.generics.terms (map some Cs)) (sym d_same)
+            ∙ ap (λ l. add_terms target part d'.generics.terms (map some l)) (sym (args_back Cs)) ∙ (only_if_found _ _ inst).1 in
+        let s3 : traverse (traverse (concrete_type target env)) [ tys ] ≡ some vs =
+          subst (λ l. traverse (traverse (concrete_type target env)) l ≡ some vs) (ap (λ (d : TypeDefinition). d.variants) d_same ∙ one_variant d.variants tys one) s2 in
+        let (Ds, Ds_is, s4) = bind_found (traverse (concrete_type target env) tys) _ s3 in
+        let kinds : Kinds = add_kinds (named_kind types (struct_tree tight types depth)) d.generics.terms args in
+        let known : AreKinds kinds env =
+          subst (AreKinds kinds) env_is (terms_are (named_kind types (struct_tree tight types depth)) (named_are types choices (struct_tree tight types depth) (structs_are types ok choices depth)) d.generics.terms args (map some Cs) all) in
+        (Ds, sym (some-injective _ _ s4), fields_are kinds env known tys tree Ds r3 Ds_is))
+
+  pub tree_declared : (types : TypeDefs) → TypesOK types declarations → ChoicesOK declarations types → (terms : List Term) (ty : Ty) (tree : Tree) (own : Concrete) → tree_from tight types terms ty ≡ some tree
+      → concrete_type target (add_terms target part terms []) ty ≡ some own → IsTree tree own × (0 < length (words_in tree))
+  tree_declared types ok choices terms (Ty.generic j) tree own is found =
+      by_kind (kind_at (add_kinds (named_kind types (struct_tree tight types 4)) terms []) j) is (subst (IsKind (kind_at (add_kinds (named_kind types (struct_tree tight types 4)) terms []) j)) found (at_index (add_kinds (named_kind types (struct_tree tight types 4)) terms []) (add_terms target part terms []) j
+        (terms_are (named_kind types (struct_tree tight types 4)) (named_are types choices (struct_tree tight types 4) (structs_are types ok choices 4)) terms [] [] tt)))
+    where
+      by_kind : (k : Option Kind) → deep_of k ≡ some tree → IsKind k (some own) → IsTree tree own × (0 < length (words_in tree))
+      by_kind (some (a_struct t)) is it =
+          let (some_words, same) = only_if_found _ _ is in
+          subst (λ t. IsTree t own × (0 < length (words_in t))) same (it, grind_qf only some_words)
+      by_kind (some (a_word _)) never _ = absurd (none-ne-some _ never)
+      by_kind (some (a_choice _)) never _ = absurd (none-ne-some _ never)
+      by_kind none never _ = absurd (none-ne-some _ never)
+  tree_declared _ _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
+
+-- What a body's context knows of the types that `trees` gives a tree.
+abbrev pub TreesOK : (tight : Bool) → Context → (Ty → Option Tree) → Type 0
+TreesOK tight context trees =
+    (ty : Ty) (tree : Tree) (own : Concrete) → trees ty ≡ some tree → concrete context ty ≡ some own → IsTree context.declarations tight tree own × (0 < length (words_in tree))
+
+same_tree_from : (types : TypeDefs) (terms : List Term) (ty : Ty) → deep_tree types terms ty ≡ tree_from false types terms ty
+same_tree_from types terms (Ty.generic j) = refl
+same_tree_from types terms _ = refl
+
+-- The type of `whole_tree`: its words are numbers, too.
+whole_from : (types : TypeDefs) (terms : List Term) (ty : Ty) (tree : Tree) → whole_tree types terms ty ≡ some tree
+    → (tree_from true types terms ty ≡ some tree) × (all_numbers (words_in tree) ≡ true)
+whole_from types terms (Ty.generic j) tree is =
+    let (t, t_is, r) = bind_found (deep_of (kind_at (add_kinds (named_kind types (struct_tree true types 4)) terms []) j)) _ is in
+    let (numbers, same) = only_if_found _ _ r in
+    (t_is ∙ ap some same, subst (λ x. all_numbers (words_in x) ≡ true) same numbers)
+whole_from _ _ _ _ never = absurd (none-ne-some _ never)
+
+in_context : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) (tight : Bool) → TypesOK types declarations → ChoicesOK declarations types
+    → context_of declarations fd [] ≡ some ctx → TreesOK tight ctx (tree_from tight types fd.generics.terms)
+in_context declarations types fd ctx tight ok choices found =
+    let (env, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = env }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). TreesOK tight it (tree_from tight types fd.generics.terms)) same
+      (subst (λ en. TreesOK tight (record { declarations = declarations; environment = en }) (tree_from tight types fd.generics.terms)) env_is
+        (tree_declared declarations tight types ok choices fd.generics.terms))
+
+pub context_trees : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → TreesOK false ctx (deep_tree types fd.generics.terms)
+context_trees declarations types fd ctx ok narrow aligned found ty tree own is =
+    in_context declarations types fd ctx false ok (choice_in declarations narrow aligned types ok) found ty tree own (sym (same_tree_from types fd.generics.terms ty) ∙ is)
+
+pub context_whole : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → (ty : Ty) (tree : Tree) (own : Concrete) → whole_tree types fd.generics.terms ty ≡ some tree
+    → concrete ctx ty ≡ some own → IsTree ctx.declarations true tree own × (all_numbers (words_in tree) ≡ true)
+context_whole declarations types fd ctx ok narrow aligned found ty tree own is conc =
+    let (from, numbers) = whole_from types fd.generics.terms ty tree is in
+    ((in_context declarations types fd ctx true ok (choice_in declarations narrow aligned types ok) found ty tree own from conc).0, numbers)
+
+-- So a layout of such a type reads and writes its words.
+pub tree_layout_top : (declarations : Declarations) (tight : Bool) (tree : Tree) (own : Concrete) (L : Layout) → IsTree declarations tight tree own
+    → layout_of declarations own ≡ some L → LaidTop declarations tight tree declarations.limits.max_type_depth own L
+tree_layout_top declarations tight tree own L (id, args, own_is, when_tight, typed) lay =
+    subst⁻¹ (λ o. LaidTop declarations tight tree declarations.limits.max_type_depth o L) own_is
+      (deep_layout declarations tight tree declarations.limits.max_type_depth id args L
+        (subst (λ o. (vs : List (List Concrete)) → variants_of declarations o ≡ some vs → (Cs : List Concrete) × (vs ≡ [ Cs ]) × TreeTypes tight declarations tree Cs) own_is typed)
+        when_tight
+        (subst (λ o. layout_of declarations o ≡ some L) own_is lay))
+
+pub tree_layout : (declarations : Declarations) (tight : Bool) (tree : Tree) (own : Concrete) (L : Layout) → IsTree declarations tight tree own
+    → layout_of declarations own ≡ some L → DeepLayout declarations.target tight tree L
+tree_layout declarations tight tree own L typed lay = (tree_layout_top declarations tight tree own L typed lay).0
+
+-- The memory of a type of `whole_tree`: its words one after the other, from the start to the end.
+pub context_whole_trees : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → declarations.target.pointer_size ≡ bits32 → 4 ≤ min declarations.target.int_max_align declarations.target.pointer_align
+    → context_of declarations fd [] ≡ some ctx → (ty : Ty) (tree : Tree) (own : Concrete) (L : Layout) → whole_tree types fd.generics.terms ty ≡ some tree
+    → concrete ctx ty ≡ some own → layout_of ctx.declarations own ≡ some L
+    → (deep : DeepLayout ctx.declarations.target true tree L) × (0 < length (words_in tree)) × (all_numbers (words_in tree) ≡ true)
+      × (L.size ≡ 4 * length (words_in tree)) × (L.align ≡ 4) × Placed ctx.declarations.target deep.fs (run_of 0 (words_in tree))
+context_whole_trees declarations types fd ctx ok narrow aligned found ty tree own L is conc lay =
+    let (from, numbers) = whole_from types fd.generics.terms ty tree is in
+    let (_, _, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let decl : declarations ≡ ctx.declarations = ap (λ (c : Context). c.declarations) (some-injective _ _ made) in
+    let (typed, some_word) = in_context declarations types fd ctx true ok (choice_in declarations narrow aligned types ok) found ty tree own from conc in
+    let deep = tree_layout ctx.declarations true tree own L typed lay in
+    let (size, align, put) = (deep.solid refl).1 (subst (λ (d : Declarations). d.target.pointer_size ≡ bits32) decl narrow)
+      (subst (λ (d : Declarations). 4 ≤ min d.target.int_max_align d.target.pointer_align) decl aligned) numbers in
+    (deep, some_word, numbers, size, align, put)

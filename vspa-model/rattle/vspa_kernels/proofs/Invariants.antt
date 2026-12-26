@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.vspa_kernels.crate.given use bitrev-given, copy-given, copy_lines-given, sum_lo2-given, sum_lo2_indexed-given
+from Rattle.vspa_kernels.specs use copy_word, lo_sum, rev10 as spec_rev10
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, length, refl, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use drop, get_elem?
+
+abbrev pub sum_lo2 {𝓁} : sum_lo2-given {𝓁, _}
+sum_lo2 = record {
+  loop-w = λ now. (now.acc + lo_sum now.w-iterator ≡ lo_sum now.line.now)
+    × (now.acc ≤ 32767 * (32 - length now.w-iterator)) × (length now.w-iterator ≤ 32);
+}
+
+abbrev pub bitrev {𝓁} : bitrev-given {𝓁, _}
+bitrev = record {
+  loop-i = λ now. ((g : ℕ) → g < now.i → get_elem? now.dst.old (spec_rev10 g) ≡ get_elem? now.src.now g)
+    × (now.i ≤ 1024) × (length now.dst.old ≡ 1024);
+  loop-i-measure = λ now. 1024 - now.i;
+}
+
+abbrev pub copy {𝓁} : copy-given {𝓁, _}
+copy = record {
+  loop-i = λ now. ((g w : ℕ) → g < now.i → get_elem? now.x.now g ≡ Some w → get_elem? now.y.old g ≡ Some (copy_word w))
+    × (now.i ≤ length now.x.now) × (length now.y.old ≡ length now.x.now);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub sum_lo2_indexed {𝓁} : sum_lo2_indexed-given {𝓁, _}
+sum_lo2_indexed = record {
+  loop-i = λ now. (now.acc + lo_sum (drop now.i now.line.now) ≡ lo_sum now.line.now)
+    × (now.acc ≤ 32767 * now.i) × (now.i ≤ 32);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub copy_lines {𝓁} : copy_lines-given {𝓁, _}
+copy_lines = record {
+  loop-i = λ now. ((g w : ℕ) → g < now.i → get_elem? now.x.now g ≡ Some w → get_elem? now.y.old g ≡ Some (copy_word w))
+    × (now.i ≤ now.words) × (now.words ≡ length now.x.now) × (length now.y.old ≡ length now.x.now);
+  loop-i-measure = λ now. now.words - now.i;
+}

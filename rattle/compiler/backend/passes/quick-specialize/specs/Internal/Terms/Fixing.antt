@@ -17,7 +17,7 @@ from Rattle.specializer.specs.Internal.Graph use
     CanOpen, Follows, HasCode, HasTemplate, HasValues, Holds, IsFixedIfReader
 from Rattle.specializer.specs.Internal.Ready use own_program
 from Rattle.specializer.specs.Internal.Results use Becomes
-from Rattle.specializer.specs.Internal.Terms.Constants use IsWord, held_of
+from Rattle.specializer.specs.Internal.Terms.Constants use FitsWord, IsWord, held_of
 from Rattle.specializer.specs.Internal.Terms.Table use IsTable, function_of, no_index
 from Rattle.specializer.specs.Types.CodeStore use Store
 from Rattle.specializer.specs.Types.Graph use Graph
@@ -63,6 +63,10 @@ pub record IsHeldFor (terms : Terms) (instance : ℕ) (reader : Reader) (it : He
           (λ witness. constant_of declarations witness reader.trait_id reader.index)
         ≡ some (held_of it)
   pub is_word : IsWord it
+  pub fits : (declarations : Declarations) (callee : Callee)
+      → IsTable declarations terms
+      → function_of terms instance ≡ some callee
+      → FitsWord declarations.target it
 
 abbrev pub IsValueFor : List (ℕ × Seen) → Held → Value → Type 0
 IsValueFor _ (Held.Number n) it = (it.ty ≡ Ty.Usize) × (it.bits ≡ n)

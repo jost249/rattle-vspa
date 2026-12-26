@@ -1,0 +1,528 @@
+-- How Rattle lays out a struct whose fields are words (`struct_words`): what its layout writes and reads
+-- is, field by field, what the words' own layouts do, at offsets that its `repr` chooses. The
+-- offsets are Rattle's (`shape_of`); nothing here says what they are.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌+◌, ◌/◌, ◌%◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleDenotation.Context use Context, concrete
+from RattleDenotation.Denotation use context_of
+from RattleLanguage.Bytes use Bytes, from_offset, in_range, overwrite, number_bytes, range, read_number
+from RattleLanguage.Layout use Layout, arrange, composite_layout, extent_of, if_small, layout_of, layout_within, shape_by, shape_from, shape_of
+from RattleLanguage.Layout.Rules use Case, Extent, Slot, arrangement_of, place_in_order
+from RattleLanguage.Layout.Scalars use Layout, Niche, if_outside, in_niche, niche, restricted
+from RattleLanguage.Layout.Shapes use
+    Field, Shape, aggregate_layout, decode_fields, encode_fields, encode_variant, field_range, tag_of_variant, with_tag
+from RattleLanguage.Options use bind, only_if, pair_up, traverse
+from RattleLanguage.Proofs.Bytes use Agree, overwrite_inside, overwrite_outside
+from RattleLanguage.Proofs.EveryLayout use decoded
+from RattleLanguage.Proofs.Layout use Apart, Covered, GoodShape, GoodVariant, covered_outside, same_type_found, shape_is_good
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Layout.Shapes use is_number
+from RattleLanguage.Proofs.Usable.Fields use placed_extents
+from RattleLanguage.Proofs.Usable.Layouts use is_proper_within
+from RattleLanguage.Syntax use Function, Term, Ty, TypeDefinition, const_term, named_term
+from RattleLanguage.Target use Target, unsigned_word
+from RattleLanguage.Types use
+    Concrete, Declarations, Environment, GenericArgs, add_terms, concrete_type, from_args, instance_of, instantiate, lookup,
+    next_arg, no_args, part_of, scalar, to_args, variants_of
+from RattleLanguage.Value use Value, Values, aggregate, next_value, no_provenance, no_values
+from RattleLists.Cases use by_test
+from RattleLists.Elements use still_at
+from VspaTranslation.Resolve use Resolves, adds, context_resolves, lookup_front, resolve_sound, term_at0
+from VspaTranslation.Translate use
+    TypeDefs, Word, boolw, field_word, field_words, i32w, named_def, nnw, only_variant, raww, resolve, struct_words, u32w, unitw, usizew, word_ty
+from VspaTranslation.Words use word_layout, word_ty_found, word_type
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ## The declared field types
+
+abbrev pub word_concrete : Target → Word → Concrete
+word_concrete target usizew = scalar (Ty.int (unsigned_word target))
+word_concrete target k = scalar (word_type k)
+
+pub concrete_word : (target : Target) (env : Environment) (k : Word) → concrete_type target env (word_type k) ≡ some (word_concrete target k)
+concrete_word _ _ u32w = refl
+concrete_word _ _ i32w = refl
+concrete_word _ _ boolw = refl
+concrete_word _ _ usizew = refl
+concrete_word _ _ unitw = refl
+concrete_word _ _ nnw = refl
+concrete_word _ _ raww = refl
+concrete_word _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+concrete_word _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+concrete_word _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+concrete_word _ _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+-- The type definitions `translate` is given are the program's.
+abbrev pub TypesOK : TypeDefs → Declarations → Type 0
+TypesOK types declarations = (id : ℕ) (d : TypeDefinition) → types id ≡ some d → declarations.types id ≡ some d
+
+-- What a struct type of these words is in Rattle: an instance of a definition, with one variant of
+-- fields of these word types.
+abbrev pub Declared : Declarations → List Word → Concrete → Type 0
+Declared declarations ks own =
+    (id : ℕ) × (args : GenericArgs) × (own ≡ instance_of id args)
+    × ((vs : List (List Concrete)) → variants_of declarations own ≡ some vs → vs ≡ [ map (word_concrete declarations.target) ks ])
+
+pub args_back : (list : List Concrete) → from_args (to_args list) ≡ list
+args_back [] = refl
+args_back (first ∷ rest) = ap (λ it. first ∷ it) (args_back rest)
+
+pub traverse_nth : {A B : Type 0} (f : A → Option B) (xs : List A) (ys : List B) (i : ℕ) (x : A)
+    → traverse f xs ≡ some ys → get_elem? xs i ≡ some x → (y : B) × (get_elem? ys i ≡ some y) × (f x ≡ some y)
+traverse_nth f [] ys i x _ never = absurd (none-ne-some _ never)
+traverse_nth f (x0 ∷ xs) ys zero x is at =
+    let (y, y_is, r) = bind_found (f x0) _ is in
+    let (more, _, made) = bind_found (traverse f xs) _ r in
+    (y, ap (λ l. get_elem? l 0) (sym (some-injective _ _ made)), ap f (sym (some-injective _ _ at)) ∙ y_is)
+traverse_nth f (x0 ∷ xs) ys (suc i) x is at =
+    let (y0, _, r) = bind_found (f x0) _ is in
+    let (more, more_is, made) = bind_found (traverse f xs) _ r in
+    let (y, y_at, y_is) = traverse_nth f xs more i x more_is at in
+    (y, ap (λ l. get_elem? l (suc i)) (sym (some-injective _ _ made)) ∙ y_at, y_is)
+
+pub nth_map : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → get_elem? (map f xs) i ≡ some (f x)
+nth_map f [] i x never = absurd (none-ne-some _ never)
+nth_map f (_ ∷ _) zero x is = ap (λ y. some (f y)) (some-injective _ _ is)
+nth_map f (_ ∷ xs) (suc i) x is = nth_map f xs i x is
+
+mod _ (declarations : Declarations) (terms : List Term) where
+  abbrev target : Target
+  target = declarations.target
+
+  abbrev part : Concrete → ℕ → Option Concrete
+  part = part_of declarations declarations.limits.max_type_depth
+
+  abbrev env : Environment
+  env = add_terms target part terms []
+
+  -- One field's type, among the definition's own terms.
+  field_type : (front back : Environment) → env ≡ front ++ back → (idx : List ℕ) (Cs : List Concrete)
+      → traverse (lookup front) idx ≡ some Cs → (own_terms : List Term)
+      → (ty : Ty) (k : Word) (C : Concrete) → field_word terms idx ty ≡ some k
+      → concrete_type target (add_terms target part own_terms (map some Cs)) ty ≡ some C → C ≡ word_concrete target k
+  field_type front back whole idx Cs args own_terms (Ty.generic i) k C is found =
+      let (j, j_at, k_is) = bind_found (get_elem? idx i) _ is in
+      let (C0, C_at, C_is) = traverse_nth (lookup front) idx Cs i j args j_at in
+      let (rest, longer) = adds target part own_terms (map some Cs) in
+      let here : lookup (map some Cs ++ rest) i ≡ some C0 = lookup_front (map some Cs) rest i C0 (rw (nth_map some Cs i C0 C_at) refl) in
+      let C_same : C ≡ C0 = some-injective _ _ (sym found ∙ subst⁻¹ (λ e. lookup e i ≡ some C0) longer here) in
+      let in_env : lookup env j ≡ some C0 = subst⁻¹ (λ e. lookup e j ≡ some C0) whole (lookup_front front back j C0 C_is) in
+      let resolved = resolve_sound target part terms 8 (Ty.generic j) C0 in_env in
+      let as_word = subst (λ t. concrete_type target env t ≡ some C0) (word_ty_found _ k k_is) resolved in
+      C_same ∙ some-injective _ _ (sym as_word ∙ concrete_word target env k)
+  field_type front back whole idx Cs args own_terms ty k C is found =
+      let is_ty = word_ty_found ty k is in
+      some-injective _ _ (sym (subst (λ t. concrete_type target (add_terms target part own_terms (map some Cs)) t ≡ some C) is_ty found)
+        ∙ concrete_word target _ k)
+
+  pub field_types : (front back : Environment) → env ≡ front ++ back → (idx : List ℕ) (Cs : List Concrete)
+      → traverse (lookup front) idx ≡ some Cs → (own_terms : List Term)
+      → (tys : List Ty) (ks : List Word) (Ds : List Concrete) → field_words terms idx tys ≡ some ks
+      → traverse (concrete_type target (add_terms target part own_terms (map some Cs))) tys ≡ some Ds → Ds ≡ map (word_concrete target) ks
+  field_types front back whole idx Cs args own_terms [] ks Ds is found =
+      sym (some-injective _ _ found) ∙ ap (map (word_concrete target)) (some-injective _ _ is)
+  field_types front back whole idx Cs args own_terms (ty ∷ tys) ks Ds is found =
+      let (k, k_is, r1) = bind_found (field_word terms idx ty) _ is in
+      let (ks', ks_is, made) = bind_found (field_words terms idx tys) _ r1 in
+      let (D, D_is, r2) = bind_found (concrete_type target (add_terms target part own_terms (map some Cs)) ty) _ found in
+      let (Ds', Ds_is, made') = bind_found (traverse _ tys) _ r2 in
+      sym (some-injective _ _ made')
+        ∙ ap₂ (λ a b. a ∷ b) (field_type front back whole idx Cs args own_terms ty k D k_is D_is)
+            (field_types front back whole idx Cs args own_terms tys ks' Ds' ks_is Ds_is)
+        ∙ ap (map (word_concrete target)) (some-injective _ _ made)
+
+  one_variant : (variants : List (List Ty)) (tys : List Ty) → only_variant variants ≡ some tys → variants ≡ [ tys ]
+  one_variant [] _ never = absurd (none-ne-some _ never)
+  one_variant (fields ∷ []) _ is = ap (λ it. it ∷ []) (some-injective _ _ is)
+  one_variant (_ ∷ (_ ∷ _)) _ never = absurd (none-ne-some _ never)
+
+  pub named_found : (types : TypeDefs) (ty : Ty) (d : TypeDefinition) (idx : List ℕ) → named_def types terms ty ≡ some (d, idx)
+      → (k id : ℕ) × (resolve terms 8 ty ≡ Ty.generic k) × (get_elem? terms k ≡ some (named_term id idx)) × (types id ≡ some d)
+  named_found types ty d idx is = by_type (resolve terms 8 ty) refl is
+    where
+      by_term : (k : ℕ) → resolve terms 8 ty ≡ Ty.generic k → (t : Option Term) → get_elem? terms k ≡ t
+          → named_def types terms ty ≡ some (d, idx)
+          → (k id : ℕ) × (resolve terms 8 ty ≡ Ty.generic k) × (get_elem? terms k ≡ some (named_term id idx)) × (types id ≡ some d)
+      by_term k r (some (named_term id args)) at is =
+          let (d', d_is, made) = bind_found (types id) (λ d. some (d, args)) (rw (r, at) at is) in
+          let pair : ◌≡◌ {A = TypeDefinition × List ℕ} (d', args) (d, idx) = some-injective _ _ made in
+          (k, id, r, at ∙ ap (λ (p : TypeDefinition × List ℕ). some (named_term id p.1)) pair,
+           d_is ∙ ap (λ (p : TypeDefinition × List ℕ). some p.0) pair)
+      by_term k r none at is = absurd (none-ne-some _ (rw (r, at) at is))
+      by_term k r (some _) at is = absurd (none-ne-some _ (rw (r, at) at is))
+      by_type : (t : Ty) → resolve terms 8 ty ≡ t → named_def types terms ty ≡ some (d, idx)
+          → (k id : ℕ) × (resolve terms 8 ty ≡ Ty.generic k) × (get_elem? terms k ≡ some (named_term id idx)) × (types id ≡ some d)
+      by_type (Ty.generic k) r is = by_term k r (get_elem? terms k) refl is
+      by_type _ r is = absurd (none-ne-some _ (rw r at is))
+
+  pub declared_in : (types : TypeDefs) → TypesOK types declarations → (ty : Ty) (ks : List Word) (own : Concrete)
+      → struct_words types terms ty ≡ some ks → concrete_type target env ty ≡ some own → Declared declarations ks own
+  declared_in types ok ty ks own is found =
+      let (da, named, r1) = bind_found (named_def types terms ty) _ is in
+      let (k, id, resolved, term, defined) = named_found types ty da.0 da.1 named in
+      let (_, r2) = guard _ _ r1 in
+      let (tys, one, r3) = bind_found (only_variant da.0.variants) _ r2 in
+      let (ks', words, r4) = bind_found (field_words terms da.1 tys) _ r3 in
+      let ks_is : ks' ≡ ks = (only_if_found _ _ r4).1 in
+      let at_k : lookup env k ≡ some own =
+        subst (λ t. concrete_type target env t ≡ some own) resolved (resolve_sound target part terms 8 ty own found) in
+      let (front, back, whole, at) = term_at0 target part terms k (named_term id da.1) term in
+      let (Cs, args, made) = bind_found (traverse (lookup front) da.1) (λ arguments. some (instance_of id (to_args arguments))) (sym at ∙ at_k) in
+      (id, to_args Cs, sym (some-injective _ _ made), λ vs vs_is.
+        let vs_is' : variants_of declarations (instance_of id (to_args Cs)) ≡ some vs =
+          subst⁻¹ (λ o. variants_of declarations o ≡ some vs) (some-injective _ _ made) vs_is in
+        let (d', d_is, s1) = bind_found (declarations.types id) _ vs_is' in
+        let d_same : d' ≡ da.0 = some-injective _ _ (sym d_is ∙ ok id da.0 defined) in
+        let (env', inst, s2) = bind_found (instantiate declarations d'.generics (from_args (to_args Cs))) _ s1 in
+        let env_is : add_terms target part d'.generics.terms (map some Cs) ≡ env' =
+          ap (λ l. add_terms target part d'.generics.terms (map some l)) (sym (args_back Cs)) ∙ (only_if_found _ _ inst).1 in
+        let s3 : traverse (traverse (concrete_type target (add_terms target part d'.generics.terms (map some Cs)))) [ tys ] ≡ some vs =
+          subst⁻¹ (λ (e : Environment). traverse (traverse (concrete_type target e)) [ tys ] ≡ some vs) env_is
+            (subst (λ l. traverse (traverse (concrete_type target env')) l ≡ some vs)
+              (ap (λ (d : TypeDefinition). d.variants) d_same ∙ one_variant da.0.variants tys one) s2) in
+        let (Ds, Ds_is, s4) = bind_found (traverse (concrete_type target (add_terms target part d'.generics.terms (map some Cs))) tys) _ s3 in
+        sym (some-injective _ _ s4)
+          ∙ ap (λ it. it ∷ []) (field_types front back whole da.1 Cs args d'.generics.terms tys ks' Ds words Ds_is
+              ∙ ap (map (word_concrete target)) ks_is))
+    where
+      guard : {A : Type 0} (b : Bool) (x : Option A) {y : A} → cond b x none ≡ some y → (b ≡ true) × (x ≡ some y)
+      guard true x is = (refl, is)
+      guard false x never = absurd (none-ne-some _ never)
+
+-- What a body's context knows of its struct types.
+abbrev pub StructsOK : Context → (Ty → Option (List Word)) → Type 0
+StructsOK context structs =
+    (ty : Ty) (ks : List Word) (own : Concrete) → structs ty ≡ some ks → concrete context ty ≡ some own
+    → Declared context.declarations ks own
+
+pub context_structs : (declarations : Declarations) (types : TypeDefs) (fd : Function) (ctx : Context) → TypesOK types declarations
+    → context_of declarations fd [] ≡ some ctx → StructsOK ctx (struct_words types fd.generics.terms)
+context_structs declarations types fd ctx ok found =
+    let (env, inst, made) = bind_found (instantiate declarations fd.generics []) _ found in
+    let same : ◌≡◌ {A = Context} (record { declarations = declarations; environment = env }) ctx = some-injective _ _ made in
+    let (_, env_is) = only_if_found _ _ inst in
+    subst (λ (it : Context). StructsOK it (struct_words types fd.generics.terms)) same
+      (subst (λ en. StructsOK (record { declarations = declarations; environment = en }) (struct_words types fd.generics.terms)) env_is
+        (declared_in declarations fd.generics.terms types ok))
+
+-- ## The layout
+
+-- The fields' layouts are the words'.
+abbrev pub WordFields : Target → List Field → List Word → Type 0
+WordFields _ [] [] = Unit
+WordFields target (f ∷ fs) (k ∷ ks) = (f.layout ≡ word_layout target k) × WordFields target fs ks
+WordFields _ _ _ = ⊥
+
+-- One field, by its number.
+pub field_at : (target : Target) (fs : List Field) (ks : List Word) (i : ℕ) (k : Word) → WordFields target fs ks → get_elem? ks i ≡ some k
+    → (f : Field) × (get_elem? fs i ≡ some f) × (f.layout ≡ word_layout target k)
+field_at target (f ∷ fs) (k0 ∷ ks) zero k (is, _) at = (f, refl, is ∙ ap (word_layout target) (some-injective _ _ at))
+field_at target (f ∷ fs) (k0 ∷ ks) (suc i) k (_, words) at = field_at target fs ks i k words at
+field_at target _ [] i k _ at = absurd (none-ne-some _ at)
+field_at target [] (_ ∷ _) _ _ never _ = absurd never
+
+pub field_covered : (target : Target) (fs : List Field) (i r : ℕ) (f : Field) → get_elem? fs i ≡ some f → r < f.layout.size
+    → Covered target fs (f.offset + r)
+field_covered target [] i r f never _ = absurd (none-ne-some _ never)
+field_covered target (g ∷ fs) zero r f at lt =
+    let same : g ≡ f = some-injective _ _ at in
+    inl (subst⁻¹ (λ (g : Field). in_range (field_range g) (f.offset + r) ≡ true) same (grind_qf only lt))
+field_covered target (g ∷ fs) (suc i) r f at lt = inr (field_covered target fs i r f at lt)
+
+pub word_layout_of : (declarations : Declarations) (k : Word)
+    → layout_of declarations (word_concrete declarations.target k) ≡ some (word_layout declarations.target k)
+word_layout_of _ u32w = refl
+word_layout_of _ i32w = refl
+word_layout_of _ boolw = refl
+word_layout_of _ usizew = refl
+word_layout_of _ unitw = refl
+word_layout_of _ nnw = refl
+word_layout_of _ raww = refl
+word_layout_of _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+word_layout_of _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+word_layout_of _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+word_layout_of _ (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+
+-- What the layout writes of a struct's fields: at each field's offset, what its word's layout writes.
+abbrev pub Written : Target → List Field → List Word → Values → Bytes → Type 0
+Written _ [] [] no_values _ = Unit
+Written target (f ∷ fs) (k ∷ ks) (next_value v vs) B =
+    ((z : ℕ) × (b : Bytes) × ((word_layout target k).encode z v ≡ some b)
+      × Agree (word_layout target k).size (from_offset f.offset B) b) × Written target fs ks vs B
+Written _ _ _ _ _ = ⊥
+
+-- What Rattle does with a struct type `generic j` of the words `ks`, wherever it has a layout.
+pub record Laid (context : Context) (j : ℕ) (ks : List Word) (own : Concrete) (L : Layout) (S : Shape) (fs : List Field) : Type 0 where
+  pub is_own : concrete context (Ty.generic j) ≡ some own
+  pub is_layout : layout_of context.declarations own ≡ some L
+  pub is_shape : shape_of context.declarations own ≡ some S
+  pub fields : S.variants ≡ [ fs ]
+  pub types : (vs : List (List Concrete)) → variants_of context.declarations own ≡ some vs
+      → vs ≡ [ map (word_concrete context.declarations.target) ks ]
+  pub words : WordFields context.declarations.target fs ks
+  pub inside : (i : ℕ) → Covered context.declarations.target fs i → i < L.size
+  pub decodes : (b : Bytes) (x : Value) → L.decode b ≡ some x
+      → (vals : Values) × (x ≡ aggregate own 0 vals) × (decode_fields fs b ≡ some vals)
+  pub encodes : (z : ℕ) (own' : Concrete) (vals : Values) (B : Bytes) → L.encode z (aggregate own' 0 vals) ≡ some B
+      → Written context.declarations.target fs ks vals B
+  pub encoded : (z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B
+      → (own' : Concrete) × (vals : Values) × (x ≡ aggregate own' 0 vals)
+
+mod _ (target : Target) where
+  pub write_fields : (z : ℕ) (fs : List Field) (ks : List Word) (vals : Values) (plain B : Bytes) → Apart target fs → WordFields target fs ks
+      → encode_fields z fs vals ≡ some plain → ((i : ℕ) → Covered target fs i → B i ≡ plain i) → Written target fs ks vals B
+  write_fields z [] [] no_values plain B _ _ _ _ = tt
+  write_fields z (f ∷ fs) (k ∷ ks) (next_value v vs) plain B (clear, apart) (is_word, words) enc same =
+      let (first, f_is, r) = bind_found (f.layout.encode (z / 256 ^ f.offset) v) _ enc in
+      let (rest, r_is, made) = bind_found (encode_fields z fs vs) _ r in
+      let plain_is : overwrite (field_range f) first rest ≡ plain = some-injective _ _ made in
+      ((z / 256 ^ f.offset, first, subst (λ (l : Layout). l.encode (z / 256 ^ f.offset) v ≡ some first) is_word f_is,
+        λ i lt.
+          let lt' : i < f.layout.size = subst⁻¹ (λ (l : Layout). i < l.size) is_word lt in
+          same (f.offset + i) (inl (within f i lt')) ∙ ap (λ (b : Bytes). b (f.offset + i)) (sym plain_is)
+            ∙ overwrite_inside (field_range f) first rest i lt'),
+       write_fields z fs ks vs rest B apart words r_is (λ i it.
+         same i (inr it) ∙ ap (λ (b : Bytes). b i) (sym plain_is) ∙ overwrite_outside (field_range f) first rest i (clear i it)))
+    where
+      within : (f : Field) (i : ℕ) → i < f.layout.size → in_range (field_range f) (f.offset + i) ≡ true
+      within f i lt = grind_qf only lt
+  write_fields z [] _ (next_value _ _) _ _ _ _ never _ = absurd (none-ne-some _ never)
+  write_fields z (_ ∷ _) _ no_values _ _ _ _ never _ = absurd (none-ne-some _ never)
+  write_fields z [] (_ ∷ _) _ _ _ _ never _ _ = absurd never
+  write_fields z (_ ∷ _) [] _ _ _ _ never _ _ = absurd never
+
+abbrev pub made_field : ℕ → Layout → Field
+made_field offset layout = record { offset = offset; layout = layout }
+
+mod _ (declarations : Declarations) (depth : ℕ) where
+  abbrev pub at_depth : Concrete → Option Layout
+  at_depth field = layout_within declarations depth field
+
+  pub word_at_depth : (k : Word) (l : Layout) → at_depth (word_concrete declarations.target k) ≡ some l → l ≡ word_layout declarations.target k
+  word_at_depth k l is = by_depth depth is
+    where
+      by_word : (d : ℕ) (k : Word) → layout_within declarations (suc d) (word_concrete declarations.target k) ≡ some (word_layout declarations.target k)
+      by_word d u32w = refl
+      by_word d i32w = refl
+      by_word d boolw = refl
+      by_word d usizew = refl
+      by_word d unitw = refl
+      by_word d nnw = refl
+      by_word d raww = refl
+      by_word d (VspaTranslation.Translate.smallw VspaTranslation.Translate.u16s) = refl
+      by_word d (VspaTranslation.Translate.smallw VspaTranslation.Translate.u8s) = refl
+      by_word d (VspaTranslation.Translate.smallw VspaTranslation.Translate.i16s) = refl
+      by_word d (VspaTranslation.Translate.smallw VspaTranslation.Translate.i8s) = refl
+      by_depth : (d : ℕ) → layout_within declarations d (word_concrete declarations.target k) ≡ some l → l ≡ word_layout declarations.target k
+      by_depth zero never = absurd (none-ne-some _ never)
+      by_depth (suc d) is = some-injective _ _ (sym is ∙ by_word d k)
+
+  -- As many offsets as fields.
+  pub word_fields : (offsets : List ℕ) (ls : List Layout) (ks : List Word) → length offsets ≡ length ls
+      → traverse at_depth (map (word_concrete declarations.target) ks) ≡ some ls
+      → WordFields declarations.target (pair_up made_field offsets ls) ks
+  word_fields offsets ls [] len is =
+      subst (λ l. WordFields declarations.target (pair_up made_field offsets l) []) (some-injective _ _ is) (none_left offsets)
+    where
+      none_left : (o : List ℕ) → WordFields declarations.target (pair_up made_field o []) []
+      none_left [] = tt
+      none_left (_ ∷ _) = tt
+  word_fields offsets ls (k ∷ ks) len is =
+      let (l, l_is, r) = bind_found (at_depth (word_concrete declarations.target k)) _ is in
+      let (rest, rest_is, made) = bind_found (traverse at_depth (map (word_concrete declarations.target) ks)) _ r in
+      let ls_is : l ∷ rest ≡ ls = some-injective _ _ made in
+      subst (λ x. WordFields declarations.target (pair_up made_field offsets x) (k ∷ ks)) ls_is
+        (by_offsets offsets l rest (len ∙ ap length (sym ls_is)) (word_at_depth k l l_is)
+          (λ more same. word_fields more rest ks same rest_is))
+    where
+      by_offsets : (o : List ℕ) (l : Layout) (rest : List Layout) → length o ≡ suc (length rest) → l ≡ word_layout declarations.target k
+          → ((more : List ℕ) → length more ≡ length rest → WordFields declarations.target (pair_up made_field more rest) ks)
+          → WordFields declarations.target (pair_up made_field o (l ∷ rest)) (k ∷ ks)
+      by_offsets [] _ _ never _ _ = absurd (omega never)
+      by_offsets (o ∷ more) l rest len is_word later = (is_word, later more (omega len))
+
+  pub length_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+  length_map f [] = refl
+  length_map f (_ ∷ xs) = ap suc (length_map f xs)
+
+  -- The shape of an instance with one variant of these words.
+  instance_shape : (id : ℕ) (args : GenericArgs) (ks : List Word) (S : Shape)
+      → ((vs : List (List Concrete)) → variants_of declarations (instance_of id args) ≡ some vs → vs ≡ [ map (word_concrete declarations.target) ks ])
+      → shape_by declarations at_depth (instance_of id args) ≡ some S
+      → (fs : List Field) × (S.variants ≡ [ fs ]) × WordFields declarations.target fs ks × GoodShape declarations.target S
+  instance_shape id args ks S typed found =
+      let (definition, _, r1) = bind_found (declarations.types id) _ found in
+      let (vs, vs_is, r2) = bind_found (variants_of declarations (instance_of id args)) _ r1 in
+      let (Ls, Ls_is, r3) = bind_found (traverse (traverse at_depth) vs) _ r2 in
+      let (_, S_is) = only_if_found _ _ r3 in
+      let Ls_is' = subst (λ v. traverse (traverse at_depth) v ≡ some Ls) (typed vs vs_is) Ls_is in
+      let (ls, ls_is, made) = bind_found (traverse at_depth (map (word_concrete declarations.target) ks)) _ Ls_is' in
+      let one : [ ls ] ≡ Ls = some-injective _ _ made in
+      let S_one : shape_from (arrangement_of declarations.target definition.repr (map (map extent_of) [ ls ])) [ ls ] ≡ S =
+        ap (λ x. shape_from (arrangement_of declarations.target definition.repr (map (map extent_of) x)) x) one ∙ S_is in
+      let good : GoodShape declarations.target S =
+        (shape_is_good (λ _. Unit) declarations at_depth (λ _ _ _. tt) (is_proper_within declarations depth) (instance_of id args) S found).0 in
+      let arranged = arrangement_of declarations.target definition.repr (map (map extent_of) [ ls ]) in
+      let (os, os_is, len) = offsets_of definition.repr ls in
+      (pair_up made_field os ls,
+       ap (λ (s : Shape). s.variants) (sym S_one) ∙ ap (λ o. pair_up (pair_up made_field) o [ ls ]) os_is,
+       word_fields os ls ks len ls_is, good)
+    where
+      offsets_of : (repr : RattleLanguage.Syntax.Repr) (ls : List Layout)
+          → (os : List ℕ) × ((arrangement_of declarations.target repr (map (map extent_of) [ ls ])).offsets ≡ [ os ]) × (length os ≡ length ls)
+      offsets_of repr ls =
+          (_, refl,
+           length_map (λ (field : Slot). field.offset) _
+             ∙ sym (length_map (λ (slot : Slot). slot.extent) _) ∙ ap length (placed_extents _ (map extent_of ls) _) ∙ length_map extent_of ls)
+
+  -- Its size and alignment are the shape's.
+  pub instance_room : (id : ℕ) (args : GenericArgs) (L : Layout) → layout_within declarations (suc depth) (instance_of id args) ≡ some L
+      → (S : Shape) → shape_by declarations at_depth (instance_of id args) ≡ some S → (L.size ≡ S.size) × (L.align ≡ S.align)
+  instance_room id args L found S shape =
+      let (definition, _, r1) = bind_found (declarations.types id) _ found in
+      let (inner, r2, made) = bind_found _ _ r1 in
+      let (plain, plain_is, made') = bind_found (composite_layout declarations at_depth (instance_of id args)) _ r2 in
+      let (S0, S_is, S_made) = bind_found (bind (shape_by declarations at_depth (instance_of id args)) (if_small declarations)) _ plain_is in
+      let (S', S'_is, small) = bind_found (shape_by declarations at_depth (instance_of id args)) _ S_is in
+      let S_same : S0 ≡ S = sym (only_if_found _ _ small).1 ∙ some-injective _ _ (sym S'_is ∙ shape) in
+      let plain_same = some-injective _ _ S_made in
+      let inner_same = some-injective _ _ made' in
+      let L_same = some-injective _ _ made in
+      (ap (λ (l : Layout). l.size) (sym L_same) ∙ ap (λ (l : Layout). l.size) (sym inner_same) ∙ size_of definition.repr.valid plain
+         ∙ ap (λ (l : Layout). l.size) (sym plain_same) ∙ ap (λ (s : Shape). s.size) S_same,
+       ap (λ (l : Layout). l.align) (sym L_same) ∙ ap (λ (l : Layout). l.align) (sym inner_same) ∙ align_of definition.repr.valid plain
+         ∙ ap (λ (l : Layout). l.align) (sym plain_same) ∙ ap (λ (s : Shape). s.align) S_same)
+    where
+      size_of : (valid : Option (ℕ × ℕ)) (plain : Layout) → (restricted declarations.target valid plain).size ≡ plain.size
+      size_of none _ = refl
+      size_of (some _) _ = refl
+      align_of : (valid : Option (ℕ × ℕ)) (plain : Layout) → (restricted declarations.target valid plain).align ≡ plain.align
+      align_of none _ = refl
+      align_of (some _) _ = refl
+
+  -- What the layout reads and writes, in terms of the shape's.
+  pub instance_layout : (id : ℕ) (args : GenericArgs) (L : Layout) → layout_within declarations (suc depth) (instance_of id args) ≡ some L
+      → (S : Shape) × (shape_by declarations at_depth (instance_of id args) ≡ some S) × (L.size ≡ S.size)
+        × ((b : Bytes) (x : Value) → L.decode b ≡ some x → (aggregate_layout declarations.target (instance_of id args) S).decode b ≡ some x)
+        × ((z : ℕ) (x : Value) (B : Bytes) → L.encode z x ≡ some B → (aggregate_layout declarations.target (instance_of id args) S).encode z x ≡ some B)
+  instance_layout id args L found =
+      let (definition, _, r1) = bind_found (declarations.types id) _ found in
+      let (inner, r2, made) = bind_found _ _ r1 in
+      let (plain, plain_is, made') = bind_found (composite_layout declarations at_depth (instance_of id args)) _ r2 in
+      let (S, S_is, S_made) = bind_found (bind (shape_by declarations at_depth (instance_of id args)) (if_small declarations)) _ plain_is in
+      let (S', S'_is, small) = bind_found (shape_by declarations at_depth (instance_of id args)) _ S_is in
+      let S_same : S' ≡ S = (only_if_found _ _ small).1 in
+      let plain_same = some-injective _ _ S_made in
+      let inner_same = some-injective _ _ made' in
+      let L_same = some-injective _ _ made in
+      (S, S'_is ∙ ap some S_same,
+       ap (λ (l : Layout). l.size) (sym L_same) ∙ ap (λ (l : Layout). l.size) (sym inner_same) ∙ size_of definition.repr.valid plain
+         ∙ ap (λ (l : Layout). l.size) (sym plain_same),
+       λ b x is. subst⁻¹ (λ (l : Layout). l.decode b ≡ some x) plain_same
+         (unread definition.repr.valid plain b x
+           (subst⁻¹ (λ (l : Layout). l.decode b ≡ some x) inner_same (subst⁻¹ (λ (l : Layout). l.decode b ≡ some x) L_same is))),
+       λ z x B is. subst⁻¹ (λ (l : Layout). l.encode z x ≡ some B) plain_same
+         (unwritten definition.repr.valid plain z x B
+           (subst⁻¹ (λ (l : Layout). l.encode z x ≡ some B) inner_same (subst⁻¹ (λ (l : Layout). l.encode z x ≡ some B) L_same is))))
+    where
+      size_of : (valid : Option (ℕ × ℕ)) (plain : Layout) → (restricted declarations.target valid plain).size ≡ plain.size
+      size_of none _ = refl
+      size_of (some _) _ = refl
+      same_bytes : (gap : Niche) (b c : Bytes) → if_outside declarations.target gap b ≡ some c → b ≡ c
+      same_bytes gap b c is = 
+          let (n, _, r) = bind_found (read_number declarations.target.endianness gap.bytes.size (from_offset gap.bytes.start b))
+            (λ n. only_if (not (in_niche gap n)) b) is in
+          (only_if_found (not (in_niche gap n)) b r).1
+      gap_of : ℕ → ℕ → Layout → Niche
+      gap_of first last plain =
+          let count = 256 ^ plain.size in
+          let past = min (last + 1) count in
+          niche (range 0 plain.size) (range (past % count) (count - (past - first)))
+      unread : (valid : Option (ℕ × ℕ)) (plain : Layout) (b : Bytes) (x : Value)
+          → (restricted declarations.target valid plain).decode b ≡ some x → plain.decode b ≡ some x
+      unread none _ _ _ is = is
+      unread (some (first, last)) plain b x is =
+          let (c, c_is, r) = bind_found (if_outside declarations.target (gap_of first last plain) b) plain.decode is in
+          subst⁻¹ (λ (y : Bytes). plain.decode y ≡ some x) (same_bytes (gap_of first last plain) b c c_is) r
+      unwritten : (valid : Option (ℕ × ℕ)) (plain : Layout) (z : ℕ) (x : Value) (B : Bytes)
+          → (restricted declarations.target valid plain).encode z x ≡ some B → plain.encode z x ≡ some B
+      unwritten none _ _ _ _ is = is
+      unwritten (some (first, last)) plain z x B is =
+          let (c, c_is, r) = bind_found (plain.encode z x) (if_outside declarations.target (gap_of first last plain)) is in
+          c_is ∙ ap some (same_bytes (gap_of first last plain) c B r)
+
+-- The tag that a variant puts over its fields' bytes leaves them as they are.
+pub untagged : (target : Target) (own : Concrete) (v : ℕ) (S : Shape) (fs : List Field) (plain B : Bytes) (tag : Option ℕ)
+    → RattleLanguage.Proofs.Usable.Checks.is_recognized S v fs tag ≡ true
+    → with_tag target own S v plain tag ≡ some B → (i : ℕ) → Covered target fs i → B i ≡ plain i
+untagged target own v S fs plain B none _ is i _ = ap (λ (b : Bytes). b i) (sym (only_if_found (is_number v S.untagged) plain is).1)
+untagged target own v S fs plain B (some n) recognized is i covered =
+    let tag_bytes = number_bytes target.endianness S.tag.size n no_provenance in
+    ap (λ (b : Bytes). b i) (sym (some-injective (overwrite S.tag tag_bytes plain) B is))
+      ∙ overwrite_outside S.tag tag_bytes plain i (covered_outside target S.tag fs i (grind_qf only recognized) covered)
+
+-- Such a type has a shape wherever it has a layout.
+pub shape_found : (context : Context) {ks : List Word} (own : Concrete) (L : Layout) → Declared context.declarations ks own
+    → layout_of context.declarations own ≡ some L → (S : Shape) × (shape_of context.declarations own ≡ some S)
+shape_found context own L (id, args, own_is, _) lay =
+    let decl = context.declarations in
+    let d : ℕ = decl.limits.max_type_depth in
+    let (S, S_is, _, _, _) = instance_layout decl d id args L (subst (λ o. layout_of decl o ≡ some L) own_is lay) in
+    (S, subst⁻¹ (λ o. shape_of decl o ≡ some S) own_is S_is)
+
+-- Wherever Rattle has a layout for a struct type of words, it is laid out so.
+pub laid_out : (context : Context) (j : ℕ) (ks : List Word) (own : Concrete) (L : Layout)
+    → Declared context.declarations ks own → concrete context (Ty.generic j) ≡ some own → layout_of context.declarations own ≡ some L
+    → (S : Shape) × (fs : List Field) × Laid context j ks own L S fs
+laid_out context j ks own L (id, args, own_is, typed) found lay =
+    let decl = context.declarations in
+    let d : ℕ = decl.limits.max_type_depth in
+    let lay' : layout_within decl (suc d) (instance_of id args) ≡ some L = subst (λ o. layout_of decl o ≡ some L) own_is lay in
+    let typed' = subst (λ o. (vs : List (List Concrete)) → variants_of decl o ≡ some vs → vs ≡ [ map (word_concrete decl.target) ks ]) own_is typed in
+    let (S, S_is, size_is, reads, writes) = instance_layout decl d id args L lay' in
+    let (fs, one, words, good) = instance_shape decl d id args ks S typed' S_is in
+    let variant : GoodVariant decl.target S 0 fs = good.variant 0 fs (ap (λ l. get_elem? l 0) one) in
+    (S, fs, record {
+      is_own = found;
+      is_layout = lay;
+      is_shape = subst⁻¹ (λ o. shape_of decl o ≡ some S) own_is S_is;
+      fields = one;
+      types = typed;
+      words = words;
+      inside = λ i it. omega (variant.inside i it, size_is);
+      decodes = λ b x is.
+        let it = decoded decl.target (instance_of id args) S b x (reads b x is) in
+        let (at_zero, same_fields) = sole fs it.fields it.variant (ap (λ l. get_elem? l it.variant) (sym one) ∙ it.has_fields) in
+        (it.values, sym it.is_value ∙ ap₂ (λ o v. aggregate o v it.values) (sym own_is) at_zero,
+         subst⁻¹ (λ l. decode_fields l b ≡ some it.values) same_fields it.has_values);
+      encodes = λ z own' vals B is.
+        let (_, of_variant) = same_type_found decl.target own' (instance_of id args) (encode_variant decl.target (instance_of id args) S z 0 vals) B
+          (writes z (aggregate own' 0 vals) B is) in
+        let (fs', at, r1) = bind_found (get_elem? S.variants 0) _ of_variant in
+        let same_fields : fs ≡ fs' = some-injective _ _ (ap (λ l. get_elem? l 0) (sym one) ∙ at) in
+        let (plain, plain_is, tagged) = bind_found (encode_fields z fs' vals) _ r1 in
+        write_fields decl.target z fs ks vals plain B variant.apart words
+          (subst⁻¹ (λ l. encode_fields z l vals ≡ some plain) same_fields plain_is)
+          (untagged decl.target (instance_of id args) 0 S fs plain B (tag_of_variant S 0) variant.recognized tagged);
+      encoded = λ z x B is. of_variant S fs one z x B (writes z x B is);
+    })
+  where
+    sole : (a b : List Field) (index : ℕ) → get_elem? [ a ] index ≡ some b → (index ≡ 0) × (a ≡ b)
+    sole a b zero same = (refl, some-injective a b same)
+    sole _ b (suc _) never = absurd (none-ne-some b never)
+    of_variant : (S : Shape) (fs : List Field) → S.variants ≡ [ fs ] → (z : ℕ) (x : Value) (B : Bytes)
+        → (aggregate_layout context.declarations.target (instance_of id args) S).encode z x ≡ some B
+        → (own' : Concrete) × (vals : Values) × (x ≡ aggregate own' 0 vals)
+    of_variant S fs one z (aggregate own' index vals) B is =
+        let (_, of_index) = same_type_found context.declarations.target own' (instance_of id args)
+          (encode_variant context.declarations.target (instance_of id args) S z index vals) B is in
+        let (fs', at, _) = bind_found (get_elem? S.variants index) _ of_index in
+        let (at_zero, _) = sole fs fs' index (ap (λ l. get_elem? l index) (sym one) ∙ at) in
+        (own', vals, ap (λ i. aggregate own' i vals) at_zero)
+    of_variant _ _ _ _ _ B never = absurd (none-ne-some B never)

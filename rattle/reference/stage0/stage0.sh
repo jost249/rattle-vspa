@@ -19,11 +19,26 @@ fi
 shift
 
 here=$(dirname "$(realpath "$0")") manifest=$(realpath "$1") output=$(realpath "$2")
+# TARGET names a record of RattleReference.Program.Targets. Only x86_64 has a backend; another is
+# for FRONT_END_ONLY runs, whose MIR other backends read.
+target=${TARGET:-x86_64}
+case $target in
+  x86_64) ;;
+  vspa2) [ -n "${FRONT_END_ONLY:-}" ] || { echo "error: TARGET=$target needs FRONT_END_ONLY" >&2; exit 2; } ;;
+  *) echo "error: no target $target" >&2; exit 2 ;;
+esac
 rm -f "$output"
 for list in ${SKIPPED:-} ${UNCOMPILED:-}; do [ -f "$list" ] || { echo "error: there is no file $list" >&2; exit 2; }; done
 "$here/../mounts/generate.sh" --check
 "$here/../../bootstrap/mounts/generate.sh"
 mkdir -p "${WORK:=$(mktemp -d)}/src" && cd "$WORK"
+# A run reuses the steps that are there, so a WORK keeps the target of its MIR. One from before
+# TARGET has x86_64's. Deleting Mir*, src/Mir*, Whole, src/Whole.antt, CFunctions,
+# src/*CFunctions.antt and target keeps the rest.
+[ -e target ] || ! compgen -G 'Mir[0-9]*' > /dev/null || echo x86_64 > target
+[ "$(cat target 2>/dev/null || echo "$target")" = "$target" ] ||
+  { echo "error: $WORK has the MIR of TARGET=$(cat target)" >&2; exit 2; }
+echo "$target" > target
 
 sed "s|: \"\\([.m]\\)|: \"$here/../\\1|; s|\"RattleReference\"|\"Build\"|
   s|\"mounts\": {|& \"RattleReference\": \"$here/..\", \"RattleStage0\": \"$here\",\
@@ -33,8 +48,9 @@ touch src/Lib.antt
 export imports=$here/imports
 source "$here/../../bootstrap/modules.sh"
 
-# The backend's proof comes first, so that a broken one doesn't wait for the front end.
-"$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
+# The backend's proof comes first, so that a broken one doesn't wait for the front end. With
+# FRONT_END_ONLY set, the run stops at the module Whole, the program's MIR, and checks no proof.
+[ -n "${FRONT_END_ONLY:-}" ] || "$ANTT" check --step-limit 400000000000 --memory-limit 256GiB "$here/../../bootstrap/proof/src/Theorem.antt" > proof.log 2>&1 ||
   { cat proof.log >&2; exit 1; }
 
 # Writes "104 ∷ 105 ∷" as 'text "hi" ++', which antt checks and loads several times faster.
@@ -144,8 +160,9 @@ echo "$items" | define Every Items "${crates[@]}"
 
 # MIR, in batches of items.
 translate() {
-  echo "translate_batch Seen_$3 $1 $2" | step "Mir$1" Translated "Seen_$3"
+  echo "translate_batch $target Seen_$3 $1 $2" | step "Mir$1" Translated "Seen_$3"
 }
+export target
 export -f step translate
 
 echo "batch_ends ${SOURCE_BYTES:-6000} Every" | evaluate Ends 'List ℕ' Every
@@ -186,8 +203,16 @@ search() {
 echo "built_in_traits Every" | step BuiltIn 'List (List ℕ × ℕ)' Every
 echo "definers Every" | step Definers 'List (ℕ × ℕ)' Every
 echo "main_id Every" | evaluate Main ℕ Every
-echo "program_of $limits BuiltIn Definers $(cat Main) (λ id. $(search 0 $((${#cuts[@]} - 1))))" |
+echo "program_of $target $limits BuiltIn Definers $(cat Main) (λ id. $(search 0 $((${#cuts[@]} - 1))))" |
   define Whole Source BuiltIn Definers $(printf 'Mir%s ' "${cuts[@]:0:${#cuts[@]}-1}")
+
+# The functions of `extern "C"` blocks: `foreign_of CFunctions id` gives one's symbol and types.
+echo "foreign_in ($(list $(printf 'Mir%s ' "${cuts[@]:0:${#cuts[@]}-1}")))" |
+  step CFunctions 'List (ℕ × Foreign)' $(printf 'Mir%s ' "${cuts[@]:0:${#cuts[@]}-1}")
+
+if [ -n "${FRONT_END_ONLY:-}" ]; then echo "front end: $WORK/src/Whole.antt" >&2; exit 0; fi
+[ "$(cat CFunctions)" = '[]' ] ||
+  { echo "error: only FRONT_END_ONLY takes extern \"C\" functions; the x86 backend links no foreign code" >&2; exit 1; }
 
 # The program has every static, even one that only uncompiled code names. The backend wants their ids out of order.
 { grep -oh 'of_static record {id = [0-9]*' src/Mir*.antt || [ $? = 1 ]; } |
