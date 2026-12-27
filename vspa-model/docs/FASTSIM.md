@@ -60,8 +60,10 @@ kernels; random programs with values at the borders of the formats; the first cy
 | random control flow | 150 programs, 9.0 M cycles, and 65 written by hand | 0 |
 | random AU programs | 94 images, 2,577 cases, 312,000 cycles | 0 |
 | go, sleep and wake-up | 30 programs, 2,163 turns | 0 |
-| images that were not made for this test, from the reset to cycle 60,000 at most | 1,293: 863 equal, 430 came to a stop | 0 |
+| images that were not made for this test, from the reset for 60,000 cycles, or up to about 50,000 more where a loop was under way | 1,293: 841 equal, 452 came to a stop or gave no result | 0 |
 | words against NXP's disassembler | 104,099: 5 refused by both | 0 |
+
+This page said 863 of the 1,293 before. That was wrong: 158 of these images had run for fewer cycles, and 22 of them come to a stop before cycle 60,000.
 
 With AVX2 this was compared with the ISS, and nothing else:
 
